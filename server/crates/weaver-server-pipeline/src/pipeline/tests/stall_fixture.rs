@@ -197,12 +197,10 @@ pub fn login_wait(
         .map(|wait| (wait.servers, wait.every))
 }
 
-pub fn wait_reason(
-    pipeline: &Pipeline,
-    job: JobId,
-    view: LoginView,
-) -> Option<std::borrow::Cow<'static, str>> {
-    pipeline.dispatch_wait_reason(job, view.0)
+pub fn wait_reason(pipeline: &Pipeline, job: JobId, view: LoginView) -> Option<String> {
+    pipeline
+        .dispatch_wait_reason(job, view.0)
+        .map(|reason| reason.to_string())
 }
 
 pub fn released_work(
@@ -428,8 +426,7 @@ pub async fn verification_exclude_healthy_and_cool_remaining(
 pub fn login_refused_name(pipeline: &Pipeline, servers: &[usize]) -> String {
     let configs = pipeline.nntp.pool().server_configs();
     format!(
-        "{}:{}",
-        crate::jobs::handle::LOGIN_REFUSED_WAIT_REASON,
+        "login_refused:{}",
         servers
             .iter()
             .map(|idx| format!("{}:{}", configs[*idx].host, configs[*idx].port))
@@ -441,9 +438,13 @@ pub fn login_refused_name(pipeline: &Pipeline, servers: &[usize]) -> String {
 // The wait reason the job's queue row stores.
 pub fn stored_reason(pipeline: &Pipeline, job: JobId) -> Option<String> {
     pipeline.shared_state.queue.read(|inner| {
-        inner
-            .job(job)
-            .and_then(|row| row.report.job.download_wait_reason.clone())
+        inner.job(job).and_then(|row| {
+            row.report
+                .job
+                .download_wait_reason
+                .as_ref()
+                .map(ToString::to_string)
+        })
     })
 }
 

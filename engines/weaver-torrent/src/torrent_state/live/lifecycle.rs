@@ -29,7 +29,8 @@ use crate::{file_ops::Verdict, piece_tracker::PieceTracker, type_aliases::PeerHa
 use super::{peer::rate_estimator, peers::PeerStates, stats::atomic::AtomicStats};
 
 use crate::torrent_state::{
-    RunCounters, TorrentTotals, paused::TorrentStatePaused, utils::TimedExistence,
+    EndingRun, RunCounters, RunEnded, RunFault, TorrentTotals, paused::TorrentStatePaused,
+    utils::TimedExistence,
 };
 
 use super::{OPTIMISTIC_DISK_RETRY, RunGauges, TorrentStateLive, TorrentStateLocked};
@@ -39,12 +40,12 @@ impl TorrentStateLive {
         paused: TorrentStatePaused,
         fatal_errors_tx: tokio::sync::oneshot::Sender<anyhow::Error>,
         cancellation_token: CancellationToken,
-    ) -> anyhow::Result<Arc<Self>> {
+    ) -> Result<Arc<Self>, RunFault> {
         let session = paused
             .shared
             .session
             .upgrade()
-            .context("session is dead, cannot start torrent")?;
+            .ok_or(RunFault::SessionGone)?;
         let session_stats = session.stats.clone();
         // The torrent's rates average over the same window its connections'
         // rates do: sampled every tick, a default estimator spans under half
@@ -100,7 +101,9 @@ impl TorrentStateLive {
                 have_bytes: AtomicU64::new(have_bytes),
                 ..Default::default()
             },
-            run_counted: AtomicBool::new(false),
+            run_gate: RwLock::new(()),
+            run_end: std::sync::OnceLock::new(),
+            presence: paused.shared.presence.load(Ordering::Relaxed),
             lengths,
             peer_semaphore: Arc::new(Semaphore::new(peer_limit)),
             peer_limit,
@@ -445,6 +448,10 @@ impl TorrentStateLive {
         let Some(_turn) = self.storage_turn() else {
             anyhow::bail!("the run ended before the seed-mode check of piece {piece} began");
         };
+        // Written over by another writer of its files, it is not served
+        // until it passes, and one that fails is served once it is written
+        // again: that says nothing of the pieces no one wrote.
+        let rewritten = seed.rewritten(piece);
         let verdict = crate::torrent_state::seed_mode::counted_read(
             &self.shared.spawner,
             u64::from(self.lengths.piece_length(piece)),
@@ -452,10 +459,17 @@ impl TorrentStateLive {
         );
         if matches!(verdict, Ok(Verdict::Passed)) {
             self.files.on_piece_checked(piece)?;
+            if let Some(turn) = rewritten {
+                seed.checked_again(piece, turn, true);
+            }
             if seed.checked(piece) {
                 debug!("every piece passed its check: seed mode ends");
             }
-            return Ok(seed.ask(piece) != Ask::Refused);
+            return Ok(seed.ask(piece) == Ask::Served);
+        }
+        if let Some(turn) = rewritten {
+            seed.checked_again(piece, turn, false);
+            return Ok(false);
         }
         if seed.fail() {
             warn!(%piece, "a piece failed its check in seed mode: checking every piece");
@@ -535,9 +549,14 @@ impl TorrentStateLive {
         // sets off can miss it: libtorrent's `torrent::do_pause` disconnects
         // every connection, each counting the block it was cut in
         // (`peer_connection::disconnect`), before `stop_announcing` builds
-        // `stopped`.
+        // `stopped`. The end drops the run's peer stream, which may stop its
+        // announcing before what it lacks is counted below.
+        let (end, counted) = watch::channel(None);
         self.tasks.close();
-        *self.shared.ending_run.lock() = Some(self.tasks.clone());
+        *self.shared.ending_run.lock() = Some(EndingRun {
+            tasks: self.tasks.clone(),
+            counted,
+        });
         self.cancellation_token.cancel();
         if let Some(session) = self.shared.session.upgrade() {
             session.finish_rtc(self.shared.info_hashes);
@@ -571,24 +590,32 @@ impl TorrentStateLive {
             .pieces
             .take()
             .context("bug: pausing already paused torrent")?;
-        // into_chunks() will requeue any in-flight pieces
+        // into_chunks() will requeue any in-flight pieces, but none handed to
+        // the storage: the result of its write still comes (`ended_run`).
         let chunk_tracker = piece_tracker.into_chunks();
 
-        *self.shared.last_run.lock() = Some(RunCounters {
-            left_bytes: chunk_tracker.bytes_left(),
-        });
-        // Under the lock a closing connection counts under, so what it
-        // drops counts in this run or after it, once.
+        let left_bytes = chunk_tracker.bytes_left();
+        *self.shared.last_run.lock() = Some(RunCounters { left_bytes });
+        // With no count of the run under way, so what a closing connection
+        // drops counts in this run or after it, once (`count_moved`). No
+        // later run has begun, so the announces still count from where this
+        // one's do.
+        let gate = self.run_gate.write();
         let mut moved = self.shared.moved.lock();
-        self.run_counted.store(true, Ordering::Relaxed);
-        let run = TorrentTotals::from(&self.stats_snapshot());
-        *moved = *moved + run;
+        *moved = *moved + TorrentTotals::from(&self.stats_snapshot());
+        end.send_replace(Some(RunEnded {
+            left_bytes,
+            moved: moved.since(&self.shared.announced_from.lock()),
+        }));
+        // A run ends once, so nothing is there yet.
+        let _ = self.run_end.set(end);
         drop(moved);
+        drop(gate);
 
         Ok(TorrentStatePaused {
             shared: self.shared.clone(),
             metadata: self.metadata.clone(),
-            files: self.files.take()?,
+            files: self.files.take()?.into(),
             chunk_tracker,
             streams: self.streams.clone(),
             peers,

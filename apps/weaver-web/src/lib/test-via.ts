@@ -8,10 +8,11 @@ import {
   type NetworkRoute,
   type ProxyPool,
 } from "./networking.ts";
-import { proxyTestSentence } from "./proxy-fault.ts";
+import { proxyTestSentence, type PathTestCode } from "./proxy-fault.ts";
 import {
   dnsWireKey,
   lookupTrustKey,
+  type LookupErrorCode,
   type DnsWire,
   type LookupTrust,
 } from "./dns.ts";
@@ -38,7 +39,7 @@ export type PathTestResult = {
   /** The pool under test, when it carried the destination. */
   poolId: number | null;
   success: boolean;
-  code: string;
+  code: PathTestCode;
   /** The daemon's English, for a code this build has no sentence for. */
   message: string;
   params: unknown;
@@ -89,11 +90,12 @@ export type HostResolution = {
   cached: boolean;
   connectedAddress: string | null;
   /** A failed lookup: its code, and the resolver's own words. */
-  error: { code: string; detail: string } | null;
+  error: { code: LookupErrorCode; detail: string } | null;
 };
 
 /** Where the words for a failed lookup's code live in the dictionary. */
-export const lookupErrorKey = (code: string) => `next.lookupError.${code}`;
+export const lookupErrorKey = (code: LookupErrorCode) =>
+  `next.lookupError.${code}`;
 
 /** A resolution's line in parts: the addresses it found, who resolved it, and how that went. */
 export type ResolutionParts = {

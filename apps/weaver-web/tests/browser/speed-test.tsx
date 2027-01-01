@@ -168,7 +168,6 @@ const data: NetworkingData = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 4,
     notes: [],
   },
   servers: [
@@ -210,6 +209,7 @@ const runs: SpeedTestRun[] = [
   {
     id: 1,
     consumer: "server:1",
+    consumerKind: "SERVER",
     consumerName: "news.fixture.invalid",
     kind: "BANDWIDTH",
     request: {
@@ -241,7 +241,7 @@ const runs: SpeedTestRun[] = [
       ],
       failover: "REDISTRIBUTE",
       overrides: noOverrides(),
-      names: [{ kind: "egress", id: 0, name: "System" }],
+      names: [{ kind: "EGRESS", id: 0, name: "System" }],
     },
     result: {
       bytes: 100 * MIB,
@@ -414,7 +414,7 @@ function measure(id: number, seconds = 1) {
     binBytes(index + 1),
   ).reduce((sum, bytes) => sum + bytes, 0);
   Object.assign(run, {
-    phase: "measuring",
+    phase: "MEASURING",
     result: {
       bytes: total * live.length,
       elapsedMs: seconds * 1000,
@@ -491,6 +491,7 @@ function invalid(message: string) {
 }
 
 function graphql(name: string, variables: Record<string, unknown>) {
+  if (name === "SecretNames") return { data: { secrets: [] } };
   if (name !== "SpeedTest" && name !== "SpeedTestRun")
     requests.push({ name, variables: structuredClone(variables) });
   if (name === "StartSpeedTest") {
@@ -516,6 +517,7 @@ function graphql(name: string, variables: Record<string, unknown>) {
     const run: SpeedTestRun = {
       id: runs.reduce((top, entry) => Math.max(top, entry.id), 0) + 1,
       consumer: owner.key,
+      consumerKind: owner.kind,
       consumerName: owner.name,
       kind: input.usenet ? "USENET" : input.torrent ? "TORRENT" : "BANDWIDTH",
       // Kept as the daemon keeps it: every field present, absent ones null.
@@ -543,7 +545,8 @@ function graphql(name: string, variables: Record<string, unknown>) {
           : null,
       },
       status: "RUNNING",
-      phase: "draining 3",
+      phase: "DRAINING",
+      drainingArticles: 3,
       startedAt: 1790640100000,
       finishedAt: null,
       failure: null,
@@ -659,6 +662,21 @@ window.fetch = async (request, init) => {
 };
 /* With `?routes` it is the routes table and its editor; otherwise the speed test page, opened on the server. */
 const query = new URLSearchParams(window.location.search);
+/** With `?blocked`, Default outbound may not leave at all: its one path has no rung and does not go direct. */
+const blocked: NetworkRoute = {
+  failover: "REDISTRIBUTE",
+  legs: [
+    {
+      ...directLeg(),
+      path: { kind: "LADDER", rungs: [], directFallback: false },
+    },
+  ],
+};
+const listed = query.has("blocked")
+  ? consumers.map((consumer) =>
+      consumer.kind === "OUTBOUND" ? { ...consumer, route: blocked } : consumer,
+    )
+  : consumers;
 const screen = query.has("routes") ? (
   <RoutesPage
     data={data}
@@ -668,7 +686,7 @@ const screen = query.has("routes") ? (
     busy={false}
   />
 ) : (
-  <SpeedPage data={data} consumers={consumers} />
+  <SpeedPage data={data} consumers={listed} />
 );
 /*
  * With `?downloading` a job is downloading, so a run asks before it pauses downloads; otherwise the queue is idle.

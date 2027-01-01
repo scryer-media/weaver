@@ -63,7 +63,8 @@ pub async fn connect_on(
     binding: &SocketEgress,
     addr: impl Into<SocketAddr>,
 ) -> io::Result<tokio::net::TcpStream> {
-    binding.connect(loopback(addr)).await
+    let (stream, _) = binding.connect(loopback(addr), None).await?;
+    Ok(stream)
 }
 
 // `binding`'s own blocking dial, of a loopback listener.

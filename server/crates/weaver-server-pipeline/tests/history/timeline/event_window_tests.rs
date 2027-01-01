@@ -3,43 +3,50 @@
 
 use super::*;
 use crate::Database;
+use crate::history::event_kind::EventKind;
 
 // Reading only the newest finalization event decides a restore exactly
 // as replaying the whole log does.
 #[test]
 fn the_newest_finalization_event_decides_like_the_whole_log() {
     let marker = Some(JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER);
-    let sequences: [&[(&str, Option<&str>)]; 7] = [
+    let sequences: [&[(EventKind, Option<&str>)]; 7] = [
         &[],
-        &[("JobCreated", None), ("DownloadFinished", marker)],
         &[
-            ("DownloadFinished", marker),
-            ("DownloadFinished", Some("file-1")),
-            ("DownloadFinished", None),
-            ("FileComplete", None),
+            (EventKind::JobCreated, None),
+            (EventKind::DownloadFinished, marker),
         ],
         &[
-            ("DownloadFinished", marker),
-            ("DownloadPipelineDrained", None),
+            (EventKind::DownloadFinished, marker),
+            (EventKind::DownloadFinished, Some("file-1")),
+            (EventKind::DownloadFinished, None),
+            (EventKind::FileComplete, None),
         ],
         &[
-            ("DownloadFinished", marker),
-            ("JobFailed", None),
-            ("ExtractionComplete", None),
+            (EventKind::DownloadFinished, marker),
+            (EventKind::DownloadPipelineDrained, None),
         ],
         &[
-            ("JobCompleted", None),
-            ("JobCreated", None),
-            ("DownloadFinished", marker),
-            ("RepairStarted", None),
+            (EventKind::DownloadFinished, marker),
+            (EventKind::JobFailed, None),
+            (EventKind::ExtractionComplete, None),
         ],
-        &[("DownloadFinished", Some("file-2")), ("JobCancelled", None)],
+        &[
+            (EventKind::JobCompleted, None),
+            (EventKind::JobCreated, None),
+            (EventKind::DownloadFinished, marker),
+            (EventKind::RepairStarted, None),
+        ],
+        &[
+            (EventKind::DownloadFinished, Some("file-2")),
+            (EventKind::JobCancelled, None),
+        ],
     ];
     let db = Database::open_in_memory().unwrap();
     for (index, sequence) in sequences.iter().enumerate() {
         let job_id = 40 + index as u64;
         for (at, (kind, file_id)) in sequence.iter().enumerate() {
-            db.insert_job_event(job_id, at as i64, kind, "", *file_id)
+            db.insert_job_event(job_id, at as i64, *kind, "", *file_id)
                 .unwrap();
         }
         let whole = crate::Pipeline::download_finalization_open(

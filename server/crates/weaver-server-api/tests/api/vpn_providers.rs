@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use crate::common::{
     FailingDbOperation, TestHarness, assert_has_errors, assert_no_errors, response_data,
 };
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::vpn_accounts::{
     ProviderHttp, ProviderRequest, ProviderResponse, VpnProviderRefusal, async_trait,
 };

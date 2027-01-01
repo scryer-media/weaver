@@ -4,13 +4,21 @@
 use super::StateError;
 use super::database_target::DatabaseTarget;
 use super::executor::DatabaseRuntimeWorker;
-use super::sql_runtime::{StoreDatastore, db_err};
+use super::sql_runtime::{SqlEngine, StoreDatastore, db_err};
 use super::sql_services::{DatabaseServices, MigrationRunner};
+use crate::persistence::store_fault::StoreFault;
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(any(test, feature = "test-support"))]
 use std::sync::atomic::AtomicUsize;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetricsSnapshot;
+use weaver_server_base::runtime::environment::DeploymentEnvironment;
+use weaver_server_disk::store::{Cause, Disk, DiskError, Location};
+
+use crate::persistence::cross_seeding::CrossSeeding;
+use crate::persistence::i2p_browsing::I2pBrowsing;
+use crate::persistence::rss_feeds::RssFeeds;
+use crate::persistence::search_sources::SearchSources;
 
 #[derive(Clone)]
 pub struct Database {
@@ -24,6 +32,14 @@ pub struct Database {
     // The torrent listen port the environment pins for this run, handed
     // over once at start-up. A database never handed one has none.
     torrent_port_pin: Option<u16>,
+    // Whether the build can make cross-seeds, handed over the same way.
+    cross_seeding: CrossSeeding,
+    rss_feeds: RssFeeds,
+    i2p_browsing: I2pBrowsing,
+    search_sources: SearchSources,
+    // How the instance is packaged, found once at start-up. A database never
+    // told is on a native install.
+    deployment: DeploymentEnvironment,
     _ephemeral_dir: Option<Arc<tempfile::TempDir>>,
     // How many times the datastore was taken for a statement, read or write.
     #[cfg(any(test, feature = "test-support"))]
@@ -49,6 +65,11 @@ impl Database {
             datastore_takes: Arc::default(),
             encryption_key: Arc::default(),
             torrent_port_pin: None,
+            cross_seeding: CrossSeeding::default(),
+            rss_feeds: RssFeeds::default(),
+            i2p_browsing: I2pBrowsing::default(),
+            search_sources: SearchSources::default(),
+            deployment: DeploymentEnvironment::Native,
             _ephemeral_dir: None,
         })
     }
@@ -56,8 +77,7 @@ impl Database {
     pub fn open_in_memory(
         migrations: impl MigrationRunner + Send + 'static,
     ) -> Result<Self, StateError> {
-        let tempdir =
-            Arc::new(tempfile::tempdir().map_err(|e| StateError::Database(e.to_string()))?);
+        let tempdir = Arc::new(tempfile::tempdir().map_err(StoreFault::Io)?);
         let target = DatabaseTarget::SqlitePath(tempdir.path().join("weaver.db"));
         let mut db = Self::open_target(target, migrations)?;
         db.set_encryption_key(super::encryption::EncryptionKey::generate());
@@ -111,8 +131,8 @@ impl Database {
     }
 
     // Stable, non-sensitive name of the configured persistence engine.
-    pub fn engine_name(&self) -> &'static str {
-        self.datastore().engine().as_str()
+    pub fn engine(&self) -> SqlEngine {
+        self.datastore().engine()
     }
 
     // Highest migration version this database's ledger held when this handle
@@ -226,6 +246,56 @@ impl Database {
         self.torrent_port_pin
     }
 
+    // Say whether this build can make cross-seeds. The settings load goes by
+    // it.
+    pub fn set_cross_seeding(&mut self, cross_seeding: CrossSeeding) {
+        self.cross_seeding = cross_seeding;
+    }
+
+    pub fn cross_seeding(&self) -> CrossSeeding {
+        self.cross_seeding
+    }
+
+    // Say whether this build has RSS feeds. What polls or changes one goes by
+    // it.
+    pub fn set_rss_feeds(&mut self, rss_feeds: RssFeeds) {
+        self.rss_feeds = rss_feeds;
+    }
+
+    pub fn rss_feeds(&self) -> RssFeeds {
+        self.rss_feeds
+    }
+
+    // Say whether this build can browse I2P sites. What listens, fetches or
+    // changes any of it goes by it.
+    pub fn set_i2p_browsing(&mut self, i2p_browsing: I2pBrowsing) {
+        self.i2p_browsing = i2p_browsing;
+    }
+
+    pub fn i2p_browsing(&self) -> I2pBrowsing {
+        self.i2p_browsing
+    }
+
+    // Say how the instance is packaged. What only some packagings can offer
+    // goes by it.
+    pub fn set_deployment(&mut self, deployment: DeploymentEnvironment) {
+        self.deployment = deployment;
+    }
+
+    pub fn deployment(&self) -> DeploymentEnvironment {
+        self.deployment
+    }
+
+    // Say whether this build has search sources. The settings load goes by
+    // it.
+    pub fn set_search_sources(&mut self, search_sources: SearchSources) {
+        self.search_sources = search_sources;
+    }
+
+    pub fn search_sources(&self) -> SearchSources {
+        self.search_sources
+    }
+
     // Get a reference to the encryption key, if set.
     pub fn encryption_key(&self) -> Option<&crate::persistence::encryption::EncryptionKey> {
         self.encryption_key.get()
@@ -278,11 +348,12 @@ impl Database {
                 shm_file: SqliteFileSize::Absent,
             },
             Err(error) => {
-                let error = error.to_string();
+                let error = Arc::new(error);
+                let unread = || SqliteFileSize::Unreadable(FileSizeUnread::Target(error.clone()));
                 SqliteFileSizes {
-                    database_file: SqliteFileSize::Unreadable(error.clone()),
-                    wal_file: SqliteFileSize::Unreadable(error.clone()),
-                    shm_file: SqliteFileSize::Unreadable(error),
+                    database_file: unread(),
+                    wal_file: unread(),
+                    shm_file: unread(),
                 }
             }
         })
@@ -307,19 +378,20 @@ impl Database {
             })
         });
         Some(pragmas.unwrap_or_else(|error| {
-            let error = error.to_string();
+            let error = Arc::new(error);
+            let unread = || PragmaUnread::Store(error.clone());
             SqlitePageFacts {
-                page_size: Err(error.clone()),
-                page_count: Err(error.clone()),
-                freelist_count: Err(error.clone()),
-                journal_mode: Err(error),
+                page_size: Err(unread()),
+                page_count: Err(unread()),
+                freelist_count: Err(unread()),
+                journal_mode: Err(unread()),
             }
         }))
     }
 }
 
 // The sizes of a SQLite database's files; see `Database::sqlite_file_sizes`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct SqliteFileSizes {
     pub database_file: SqliteFileSize,
     pub wal_file: SqliteFileSize,
@@ -327,29 +399,54 @@ pub struct SqliteFileSizes {
 }
 
 // A SQLite database's page layout; see `Database::sqlite_page_facts`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct SqlitePageFacts {
-    pub page_size: Result<u64, String>,
-    pub page_count: Result<u64, String>,
-    pub freelist_count: Result<u64, String>,
-    pub journal_mode: Result<String, String>,
+    pub page_size: Result<u64, PragmaUnread>,
+    pub page_count: Result<u64, PragmaUnread>,
+    pub freelist_count: Result<u64, PragmaUnread>,
+    pub journal_mode: Result<String, PragmaUnread>,
 }
 
 // The size of one of a SQLite database's files. A `-wal` or `-shm` file is
 // absent whenever SQLite has none open, which is not a failure.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub enum SqliteFileSize {
     Present(u64),
     Absent,
-    Unreadable(String),
+    Unreadable(FileSizeUnread),
+}
+
+// Why the size of one of a SQLite database's files is not known, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum FileSizeUnread {
+    #[error("{0}")]
+    Disk(DiskError),
+    // Which file the database is in is not known.
+    #[error("{0}")]
+    Target(Arc<StateError>),
+}
+
+// Why a pragma's value is not known, by cause.
+#[derive(Debug, thiserror::Error)]
+pub enum PragmaUnread {
+    #[error("{0} returned no rows")]
+    NoRows(&'static str),
+    #[error("{0}")]
+    Store(Arc<StateError>),
+}
+
+impl From<StateError> for PragmaUnread {
+    fn from(error: StateError) -> Self {
+        Self::Store(Arc::new(error))
+    }
 }
 
 impl SqliteFileSize {
     fn of(path: &Path) -> Self {
-        match std::fs::metadata(path) {
-            Ok(metadata) => Self::Present(metadata.len()),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Self::Absent,
-            Err(error) => Self::Unreadable(error.to_string()),
+        match Disk::local().stat_blocking(&Location::local(path)) {
+            Ok(stat) => Self::Present(stat.len),
+            Err(error) if error.cause() == Cause::NotFound => Self::Absent,
+            Err(error) => Self::Unreadable(FileSizeUnread::Disk(error)),
         }
     }
 }
@@ -357,29 +454,25 @@ impl SqliteFileSize {
 async fn sqlite_pragma_u64(
     datastore: &StoreDatastore,
     pragma: &'static str,
-) -> Result<u64, String> {
+) -> Result<u64, PragmaUnread> {
     let row = crate::persistence::sql_runtime::SqlRuntime::fetch_optional(
         datastore.read_exec(),
         pragma,
         &[],
     )
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| format!("{pragma} returned no rows"))?;
-    row.i64_at(0)
-        .map(|value| value.max(0) as u64)
-        .map_err(|error| error.to_string())
+    .await?
+    .ok_or(PragmaUnread::NoRows(pragma))?;
+    Ok(row.i64_at(0)?.max(0) as u64)
 }
 
 // `PRAGMA journal_mode` with no argument only reads the mode.
-async fn sqlite_pragma_journal_mode(datastore: &StoreDatastore) -> Result<String, String> {
+async fn sqlite_pragma_journal_mode(datastore: &StoreDatastore) -> Result<String, PragmaUnread> {
     let row = crate::persistence::sql_runtime::SqlRuntime::fetch_optional(
         datastore.read_exec(),
         "PRAGMA journal_mode",
         &[],
     )
-    .await
-    .map_err(|error| error.to_string())?
-    .ok_or_else(|| "PRAGMA journal_mode returned no rows".to_string())?;
-    row.text("journal_mode").map_err(|error| error.to_string())
+    .await?
+    .ok_or(PragmaUnread::NoRows("PRAGMA journal_mode"))?;
+    Ok(row.text("journal_mode")?)
 }

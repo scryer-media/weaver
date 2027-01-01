@@ -960,12 +960,17 @@ func queuedRun(ctx context.Context, r *caseRun) error {
 		return err
 	}
 	input["overrides"], input["servers"] = first.overrides(), first.servers()
+	// The first job is held mid-post while the second is made and read, so
+	// the read does not race the first job's end.
+	if err := armMidPost(ctx, r); err != nil {
+		return err
+	}
 	firstID, err := r.weaver.createJob(ctx, input)
 	if err != nil {
 		return err
 	}
 	r.jobID = firstID
-	if err := r.waitProgress(ctx, 1); err != nil {
+	if err := r.waitMidPost(ctx); err != nil {
 		return err
 	}
 	second := map[string]any{"name": "pgjob-" + r.c.ID + "-second", "baseDir": input["baseDir"], "inputs": input["inputs"], "overrides": first.overrides(), "servers": first.servers()}
@@ -978,6 +983,9 @@ func queuedRun(ctx context.Context, r *caseRun) error {
 		return err
 	}
 	queuedSeen := job.Status == "QUEUED"
+	if err := r.releaseMidPost(ctx); err != nil {
+		return err
+	}
 	if err := r.waitJob(ctx, "POSTED"); err != nil {
 		r.check(aStatus, err)
 		return nil

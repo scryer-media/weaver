@@ -1,0 +1,7 @@
+# Write. Forgets a saved SMB share and its route. Scope: ADMIN.
+# Refused while a category sends its jobs there. Deletes no file on the
+# share. Needs the operator's yes naming the share.
+# Variables: {"id": 1}
+mutation DeleteSmbShare($id: Int!) {
+  deleteSmbShare(id: $id)
+}

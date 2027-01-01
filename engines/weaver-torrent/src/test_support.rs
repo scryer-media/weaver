@@ -30,6 +30,167 @@ pub(crate) fn slots() -> Arc<crate::connection_slots::ConnectionSlots> {
     ))
 }
 
+/// A peer that asks and asks and reads none of the answers, until its
+/// connection reads it no further.
+pub(crate) struct Flood<'a, R> {
+    /// Our side of the connection.
+    connection: std::pin::Pin<Box<dyn Future<Output = crate::Result<R>> + 'a>>,
+    answers: &'a crate::peer_connection::AnswerBacklog,
+    reading: tokio::io::ReadHalf<tokio::io::DuplexStream>,
+    asking: std::pin::Pin<Box<dyn Future<Output = io::Result<()>> + 'a>>,
+}
+
+impl<'a, R> Flood<'a, R> {
+    /// The peer at the far end of `theirs` writes `asks`.
+    pub(crate) fn new(
+        connection: impl Future<Output = crate::Result<R>> + 'a,
+        answers: &'a crate::peer_connection::AnswerBacklog,
+        theirs: tokio::io::DuplexStream,
+        asks: Vec<u8>,
+    ) -> Self {
+        Self::asking(connection, answers, theirs, async move |mut writing| {
+            tokio::io::AsyncWriteExt::write_all(&mut writing, &asks).await
+        })
+    }
+
+    /// The peer at the far end of `theirs` writes what `ask` does.
+    pub(crate) fn asking(
+        connection: impl Future<Output = crate::Result<R>> + 'a,
+        answers: &'a crate::peer_connection::AnswerBacklog,
+        theirs: tokio::io::DuplexStream,
+        ask: impl AsyncFnOnce(tokio::io::WriteHalf<tokio::io::DuplexStream>) -> io::Result<()> + 'a,
+    ) -> Self {
+        let (reading, writing) = tokio::io::split(theirs);
+        Self {
+            connection: Box::pin(connection),
+            answers,
+            reading,
+            asking: Box::pin(async move {
+                ask(writing).await?;
+                // The peer keeps its side open.
+                std::future::pending().await
+            }),
+        }
+    }
+
+    // Both sides run a turn; neither may end.
+    async fn turn(&mut self) {
+        tokio::task::yield_now().await;
+        assert!(futures::poll!(self.asking.as_mut()).is_pending());
+        if let std::task::Poll::Ready(ended) = futures::poll!(self.connection.as_mut()) {
+            panic!("the connection ended: {:?}", ended.err());
+        }
+    }
+
+    /// Runs until `bytes` of answers wait to be written.
+    pub(crate) async fn until_held(&mut self, bytes: usize) {
+        while self.answers.held() < bytes {
+            self.turn().await;
+        }
+    }
+
+    /// Runs until the connection reads the peer no further: the answers
+    /// waiting are never more than the limit and what one message, whose
+    /// answers count `one`, adds.
+    pub(crate) async fn until_shut(&mut self, one: usize) {
+        use crate::peer_connection::ANSWER_BACKLOG_LIMIT;
+        self.until_held(ANSWER_BACKLOG_LIMIT).await;
+        for _ in 0..100 {
+            self.turn().await;
+        }
+        assert!(self.answers.held() >= ANSWER_BACKLOG_LIMIT);
+        let most = self.answers.most();
+        assert!(most < ANSWER_BACKLOG_LIMIT + one, "{most} bytes waited");
+    }
+
+    /// The peer reads now, until it was sent `replies` frames equal to
+    /// `reply`, and `aside` runs meanwhile. The backlog is empty after.
+    pub(crate) async fn read_replies(
+        &mut self,
+        replies: usize,
+        reply: &[u8],
+        aside: impl Future<Output = std::convert::Infallible>,
+    ) {
+        let Self {
+            connection,
+            reading,
+            asking,
+            ..
+        } = self;
+        let read = async {
+            // Our handshake first, then frames.
+            let mut handshake = [0; 68];
+            tokio::io::AsyncReadExt::read_exact(reading, &mut handshake)
+                .await
+                .unwrap();
+            let mut got = 0;
+            while got < replies {
+                let len = tokio::io::AsyncReadExt::read_u32(reading).await.unwrap();
+                let mut frame = vec![0; len as usize];
+                tokio::io::AsyncReadExt::read_exact(reading, &mut frame)
+                    .await
+                    .unwrap();
+                got += usize::from(frame == reply);
+            }
+        };
+        tokio::select! {
+            ended = connection => panic!("the connection ended: {:?}", ended.err()),
+            asked = asking => panic!("the peer's side ended: {asked:?}"),
+            never = aside => match never {},
+            () = read => {}
+        }
+        while self.answers.held() > 0 {
+            self.turn().await;
+        }
+    }
+
+    /// The peer reads whatever it is sent, until `done` holds and the backlog
+    /// is empty.
+    pub(crate) async fn read_until(&mut self, done: impl Fn() -> bool) {
+        let mut sink = vec![0; 1 << 16];
+        while !done() || self.answers.held() > 0 {
+            self.turn().await;
+            let read = tokio::io::AsyncReadExt::read(&mut self.reading, &mut sink);
+            if let Some(read) = futures::FutureExt::now_or_never(read) {
+                assert!(read.unwrap() > 0, "our side closed");
+            }
+        }
+    }
+
+    /// The peer reads whatever it is sent, until the connection ends.
+    pub(crate) async fn read_to_the_end(self) -> crate::Result<R> {
+        let Self {
+            connection,
+            mut reading,
+            asking,
+            ..
+        } = self;
+        let read = async {
+            let mut sink = tokio::io::sink();
+            let _ = tokio::io::copy(&mut reading, &mut sink).await;
+            std::future::pending::<()>().await;
+        };
+        tokio::select! {
+            ended = connection => ended,
+            asked = asking => panic!("the peer's side ended: {asked:?}"),
+            () = read => unreachable!(),
+        }
+    }
+}
+
+/// `message` as a peer that gave us our own extension ids writes it, `n`
+/// times over.
+pub(crate) fn frames_of(message: &crate::peer_protocol::Message<'_>, n: usize) -> Vec<u8> {
+    let mut frame = vec![0; 1 << 12];
+    let len = message
+        .serialize(
+            &mut frame,
+            &crate::peer_protocol::extended::PeerExtendedMessageIds::ours,
+        )
+        .unwrap();
+    frame[..len].repeat(n)
+}
+
 /// A metadata hook the test answers: what the fetch learned comes on the
 /// receiver, and the hook returns what is sent on the sender. A dropped
 /// sender fails the add.
@@ -199,6 +360,10 @@ impl<F> HttpClients for Loopback<F>
 where
     F: Fn() -> reqwest::ClientBuilder + Send + Sync + 'static,
 {
+    fn i2p(&self) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn client(
         &self,
         target: Option<HttpTarget<'_>>,

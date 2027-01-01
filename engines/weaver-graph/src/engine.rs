@@ -15,7 +15,7 @@
 use std::io;
 use std::sync::Arc;
 
-use crate::deliver::Emit;
+use crate::deliver::{Emit, Why};
 use crate::member::MemberId;
 use crate::seek::Seek;
 use crate::volume::{ByteRange, VolumeIndex};
@@ -103,6 +103,9 @@ pub struct Budget {
     // an xz or zstd window. A member that asks for more is refused. None
     // leaves each decoder its own limit. Never more than `memory_bytes`.
     pub window_bytes: Option<u64>,
+    // The most entries one archive may list, the ones that are no member
+    // included: the owner's own limit on what a job extracts. None is none.
+    pub entries: Option<u64>,
     // The owner reserved the whole of `window_bytes` for this run, so its
     // decoder may hold all of it whatever the work's first bytes declared:
     // a later block or frame may need more than the first.
@@ -179,6 +182,7 @@ impl std::fmt::Debug for Budget {
         f.debug_struct("Budget")
             .field("memory_bytes", &self.memory_bytes)
             .field("window_bytes", &self.window_bytes)
+            .field("entries", &self.entries)
             .field("window_reserved", &self.window_reserved)
             .field("threads", &self.threads)
             .field("pool", &self.pool.is_some())
@@ -188,12 +192,13 @@ impl std::fmt::Debug for Budget {
     }
 }
 
-// Two grants are alike when they grant the same memory, window and threads
-// on the same pool, lending through the same lender.
+// Two grants are alike when they grant the same memory, window, entries and
+// threads on the same pool, lending through the same lender.
 impl PartialEq for Budget {
     fn eq(&self, other: &Self) -> bool {
         self.memory_bytes == other.memory_bytes
             && self.window_bytes == other.window_bytes
+            && self.entries == other.entries
             && self.window_reserved == other.window_reserved
             && self.threads == other.threads
             && self.storage == other.storage
@@ -239,6 +244,15 @@ impl Budget {
         self.window_bytes
             .unwrap_or(own)
             .min(self.memory_or(u64::MAX))
+    }
+
+    // Why an archive of `entries` is more than its owner lets one be, if it
+    // is. What its directory or headers take is no part of the grant: the
+    // memory granted is for decoding.
+    pub fn over_entries(&self, entries: u64) -> Option<Why> {
+        self.entries
+            .filter(|limit| entries > *limit)
+            .map(|limit| Why::TooMany { entries, limit })
     }
 }
 

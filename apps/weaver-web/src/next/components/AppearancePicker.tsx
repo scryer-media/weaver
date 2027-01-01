@@ -50,7 +50,8 @@ const CHOICE_STYLES = {
     idle: "border-transparent hover:border-[color:var(--wv-rail-frame)] hover:bg-wv-row-hover",
   },
   color: {
-    base: "size-6 justify-center border",
+    // Its edge says it is chosen, so a remote's ring goes around it.
+    base: "wv-ring-around size-6 justify-center border",
     selected: "border-wv-fg bg-wv-row-picked",
     idle: "border-transparent hover:border-wv-control hover:bg-wv-row-hover",
   },

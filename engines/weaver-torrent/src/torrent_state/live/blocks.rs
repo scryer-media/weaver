@@ -27,6 +27,7 @@ use crate::{
         swarm::{self, Direction},
     },
     storage::BlockRoom,
+    torrent_state::stats::TorrentTotals,
     type_aliases::PeerHandle,
 };
 
@@ -75,6 +76,18 @@ impl PeerHandler {
             .fetched_bytes
             .fetch_add(moved, Ordering::Relaxed);
         self.counters.fetched_chunks.fetch_add(1, Ordering::Relaxed);
+        // The block arrived whole, so it counts whether or not its peer is
+        // still on the list. This one is used to calculate download speed.
+        self.state.count_moved(TorrentTotals {
+            fetched_bytes: moved,
+            ..Default::default()
+        });
+        self.state
+            .session_stats
+            .counters
+            .fetched_bytes
+            .fetch_add(moved, Ordering::Relaxed);
+        self.count_bytes(Direction::In, swarm::ByteKind::Payload, moved);
 
         // A block we had stopped waiting for, or never asked for, is data
         // all the same: whether it is written is the piece tracker's call,
@@ -103,18 +116,6 @@ impl PeerHandler {
             }
         })
         .context("peer not found")?;
-
-        // This one is used to calculate download speed.
-        self.state
-            .stats
-            .fetched_bytes
-            .fetch_add(moved, Ordering::Relaxed);
-        self.state
-            .session_stats
-            .counters
-            .fetched_bytes
-            .fetch_add(moved, Ordering::Relaxed);
-        self.count_bytes(Direction::In, swarm::ByteKind::Payload, moved);
 
         Ok(chunk_info)
     }
@@ -970,10 +971,10 @@ pub(super) fn settle_landed_piece(
             // one stated exception to "only bytes that moved are
             // reported". Changing it needs the operator's ruling and a new
             // capture of what libtorrent announces.
-            state.stats.failed_bytes.fetch_add(
-                u64::from(state.lengths.piece_length(piece_index)),
-                Ordering::Relaxed,
-            );
+            state.count_moved(TorrentTotals {
+                failed_bytes: u64::from(state.lengths.piece_length(piece_index)),
+                ..Default::default()
+            });
             let checks = &state.session_stats.swarm;
             checks.piece_check(swarm::PieceCheck::Failed);
             checks.wasted(

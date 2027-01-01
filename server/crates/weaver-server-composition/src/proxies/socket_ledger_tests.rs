@@ -506,7 +506,7 @@ fn usenet_over_a_tunnel_is_held_to_what_fits_and_warned_with_its_totals() {
             + 3 * weaver_tunnel::pipe::datagram_bytes(1420)
     );
     assert_eq!(
-        over.over_budget_warning(),
+        over.over_budget_warning().to_string(),
         "Usenet servers ask 1747 connections of WireGuard proxy 3 on egress 0, 226 MiB, and the tunnel keeps 291 MiB for itself, over the 516 MiB it holds; usenet is held to 1746."
     );
     // Beside a torrent session, 1461.
@@ -1424,10 +1424,15 @@ fn a_route_key_names_its_consumer() {
         Consumer::Torrent(TorrentScope::Default),
         Consumer::Torrent(TorrentScope::Category(4)),
         Consumer::Torrent(TorrentScope::TrackerRule(5)),
+        Consumer::Share(6),
+        Consumer::ShareDiscovery,
     ] {
         assert_eq!(Consumer::from_key(&consumer.key()), Some(consumer));
     }
+    assert_eq!(Consumer::Share(6).key(), "share:6");
+    assert_eq!(Consumer::ShareDiscovery.key(), "share-discovery");
     assert_eq!(Consumer::from_key("server:x"), None);
+    assert_eq!(Consumer::from_key("share:x"), None);
 }
 
 fn saved_wireguard(id: u32) -> ProxyProfile {

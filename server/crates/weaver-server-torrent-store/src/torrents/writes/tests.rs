@@ -6,6 +6,9 @@ use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
 use tokio::sync::Notify;
+#[cfg(unix)]
+use weaver_server_disk::operations::disk::beneath::BeneathError;
+use weaver_server_disk::store::Location;
 
 use super::{Done, Paid, Place, TorrentDisk, VolumeRoom, Writes};
 
@@ -13,7 +16,7 @@ use super::{Done, Paid, Place, TorrentDisk, VolumeRoom, Writes};
 // on a volume with room for two pieces of eight, less the share its
 // writes keep: one piece fits, a second does not.
 fn writes_in(dir: &Path) -> Writes {
-    let writes = TorrentDisk::alone().writes(1, dir);
+    let writes = TorrentDisk::alone().writes(1, &Location::local(dir));
     writes.volume().set_buffer_limits(16, 16);
     writes
 }
@@ -24,6 +27,28 @@ fn held(room: VolumeRoom) -> Paid {
         VolumeRoom::Unmetered => panic!("unmetered"),
         VolumeRoom::Refused => panic!("refused"),
     }
+}
+
+// A failure told to many pieces reads and classifies as the one the writer
+// met, and still holds it.
+#[test]
+fn a_failure_told_again_is_the_one_the_writer_met() {
+    use std::io;
+
+    use super::Gone;
+    let made = io::Error::new(io::ErrorKind::InvalidInput, "refused");
+    let gone = Gone(Arc::new(made));
+    for _ in 0..2 {
+        let told = gone.error();
+        assert_eq!(told.to_string(), "refused");
+        let told = told.downcast_ref::<io::Error>().unwrap();
+        assert_eq!(told.kind(), io::ErrorKind::InvalidInput);
+        let held = told.get_ref().unwrap().downcast_ref::<Arc<io::Error>>();
+        assert!(Arc::ptr_eq(held.unwrap(), &gone.0));
+    }
+    let said = Gone(Arc::new(io::Error::from_raw_os_error(28))).error();
+    let said = said.downcast_ref::<io::Error>().unwrap();
+    assert_eq!(said.raw_os_error(), Some(28));
 }
 
 // What a piece's writes came to, heard here; disconnected when it was
@@ -50,8 +75,8 @@ fn queue_piece(writes: &Writes, paid: Paid, path: &Path, done: Done) -> mpsc::Re
     };
     writes.queue_paying(paying, move |batch| {
         batch.write(0, 0, Bytes::from_static(b"abcdefgh"), || Place {
-            within: path.parent().unwrap_or(Path::new("")).to_path_buf(),
-            path,
+            within: Location::local(path.parent().unwrap_or(Path::new(""))),
+            path: Location::local(path),
         });
         batch.then(done, move |done| {
             let _ = seen.send(volume.unwritten_bytes());
@@ -186,8 +211,8 @@ fn a_dropped_reservation_is_given_back() {
 fn torrents_on_one_volume_share_its_read_turns() {
     let dir = tempfile::tempdir().unwrap();
     let disk = TorrentDisk::alone();
-    let one = disk.writes(1, dir.path());
-    let two = disk.writes(2, dir.path());
+    let one = disk.writes(1, &Location::local(dir.path()));
+    let two = disk.writes(2, &Location::local(dir.path()));
     let (a, b) = (one.read_turns(), two.read_turns());
     assert!(!a.whole_pieces());
     let held = Arc::clone(a.semaphore()).try_acquire_many_owned(8).unwrap();
@@ -205,8 +230,8 @@ fn torrents_on_one_volume_share_its_read_turns() {
 fn write_under(writes: &Writes, save: &Path, name: &str) -> anyhow::Result<()> {
     let (done, heard) = told();
     let place = Place {
-        path: save.join(name),
-        within: save.to_path_buf(),
+        path: Location::local(save.join(name)),
+        within: Location::local(save.to_path_buf()),
     };
     writes.queue(move |batch| {
         batch.write(0, 0, Bytes::from_static(b"ours"), || place);
@@ -232,26 +257,32 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
     symlink(away.join("secret"), save.join("file.bin")).unwrap();
     symlink(&away, save.join("dir")).unwrap();
     symlink(&away, save.join("mid/link")).unwrap();
-    let writes = TorrentDisk::alone().writes(1, &save);
+    let writes = TorrentDisk::alone().writes(1, &Location::local(&save));
+    let outside = |error: &std::io::Error| {
+        matches!(
+            BeneathError::carried(error),
+            Some(BeneathError::Outside { .. })
+        )
+    };
     for name in ["file.bin", "dir/payload.bin", "mid/link/deep/payload.bin"] {
         let refused = write_under(&writes, &save, name).unwrap_err();
         assert!(
-            format!("{refused:#}").contains("leads outside"),
+            refused
+                .downcast_ref::<std::io::Error>()
+                .and_then(|shared| shared.get_ref()?.downcast_ref::<Arc<std::io::Error>>())
+                .is_some_and(|error| outside(error)),
             "{name}: {refused:#}"
         );
         let grown = writes
             .grow(
                 Place {
-                    path: save.join(name),
-                    within: save.clone(),
+                    path: Location::local(save.join(name)),
+                    within: Location::local(save.clone()),
                 },
                 4,
             )
             .unwrap_err();
-        assert!(
-            grown.to_string().contains("leads outside"),
-            "{name}: {grown}"
-        );
+        assert!(outside(&grown), "{name}: {grown}");
     }
     assert_eq!(std::fs::read(away.join("secret")).unwrap(), b"theirs");
     assert!(!away.join("payload.bin").exists());
@@ -264,4 +295,81 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
         std::fs::read(save.join("real/inside.bin")).unwrap(),
         b"ours"
     );
+}
+
+// A torrent whose files stand under links that lead out of its save folder,
+// itself a link: nothing is written, read, made or deleted where they lead,
+// and a listed file that is a link goes as the link. A file in folders of the
+// torrent's own is written, read and deleted with them.
+#[cfg(unix)]
+#[test]
+fn nothing_is_reached_through_a_link_under_the_save_folder() {
+    use std::os::unix::fs::symlink;
+
+    use crate::torrents::files::Files;
+    use crate::torrents::layout::{PieceFile, PieceLayout};
+    use crate::torrents::service::{FilesFolder, delete_written, deletion};
+
+    let top = tempfile::tempdir().unwrap();
+    let (real, away) = (top.path().join("real"), top.path().join("away"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir_all(away.join("empty")).unwrap();
+    for name in ["held.bin", "unpacked.txt"] {
+        std::fs::write(away.join(name), b"theirs").unwrap();
+    }
+    let save = top.path().join("save");
+    symlink(&real, &save).unwrap();
+    symlink(&away, real.join("link")).unwrap();
+    symlink(away.join("held.bin"), real.join("leaf.bin")).unwrap();
+
+    let own = "sub/deep/a.bin";
+    let through = [
+        "link/new.bin",
+        "link/held.bin",
+        "link/empty/new.bin",
+        "leaf.bin",
+    ];
+    let listed = through.iter().chain([&own]);
+    let layout = PieceLayout::new(
+        4,
+        listed
+            .map(|name| PieceFile {
+                name: (*name).to_owned(),
+                length: 4,
+                padding: false,
+            })
+            .collect(),
+    )
+    .unwrap();
+    let dir = Location::local(&save);
+    let files = Files::new(&layout, &Default::default(), dir.clone()).unwrap();
+    let writes = TorrentDisk::alone().writes(1, &dir);
+    for name in through.into_iter().chain(["../away/up.bin"]) {
+        assert!(write_under(&writes, &save, name).is_err(), "{name}");
+    }
+    write_under(&writes, &save, own).unwrap();
+    let mut out = [0; 4];
+    for file in 0..through.len() {
+        assert!(files.read(file, 0, &mut out).is_err(), "{file}");
+    }
+    files.read(through.len(), 0, &mut out).unwrap();
+    assert_eq!(&out, b"ours");
+    assert_eq!(std::fs::read(real.join(own)).unwrap(), b"ours");
+
+    files.release();
+    let outputs = ["link/unpacked.txt".to_owned()];
+    delete_written(
+        &deletion(&files, &outputs, FilesFolder::Own),
+        &Default::default(),
+    );
+    for name in ["held.bin", "unpacked.txt"] {
+        assert_eq!(std::fs::read(away.join(name)).unwrap(), b"theirs", "{name}");
+    }
+    assert_eq!(std::fs::read_dir(away.join("empty")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&away).unwrap().count(), 3);
+    let left: Vec<_> = std::fs::read_dir(&real)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["link"]);
 }

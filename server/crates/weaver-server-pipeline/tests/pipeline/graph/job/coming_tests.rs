@@ -123,7 +123,7 @@ fn set() -> Set {
     let directory = tempfile::tempdir().unwrap();
     let writer = NamespaceWriter::new(
         1,
-        directory.path().to_owned(),
+        weaver_server_disk::store::Location::local(directory.path().to_owned()),
         accountant(),
         CapacityReader::unknown(),
     );
@@ -220,7 +220,7 @@ fn a_restored_job_classifies_each_volume_to_come_once() {
         &files,
         1,
         Storage {
-            working_dir: directory.path().to_owned(),
+            working_dir: weaver_server_disk::store::Location::local(directory.path().to_owned()),
             output: None,
             accountant: accountant(),
             decode: DecodePool::unbounded(),

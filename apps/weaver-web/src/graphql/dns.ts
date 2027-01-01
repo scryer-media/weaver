@@ -73,6 +73,7 @@ export const ROUTE_NAMES_QUERY = gql`
       consumers {
         key
         name
+        kind
       }
     }
     servers {

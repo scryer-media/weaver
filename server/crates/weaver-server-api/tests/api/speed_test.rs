@@ -4,9 +4,11 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
-use async_graphql::{Request, UploadValue, Variables};
+use graphql_turbo::{Request, UploadValue, Variables};
 use std::sync::atomic::Ordering;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
+use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::proxies::ProxyRuntime;
 use weaver_server_core::speed_test::fixture::{
     FixtureArticle, HttpFixture, NntpFixture, librespeed_list, loopback_tls, nzb,
@@ -33,7 +35,7 @@ async fn harness() -> TestHarness {
 }
 
 // The one error a refused mutation answers with, as (message, code).
-fn refusal(response: &async_graphql::Response) -> (String, String) {
+fn refusal(response: &graphql_turbo::Response) -> (String, String) {
     assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     let error = serde_json::to_value(&response.errors[0]).unwrap();
     (
@@ -74,7 +76,7 @@ async fn add_server(h: &TestHarness, nntp: &NntpFixture) -> u64 {
 
 const DIRECT: &str = "{legs:[{egressId:0,weight:100,path:{direct:true}}]}";
 
-const RUN_SHAPE: &str = "id consumer consumerName kind request{bandwidth{providerId server customUrl} usenet{sabSize nzbUrl nzbFilename nzbRunId connections maxDurationSeconds}} status phase startedAt finishedAt failure{code message params} tested{legs{position egressId weight down downReason target path{kind}} failover overrides{downLegs downRungs{leg rung} downProxies downEgresses} names{kind id name}} result{bytes elapsedMs averageBps peakBps legs{position bytes connections sourceAddresses} connections{leg connectMs bytes error sourceAddress path{egressId rung poolId memberId proxyIds}} usenet{articlesRequested delivered missing failed declaredBytes decodedBytes pipelining tls tlsCipherSuite} bandwidth{providerId server url connections} samples{atMs leg bytes decodedBytes}}";
+const RUN_SHAPE: &str = "id consumer consumerKind consumerName kind request{bandwidth{providerId server customUrl} usenet{sabSize nzbUrl nzbFilename nzbRunId connections maxDurationSeconds}} status phase drainingArticles startedAt finishedAt failure{code message params} tested{legs{position egressId weight down downReason target path{kind}} failover overrides{downLegs downRungs{leg rung} downProxies downEgresses} names{kind id name}} result{bytes elapsedMs averageBps peakBps legs{position bytes connections sourceAddresses} connections{leg connectMs bytes error sourceAddress path{egressId rung poolId memberId proxyIds}} usenet{articlesRequested delivered missing failed declaredBytes decodedBytes pipelining tls tlsCipherSuite} bandwidth{providerId server url connections} samples{atMs leg bytes decodedBytes}}";
 
 async fn start(h: &TestHarness, input: &str) -> serde_json::Value {
     let response = h
@@ -93,7 +95,7 @@ async fn start_with_upload(
     server: u64,
     usenet: serde_json::Value,
     upload: &[u8],
-) -> async_graphql::Response {
+) -> graphql_turbo::Response {
     let mut usenet = usenet;
     usenet["nzbUpload"] = serde_json::Value::Null;
     let mut request = Request::new(format!(
@@ -101,22 +103,25 @@ async fn start_with_upload(
     ))
     .data(CallerScope::Local)
     .data(CallerIdentity::Local([7; 32]))
-    .variables(Variables::from_json(serde_json::json!({
-        "input": {
-            "kind": "SERVER",
-            "id": server,
-            "route": {"legs": [{"egressId": 0, "weight": 100, "path": {"direct": true}}]},
-            "usenet": usenet,
-        }
-    })));
-    request.set_upload(
+    .variables(
+        serde_json::from_value::<Variables>(serde_json::json!({
+            "input": {
+                "kind": "SERVER",
+                "id": server,
+                "route": {"legs": [{"egressId": 0, "weight": 100, "path": {"direct": true}}]},
+                "usenet": usenet,
+            }
+        }))
+        .unwrap(),
+    );
+    assert!(request.set_upload(
         "variables.input.usenet.nzbUpload",
         UploadValue {
             filename: "test.nzb".into(),
             content_type: Some("application/x-nzb".into()),
             content: upload.to_vec().into(),
         },
-    );
+    ));
     h.schema.execute(request).await
 }
 
@@ -324,6 +329,7 @@ async fn a_usenet_run_books_raw_bytes_counts_missing_articles_and_gives_the_queu
     .await;
     assert_eq!(started["status"], "RUNNING");
     assert_eq!(started["consumer"], format!("server:{server}"));
+    assert_eq!(started["consumerKind"], "SERVER");
     assert_eq!(started["kind"], "USENET");
     let id = started["id"].as_u64().unwrap();
     let done = finished(&h, id).await;
@@ -563,6 +569,61 @@ async fn a_bandwidth_run_starts_on_its_source_alone_and_reports_it() {
     assert_eq!(done["failure"]["params"], serde_json::json!({}), "{done}");
 }
 
+// A run whose URL names a secret asks for what it holds, and is told of by
+// the name wherever the URL is.
+#[tokio::test]
+async fn a_run_on_a_url_that_names_a_secret_is_told_of_by_the_name() {
+    let h = harness().await;
+    let (acceptor, cert_der, _) = loopback_tls();
+    let http = HttpFixture::start(String::new(), 0, Some(acceptor)).await;
+    let service = SpeedTestService::for_handle(&h.handle, h.config.clone(), h.db.clone(), true);
+    service.trust_roots_for_tests(vec![cert_der]);
+    h.db.create_secret("Page", "limited").unwrap();
+    h.db.create_secret("Token", "gone5ecret").unwrap();
+    h.db.create_secret("Lines", "two\nlines").unwrap();
+    let run_of = async |url: &str| {
+        let started = start(
+            &h,
+            &format!(r#"{{kind:RSS,id:1,route:{DIRECT},bandwidth:{{customUrl:"{url}"}}}}"#),
+        )
+        .await;
+        finished(&h, started["id"].as_u64().unwrap()).await
+    };
+
+    // Only the page the secret names answers so.
+    let url = format!("https://127.0.0.1:{}/{{secret:Page}}", http.addr.port());
+    let done = run_of(&url).await;
+    assert_eq!(done["failure"]["code"], "RATE_LIMITED", "{done}");
+    assert_eq!(done["failure"]["params"]["url"], url);
+    assert_eq!(done["request"]["bandwidth"]["customUrl"], url);
+    assert_eq!(done["result"]["bandwidth"]["url"], url);
+    assert!(!done.to_string().contains("limited"), "{done}");
+
+    // Nothing listens here.
+    let url = "https://127.0.0.1:1/{secret:Token}?k={secret:Token}";
+    let done = run_of(url).await;
+    assert_eq!(done["status"], "FAILED", "{done}");
+    assert_eq!(done["request"]["bandwidth"]["customUrl"], url);
+    assert!(!done.to_string().contains("gone5ecret"), "{done}");
+    let logged = format!("{:?}", service.run(done["id"].as_u64().unwrap() as u32));
+    assert!(!logged.contains("gone5ecret"), "{logged}");
+
+    for (url, reason) in [
+        ("https://speed.test/{secret:Nobody}", "SECRET_UNKNOWN"),
+        ("https://speed.test/{secret:Lines}", "SECRET_INVALID"),
+        ("https://{secret:Token}.test/", "SECRET_MISPLACED"),
+    ] {
+        let refused = h
+            .execute(&format!(
+                r#"mutation{{startSpeedTest(input:{{kind:RSS,id:1,route:{DIRECT},bandwidth:{{customUrl:"{url}"}}}}){{id}}}}"#
+            ))
+            .await;
+        assert_eq!(refusal(&refused).1, "INVALID_INPUT", "{url}");
+        let error = serde_json::to_value(&refused.errors[0]).unwrap();
+        assert_eq!(error["extensions"]["reason"], reason, "{url}");
+    }
+}
+
 // Give egress 0 a download quota of `limit` bytes.
 fn egress_quota(h: &TestHarness, limit: u64) {
     use weaver_nntp::transfer::{QuotaRuntimeConfig, ServerTransferConfig, StableServerId};
@@ -765,7 +826,7 @@ async fn a_downed_rung_is_absent_from_every_connection_path() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n["kind"] == "proxy" && n["name"] == "Gateway")
+            .any(|n| n["kind"] == "PROXY" && n["name"] == "Gateway")
     );
 }
 
@@ -945,7 +1006,15 @@ async fn a_torrent_run_pulls_and_serves_on_a_torrent_route() {
     let service = SpeedTestService::for_handle(&h.handle, h.config.clone(), h.db.clone(), true);
     service.test_torrent_source_for_tests(fixture.source.clone());
     service.peer_upload_budget_for_tests(u64::from(PIECE_LEN));
-    h.config.write().await.torrent.enabled = true;
+    {
+        let mut config = h.config.write().await;
+        config.torrent.enabled = true;
+        // Both peers listen on 127.0.0.1. With one connection per address, a
+        // pull that dials the leecher first holds the seeder back until that
+        // connection closes, which the idle leecher leaves to the peer
+        // timeout.
+        config.torrent.allow_multiple_connections_per_ip = true;
+    }
 
     let response = h
         .execute(&format!(

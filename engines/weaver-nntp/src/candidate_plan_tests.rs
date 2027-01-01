@@ -108,7 +108,7 @@ fn scenarios<C: Candidate>([a, b, c, d]: [C; 4]) {
     plan.set_candidates(vec![a, b], now);
     assert!(matches!(plan.next_attempt(now), Attempt::Race { .. }));
     plan.race_finished(
-        Err((io::ErrorKind::ConnectionRefused, "refused".into())),
+        Err(RaceFault::lost(io::ErrorKind::ConnectionRefused.into())),
         RaceReason::Initial,
         now,
     );
@@ -470,19 +470,15 @@ fn selection_edges<C: Candidate>([a, b, c]: [C; 3]) {
     assert!(
         matches!(empty.next_attempt(now), Attempt::Race { candidates, .. } if candidates.is_empty())
     );
-    empty.race_finished(
-        Err((io::ErrorKind::AddrNotAvailable, "no candidates".into())),
-        RaceReason::Initial,
-        now,
-    );
+    empty.race_finished(Err(RaceFault::NoAddress), RaceReason::Initial, now);
     assert!(matches!(
         empty.next_attempt(now),
-        Attempt::Fail(io::ErrorKind::AddrNotAvailable, _)
+        Attempt::Fail(RaceFault::NoAddress)
     ));
 
     let mut plan = pinned(&[a, b], now);
     plan.race_finished(
-        Err((io::ErrorKind::TimedOut, "none answered".into())),
+        Err(RaceFault::lost(io::ErrorKind::TimedOut.into())),
         RaceReason::Interval,
         now + ADDRESS_REPLAN_INTERVAL,
     );

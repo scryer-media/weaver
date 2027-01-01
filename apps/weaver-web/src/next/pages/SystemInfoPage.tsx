@@ -7,6 +7,7 @@ import { authHeaders } from "@/graphql/client";
 import { SYSTEM_INFO_QUERY } from "@/graphql/queries";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
+import type { DecoderTier } from "@/lib/decoder-tier";
 import {
   readDownloadErrorMessage,
   saveResponseAsDownload,
@@ -51,10 +52,29 @@ interface ConfiguredStorage {
   capacityCaveat: StorageCapacityCaveat | null;
 }
 
+type StorageKind = "SSD" | "PLATTER" | "NETWORK" | "UNKNOWN";
+
+/** How a volume's kind reads, on the screen and in the report. */
+const STORAGE_KIND_LABEL: Record<StorageKind, string> = {
+  SSD: "ssd",
+  PLATTER: "platter",
+  NETWORK: "network",
+  UNKNOWN: "unknown",
+};
+
+type StorageClass = "SSD" | "HDD" | "NETWORK" | "UNKNOWN";
+
+const STORAGE_CLASS_LABEL: Record<StorageClass, string> = {
+  SSD: "SSD",
+  HDD: "HDD",
+  NETWORK: "Network",
+  UNKNOWN: "Unknown",
+};
+
 /** One volume as the operating system presents it, with its write rate when the page was fetched. */
 interface VolumeWriteRate {
   label: string;
-  storageKind: string;
+  storageKind: StorageKind;
   /** Bytes per second; null until the volume has been measured. */
   writeRateBytesPerSecond: number | null;
   throughputBytesPerSecond: number | null;
@@ -103,15 +123,15 @@ const KERNEL_LABEL: Record<KernelComponent, { key: string; report: string }> = {
 interface SystemInfo {
   version: string;
   uptimeSeconds: number;
-  deployment: string;
-  operatingSystem: string;
+  deployment: "NATIVE" | "DOCKER" | "CONTAINER";
+  operatingSystem: "LINUX" | "MACOS" | "WINDOWS" | "UNKNOWN";
   architecture: string;
-  databaseEngine: string;
+  databaseEngine: "SQLITE" | "POSTGRES";
   compute: {
     physicalCores: number;
     logicalCores: number;
     cgroupLimit: number | null;
-    decoderTier: string;
+    decoderTier: DecoderTier;
     simdFeatures: string[];
     kernels: KernelSelection[];
   };
@@ -122,7 +142,7 @@ interface SystemInfo {
     effectiveLimitBytes: number;
   };
   primaryStorage: {
-    storageClass: string;
+    storageClass: StorageClass;
     filesystem: string;
     startupRandomReadIops: number;
   };
@@ -162,11 +182,11 @@ function reportText(
     `Memory: ${formatSize(info.memory.totalBytes)} total · ${formatSize(info.memory.availableAtStartupBytes)} free at startup`,
     `Container memory limit: ${info.memory.cgroupLimitBytes == null ? "not limited" : formatSize(info.memory.cgroupLimitBytes)}`,
     `Article cache in use: ${cacheInUse}`,
-    `Primary storage: ${info.primaryStorage.filesystem} · ${info.primaryStorage.storageClass} · ${formatCount(info.primaryStorage.startupRandomReadIops)} IOPS`,
+    `Primary storage: ${info.primaryStorage.filesystem} · ${STORAGE_CLASS_LABEL[info.primaryStorage.storageClass]} · ${formatCount(info.primaryStorage.startupRandomReadIops)} IOPS`,
     // A volume's label is a path, so the report leaves it out.
     ...info.volumes.map(
       (volume, index) =>
-        `Volume ${index + 1}: ${volume.storageKind} · ${
+        `Volume ${index + 1}: ${STORAGE_KIND_LABEL[volume.storageKind]} · ${
           volume.writeRateBytesPerSecond == null
             ? "write rate not measured"
             : `takes ${formatRate(volume.writeRateBytesPerSecond)}`
@@ -295,7 +315,6 @@ export function SystemInfoPage() {
     <MetricsSnapshotContext value={metrics}>
       <NextShell
         title={t("next.nav.systemInfo")}
-        note={t("next.system.note")}
         controls={
           <>
             <CopyReportButton
@@ -364,7 +383,7 @@ export function SystemInfoPage() {
               title={
                 error ? t("next.system.unavailable") : t("next.common.loading")
               }
-              body={error ? error.message : t("next.system.loadingBody")}
+              body={error ? error.message : undefined}
             />
           ) : (
             <>
@@ -399,10 +418,7 @@ export function SystemInfoPage() {
 
               <ApplicationUpgradeSection />
 
-              <SectionGroup
-                label={t("next.system.compute")}
-                note={t("next.system.computeNote")}
-              >
+              <SectionGroup label={t("next.system.compute")}>
                 <KeyValueRow
                   label={t("next.system.decoderTier")}
                   value={info.compute.decoderTier}
@@ -432,20 +448,14 @@ export function SystemInfoPage() {
               </SectionGroup>
 
               {info.compute.kernels.length > 0 ? (
-                <SectionGroup
-                  label={t("next.system.kernels")}
-                  note={t("next.system.kernelsNote")}
-                >
+                <SectionGroup label={t("next.system.kernels")}>
                   {info.compute.kernels.map((entry) => (
                     <KernelRow key={entry.component} entry={entry} />
                   ))}
                 </SectionGroup>
               ) : null}
 
-              <SectionGroup
-                label={t("next.system.memory")}
-                note={t("next.system.memoryNote")}
-              >
+              <SectionGroup label={t("next.system.memory")}>
                 <KeyValueRow
                   label={t("next.system.totalMemory")}
                   value={formatSize(info.memory.totalBytes)}
@@ -469,17 +479,14 @@ export function SystemInfoPage() {
                 <ArticleCacheRow />
               </SectionGroup>
 
-              <SectionGroup
-                label={t("next.system.primaryStorage")}
-                note={t("next.system.primaryStorageNote")}
-              >
+              <SectionGroup label={t("next.system.primaryStorage")}>
                 <KeyValueRow
                   label={t("next.system.filesystem")}
                   value={info.primaryStorage.filesystem}
                 />
                 <KeyValueRow
                   label={t("next.system.storageClass")}
-                  value={info.primaryStorage.storageClass}
+                  value={STORAGE_CLASS_LABEL[info.primaryStorage.storageClass]}
                 />
                 <KeyValueRow
                   label={t("next.system.randomRead")}
@@ -487,10 +494,7 @@ export function SystemInfoPage() {
                 />
               </SectionGroup>
 
-              <SectionGroup
-                label={t("next.system.volumes")}
-                note={t("next.system.volumesNote")}
-              >
+              <SectionGroup label={t("next.system.volumes")}>
                 {info.volumes.length === 0 ? (
                   <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
                     {t("next.system.noVolumes")}
@@ -508,7 +512,7 @@ export function SystemInfoPage() {
                         </span>
                       }
                       value={[
-                        volume.storageKind,
+                        STORAGE_KIND_LABEL[volume.storageKind],
                         volume.writeRateBytesPerSecond == null
                           ? t("next.system.volumeNotMeasured")
                           : t("next.system.volumeTakes", {
@@ -533,10 +537,7 @@ export function SystemInfoPage() {
                 )}
               </SectionGroup>
 
-              <SectionGroup
-                label={t("next.system.configuredStorage")}
-                note={t("next.system.configuredStorageNote")}
-              >
+              <SectionGroup label={t("next.system.configuredStorage")}>
                 {info.configuredStorage.length === 0 ? (
                   <div className="px-4 sm:px-6 py-5 text-[13px] text-wv-muted">
                     {t("next.system.noStorage")}

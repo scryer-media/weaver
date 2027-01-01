@@ -14,10 +14,18 @@ import {
 import type { ProxyProfile } from "@/lib/proxies";
 import { cn } from "@/lib/utils";
 import { networkIds } from "@/next/testids";
-import { EmptyState } from "../../components/chrome";
+import { EmptyState, Eyebrow } from "../../components/chrome";
 import { Card } from "../../components/cards";
 import { SecondaryButton } from "../../components/controls";
 import { Icon, type IconName } from "../../components/icons";
+import { countLabel } from "../../i18n/labels";
+import {
+  boxFacts,
+  boxTitle,
+  heldBy,
+  memberWords,
+  type BoxFacts,
+} from "./box-facts";
 import type { Consumer } from "./data";
 import {
   canCheck,
@@ -26,6 +34,7 @@ import {
   endpointIcon,
   FAILED_STATES,
   legEnds,
+  legKey,
   legWays,
   linkThickness,
   linkWords,
@@ -33,6 +42,8 @@ import {
   routeFooter,
   routeHead,
   routeKind,
+  routeOrder,
+  rungReferences,
   rungSteps,
   stepNames,
   usePublicChecks,
@@ -42,7 +53,8 @@ import {
   type FlowTarget,
   type Way,
 } from "./flow-facts";
-import { stateColor, stateLabel } from "./presentation";
+import { stateColor, stateLabel, type FlowState } from "./presentation";
+import { laneBoxes, proxyLane, slotOrdinal, type LaneBox } from "./proxy-lane";
 import { SideRouteCard, sidewaysWidth, useElementWidth } from "./SideFlow";
 
 /** A square of a state's colour, then its word. */
@@ -51,7 +63,7 @@ function StateWord({
   label,
   testId,
 }: {
-  state: string;
+  state: FlowState;
   label?: string;
   testId?: string;
 }) {
@@ -81,18 +93,21 @@ function Hop({
   stateTestId,
   label,
   onOpen,
+  reference = false,
   children,
 }: {
   icon: IconName;
   title: string;
   detail?: string;
-  state: string;
+  state: FlowState;
   /** Said in place of the state's own word. */
   stateLabel?: string;
   stateTestId?: string;
   /** What opening it edits. */
   label?: string;
   onOpen?: () => void;
+  /** It names a box drawn elsewhere, so it has no frame of its own. */
+  reference?: boolean;
   children?: ReactNode;
 }) {
   const bad = FAILED_STATES.has(state) || state === "BLOCKED";
@@ -116,8 +131,10 @@ function Hop({
     </>
   );
   const frame = cn(
-    "flex w-full flex-col rounded-[12px] border bg-wv-chrome text-left",
-    bad ? "border-wv-error" : "border-wv-card-line",
+    "flex w-full flex-col rounded-[12px] border text-left",
+    reference
+      ? "border-transparent"
+      : ["bg-wv-chrome", bad ? "border-wv-error" : "border-wv-card-line"],
   );
   return onOpen ? (
     <button
@@ -146,7 +163,7 @@ function Link({
   text,
   testId,
 }: {
-  state: string;
+  state: FlowState;
   carrying: boolean;
   open: number;
   text?: string;
@@ -190,6 +207,10 @@ type Shared = {
   onEdit?: (target: FlowTarget) => void;
   /** What the flow ends at in place of the route itself, such as what a speed test measures against. */
   endpoint?: FlowEndpoint;
+  /** Each proxy's box is drawn once in a section of its own, so a route's steps through proxies only name them. */
+  proxiesApart: boolean;
+  /** Every route is its one-card summary: its name, its state and each leg's way out in a line. */
+  summary: boolean;
 };
 
 /** The name of each box a way passes, from its egress to the route it ends at. */
@@ -255,7 +276,7 @@ const RouteCard = memo(function RouteCard({
     </span>
   );
 
-  if (state === "IDLE" && legs.length > 0) {
+  if ((shared.summary || state === "IDLE") && legs.length > 0) {
     // A line for each leg, its way out box by box.
     const paths = legs.map((leg, legIndex) => {
       const ways = waysOf[legIndex]!;
@@ -287,6 +308,11 @@ const RouteCard = memo(function RouteCard({
               {path}
             </span>
           ))}
+          {shared.summary ? (
+            <span className="font-wv-mono text-[13px] leading-[18px] [overflow-wrap:anywhere] text-wv-muted">
+              {routeFooter(t, waysOf, consumer.route, dnsProfiles)}
+            </span>
+          ) : null}
         </span>
         <span className="flex flex-none items-center gap-2">
           {head}
@@ -392,7 +418,7 @@ function LegWay({
   const inUse = wayInUse(ways);
   const carrying = leg.open > 0;
 
-  const hopOf = (step: FlowStep) => (
+  const hopOf = (step: FlowStep, reference = false) => (
     <Hop
       key={step.key}
       icon={step.icon}
@@ -402,6 +428,7 @@ function LegWay({
       stateTestId={step.stateTestId}
       label={step.title}
       onOpen={onEdit && step.target ? () => onEdit(step.target!) : undefined}
+      reference={reference}
     />
   );
   const egressHop = (direct: boolean) =>
@@ -409,12 +436,18 @@ function LegWay({
 
   const linkText = (open: boolean) => linkWords(t, leg, holds, open);
 
-  /** The proxy boxes of one rung. */
+  /** The proxy steps of one rung: boxes, or their names where the boxes are drawn apart. */
   const rungHops = (way: Way) =>
-    rungSteps(t, leg, way, shared, name, poolName).map(hopOf);
+    shared.proxiesApart
+      ? rungReferences(t, leg, way, name, poolName).map((step) =>
+          hopOf(step, true),
+        )
+      : rungSteps(t, leg, way, shared, name, poolName).map((step) =>
+          hopOf(step),
+        );
 
   /** Boxes one after another, with the link between each two. */
-  const linked = (boxes: ReactNode[], state: string, open: boolean) =>
+  const linked = (boxes: ReactNode[], state: FlowState, open: boolean) =>
     boxes.flatMap((box, index) => [
       ...(index > 0
         ? [
@@ -478,8 +511,13 @@ function LegWay({
         <Hop
           icon="lock"
           title={t("next.networking.killSwitch")}
-          detail={t("next.networking.flow.killSwitchNote")}
+          detail={
+            shared.proxiesApart
+              ? undefined
+              : t("next.networking.flow.killSwitchNote")
+          }
           state="BLOCKED"
+          reference={shared.proxiesApart}
         />
       ) : way ? (
         <>
@@ -542,11 +580,282 @@ function LegWay({
   );
 }
 
+/** One line of a proxy's card: what it is of, what that is doing, and what is said under it. */
+function ProxyRow({
+  title,
+  state,
+  testId,
+  detail,
+  notes = [],
+  label,
+  onOpen,
+}: {
+  title: string;
+  state: BoxFacts["state"] | BoxFacts["members"][number]["state"];
+  testId?: string;
+  detail?: string | null;
+  notes?: string[];
+  label?: string;
+  onOpen?: () => void;
+}) {
+  const body = (
+    <>
+      <span className="flex items-center gap-3">
+        <span className="min-w-0 flex-1 font-wv-mono text-[13px] leading-[18px] [overflow-wrap:anywhere] text-wv-secondary">
+          {title}
+        </span>
+        <StateWord state={state} testId={testId} />
+      </span>
+      {detail ? (
+        <span className="font-wv-mono text-[12px] leading-4 text-wv-muted">
+          {detail}
+        </span>
+      ) : null}
+      {notes.map((note) => (
+        <span
+          key={note}
+          className="font-wv-mono text-[12px] leading-4 [overflow-wrap:anywhere] text-wv-warn"
+        >
+          {note}
+        </span>
+      ))}
+    </>
+  );
+  const frame =
+    "flex min-h-11 w-full flex-col justify-center gap-0.5 border-t border-wv-hairline px-4 py-2 text-left";
+  return onOpen ? (
+    <button
+      type="button"
+      aria-label={label}
+      onClick={onOpen}
+      className={cn(frame, "cursor-pointer active:bg-wv-row-hover")}
+    >
+      {body}
+    </button>
+  ) : (
+    <span className={frame}>{body}</span>
+  );
+}
+
+/**
+ * One proxy, pool, chain or kill switch: what holds of it whichever route
+ * asks, a pool's members or a chain's hops, then a row for each leg through
+ * it. Picking a proxy's or a pool's card edits it; a chain's hops each open
+ * their own proxy, and what the kill switch holds each opens its route.
+ */
+function ProxyCard({
+  box,
+  facts,
+  shared,
+  slotTitle,
+  routeName,
+}: {
+  box: LaneBox;
+  facts: BoxFacts;
+  shared: Shared;
+  /** Whose a slot is, and which of its leg's ways. */
+  slotTitle: (slot: BoxFacts["slots"][number]) => string;
+  routeName: (consumer: string) => string;
+}) {
+  const t = useTranslate();
+  const { onEdit } = shared;
+  const { target } = box;
+  const { name } = stepNames(t, shared);
+  const held = heldBy(facts.members);
+  // A failure met at a proxy the chain no longer lists is said at its first hop, as in the diagram.
+  const failedHop = Math.max(
+    0,
+    facts.hops.findIndex((hop) => hop.id === facts.shared?.proxyId),
+  );
+  const open = (edited: FlowTarget | null) =>
+    onEdit && edited ? () => onEdit(edited) : undefined;
+  const detail =
+    target.kind === "KILL_SWITCH"
+      ? t("next.networking.flow.killSwitchNote")
+      : held > 0
+        ? countLabel(t, "next.networking.flow.holding", held)
+        : null;
+  const body = (
+    <>
+      <span className="flex min-h-[56px] items-center gap-3 px-4 py-2">
+        <Icon
+          name={target.kind === "KILL_SWITCH" ? "lock" : "proxies"}
+          size={22}
+          className="flex-none text-wv-muted"
+        />
+        <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+          <span className="font-wv-mono text-[14px] leading-5 font-medium [overflow-wrap:anywhere] text-wv-fg">
+            {boxTitle(t, target, shared)}
+          </span>
+          {detail ? (
+            <span className="font-wv-mono text-[12px] leading-4 text-wv-muted">
+              {detail}
+            </span>
+          ) : null}
+          {/* A chain's failure is said at the hop it was met at. */}
+          {facts.shared && target.kind !== "CHAIN" ? (
+            <span className="font-wv-mono text-[12px] leading-4 [overflow-wrap:anywhere] text-wv-warn">
+              {facts.shared.reason}
+            </span>
+          ) : null}
+        </span>
+        <StateWord state={facts.state} />
+      </span>
+      {facts.hops.map((hop, position) => (
+        <ProxyRow
+          key={`hop:${hop.id}`}
+          title={name(hop.id)}
+          state={hop.state}
+          notes={
+            facts.shared && position === failedHop
+              ? [facts.shared.reason]
+              : undefined
+          }
+          onOpen={open({ kind: "proxy", id: hop.id })}
+        />
+      ))}
+      {facts.members.map((member) => (
+        <ProxyRow
+          key={`member:${member.id}`}
+          title={name(member.id)}
+          state={member.state}
+          detail={memberWords(t, member).detail}
+          notes={member.said ? [member.said] : undefined}
+        />
+      ))}
+      {facts.slots.map((slot) => (
+        <ProxyRow
+          key={`slot:${slot.key}:${slot.rung}`}
+          title={slotTitle(slot)}
+          state={slot.state}
+          testId={
+            target.kind === "KILL_SWITCH"
+              ? undefined
+              : networkIds.flowRung(slot.leg.position, slot.rung, slot.state)
+          }
+          notes={slot.said ? [slot.said] : undefined}
+          label={
+            target.kind === "KILL_SWITCH"
+              ? t("next.networking.flow.openKillSwitch", {
+                  name: routeName(slot.leg.consumer),
+                })
+              : undefined
+          }
+          onOpen={
+            target.kind === "KILL_SWITCH"
+              ? open({ kind: "route", consumer: slot.leg.consumer })
+              : undefined
+          }
+        />
+      ))}
+    </>
+  );
+  const edited: FlowTarget | null =
+    (target.kind === "PROXY" || target.kind === "POOL") && target.id !== null
+      ? target.kind === "PROXY"
+        ? { kind: "proxy", id: target.id }
+        : { kind: "pool", id: target.id }
+      : null;
+  const pick = open(edited);
+  return (
+    <Card className="mb-2">
+      <div data-testid={networkIds.flowProxy(box.key)}>
+        {pick ? (
+          <button
+            type="button"
+            onClick={pick}
+            className="flex w-full cursor-pointer flex-col text-left active:bg-wv-row-hover"
+          >
+            {body}
+          </button>
+        ) : (
+          <div className="flex flex-col">{body}</div>
+        )}
+      </div>
+    </Card>
+  );
+}
+
+/** Every proxy, pool, chain and kill switch the drawn routes name, each once. */
+function ProxiesSection({
+  consumers,
+  shared,
+}: {
+  consumers: Consumer[];
+  shared: Shared;
+}) {
+  const t = useTranslate();
+  const names = new Map(
+    consumers.map((consumer) => [consumer.key, consumer.name]),
+  );
+  const { legs } = routeOrder(
+    consumers,
+    shared.flow.legs.filter((leg) => names.has(leg.consumer)),
+    [],
+  );
+  const lane = proxyLane(
+    legs.map((leg) => ({ key: legKey(leg), path: leg.path })),
+  );
+  const boxes = laneBoxes(lane);
+  if (boxes.length === 0) return null;
+  const byKey = new Map(legs.map((leg) => [legKey(leg), leg]));
+  const legCounts = new Map<string, number>();
+  for (const leg of legs) {
+    legCounts.set(leg.consumer, (legCounts.get(leg.consumer) ?? 0) + 1);
+  }
+  const routeName = (consumer: string) => names.get(consumer) ?? consumer;
+  const slotTitle = ({ key, leg, rung }: BoxFacts["slots"][number]) => {
+    const ordinal = slotOrdinal(lane.lines, { leg: key, rung });
+    const whose = routeName(leg.consumer);
+    return [
+      ...(ordinal === null ? [] : [String(ordinal)]),
+      (legCounts.get(leg.consumer) ?? 1) > 1
+        ? t("next.networking.flow.legTitle", {
+            name: whose,
+            position: leg.position + 1,
+          })
+        : whose,
+    ].join(" · ");
+  };
+  const heading = t("next.networking.flow.proxyColumn");
+  return (
+    <section
+      data-testid={networkIds.flowProxies}
+      aria-label={heading}
+      className="flex min-w-0 flex-col"
+    >
+      <div className="flex min-h-11 items-center px-7">
+        <Eyebrow tone="rail">{heading}</Eyebrow>
+      </div>
+      {boxes.map((box) => (
+        <ProxyCard
+          key={box.key}
+          box={box}
+          facts={boxFacts(box, {
+            t,
+            legs: byKey,
+            flows: shared.flow.pools,
+            pools: shared.pools,
+            profiles: shared.profiles,
+          })}
+          shared={shared}
+          slotTitle={slotTitle}
+          routeName={routeName}
+        />
+      ))}
+    </section>
+  );
+}
+
 /**
  * The connection flow at touch width: a card for each route, holding each
  * leg's way out box by box (its egress, its proxies, the route it ends at)
  * with the connections between them, or one line of it while it is idle.
  * Picking a box edits what it stands for, as it does in the wide drawing.
+ *
+ * With several routes, each proxy has one card below theirs, and the routes'
+ * own cards name it where they pass through it. One route, or one measured
+ * against an endpoint, keeps its proxies' boxes in its card.
  *
  * A route whose boxes fit side by side in the width the flow is given is
  * drawn left to right; the others top to bottom.
@@ -561,6 +870,7 @@ export const TouchFlow = memo(function TouchFlow({
   dnsProfiles,
   publicLookup = false,
   endpoint,
+  summary = false,
 }: {
   flow: Flow;
   egresses: Egress[];
@@ -571,6 +881,8 @@ export const TouchFlow = memo(function TouchFlow({
   dnsProfiles?: FlowDnsProfile[];
   publicLookup?: boolean;
   endpoint?: FlowEndpoint;
+  /** Each route as its one-card summary, with no boxes: for a screen that only shows what was chosen. */
+  summary?: boolean;
 }) {
   const t = useTranslate();
   const publicChecks = usePublicChecks(flow.legs);
@@ -582,14 +894,11 @@ export const TouchFlow = memo(function TouchFlow({
     flow,
     onEdit,
     endpoint,
+    proxiesApart: !summary && endpoint === undefined && consumers.length > 1,
+    summary,
   };
   if (consumers.length === 0 && egresses.length === 0) {
-    return (
-      <EmptyState
-        title={t("next.networking.flow.emptyTitle")}
-        body={t("next.networking.flow.emptyBody")}
-      />
-    );
+    return <EmptyState title={t("next.networking.flow.emptyTitle")} />;
   }
   return (
     // Its width is the space it is given, never its cards': a card drawn
@@ -600,7 +909,9 @@ export const TouchFlow = memo(function TouchFlow({
           .filter((leg) => leg.consumer === consumer.key)
           .sort((a, b) => a.position - b.position);
         const Drawn =
-          legs.length > 0 && width >= sidewaysWidth(legs)
+          !summary &&
+          legs.length > 0 &&
+          width >= sidewaysWidth(legs, shared.proxiesApart)
             ? SideRouteCard
             : RouteCard;
         return (
@@ -615,6 +926,9 @@ export const TouchFlow = memo(function TouchFlow({
           />
         );
       })}
+      {shared.proxiesApart ? (
+        <ProxiesSection consumers={consumers} shared={shared} />
+      ) : null}
     </div>
   );
 });

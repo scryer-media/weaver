@@ -74,7 +74,7 @@ async fn rig_seated(
     db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
     let feed = format!(
         r#"<?xml version="1.0"?>
-        <rss version="2.0" xmlns:torznab="http://torznab.com/schemas/2015/feed">
+        <rss version="2.0" xmlns:x="urn:example:attributes">
           <channel><title>Example</title>{items}</channel>
         </rss>"#
     );
@@ -82,7 +82,7 @@ async fn rig_seated(
     let base_url = format!("http://{}", listener.local_addr().unwrap());
     let feed = feed.replace("http://localhost", &base_url);
     // The feed carries an ETag and answers a request that sends it back as
-    // unchanged, as an indexer does.
+    // unchanged, as a site does.
     let feed_reads = Arc::new(AtomicUsize::new(0));
     let reads = feed_reads.clone();
     let torrent_fetches = Arc::new(AtomicUsize::new(0));
@@ -137,6 +137,7 @@ async fn rig_seated(
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -193,6 +194,9 @@ fn torrent_settings(complete_dir: &std::path::Path, on: bool) -> TorrentSettings
         upload_cap: None,
         complete_dir: complete_dir.to_path_buf(),
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: true,
@@ -358,9 +362,9 @@ async fn a_magnet_link_is_added_without_a_fetch() {
     );
 }
 
-// An indexer's attributes give the magnet and the size the rule reads.
+// A feed's attributes give the magnet and the size the rule reads.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn a_torznab_magnet_with_its_size_matches_the_rule_and_is_added() {
+async fn a_feeds_magnet_attribute_with_its_size_matches_the_rule_and_is_added() {
     let rig = rig(
         &format!(
             "{}{}",
@@ -368,16 +372,16 @@ async fn a_torznab_magnet_with_its_size_matches_the_rule_and_is_added() {
                 "a",
                 &format!(
                     r#"<link>https://example.com/details/a</link>
-                    <torznab:attr name="size" value="5000"/>
-                    <torznab:attr name="magneturl" value="{}"/>"#,
+                    <x:attr name="size" value="5000"/>
+                    <x:attr name="magneturl" value="{}"/>"#,
                     magnet()
                 ),
             ),
             item(
                 "b",
                 &format!(
-                    r#"<torznab:attr name="size" value="50000"/>
-                    <torznab:attr name="magneturl" value="{}"/>"#,
+                    r#"<x:attr name="size" value="50000"/>
+                    <x:attr name="magneturl" value="{}"/>"#,
                     magnet()
                 ),
             )
@@ -589,7 +593,7 @@ async fn rss_idempotency_rows_kept_under_an_id_are_keyed_by_the_pass() {
     );
 
     const ROWS: i64 = 70;
-    let id = |n: i64| format!("https://indexer.invalid/get/{n}?apikey=SECRET");
+    let id = |n: i64| format!("https://files.invalid/get/{n}?apikey=SECRET");
     // Two rows a job, the first page ending inside one.
     let job_of = |n: i64| 5000 + (n + 1) / 2;
     let snapshots = (job_of(0)..=job_of(ROWS + 2))

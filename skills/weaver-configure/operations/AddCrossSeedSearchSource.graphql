@@ -1,0 +1,27 @@
+# Write. Adds a source to search for cross-seeds. Asks it nothing itself.
+# url, a header's value and body are sent as written, but {query}, the words
+# searched for, {key}, the secret, and {secret:NAME}, the named secret NAME.
+# {query} is in one of them at least.
+# method: GET or POST; only POST has a body, and a body needs a Content-Type
+# header. secret only through scripts/add-secret.sh. Enabled while searching is
+# on, it is searched at once. Needs the operator's yes naming the host.
+# Scope: ADMIN.
+# Variables: {"input": {"name": "Example", "enabled": true, "method": "GET",
+#   "url": "https://files.example.com/feed?q={query}",
+#   "headers": [{"name": "Authorization", "value": "Bearer {key}"}],
+#   "body": null}}
+mutation AddCrossSeedSearchSource($input: CrossSeedSearchSourceInput!) {
+  addCrossSeedSearchSource(input: $input) {
+    id
+    name
+    enabled
+    method
+    url
+    headers {
+      name
+      value
+    }
+    body
+    hasSecret
+  }
+}

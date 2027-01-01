@@ -16,16 +16,23 @@ import { expect, graphql, weaverRoute } from "../helpers";
 
 export type BindingKind = "SYSTEM" | "INTERFACE" | "SOURCE_ADDRESS";
 export type ProxyKind = "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD";
-export type ConsumerKind = "SERVER" | "RSS";
+export type ConsumerKind =
+  | "SERVER" | "SERVER_POSTING" | "RSS" | "OUTBOUND" | "SIGN_IN" | "CROSS_SEED_SEARCH" | "I2P_BROWSING"
+  | "TORRENT_DEFAULT" | "TORRENT_CATEGORY" | "TORRENT_TRACKER" | "SHARE" | "SHARE_DISCOVERY";
 export type Failover = "REDISTRIBUTE" | "HOLD";
-export type LegState = "UP" | "IDLE" | "PROBING" | "DOWN" | "BLOCKED";
+export type LegState = "UP" | "IDLE" | "OPENING" | "PROBING" | "DOWN" | "BLOCKED";
+export type RungState = "STANDBY" | "FAILING" | "COOLDOWN";
+export type PoolMemberState =
+  | "BLOCKED" | "DISABLED" | "HOLDOFF" | "SUSPECT" | "PROBING" | "PINNED" | "LEADER" | "CHALLENGER"
+  | "FAILING" | "UNMEASURED" | "HEALTHY";
+export type EgressHealth = "UP" | "DOWN" | "UNKNOWN";
 
 export type Egress = {
   id: number; name: string; bindingKind: BindingKind; interfaceName: string | null;
   sourceAddress: string | null; addresses: string[]; enabled: boolean;
   /** Bytes per second; null is no limit, 0 lets nothing through. */
   downloadBps: number | null;
-  health: string; reason: string | null;
+  health: EgressHealth; reason: string | null;
 };
 export type ProxyProfile = {
   id: number; name: string; kind: ProxyKind; enabled: boolean; host: string; port: number;
@@ -46,10 +53,10 @@ export type LegFlow = {
   consumer: string; position: number; egressId: number; weight: number; target: number; open: number;
   opening: number; state: LegState; reason: string | null; path: LegPath; pinnedAddress: string | null;
   sourceAddress: string | null; bytesPerSecond: number; selectedRung: number | null;
-  selectedProxyId: number | null; rungStates: string[];
+  selectedProxyId: number | null; rungStates: RungState[];
 };
 export type PoolMemberFlow = {
-  id: number; state: string; open: number; opening: number; warmed: boolean; blocked: string | null;
+  id: number; state: PoolMemberState; open: number; opening: number; warmed: boolean; blocked: string | null;
   handshakeMs: number | null; connectMs: number | null; rank: number | null; bytesPerSecond: number | null; liveBytesPerSecond: number; samples: number; failures: number;
 };
 export type PoolFlow = { poolId: number; egressId: number; pinnedMember: number | null; members: PoolMemberFlow[] };
@@ -235,7 +242,7 @@ export type EgressQuotaUsage = {
   periodStartEpochMs: number | null; periodEndEpochMs: number | null; timezoneName: string;
 };
 export type EgressQuota = {
-  id: number; name: string; health: string; reason: string | null;
+  id: number; name: string; health: EgressHealth; reason: string | null;
   quota: { downloadBytes: number | null; period: QuotaPeriod };
   quotaUsage: EgressQuotaUsage | null;
 };

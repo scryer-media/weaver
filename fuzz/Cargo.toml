@@ -14,8 +14,178 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "=0.4.13"
+weaver-i2p-proto = { path = "../engines/weaver-i2p-proto", features = ["test-support"] }
+weaver-i2p-router = { path = "../engines/weaver-i2p-router" }
 weaver-nzb = { path = "../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../engines/weaver-yenc", default-features = false }
+
+[[bin]]
+name = "i2p_elligator"
+path = "fuzz_targets/i2p_elligator.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_reseed"
+path = "fuzz_targets/i2p_reseed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_router_info"
+path = "fuzz_targets/i2p_router_info.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_destination"
+path = "fuzz_targets/i2p_destination.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_name"
+path = "fuzz_targets/i2p_name.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ntcp2_confirmed"
+path = "fuzz_targets/i2p_ntcp2_confirmed.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_frame"
+path = "fuzz_targets/i2p_frame.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_i2np"
+path = "fuzz_targets/i2p_i2np.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_lease"
+path = "fuzz_targets/i2p_lease.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_lease_store"
+path = "fuzz_targets/i2p_lease_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_streaming"
+path = "fuzz_targets/i2p_streaming.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_datagram"
+path = "fuzz_targets/i2p_datagram.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ratchet"
+path = "fuzz_targets/i2p_ratchet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_tunnel"
+path = "fuzz_targets/i2p_tunnel.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_tunnel_fragments"
+path = "fuzz_targets/i2p_tunnel_fragments.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ntcp2"
+path = "fuzz_targets/i2p_ntcp2.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_handshake"
+path = "fuzz_targets/i2p_ssu2_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_ack"
+path = "fuzz_targets/i2p_ssu2_ack.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_assemble"
+path = "fuzz_targets/i2p_ssu2_assemble.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_blocks"
+path = "fuzz_targets/i2p_ssu2_blocks.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_probe"
+path = "fuzz_targets/i2p_ssu2_probe.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_packet"
+path = "fuzz_targets/i2p_ssu2_packet.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_router_store"
+path = "fuzz_targets/i2p_router_store.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_su3"
+path = "fuzz_targets/i2p_su3.rs"
+test = false
+doc = false
+bench = false
 
 [[bin]]
 name = "nzb_parser"
@@ -48,6 +218,34 @@ bench = false
 [[bin]]
 name = "yenc_roundtrip"
 path = "fuzz_targets/yenc_roundtrip.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_tunnel_build"
+path = "fuzz_targets/i2p_tunnel_build.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ratchet_handshake"
+path = "fuzz_targets/i2p_ratchet_handshake.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_ssu2_control"
+path = "fuzz_targets/i2p_ssu2_control.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "i2p_lease_reply"
+path = "fuzz_targets/i2p_lease_reply.rs"
 test = false
 doc = false
 bench = false

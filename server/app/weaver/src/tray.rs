@@ -15,6 +15,11 @@
 // the two halves of the protocol cannot drift apart.
 mod bundle_relaunch;
 
+// The proof that the server on the port is the one this wrapper started. Both
+// binaries compile the same file, for the same reason.
+#[cfg(any(windows, target_os = "macos", test))]
+mod desktop_proof;
+
 #[cfg(windows)]
 #[path = "tray_ipc.rs"]
 mod tray_ipc;
@@ -37,6 +42,11 @@ mod shared;
 #[path = "tray/open_files.rs"]
 mod open_files;
 
+// What goes wrong in the wrapper.
+#[cfg(any(windows, target_os = "macos", test))]
+#[path = "tray/error.rs"]
+mod error;
+
 #[cfg(windows)]
 #[path = "tray/windows.rs"]
 mod windows;
@@ -53,7 +63,7 @@ mod macos;
 #[cfg(windows)]
 fn main() {
     if let Err(error) = windows::run() {
-        windows::show_error("Weaver", &error);
+        windows::show_error("Weaver", &error.to_string());
         std::process::exit(1);
     }
 }
@@ -61,7 +71,7 @@ fn main() {
 #[cfg(target_os = "macos")]
 fn main() {
     if let Err(error) = macos::run() {
-        macos::show_error("Weaver", &error);
+        macos::show_error("Weaver", &error.to_string());
         std::process::exit(1);
     }
 }

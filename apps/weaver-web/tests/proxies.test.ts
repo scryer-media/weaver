@@ -16,7 +16,11 @@ import {
   rungEnd,
   withChainHop,
 } from "../src/lib/proxies.ts";
-import type { NetworkRoute, Rung } from "../src/lib/networking.ts";
+import type {
+  ConsumerKind,
+  NetworkRoute,
+  Rung,
+} from "../src/lib/networking.ts";
 
 test("first proxy blocks direct fallback, subsequent additions preserve the explicit choice", () => {
   const first = appendProxy(directRouting, 3);
@@ -132,15 +136,33 @@ test("an I2P proxy ends a chain: it may follow any hop, and nothing follows it",
   assert.deepEqual(withChainHop(profiles, [3, 5], 0, 8), [8]);
   assert.deepEqual(withChainHop(profiles, [1, 3, 8], 1, 5), [1, 5, 8]);
 });
-test("only a torrent route is offered an I2P proxy or pool", () => {
+test("only a route that may reach I2P is offered an I2P proxy or pool", () => {
   const items = [
     { id: 1, kind: "SOCKS5" as const },
     { id: 8, kind: "I2P" as const },
     { id: 3, kind: "WIRE_GUARD" as const },
   ];
   const ids = (list: { id: number }[]) => list.map((item) => item.id);
-  assert.deepEqual(ids(routeOffers(items, true)), [1, 8, 3]);
-  assert.deepEqual(ids(routeOffers(items, false)), [1, 3]);
+  const reaches: Record<ConsumerKind, boolean> = {
+    SERVER: false,
+    SERVER_POSTING: false,
+    RSS: true,
+    OUTBOUND: false,
+    SIGN_IN: false,
+    CROSS_SEED_SEARCH: true,
+    I2P_BROWSING: true,
+    SHARE: false,
+    SHARE_DISCOVERY: false,
+    TORRENT_DEFAULT: true,
+    TORRENT_CATEGORY: true,
+    TORRENT_TRACKER: true,
+  };
+  for (const [kind, i2p] of Object.entries(reaches))
+    assert.deepEqual(
+      ids(routeOffers(items, kind as ConsumerKind)),
+      i2p ? [1, 8, 3] : [1, 3],
+      kind,
+    );
 });
 
 test("a route that reaches I2P is offered nothing else", () => {

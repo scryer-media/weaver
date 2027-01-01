@@ -11,7 +11,7 @@ import { waitTerminal } from "./support/downloads";
 import { graphqlErrors, stage } from "./support/network-flow";
 import { fixtureState, setFixtureNzb } from "./support/proxy-fixture";
 import {
-  SCRIPTS_DIR, type ScriptRecord, gateWaiting, releaseGate, removeFixtureScripts, removeStaleGate, scriptBodies,
+  SCRIPT_IO_DIR, SCRIPTS_DIR, type ScriptRecord, gateWaiting, releaseGate, removeFixtureScripts, removeStaleGate, scriptBodies,
   scriptRecords, waitingGates, writeBareScript, writeFixturePackage, writeFixtureScript,
 } from "./support/script-fixtures";
 import {
@@ -611,11 +611,11 @@ test("PP06 a named secret and a sealed input reach the script and appear nowhere
   }
 });
 
-const CALLBACKS_DIR = "/weaver-data/script-callbacks";
+const CALLBACKS_DIR = `${SCRIPT_IO_DIR}/callbacks`;
 
 test("PP07 a run's token reads queueItems and historyItems, drives its own run, and nothing else", async ({ request }) => {
   const tag = `pp07-${token()}`;
-  const out = `/data/script-callbacks/${tag}`;
+  const out = `${CALLBACKS_DIR}/${tag}`;
   const call = (file: string, document: string) =>
     `wget -qO- --content-on-error --header "Authorization: Bearer $WEAVER_RUN_TOKEN" --header "Content-Type: application/json" --post-data ${
       JSON.stringify(JSON.stringify({ query: document })).replaceAll("$", "\\$")} "$WEAVER_API_URL" > ${out}/${file} 2>&1 || echo "exit $?" >> ${out}/${file}\n`;
@@ -682,7 +682,7 @@ test("PP07 a run's token reads queueItems and historyItems, drives its own run, 
 /** A recorder in Python, for a script the python interpreter runs. */
 function pythonRecorder(name: string): string {
   return `import os, random, sys, time
-directory = "/data/script-records"
+directory = "/script-io/records"
 os.makedirs(directory, exist_ok=True)
 rid = "%d-%d-%d" % (time.time(), os.getpid(), random.randrange(1 << 32))
 lines = ["@SCRIPT=${name}", "@CWD=" + os.getcwd(), "@ARGC=%d" % (len(sys.argv) - 1)]
@@ -710,7 +710,7 @@ import (
 )
 
 func main() {
-	directory := "/data/script-records"
+	directory := "/script-io/records"
 	_ = os.MkdirAll(directory, 0o755)
 	cwd, _ := os.Getwd()
 	var record strings.Builder

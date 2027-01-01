@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::{ArchiveFault, BackupFault};
 use std::collections::HashSet;
 use std::fs::File;
 use std::io::{BufReader, BufWriter, Read, Write};
@@ -14,6 +15,14 @@ use argon2::{Algorithm, Argon2, Params, Version};
 use super::manifest::{BackupManifest, BackupServiceError, io_err, validate_manifest_structure};
 use super::permissions::set_file_owner_only;
 use weaver_server_base::security::RuntimeSecurityConfig;
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
+
+// A file its reader, a decoder or an archive library reads itself.
+fn open_local(path: &Path) -> Result<File, std::io::Error> {
+    Ok(Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(DiskFile::into_local)?)
+}
 
 #[cfg(test)]
 pub(crate) fn write_plain_archive(
@@ -25,7 +34,7 @@ pub(crate) fn write_plain_archive(
     let encoder = zstd::stream::write::Encoder::new(file, 19)?;
     let mut tar = tar::Builder::new(encoder);
 
-    let manifest_bytes = serde_json::to_vec_pretty(manifest)?;
+    let manifest_bytes = weaver_json::to_vec_pretty(manifest)?;
     let mut header = tar::Header::new_gnu();
     header.set_size(manifest_bytes.len() as u64);
     header.set_mode(0o644);
@@ -69,7 +78,7 @@ struct AtomicOutputWriter {
 impl AtomicOutputWriter {
     fn new(destination: &Path) -> Result<Self, std::io::Error> {
         let parent = destination.parent().unwrap_or_else(|| Path::new("."));
-        std::fs::create_dir_all(parent)?;
+        Disk::local().create_dir_all_blocking(&Location::local(parent))?;
         let temp = tempfile::Builder::new()
             .prefix(".weaver-backup-")
             .tempfile_in(parent)?;
@@ -85,7 +94,7 @@ impl AtomicOutputWriter {
 
     fn finish(mut self) -> Result<(), std::io::Error> {
         if self.cancellation.is_cancelled() {
-            return Err(std::io::Error::other("backup cancelled"));
+            return Err(ArchiveFault::Cancelled.other());
         }
         self.writer.flush()?;
         let file = self
@@ -95,15 +104,18 @@ impl AtomicOutputWriter {
         file.sync_all()?;
         drop(file);
         if self.cancellation.is_cancelled() {
-            return Err(std::io::Error::other("backup cancelled"));
+            return Err(ArchiveFault::Cancelled.other());
         }
         self.temp
             .persist(&self.destination)
             .map_err(|error| error.error)?;
         set_file_owner_only(&self.destination)?;
         #[cfg(unix)]
-        std::fs::File::open(self.destination.parent().unwrap_or_else(|| Path::new(".")))?
-            .sync_all()?;
+        {
+            let parent = self.destination.parent().unwrap_or_else(|| Path::new("."));
+            let parent = Location::local(parent);
+            Disk::local().sync_blocking(&parent)?.noted(&parent);
+        }
         Ok(())
     }
 }
@@ -111,7 +123,7 @@ impl AtomicOutputWriter {
 impl Write for AtomicOutputWriter {
     fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
         if self.cancellation.is_cancelled() {
-            return Err(std::io::Error::other("backup cancelled"));
+            return Err(ArchiveFault::Cancelled.other());
         }
         self.writer.write(bytes)
     }
@@ -169,15 +181,15 @@ impl<W: Write> BundleChunkWriter<W> {
                     aad: &aad,
                 },
             )
-            .map_err(|_| std::io::Error::other("failed to encrypt backup chunk"))?;
-        let length = u32::try_from(ciphertext.len())
-            .map_err(|_| std::io::Error::other("encrypted backup chunk is too large"))?;
+            .map_err(|_| ArchiveFault::ChunkNotEncrypted.other())?;
+        let length =
+            u32::try_from(ciphertext.len()).map_err(|_| ArchiveFault::ChunkTooLarge.other())?;
         self.writer.write_all(&length.to_be_bytes())?;
         self.writer.write_all(&ciphertext)?;
         self.chunk_index = self
             .chunk_index
             .checked_add(1)
-            .ok_or_else(|| std::io::Error::other("backup chunk index overflow"))?;
+            .ok_or_else(|| std::io::Error::other(BackupFault::ChunkIndexOverflow))?;
         Ok(())
     }
 
@@ -238,24 +250,19 @@ impl<R: Read> BundleChunkReader<R> {
         let mut magic = [0_u8; BUNDLE_MAGIC.len()];
         reader.read_exact(&mut magic).map_err(io_err)?;
         if magic != BUNDLE_MAGIC {
-            return Err(BackupServiceError::Validation(
-                "backup does not use the logical bundle envelope".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::NotABundle));
         }
         let mut version = [0_u8; 1];
         reader.read_exact(&mut version).map_err(io_err)?;
         if version[0] != BUNDLE_ENCRYPTION_VERSION {
-            return Err(BackupServiceError::Validation(format!(
-                "unsupported encrypted backup version {}",
-                version[0]
-            )));
+            return Err(BackupServiceError::Validation(
+                BackupFault::EnvelopeVersion(version[0]),
+            ));
         }
         let mut metadata_length = [0_u8; 4];
         reader.read_exact(&mut metadata_length).map_err(io_err)?;
         if u32::from_be_bytes(metadata_length) as usize != BUNDLE_METADATA_SIZE {
-            return Err(BackupServiceError::Validation(
-                "backup encryption metadata is invalid".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::EnvelopeInvalid));
         }
         let mut metadata = [0_u8; BUNDLE_METADATA_SIZE];
         reader.read_exact(&mut metadata).map_err(io_err)?;
@@ -264,8 +271,7 @@ impl<R: Read> BundleChunkReader<R> {
         let mut nonce_prefix = [0_u8; BUNDLE_NONCE_PREFIX_SIZE];
         nonce_prefix.copy_from_slice(&metadata[BUNDLE_SALT_SIZE..]);
         let key = derive_bundle_key(password, &salt).map_err(io_err)?;
-        let cipher = Aes256Gcm::new_from_slice(&key)
-            .map_err(|error| BackupServiceError::Io(error.to_string()))?;
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(io_err)?;
         let error = Arc::new(Mutex::new(None));
         Ok((
             Self {
@@ -293,12 +299,12 @@ impl<R: Read> BundleChunkReader<R> {
             match self.reader.read(&mut length[read..]).map_err(io_err)? {
                 0 if read == 0 => {
                     return Err(BackupServiceError::Validation(
-                        "encrypted backup is missing its authenticated terminator".into(),
+                        BackupFault::TerminatorMissing,
                     ));
                 }
                 0 => {
                     return Err(BackupServiceError::Validation(
-                        "encrypted backup chunk length is truncated".into(),
+                        BackupFault::ChunkLengthTruncated,
                     ));
                 }
                 count => read += count,
@@ -307,13 +313,13 @@ impl<R: Read> BundleChunkReader<R> {
         let length = u32::from_be_bytes(length) as usize;
         if !(BUNDLE_TAG_SIZE..=BUNDLE_MAX_CIPHERTEXT_CHUNK).contains(&length) {
             return Err(BackupServiceError::Validation(
-                "encrypted backup payload length is invalid".into(),
+                BackupFault::PayloadLengthInvalid,
             ));
         }
         let mut ciphertext = vec![0_u8; length];
-        self.reader.read_exact(&mut ciphertext).map_err(|_| {
-            BackupServiceError::Validation("encrypted backup payload is truncated".into())
-        })?;
+        self.reader
+            .read_exact(&mut ciphertext)
+            .map_err(|_| BackupServiceError::Validation(BackupFault::PayloadTruncated))?;
         let nonce = bundle_nonce(self.nonce_prefix, self.chunk_index);
         let aad = bundle_aad(&self.metadata, self.chunk_index);
         let nonce =
@@ -332,12 +338,12 @@ impl<R: Read> BundleChunkReader<R> {
         self.chunk_index = self
             .chunk_index
             .checked_add(1)
-            .ok_or_else(|| BackupServiceError::Validation("backup chunk index overflow".into()))?;
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::ChunkIndexOverflow))?;
         if self.plaintext.is_empty() {
             let mut trailing = [0_u8; 1];
             if self.reader.read(&mut trailing).map_err(io_err)? != 0 {
                 return Err(BackupServiceError::Validation(
-                    "encrypted backup has data after its authenticated terminator".into(),
+                    BackupFault::DataAfterTerminator,
                 ));
             }
             self.finished = true;
@@ -375,8 +381,9 @@ type BundleWriteEntry = (PathBuf, PathBuf, bool);
 
 fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, std::io::Error> {
     let manifest_path = staging_root.join("manifest.json");
-    let manifest: BackupManifest = serde_json::from_slice(&std::fs::read(&manifest_path)?)
-        .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
+    let manifest: BackupManifest =
+        weaver_json::from_slice(&Disk::local().read_blocking(&Location::local(&manifest_path))?)
+            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
     validate_manifest_structure(&manifest)
         .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
 
@@ -388,14 +395,16 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
             false,
         ),
     ];
-    let mut tables =
-        std::fs::read_dir(staging_root.join("tables"))?.collect::<Result<Vec<_>, _>>()?;
-    tables.sort_by_key(std::fs::DirEntry::file_name);
+    let tables_dir = staging_root.join("tables");
+    let mut tables = Disk::local()
+        .list_blocking(&Location::local(&tables_dir))?
+        .collect::<Result<Vec<_>, _>>()?;
+    tables.sort_by(|one, other| one.name().cmp(&other.name()));
     let actual_tables = tables
         .iter()
         .filter_map(|entry| {
             entry
-                .file_name()
+                .name()
                 .to_str()
                 .and_then(|name| name.strip_suffix(".ndjson"))
                 .map(ToOwned::to_owned)
@@ -411,8 +420,8 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     }
     entries.extend(tables.into_iter().map(|table| {
         (
-            table.path(),
-            Path::new("tables").join(table.file_name()),
+            tables_dir.join(table.name()),
+            Path::new("tables").join(table.name()),
             false,
         )
     }));
@@ -423,42 +432,27 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     let mut path_bytes = 0_usize;
     let mut total = 0_u64;
     if entries.len() > MAX_BUNDLE_ARCHIVE_ENTRIES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("backup archive contains more than {MAX_BUNDLE_ARCHIVE_ENTRIES} entries"),
-        ));
+        return Err(BackupFault::TooManyEntries(MAX_BUNDLE_ARCHIVE_ENTRIES).invalid());
     }
     for (source, destination, _) in &entries {
         record_portable_bundle_path(destination, &mut seen, &mut path_bytes)
-            .map_err(|message| std::io::Error::new(std::io::ErrorKind::InvalidData, message))?;
-        let metadata = std::fs::symlink_metadata(source)?;
-        if !metadata.file_type().is_file() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} is not a regular file", source.display()),
-            ));
+            .map_err(BackupFault::invalid)?;
+        let stat = Disk::local().stat_entry_blocking(&Location::local(source))?;
+        if !stat.is_plain_file() {
+            return Err(ArchiveFault::NotARegularFile(source.display().to_string()).invalid());
         }
         if matches!(
             destination.to_str(),
             Some("manifest.json" | "instance-secrets.json")
-        ) && metadata.len() > 1024 * 1024
+        ) && stat.len > 1024 * 1024
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("{} exceeds 1 MiB", destination.display()),
-            ));
+            return Err(ArchiveFault::HeaderTooLarge(destination.display().to_string()).invalid());
         }
-        total = total.checked_add(metadata.len()).ok_or_else(|| {
-            std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                "backup archive is too large",
-            )
-        })?;
+        total = total
+            .checked_add(stat.len)
+            .ok_or_else(|| BackupFault::ArchiveTooLarge.invalid())?;
         if total > expansion_limit {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidData,
-                format!("backup archive expands beyond {expansion_limit} bytes"),
-            ));
+            return Err(BackupFault::ExpandsBeyond(expansion_limit).invalid());
         }
     }
     Ok(entries)
@@ -499,9 +493,10 @@ pub(crate) fn write_bundle_archive_cancellable(
     atomic.finish()?;
     let upload_limit =
         RuntimeSecurityConfig::from_env_or_default_for_tests().backup_upload_limit_bytes;
-    let artifact_bytes = std::fs::metadata(destination)?.len();
+    let artifact = Location::local(destination);
+    let artifact_bytes = Disk::local().stat_blocking(&artifact)?.len;
     if artifact_bytes > upload_limit {
-        let _ = std::fs::remove_file(destination);
+        let _ = Disk::local().remove_file_blocking(&artifact);
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
             format!("encrypted backup exceeds {upload_limit} bytes"),
@@ -517,15 +512,18 @@ pub(crate) fn unpack_bundle_archive(
 ) -> Result<BackupManifest, BackupServiceError> {
     let upload_limit =
         RuntimeSecurityConfig::from_env_or_default_for_tests().backup_upload_limit_bytes;
-    if std::fs::metadata(input).map_err(io_err)?.len() > upload_limit {
-        return Err(BackupServiceError::Validation(format!(
-            "encrypted backup exceeds {upload_limit} bytes"
-        )));
+    let stat = Disk::local()
+        .stat_blocking(&Location::local(input))
+        .map_err(io_err)?;
+    if stat.len > upload_limit {
+        return Err(BackupServiceError::Validation(
+            BackupFault::EncryptedTooLarge(upload_limit),
+        ));
     }
     let password = password
         .filter(|value| !value.trim().is_empty())
         .ok_or(BackupServiceError::PasswordRequired)?;
-    let file = File::open(input).map_err(io_err)?;
+    let file = open_local(input).map_err(io_err)?;
     let (encrypted, stream_error) = BundleChunkReader::new(BufReader::new(file), &password)?;
     let mut decoder = zstd::stream::read::Decoder::new(encrypted).map_err(|error| {
         take_bundle_stream_error(&stream_error).unwrap_or_else(|| map_bundle_stream_error(error))
@@ -545,7 +543,7 @@ pub(crate) fn unpack_bundle_archive(
         })?;
     if trailing_plaintext != 0 {
         return Err(BackupServiceError::Validation(
-            "backup contains plaintext after its zstd frame".into(),
+            BackupFault::PlaintextAfterFrame,
         ));
     }
     Ok(manifest)
@@ -562,7 +560,7 @@ fn consume_zero_tar_padding<R: Read>(reader: &mut R) -> Result<(), BackupService
         total = total.saturating_add(read);
         if total > 1024 || buffer[..read].iter().any(|byte| *byte != 0) {
             return Err(BackupServiceError::Validation(
-                "backup contains undeclared data after its tar archive".into(),
+                BackupFault::DataAfterArchive,
             ));
         }
     }
@@ -572,17 +570,17 @@ fn record_portable_bundle_path(
     path: &Path,
     seen: &mut HashSet<String>,
     cumulative_path_bytes: &mut usize,
-) -> Result<(), &'static str> {
+) -> Result<(), BackupFault> {
     let encoded_path_bytes = path.as_os_str().as_encoded_bytes().len();
     *cumulative_path_bytes = cumulative_path_bytes
         .checked_add(encoded_path_bytes)
-        .ok_or("backup paths are too large")?;
+        .ok_or(BackupFault::PathsTooLarge)?;
     if !is_portable_archive_path(path)
         || path.components().count() > 64
         || encoded_path_bytes > MAX_BUNDLE_PATH_BYTES
         || *cumulative_path_bytes > MAX_BUNDLE_CUMULATIVE_PATH_BYTES
     {
-        return Err("backup archive contains an unsafe path");
+        return Err(BackupFault::PathUnsafe);
     }
     let collision_key = path
         .components()
@@ -594,7 +592,7 @@ fn record_portable_bundle_path(
         .collect::<Vec<_>>()
         .join("/");
     if !seen.insert(collision_key) {
-        return Err("backup archive contains a duplicate or case-colliding path");
+        return Err(BackupFault::PathCaseCollides);
     }
     Ok(())
 }
@@ -670,26 +668,22 @@ fn unpack_bundle_entries<R: Read>(
         let mut entry = item.map_err(map_bundle_stream_error)?;
         raw_entry_count = raw_entry_count.saturating_add(1);
         if raw_entry_count > MAX_BUNDLE_RAW_ARCHIVE_ENTRIES {
-            return Err(BackupServiceError::Validation(format!(
-                "backup archive contains more than {MAX_BUNDLE_RAW_ARCHIVE_ENTRIES} raw entries"
-            )));
+            return Err(BackupServiceError::Validation(
+                BackupFault::TooManyRawEntries(MAX_BUNDLE_RAW_ARCHIVE_ENTRIES),
+            ));
         }
         let size = entry.header().size().map_err(map_bundle_stream_error)?;
         let kind = entry.header().entry_type();
         if kind.is_gnu_longname() {
             if pending_long_name.is_some() || size > (MAX_BUNDLE_PATH_BYTES as u64 + 1) {
-                return Err(BackupServiceError::Validation(
-                    "backup archive contains an invalid GNU long-name record".into(),
-                ));
+                return Err(BackupServiceError::Validation(BackupFault::LongNameInvalid));
             }
-            long_name_bytes = long_name_bytes.checked_add(size as usize).ok_or_else(|| {
-                BackupServiceError::Validation(
-                    "backup archive contains too much long-name metadata".into(),
-                )
-            })?;
+            long_name_bytes = long_name_bytes
+                .checked_add(size as usize)
+                .ok_or_else(|| BackupServiceError::Validation(BackupFault::LongNamesTooLarge))?;
             if long_name_bytes > MAX_BUNDLE_LONG_NAME_BYTES {
                 return Err(BackupServiceError::Validation(
-                    "backup archive contains too much long-name metadata".into(),
+                    BackupFault::LongNamesTooLarge,
                 ));
             }
             let mut bytes = Vec::with_capacity(size as usize);
@@ -700,33 +694,28 @@ fn unpack_bundle_entries<R: Read>(
                 bytes.pop();
             }
             if bytes.is_empty() || bytes.contains(&0) {
-                return Err(BackupServiceError::Validation(
-                    "backup archive contains an invalid GNU long-name record".into(),
-                ));
+                return Err(BackupServiceError::Validation(BackupFault::LongNameInvalid));
             }
-            let name = String::from_utf8(bytes).map_err(|_| {
-                BackupServiceError::Validation("backup path is not valid UTF-8".into())
-            })?;
+            let name = String::from_utf8(bytes)
+                .map_err(|_| BackupServiceError::Validation(BackupFault::PathNotUtf8))?;
             pending_long_name = Some(PathBuf::from(name));
             continue;
         }
         if !kind.is_file() {
-            return Err(BackupServiceError::Validation(
-                "backup archive contains an unsupported entry: non-regular file type".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::EntryNotAFile));
         }
         file_entry_count = file_entry_count.saturating_add(1);
         if file_entry_count > MAX_BUNDLE_ARCHIVE_ENTRIES {
-            return Err(BackupServiceError::Validation(format!(
-                "backup archive contains more than {MAX_BUNDLE_ARCHIVE_ENTRIES} files"
+            return Err(BackupServiceError::Validation(BackupFault::TooManyFiles(
+                MAX_BUNDLE_ARCHIVE_ENTRIES,
             )));
         }
         total = total
             .checked_add(size)
-            .ok_or_else(|| BackupServiceError::Validation("backup archive is too large".into()))?;
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::ArchiveTooLarge))?;
         if total > expansion_limit {
-            return Err(BackupServiceError::Validation(format!(
-                "backup archive expands beyond {expansion_limit} bytes"
+            return Err(BackupServiceError::Validation(BackupFault::ExpandsBeyond(
+                expansion_limit,
             )));
         }
         let path = match pending_long_name.take() {
@@ -734,41 +723,39 @@ fn unpack_bundle_entries<R: Read>(
             None => entry.path().map_err(map_bundle_stream_error)?.into_owned(),
         };
         record_portable_bundle_path(&path, &mut seen, &mut path_bytes)
-            .map_err(|message| BackupServiceError::Validation(message.into()))?;
-        let name = path.to_str().ok_or_else(|| {
-            BackupServiceError::Validation("backup path is not valid UTF-8".into())
-        })?;
+            .map_err(BackupServiceError::Validation)?;
+        let name = path
+            .to_str()
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::PathNotUtf8))?;
         if name == "manifest.json" {
             if manifest.is_some() || seen.len() != 1 || size > 1024 * 1024 {
                 return Err(BackupServiceError::Validation(
-                    "manifest.json must be the first entry and at most 1 MiB".into(),
+                    BackupFault::ManifestMisplaced,
                 ));
             }
             let mut bytes = Vec::with_capacity(size as usize);
             entry
                 .read_to_end(&mut bytes)
                 .map_err(map_bundle_stream_error)?;
-            let parsed = serde_json::from_slice::<BackupManifest>(&bytes)
-                .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+            let parsed = weaver_json::from_slice::<BackupManifest>(&bytes)
+                .map_err(BackupServiceError::unusable)?;
             if !parsed.format_version.is_bundle_v2() {
                 return Err(BackupServiceError::UnsupportedFormat(
                     parsed.format_version.to_string(),
                 ));
             }
             validate_manifest_structure(&parsed)?;
-            std::fs::write(output_dir.join("manifest.json"), bytes).map_err(io_err)?;
+            Disk::local()
+                .write_blocking(&Location::local(output_dir.join("manifest.json")), &bytes)
+                .map_err(io_err)?;
             manifest = Some(parsed);
             continue;
         }
-        let manifest = manifest.as_ref().ok_or_else(|| {
-            BackupServiceError::Validation(
-                "backup is missing manifest.json as its first entry".into(),
-            )
-        })?;
+        let manifest = manifest
+            .as_ref()
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::ManifestNotFirst))?;
         if name == "instance-secrets.json" && size > 1024 * 1024 {
-            return Err(BackupServiceError::Validation(
-                "instance-secrets.json exceeds 1 MiB".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::SecretsTooLarge));
         }
         // Skipped, not unpacked: the body is left unread and the iterator moves
         // to the next entry. Everything protective above — the entry, size, and
@@ -787,23 +774,25 @@ fn unpack_bundle_entries<R: Read>(
                         .is_some_and(|table| manifest.tables.contains_key(table))
                 });
         if !declared {
-            return Err(BackupServiceError::Validation(format!(
-                "backup archive contains undeclared entry {name}"
-            )));
+            return Err(BackupServiceError::Validation(
+                BackupFault::EntryUndeclared(name.to_owned()),
+            ));
         }
         let destination = output_dir.join(&path);
         if let Some(parent) = destination.parent() {
-            std::fs::create_dir_all(parent).map_err(io_err)?;
+            Disk::local()
+                .create_dir_all_blocking(&Location::local(parent))
+                .map_err(io_err)?;
         }
         unpack_regular_file_new(&mut entry, &destination)?;
     }
     if pending_long_name.is_some() {
         return Err(BackupServiceError::Validation(
-            "backup archive ends with an unresolved GNU long-name record".into(),
+            BackupFault::LongNameUnresolved,
         ));
     }
-    let manifest = manifest
-        .ok_or_else(|| BackupServiceError::Validation("backup is missing manifest.json".into()))?;
+    let manifest =
+        manifest.ok_or_else(|| BackupServiceError::Validation(BackupFault::ManifestMissing))?;
     Ok(manifest)
 }
 
@@ -819,9 +808,9 @@ fn map_bundle_stream_error(error: std::io::Error) -> BackupServiceError {
         error.kind(),
         std::io::ErrorKind::InvalidData | std::io::ErrorKind::UnexpectedEof
     ) {
-        BackupServiceError::Validation(error.to_string())
+        BackupServiceError::unusable(error)
     } else {
-        BackupServiceError::Io(error.to_string())
+        io_err(error)
     }
 }
 
@@ -836,8 +825,10 @@ fn take_bundle_stream_error(
 
 pub(crate) fn is_bundle_encrypted(path: &Path) -> Result<bool, BackupServiceError> {
     let mut header = [0_u8; BUNDLE_MAGIC.len()];
-    let mut file = File::open(path).map_err(io_err)?;
-    let read = file.read(&mut header).map_err(io_err)?;
+    let read = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(|file| file.read_at(0, &mut header))
+        .map_err(io_err)?;
     Ok(read == header.len() && header == BUNDLE_MAGIC)
 }
 
@@ -847,20 +838,20 @@ fn append_regular_file<W: Write>(
     destination: impl AsRef<Path>,
     preserve_executable: bool,
 ) -> Result<(), std::io::Error> {
-    let metadata = std::fs::symlink_metadata(source)?;
-    if !metadata.file_type().is_file() {
-        return Err(std::io::Error::other(format!(
-            "{} is not a regular file",
-            source.display()
-        )));
+    let stat = Disk::local().stat_entry_blocking(&Location::local(source))?;
+    if !stat.is_plain_file() {
+        return Err(ArchiveFault::NotARegularFile(source.display().to_string()).other());
     }
-    let mut file = File::open(source)?;
+    let mut file = open_local(source)?;
     let mut header = tar::Header::new_gnu();
-    header.set_size(metadata.len());
+    header.set_size(stat.len);
     #[cfg(unix)]
     let mode = {
         use std::os::unix::fs::PermissionsExt as _;
-        if preserve_executable && metadata.permissions().mode() & 0o111 != 0 {
+        let executable = stat
+            .permissions
+            .is_some_and(|permissions| permissions.mode() & 0o111 != 0);
+        if preserve_executable && executable {
             0o700
         } else {
             0o600
@@ -882,19 +873,15 @@ fn unpack_regular_file_new<R: Read>(
     destination: &Path,
 ) -> Result<(), BackupServiceError> {
     let executable = entry.header().mode().map_err(map_bundle_stream_error)? & 0o111 != 0;
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(if executable { 0o700 } else { 0o600 });
-    }
-    let mut file = match options.open(destination) {
+    let disk = Disk::local();
+    let at = Location::local(destination);
+    let made = disk
+        .open_blocking(&at, OpenMode::CreateNewPrivate)
+        .and_then(DiskFile::into_local);
+    let mut file = match made {
         Ok(file) => file,
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(BackupServiceError::Validation(
-                "backup archive contains a duplicate or filesystem-colliding path".into(),
-            ));
+        Err(error) if error.cause() == Cause::Exists => {
+            return Err(BackupServiceError::Validation(BackupFault::PathCollides));
         }
         Err(error) => return Err(io_err(error)),
     };
@@ -902,8 +889,8 @@ fn unpack_regular_file_new<R: Read>(
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            std::fs::set_permissions(
-                destination,
+            disk.set_permissions_blocking(
+                &at,
                 std::fs::Permissions::from_mode(if executable { 0o700 } else { 0o600 }),
             )
             .map_err(io_err)?;
@@ -918,19 +905,19 @@ fn unpack_regular_file_new<R: Read>(
     })();
     if result.is_err() {
         drop(file);
-        let _ = std::fs::remove_file(destination);
+        let _ = disk.remove_file_blocking(&at);
     }
     result
 }
 
 fn derive_bundle_key(password: &str, salt: &[u8]) -> Result<[u8; 32], std::io::Error> {
     let params = Params::new(65_536, 3, 1, Some(32))
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        .map_err(|error| ArchiveFault::KeyDerivation(error).other())?;
     let argon2 = Argon2::new(Algorithm::Argon2id, Version::V0x13, params);
     let mut key = [0_u8; 32];
     argon2
         .hash_password_into(password.as_bytes(), salt, &mut key)
-        .map_err(|error| std::io::Error::other(error.to_string()))?;
+        .map_err(|error| ArchiveFault::KeyDerivation(error).other())?;
     Ok(key)
 }
 
@@ -982,18 +969,16 @@ fn decrypt_archive(input: &Path, output: &Path, password: &str) -> Result<(), Ba
     use aes_gcm::{Aes256Gcm, KeyInit, aead::Aead};
 
     let limit = RuntimeSecurityConfig::from_env_or_default_for_tests().backup_upload_limit_bytes;
-    let file_size = std::fs::metadata(input).map_err(io_err)?.len();
+    let disk = Disk::local();
+    let archive = Location::local(input);
+    let file_size = disk.stat_blocking(&archive).map_err(io_err)?.len;
     if file_size > limit {
-        return Err(BackupServiceError::Validation(format!(
-            "encrypted backup exceeds {limit} bytes"
-        )));
+        return Err(BackupServiceError::Validation(
+            BackupFault::EncryptedTooLarge(limit),
+        ));
     }
 
-    let mut data = Vec::new();
-    File::open(input)
-        .map_err(io_err)?
-        .read_to_end(&mut data)
-        .map_err(io_err)?;
+    let data = disk.read_blocking(&archive).map_err(io_err)?;
 
     let header_len = ENCRYPT_MAGIC.len() + SALT_LEN + 12;
     if data.len() < header_len {
@@ -1012,21 +997,20 @@ fn decrypt_archive(input: &Path, output: &Path, password: &str) -> Result<(), Ba
         .decrypt(&nonce, ciphertext)
         .map_err(|_| BackupServiceError::InvalidPassword)?;
 
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt as _;
-        options.mode(0o600);
-    }
-    let mut file = options.open(output).map_err(io_err)?;
+    let decrypted = Location::local(output);
+    let file = disk
+        .open_blocking(&decrypted, OpenMode::CreateNewPrivate)
+        .map_err(io_err)?;
     let result = set_file_owner_only(output)
-        .and_then(|()| file.write_all(&plaintext))
-        .and_then(|()| file.sync_all())
+        .and_then(|()| Ok(file.write_all_at(0, &plaintext)?))
+        .and_then(|()| {
+            file.sync()?.noted(&decrypted);
+            Ok(())
+        })
         .map_err(io_err);
     if result.is_err() {
         drop(file);
-        let _ = std::fs::remove_file(output);
+        let _ = disk.remove_file_blocking(&decrypted);
     }
     result
 }
@@ -1035,7 +1019,7 @@ pub(crate) fn unpack_plain_archive(
     input: &Path,
     output_dir: &Path,
 ) -> Result<BackupManifest, BackupServiceError> {
-    let file = File::open(input).map_err(io_err)?;
+    let file = open_local(input).map_err(io_err)?;
     let mut decoder = zstd::stream::read::Decoder::new(file).map_err(io_err)?;
     decoder
         .window_log_max(MAX_BACKUP_ZSTD_WINDOW_LOG)
@@ -1054,30 +1038,28 @@ pub(crate) fn unpack_plain_archive(
         let mut entry = entry.map_err(io_err)?;
         entry_count = entry_count.saturating_add(1);
         if entry_count > MAX_BUNDLE_ARCHIVE_ENTRIES {
-            return Err(BackupServiceError::Validation(format!(
-                "backup archive contains more than {MAX_BUNDLE_ARCHIVE_ENTRIES} entries"
+            return Err(BackupServiceError::Validation(BackupFault::TooManyEntries(
+                MAX_BUNDLE_ARCHIVE_ENTRIES,
             )));
         }
         let size = entry.header().size().map_err(io_err)?;
         let entry_type = entry.header().entry_type();
         if !entry_type.is_file() {
-            return Err(BackupServiceError::Validation(
-                "backup archive contains an unsupported entry: non-regular file type".to_string(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::EntryNotAFile));
         }
         total_uncompressed_bytes = total_uncompressed_bytes
             .checked_add(size)
-            .ok_or_else(|| BackupServiceError::Validation("backup archive is too large".into()))?;
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::ArchiveTooLarge))?;
         if total_uncompressed_bytes > backup_db_limit {
-            return Err(BackupServiceError::Validation(format!(
-                "backup archive expands beyond {backup_db_limit} bytes"
+            return Err(BackupServiceError::Validation(BackupFault::ExpandsBeyond(
+                backup_db_limit,
             )));
         }
         let path = entry.path().map_err(io_err)?.into_owned();
         let encoded_path_bytes = path.as_os_str().as_encoded_bytes().len();
         path_bytes = path_bytes
             .checked_add(encoded_path_bytes)
-            .ok_or_else(|| BackupServiceError::Validation("backup paths are too large".into()))?;
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::PathsTooLarge))?;
         if path
             .components()
             .any(|component| !matches!(component, Component::Normal(_)))
@@ -1088,47 +1070,47 @@ pub(crate) fn unpack_plain_archive(
             || !seen_paths.insert(path.clone())
         {
             return Err(BackupServiceError::Validation(
-                "backup archive contains an unsafe or duplicate path".into(),
+                BackupFault::PathUnsafeOrDuplicate,
             ));
         }
-        let name = path.to_str().ok_or_else(|| {
-            BackupServiceError::Validation("backup archive contains a non-utf8 entry".to_string())
-        })?;
+        let name = path
+            .to_str()
+            .ok_or_else(|| BackupServiceError::Validation(BackupFault::EntryNameNotUtf8))?;
         match name {
             "manifest.json" => {
                 if manifest.is_some() || seen_paths.len() != 1 || size > 1024 * 1024 {
                     return Err(BackupServiceError::Validation(
-                        "manifest.json must be the first archive entry and at most 1 MiB".into(),
+                        BackupFault::ArchiveManifestMisplaced,
                     ));
                 }
                 let mut bytes = Vec::with_capacity(size as usize);
                 entry.read_to_end(&mut bytes).map_err(io_err)?;
-                let parsed: BackupManifest = serde_json::from_slice(&bytes)
-                    .map_err(|error| BackupServiceError::Validation(error.to_string()))?;
+                let parsed: BackupManifest =
+                    weaver_json::from_slice(&bytes).map_err(BackupServiceError::unusable)?;
                 if !parsed.format_version.is_legacy() {
                     return Err(BackupServiceError::UnsupportedFormat(
                         parsed.format_version.to_string(),
                     ));
                 }
                 validate_manifest_structure(&parsed)?;
-                std::fs::write(output_dir.join("manifest.json"), &bytes).map_err(io_err)?;
+                Disk::local()
+                    .write_blocking(&Location::local(output_dir.join("manifest.json")), &bytes)
+                    .map_err(io_err)?;
                 manifest = Some(parsed);
             }
             "backup.db" => {
                 if manifest.is_none() {
                     return Err(BackupServiceError::Validation(
-                        "backup archive is missing manifest.json as its first entry".into(),
+                        BackupFault::ArchiveManifestNotFirst,
                     ));
                 }
                 if saw_backup_db {
-                    return Err(BackupServiceError::Validation(
-                        "backup archive contains duplicate backup.db".to_string(),
-                    ));
+                    return Err(BackupServiceError::Validation(BackupFault::DatabaseTwice));
                 }
                 if size > backup_db_limit {
-                    return Err(BackupServiceError::Validation(format!(
-                        "backup.db exceeds {backup_db_limit} bytes"
-                    )));
+                    return Err(BackupServiceError::Validation(
+                        BackupFault::DatabaseTooLarge(backup_db_limit),
+                    ));
                 }
                 saw_backup_db = true;
                 unpack_regular_file_new(&mut entry, &output_dir.join("backup.db"))?;
@@ -1136,9 +1118,9 @@ pub(crate) fn unpack_plain_archive(
             // The legacy format only ever held these two members; its manifest
             // is refused outright if it declares anything else.
             other => {
-                return Err(BackupServiceError::Validation(format!(
-                    "backup archive contains unexpected entry {other}"
-                )));
+                return Err(BackupServiceError::Validation(
+                    BackupFault::EntryUnexpected(other.to_owned()),
+                ));
             }
         }
     }
@@ -1146,30 +1128,28 @@ pub(crate) fn unpack_plain_archive(
     consume_zero_tar_padding(&mut decoder)?;
     let mut compressed = decoder.finish();
     if std::io::copy(&mut compressed, &mut std::io::sink()).map_err(io_err)? != 0 {
-        return Err(BackupServiceError::Validation(
-            "backup contains data after its zstd frame".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::DataAfterFrame));
     }
-    let manifest = manifest.ok_or_else(|| {
-        BackupServiceError::Validation("backup archive is missing manifest.json".to_string())
-    })?;
+    let manifest = manifest
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::ArchiveManifestMissing))?;
     if !saw_backup_db {
-        return Err(BackupServiceError::Validation(
-            "backup archive is missing backup.db".to_string(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::DatabaseMissing));
     }
     Ok(manifest)
 }
 
 fn is_encrypted(path: &Path) -> Result<bool, BackupServiceError> {
     let mut header = [0u8; 10];
-    let mut file = File::open(path).map_err(io_err)?;
-    let read = file.read(&mut header).map_err(io_err)?;
+    let read = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(|file| file.read_at(0, &mut header))
+        .map_err(io_err)?;
     Ok(read >= ENCRYPT_MAGIC.len() && header[..ENCRYPT_MAGIC.len()] == *ENCRYPT_MAGIC)
 }
 
 #[cfg(test)]
 mod bundle_envelope_tests {
+    use super::super::faults::RestoreWarning;
     use super::*;
 
     #[test]
@@ -1266,8 +1246,7 @@ mod bundle_envelope_tests {
             .unwrap_err();
         assert!(matches!(
             error,
-            BackupServiceError::Validation(message)
-                if message.contains("undeclared data after its tar archive")
+            BackupServiceError::Validation(BackupFault::DataAfterArchive)
         ));
     }
 
@@ -1339,7 +1318,7 @@ mod bundle_envelope_tests {
     // A bundle written before extension packages were removed, complete with
     // the `managed-extensions/` payload and the inventory that declared it.
     fn legacy_package_bundle() -> Vec<u8> {
-        use super::super::manifest::{BACKUP_FORMAT_VERSION, BACKUP_SCOPE};
+        use super::super::manifest::{BACKUP_FORMAT_VERSION, BackupScope};
 
         let table = "settings";
         let rows = b"{\"key\":\"a\",\"value\":\"b\"}\n";
@@ -1347,9 +1326,10 @@ mod bundle_envelope_tests {
         let table_checksum = blake3::hash(rows).to_hex().to_string();
         let secrets_checksum = blake3::hash(secrets).to_hex().to_string();
         let digest = "a".repeat(64);
-        let manifest = serde_json::json!({
+        let table_part = format!("tables/{table}.ndjson");
+        let manifest = weaver_json::json!({
             "format_version": BACKUP_FORMAT_VERSION,
-            "scope": BACKUP_SCOPE,
+            "scope": BackupScope::StableState.as_str(),
             "created_at_epoch_ms": 0,
             "weaver_schema_version": 0,
             "source_weaver_version": "0.8.3",
@@ -1359,7 +1339,7 @@ mod bundle_envelope_tests {
                 table: { "rows": 1, "columns": ["key", "value"], "checksum": table_checksum }
             },
             "part_checksums": {
-                format!("tables/{table}.ndjson"): table_checksum,
+                table_part: table_checksum,
                 "instance-secrets.json": secrets_checksum,
             },
             "source_paths": {
@@ -1376,7 +1356,7 @@ mod bundle_envelope_tests {
             }],
             "notes": []
         });
-        let manifest_bytes = serde_json::to_vec(&manifest).unwrap();
+        let manifest_bytes = weaver_json::to_vec(&manifest).unwrap();
 
         let mut bytes = Vec::new();
         {
@@ -1428,7 +1408,7 @@ mod bundle_envelope_tests {
         let warning = manifest
             .legacy_package_warning()
             .expect("a carried package warns");
-        assert!(warning.contains("scripts directory"), "{warning}");
+        assert_eq!(warning, RestoreWarning::PackagesNotRestored(1));
     }
 
     #[test]

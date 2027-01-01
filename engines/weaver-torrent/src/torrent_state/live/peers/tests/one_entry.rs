@@ -17,7 +17,7 @@ fn from(addr: SocketAddr) -> SocketAddr {
 
 // The connection from `addr` reached us; returns its queue.
 fn incoming(peers: &PeerStates, addr: SocketAddr) -> PeerRx {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(addr),

@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::job_failure::{JobFailure, StoredFailureCause};
+use crate::jobs::model::{
+    ActiveStatus, DownloadState, PostState, RunState, StoredState, StoredStatus,
+};
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use crate::jobs::assembly::DetectedArchiveIdentity;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
+use weaver_server_disk::store::Location;
 
 #[derive(Debug, Clone)]
 pub struct ActiveJob {
@@ -13,17 +18,17 @@ pub struct ActiveJob {
     pub nzb_hash: [u8; 32],
     pub nzb_path: PathBuf,
     pub nzb_zstd: Vec<u8>,
-    pub output_dir: PathBuf,
+    pub output_dir: Location,
     pub created_at: u64,
     pub category: Option<String>,
     pub metadata: Vec<(String, String)>,
-    pub status: &'static str,
-    pub download_state: &'static str,
-    pub post_state: &'static str,
-    pub run_state: &'static str,
-    pub paused_resume_status: Option<&'static str>,
-    pub paused_resume_download_state: Option<&'static str>,
-    pub paused_resume_post_state: Option<&'static str>,
+    pub status: ActiveStatus,
+    pub download_state: DownloadState,
+    pub post_state: PostState,
+    pub run_state: RunState,
+    pub paused_resume_status: Option<ActiveStatus>,
+    pub paused_resume_download_state: Option<DownloadState>,
+    pub paused_resume_post_state: Option<PostState>,
     // Effective unpack password for restore. Database writes encrypt this
     // value; `None` keeps the NZB password and an empty string explicitly clears it.
     pub password_override: Option<String>,
@@ -84,21 +89,23 @@ pub struct RecoveredJob {
     pub job_id: JobId,
     pub nzb_hash: [u8; 32],
     pub nzb_path: PathBuf,
-    pub output_dir: PathBuf,
+    pub output_dir: Location,
     pub detected_archives: HashMap<u32, DetectedArchiveIdentity>,
     pub file_identities: HashMap<u32, ActiveFileIdentity>,
     pub complete_files: HashSet<NzbFileId>,
-    pub status: String,
-    pub download_state: Option<String>,
-    pub post_state: Option<String>,
-    pub run_state: Option<String>,
+    pub status: StoredStatus,
+    pub download_state: StoredState<DownloadState>,
+    pub post_state: StoredState<PostState>,
+    pub run_state: StoredState<RunState>,
     pub error: Option<String>,
+    // Why the job failed. `None` of one that has not.
+    pub failure_cause: Option<StoredFailureCause>,
     pub created_at: u64,
     pub queued_repair_at_epoch_ms: Option<f64>,
     pub queued_extract_at_epoch_ms: Option<f64>,
-    pub paused_resume_status: Option<String>,
-    pub paused_resume_download_state: Option<String>,
-    pub paused_resume_post_state: Option<String>,
+    pub paused_resume_status: Option<StoredStatus>,
+    pub paused_resume_download_state: StoredState<DownloadState>,
+    pub paused_resume_post_state: StoredState<PostState>,
     pub category: Option<String>,
     pub metadata: Vec<(String, String)>,
     // Manual queue-order position; `None` falls back to job-id order.
@@ -106,4 +113,13 @@ pub struct RecoveredJob {
     // Unpack password override: `None` = keep the NZB-derived password,
     // `Some("")` = explicitly no password, otherwise the override itself.
     pub password_override: Option<String>,
+}
+
+impl RecoveredJob {
+    // The failure the row keeps, `None` when it keeps neither a cause nor a
+    // message.
+    pub fn failure(&self) -> Option<JobFailure> {
+        (self.failure_cause.is_some() || self.error.is_some())
+            .then(|| JobFailure::from_stored(self.failure_cause.as_ref(), self.error.as_deref()))
+    }
 }

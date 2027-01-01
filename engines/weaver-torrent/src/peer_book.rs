@@ -20,23 +20,13 @@ use parking_lot::Mutex;
 
 use crate::peer_handle::{BookKey, PeerHandle};
 
-/// The SHA-256 hash of an I2P destination: what a `.b32.i2p` name encodes,
-/// and what an I2P tracker's compact peer entry carries.
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
-pub struct I2pHash(pub [u8; 32]);
-
-// What a peer is reached at is never written whole: a log names its kind.
-impl std::fmt::Debug for I2pHash {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("I2pHash(..)")
-    }
-}
+pub use weaver_i2p_proto::DestHash;
 
 /// What a peer with no IP address is reached at.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(crate) enum Endpoint {
     /// An I2P peer, at its destination.
-    I2p(I2pHash),
+    I2p(DestHash),
 }
 
 impl Endpoint {
@@ -262,7 +252,7 @@ mod tests {
     use super::*;
 
     fn i2p(byte: u8) -> Endpoint {
-        Endpoint::I2p(I2pHash([byte; 32]))
+        Endpoint::I2p(DestHash::new([byte; 32]))
     }
 
     // One endpoint has one handle however often it is named; each kind's
@@ -345,7 +335,7 @@ mod tests {
         for i in 0..10_000u32 {
             let mut hash = [0; 32];
             hash[..4].copy_from_slice(&i.to_le_bytes());
-            assert!(book.intern(Endpoint::I2p(I2pHash(hash))).is_some());
+            assert!(book.intern(Endpoint::I2p(DestHash::new(hash))).is_some());
         }
         assert_eq!(book.endpoint(held.handle()), Some(i2p(255)));
         assert_eq!(book.len(), 16);
@@ -372,6 +362,6 @@ mod tests {
     // Debug output names the kind of an I2P endpoint and never its bytes.
     #[test]
     fn an_i2p_hash_is_never_written() {
-        assert_eq!(format!("{:?}", i2p(0xab)), "I2p(I2pHash(..))");
+        assert_eq!(format!("{:?}", i2p(0xab)), "I2p(DestHash(..))");
     }
 }

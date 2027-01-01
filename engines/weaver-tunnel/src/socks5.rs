@@ -31,6 +31,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 use crate::error::TunnelError;
+use crate::front::Front;
 use crate::provider::{TunnelObserver, TunnelProvider, TunnelStream};
 
 const SOCKS5_VERSION: u8 = 0x05;
@@ -105,6 +106,46 @@ pub fn peer_is_permitted(peer: &SocketAddr) -> bool {
     peer.ip().is_loopback()
 }
 
+#[async_trait::async_trait]
+impl Front for Socks5Front {
+    const HELD: usize = 1024;
+
+    fn slots(&self) -> &Arc<tokio::sync::Semaphore> {
+        &self.slots
+    }
+
+    fn permits(&self, peer: &SocketAddr) -> bool {
+        let permitted = peer_is_permitted(peer);
+        if !permitted {
+            tracing::warn!(
+                proxy_config_id = self.proxy_config_id.as_str(),
+                %peer,
+                "refused a non-loopback peer on a tunnel SOCKS5 front"
+            );
+        }
+        permitted
+    }
+
+    async fn carry(self: Arc<Self>, stream: TcpStream, _: SocketAddr) {
+        if let Err(failure) = self.handle_connection(stream).await {
+            tracing::debug!(
+                proxy_config_id = self.proxy_config_id.as_str(),
+                failure = %failure,
+                "tunnel SOCKS5 connection ended early"
+            );
+        }
+    }
+
+    fn accept_failed(&self, error: std::io::Error) -> Option<Duration> {
+        tracing::warn!(
+            proxy_config_id = self.proxy_config_id.as_str(),
+            error = %error,
+            "tunnel SOCKS5 front stopped accepting"
+        );
+        None
+    }
+}
+
 impl Socks5Front {
     #[cfg(any(test, feature = "test-support"))]
     pub fn new(
@@ -144,51 +185,7 @@ impl Socks5Front {
 
     // Accept loop. Runs until `shutdown` is notified or the listener dies.
     pub async fn serve(self: Arc<Self>, listener: TcpListener, shutdown: Arc<tokio::sync::Notify>) {
-        // Owning the tasks closes every carried stream when the front is revoked.
-        let mut connections = tokio::task::JoinSet::new();
-        loop {
-            let accepted = tokio::select! {
-                biased;
-                () = shutdown.notified() => break,
-                _ = connections.join_next(), if !connections.is_empty() => continue,
-                accepted = listener.accept(), if connections.len() < 1024 => accepted,
-            };
-            match accepted {
-                Ok((stream, peer)) => {
-                    let Ok(slot) = self.slots.clone().try_acquire_owned() else {
-                        continue;
-                    };
-                    if !peer_is_permitted(&peer) {
-                        tracing::warn!(
-                            proxy_config_id = self.proxy_config_id.as_str(),
-                            %peer,
-                            "refused a non-loopback peer on a tunnel SOCKS5 front"
-                        );
-                        continue;
-                    }
-                    let front = Arc::clone(&self);
-                    connections.spawn(async move {
-                        let _slot = slot;
-                        if let Err(failure) = front.handle_connection(stream).await {
-                            tracing::debug!(
-                                proxy_config_id = front.proxy_config_id.as_str(),
-                                failure = %failure,
-                                "tunnel SOCKS5 connection ended early"
-                            );
-                        }
-                    });
-                }
-                Err(error) => {
-                    tracing::warn!(
-                        proxy_config_id = self.proxy_config_id.as_str(),
-                        error = %error,
-                        "tunnel SOCKS5 front stopped accepting"
-                    );
-                    break;
-                }
-            }
-        }
-        connections.shutdown().await;
+        crate::front::serve(Arc::clone(&self), listener, shutdown).await;
         tracing::debug!(
             proxy_config_id = self.proxy_config_id.as_str(),
             "tunnel SOCKS5 front stopped"
@@ -197,7 +194,7 @@ impl Socks5Front {
 
     async fn handle_connection(&self, mut stream: TcpStream) -> Result<(), Socks5Failure> {
         // The negotiation is bounded; the tunnelled conversation that follows
-        // is not (an indexer response can legitimately take as long as the
+        // is not (a site's response can legitimately take as long as the
         // request timeout the consumer's own client enforces).
         let (host, port) = match tokio::time::timeout(
             self.timeout.min(Duration::from_secs(5)),
@@ -234,31 +231,21 @@ impl Socks5Front {
                 );
                 return result;
             }
-            result = tokio::time::timeout(self.timeout, self.provider.dial_observed(&host, port, outcome)) => result,
+            result = self.dial_target(&host, port, outcome) => result,
         };
         tracing::debug!(
             proxy_config_id = self.proxy_config_id.as_str(),
             host = host.as_str(),
             port,
-            reached = matches!(dialled, Ok(Ok(_))),
+            reached = dialled.is_ok(),
             elapsed_ms = began.elapsed().as_millis(),
             "tunnel SOCKS5 dial finished"
         );
         let mut upstream = match dialled {
-            Ok(Ok(upstream)) => upstream,
-            Ok(Err(error)) => {
+            Ok(upstream) => upstream,
+            Err(error) => {
                 self.report_failure(&error);
                 let _ = reply(&mut stream, reply_code_for(&error)).await;
-                return Err(Socks5Failure::Dial(error));
-            }
-            Err(_) => {
-                let error = TunnelError::Dial {
-                    host: host.clone(),
-                    port,
-                    detail: "the tunnel did not answer in time".to_string(),
-                };
-                self.report_failure(&error);
-                let _ = reply(&mut stream, REPLY_HOST_UNREACHABLE).await;
                 return Err(Socks5Failure::Dial(error));
             }
         };
@@ -267,6 +254,29 @@ impl Socks5Front {
         reply(&mut stream, REPLY_SUCCEEDED).await?;
         upstream.write_all(&pending).await?;
         self.pump(stream, upstream).await
+    }
+
+    // The tunnel's answer for `host`, or a dial error once it gave none
+    // within the front's wait.
+    async fn dial_target(
+        &self,
+        host: &str,
+        port: u16,
+        outcome: Arc<crate::bridge::ConnectionOutcome>,
+    ) -> Result<Box<dyn TunnelStream>, TunnelError> {
+        match tokio::time::timeout(
+            self.timeout,
+            self.provider.dial_observed(host, port, outcome),
+        )
+        .await
+        {
+            Ok(result) => result,
+            Err(_) => Err(TunnelError::Dial {
+                host: crate::i2p::shown(host),
+                port,
+                cause: crate::error::DialCause::TunnelSilent,
+            }),
+        }
     }
 
     async fn read_until_closed(
@@ -292,7 +302,7 @@ impl Socks5Front {
 
     fn report_failure(&self, error: &TunnelError) {
         self.observer
-            .tunnel_dial_failed(&self.proxy_config_id, &error.to_string());
+            .tunnel_dial_failed(&self.proxy_config_id, error);
     }
 
     async fn pump(
@@ -413,10 +423,30 @@ impl Socks5Front {
 // classification in `transport_proxy` fire.
 fn reply_code_for(error: &TunnelError) -> u8 {
     match error {
-        TunnelError::Dial { detail, .. } if detail.contains("ConnectFailed") => {
-            REPLY_CONNECTION_REFUSED
+        TunnelError::Dial { cause, .. } => {
+            use crate::error::{ChannelRefusal, DialCause};
+            match cause {
+                DialCause::ChannelRefused(ChannelRefusal::ConnectFailed) | DialCause::Refused => {
+                    REPLY_CONNECTION_REFUSED
+                }
+                DialCause::ChannelRefused(
+                    ChannelRefusal::AdministrativelyProhibited
+                    | ChannelRefusal::UnknownChannelType
+                    | ChannelRefusal::ResourceShortage
+                    | ChannelRefusal::Other(_),
+                )
+                | DialCause::Session(_)
+                | DialCause::DestinationSilent
+                | DialCause::ChannelSilent
+                | DialCause::TunnelSilent
+                | DialCause::Unaddressable
+                | DialCause::Unreachable
+                | DialCause::NoSocket
+                | DialCause::ConnectSilent
+                | DialCause::NoUsableAddress
+                | DialCause::Name(_) => REPLY_HOST_UNREACHABLE,
+            }
         }
-        TunnelError::Dial { .. } => REPLY_HOST_UNREACHABLE,
         _ => REPLY_GENERAL_FAILURE,
     }
 }
@@ -513,7 +543,7 @@ mod tests {
     }
 
     impl TunnelObserver for RecordingObserver {
-        fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &str) {
+        fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &TunnelError) {
             self.failures
                 .lock()
                 .expect("failures")
@@ -576,7 +606,7 @@ mod tests {
             .expect("connect");
         assert_eq!(greet(&mut stream).await, [SOCKS5_VERSION, METHOD_NO_AUTH]);
 
-        let name = b"indexer.internal";
+        let name = b"files.internal";
         let mut request = vec![
             SOCKS5_VERSION,
             CMD_CONNECT,
@@ -595,7 +625,7 @@ mod tests {
         // The name is handed over unresolved: remote DNS is the whole point.
         assert_eq!(
             provider.dialled(),
-            vec![("indexer.internal".to_string(), 443)]
+            vec![("files.internal".to_string(), 443)]
         );
 
         stream.write_all(b"ping").await.expect("payload");
@@ -720,9 +750,11 @@ mod tests {
     #[tokio::test]
     async fn a_refused_dial_is_reported_to_the_observer_and_answered_with_a_failure_code() {
         let provider = FakeProvider::failing(TunnelError::Dial {
-            host: "indexer.internal".to_string(),
+            host: "files.internal".to_string(),
             port: 443,
-            detail: "ConnectFailed".to_string(),
+            cause: crate::error::DialCause::ChannelRefused(
+                crate::error::ChannelRefusal::ConnectFailed,
+            ),
         });
         let observer = RecordingObserver::new();
         let (addr, _shutdown) = start_front(
@@ -735,7 +767,7 @@ mod tests {
             .await
             .expect("connect");
         greet(&mut stream).await;
-        let name = b"indexer.internal";
+        let name = b"files.internal";
         let mut request = vec![
             SOCKS5_VERSION,
             CMD_CONNECT,
@@ -751,7 +783,7 @@ mod tests {
         let failures = observer.failures.lock().expect("failures").clone();
         assert_eq!(failures.len(), 1, "{failures:?}");
         assert!(
-            failures[0].starts_with("proxy-front: tunnel could not reach indexer.internal:443"),
+            failures[0].starts_with("proxy-front: tunnel could not reach files.internal:443"),
             "{failures:?}"
         );
     }

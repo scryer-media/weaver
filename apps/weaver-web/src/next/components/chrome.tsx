@@ -3,10 +3,12 @@
 
 import type { CSSProperties, ReactNode } from "react";
 import { memo, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { remoteHeading } from "@/lib/android-focus";
 import { useTranslate } from "@/lib/context/translate-context";
 import { LoadingMark } from "@/lib/loading-mark";
 import { cn } from "@/lib/utils";
 import { WV } from "../data/palette";
+import { onTv } from "./tv-frame";
 
 /** Uppercase 10.5/600/0.14em label. Rail blocks use `tone="rail"`, headers "header". */
 export const Eyebrow = memo(function Eyebrow({
@@ -56,13 +58,19 @@ export function SectionHeader({
   sticky?: boolean;
   noteTestId?: string;
 }) {
+  const wraps = note !== undefined && onTv();
   return (
     <div
+      {...remoteHeading}
       className={cn(
         "flex h-[30px] flex-none items-center gap-[10px] border-b border-wv-line-strong bg-wv-section px-4 sm:px-6",
         // The touch layout draws a section's title as the heading over its card.
         "wv-touch:h-[42px] wv-touch:border-b-0 wv-touch:bg-transparent wv-touch:pt-1 wv-touch:pr-4 wv-touch:pl-7",
         sticky && "sticky top-0 z-[5] wv-touch:static",
+        // Held a pixel over the edge: on it, a rounded pixel of the rows shows above.
+        sticky && onTv() && "-top-px",
+        // Nothing on the TV shows a cut-off note in full, so it takes the lines it needs.
+        wraps && "h-auto min-h-[30px] py-[5px]",
       )}
     >
       {lead}
@@ -76,7 +84,10 @@ export function SectionHeader({
       {note === undefined ? null : (
         <span
           data-testid={noteTestId}
-          className="ml-auto truncate font-wv-mono text-[11px] text-wv-note"
+          className={cn(
+            "ml-auto font-wv-mono text-[11px] text-wv-note",
+            wraps ? "min-w-0 text-right" : "truncate",
+          )}
         >
           {note}
         </span>
@@ -199,7 +210,9 @@ export function MetricCell({
       </div>
       <div
         className={cn(
-          "truncate font-wv-mono",
+          "font-wv-mono",
+          // Nothing on the TV shows a cut-off note in full.
+          onTv() ? "[overflow-wrap:anywhere]" : "truncate",
           // A phone keeps no empty line under a value.
           note === undefined && "wv-touch:hidden",
           variant === "stat" || variant === "hero"
@@ -388,9 +401,8 @@ export function Field({
   );
 }
 
-/** The warn-toned chip on every surface whose feature is still in beta. */
-export function BetaTag({ className }: { className?: string }) {
-  const t = useTranslate();
+/** The warn-toned chip that says how finished a surface's feature is. */
+function StageTag({ label, className }: { label: string; className?: string }) {
   return (
     <span
       className={cn(
@@ -398,9 +410,21 @@ export function BetaTag({ className }: { className?: string }) {
         className,
       )}
     >
-      {t("next.settings.beta")}
+      {label}
     </span>
   );
+}
+
+/** The chip on every surface whose feature is still in alpha. */
+export function AlphaTag({ className }: { className?: string }) {
+  const t = useTranslate();
+  return <StageTag label={t("next.settings.alpha")} className={className} />;
+}
+
+/** The chip on every surface whose feature is still in beta. */
+export function BetaTag({ className }: { className?: string }) {
+  const t = useTranslate();
+  return <StageTag label={t("next.settings.beta")} className={className} />;
 }
 
 /** A torrent's chip before its name, in the beta marker's shape; an NZB job carries none. */
@@ -786,14 +810,11 @@ export function EmptyState({
   centered = false,
   action,
   testId,
-  help = false,
   className,
 }: {
   title: string;
-  body: string;
+  body?: string;
   testId?: string;
-  /** The body explains rather than reports, so the touch layout leaves it out. */
-  help?: boolean;
   className?: string;
   loading?: boolean;
   /** Fill the pane and sit in the middle of it: for a screen with nothing at all to show. */
@@ -808,6 +829,7 @@ export function EmptyState({
     <div
       data-testid={testId}
       role={loading ? "status" : undefined}
+      data-wv-on-its-way={loading ? "" : undefined}
       className={cn(
         "flex gap-4 px-4 sm:px-6 py-10",
         centered
@@ -827,11 +849,9 @@ export function EmptyState({
         <div className="font-wv-title text-[14px] font-semibold text-wv-fg">
           {title}
         </div>
-        <div
-          className={cn("text-[13px] text-wv-muted", help && "wv-touch:hidden")}
-        >
-          {body}
-        </div>
+        {body === undefined ? null : (
+          <div className="text-[13px] text-wv-muted">{body}</div>
+        )}
       </div>
       {action}
     </div>

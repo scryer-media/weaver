@@ -279,6 +279,13 @@ export function formatDayClock(epochMs: number | null | undefined): string {
   });
 }
 
+/** The time of a moment today, and the day with it of any other. */
+export function formatWhen(epochMs: number | null | undefined): string {
+  return epochMs != null && epochMs >= startOfDay(Date.now())
+    ? formatClock(epochMs)
+    : formatDayClock(epochMs);
+}
+
 /** Hostnames for a sentence: the first few, then how many more there are. */
 export function formatHostnames(names: readonly string[], shown = 3): string {
   const listed = names.slice(0, shown).join(", ");

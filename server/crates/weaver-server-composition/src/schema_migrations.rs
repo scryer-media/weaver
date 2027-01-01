@@ -20,6 +20,7 @@ use sqlx::AssertSqlSafe;
 use sqlx::SqlitePool;
 use sqlx::sqlite::SqlitePoolOptions;
 use std::path::{Path, PathBuf};
+use weaver_server_db::persistence::store_fault::{MigrationFault, WorkerFault};
 use weaver_server_migrations::schema_migrations as runner;
 
 pub(crate) use weaver_server_migrations::schema_migrations::candidate_attributes_v160;
@@ -29,18 +30,41 @@ pub(crate) mod history_release_name_v87;
 pub(crate) mod history_retention_v89;
 pub(crate) mod history_search_key_v88;
 mod history_swept_v91;
+#[cfg(test)]
+pub(crate) mod i2p_browsing_v208;
+#[cfg(test)]
+pub(crate) mod i2p_first_enable_v204;
+#[cfg(test)]
+pub(crate) mod i2p_site_favorites_v209;
+#[cfg(test)]
+pub(crate) mod i2p_site_icons_v212;
+#[cfg(test)]
+pub(crate) mod i2p_site_scripts_v211;
+#[cfg(test)]
+pub(crate) mod i2p_source_kinds_v201;
+#[cfg(test)]
+pub(crate) mod i2p_starter_list_v203;
 pub(crate) mod networking_bandwidth_v94;
 pub(crate) mod nzb_tables_v85;
 pub(crate) mod proxy_dns_v125;
 pub(crate) mod proxy_resolver_v64;
+#[cfg(test)]
+pub(crate) mod rss_feed_fault_backfill_v214;
+#[cfg(test)]
+pub(crate) mod rss_feed_faults_v207;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
+#[cfg(test)]
+pub(crate) mod secret_links_v206;
 pub(crate) mod server_limit_v92;
+pub(crate) mod stored_forms_v200;
 pub(crate) use weaver_server_migrations::schema_migrations::job_attributes_v157;
 pub(crate) use weaver_server_migrations::schema_migrations::rss_attributes_v158;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_saved_peers_v156;
 pub mod torrent_private_v126;
+#[cfg(test)]
+pub(crate) mod upgrade_run_failure_v213;
 pub(crate) use weaver_server_migrations::schema_migrations::tracker_hosts_v105;
 pub(crate) mod unwanted_extensions_v56;
 
@@ -61,7 +85,7 @@ pub fn run_embedded_migrations_on_path_blocking(path: &Path) -> Result<(), State
     let handle = std::thread::spawn(move || run_embedded_migrations_on_path_thread(path));
     handle
         .join()
-        .map_err(|_| StateError::Database("schema migration worker thread panicked".to_string()))?
+        .map_err(|_| StateError::from(WorkerFault::MigrationPanicked))?
 }
 
 fn run_embedded_migrations_on_path_thread(path: PathBuf) -> Result<(), StateError> {
@@ -182,6 +206,13 @@ async fn run_committed_prework(
                     nzb_tables_v85::CommittedBatches::CandidateAttributes,
                 )
                 .await?;
+            } else if hook_id.as_str() == stored_forms_v200::HOOK_ID {
+                for batches in [
+                    nzb_tables_v85::CommittedBatches::FailureCauses,
+                    nzb_tables_v85::CommittedBatches::EventKinds,
+                ] {
+                    nzb_tables_v85::run_committed_batches(pool, batches).await?;
+                }
             }
         }
     }
@@ -194,7 +225,8 @@ async fn run_rust_hook(
     version: i64,
     install_kind: MigrationInstallKind,
 ) -> Result<(), StateError> {
-    migration_hook_ids::validate_migration_hook_id(hook_id).map_err(StateError::Database)?;
+    migration_hook_ids::validate_migration_hook_id(hook_id)
+        .map_err(|error| StateError::from(MigrationFault::UnknownHook(error.0)))?;
     match hook_id {
         "adopt_legacy_schema_to_21" => adopt_legacy_schema_to_21(tx, version, install_kind).await,
         "upgrade_to_schema_22" => upgrade_to_schema_22(tx).await,
@@ -260,11 +292,18 @@ async fn run_rust_hook(
         rss_attributes_v158::HOOK_ID => {
             rss_attributes_v158::move_rss_attributes(&mut SqlConn::Sqlite(tx)).await
         }
+        stored_forms_v200::HOOK_ID => {
+            stored_forms_v200::store_one_form_past_history(
+                &mut SqlConn::Sqlite(tx),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+        }
         // The committed prework moved every row before this transaction
         // began, and the transaction begins only once it has finished.
         history_attributes_v159::HOOK_ID | candidate_attributes_v160::HOOK_ID => Ok(()),
-        other => Err(StateError::Database(format!(
-            "unknown migration hook id '{other}'"
+        other => Err(StateError::from(MigrationFault::UnknownHook(
+            other.to_owned(),
         ))),
     }
 }
@@ -694,6 +733,29 @@ mod tests {
         assert_eq!(gone, 0, "the kind-blind staging index is dropped");
     }
 
+    // 0170: a job's archive password is read by its key.
+    #[tokio::test]
+    async fn migration_170_adds_the_upload_job_passwords_table() {
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(170), true)
+            .await
+            .unwrap();
+        let sql = "EXPLAIN QUERY PLAN SELECT password FROM upload_job_passwords WHERE job_id = 1";
+        let plan: Vec<(i64, i64, i64, String)> =
+            sqlx::query_as(sql).fetch_all(&pool).await.unwrap();
+        assert!(
+            plan.iter()
+                .any(|(_, _, _, detail)| detail.contains("upload_job_passwords")),
+            "{sql}: {plan:?}"
+        );
+    }
+
     // 0150: an upload job kept before it reads no accepted articles, and the
     // count is stored once a run ends.
     #[tokio::test]
@@ -743,6 +805,334 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stored, 7);
+    }
+
+    // A paired device is found by its token's hash through an index, and one
+    // token names one device.
+    #[tokio::test]
+    async fn the_paired_devices_migration_indexes_its_lookup() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("Devices paired"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        let insert = "INSERT INTO paired_devices (token_hash, platform, paired_at, last_seen_at)
+                      VALUES (x'01', 'mac', 1, 1)";
+        sqlx::query(insert).execute(&pool).await.unwrap();
+        assert!(sqlx::query(insert).execute(&pool).await.is_err());
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN SELECT id FROM paired_devices WHERE token_hash = x'01'",
+        )
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter().all(|(.., step)| step.starts_with("SEARCH")),
+            "{plan:?}"
+        );
+    }
+
+    // Every lookup of the OAuth tables goes through an index, and what belongs
+    // to an app or a link goes with it.
+    #[tokio::test]
+    async fn the_oauth_migration_indexes_its_lookups_and_cascades() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("OAuth clients"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        sqlx::query("PRAGMA foreign_keys = ON")
+            .execute(&pool)
+            .await
+            .unwrap();
+        for statement in [
+            "INSERT INTO oauth_clients (client_id, name, created_at) VALUES ('c', 'n', 1), ('d', 'n', 1)",
+            "INSERT INTO oauth_client_redirect_uris VALUES ('c', 'https://c/'), ('d', 'https://d/')",
+            "INSERT INTO oauth_grants (id, client_id, redirect_uri, scope, created_at, last_used_at)
+             VALUES (1, 'c', 'https://c/', 'read', 1, 1), (2, 'd', 'https://d/', 'read', 1, 1)",
+            "INSERT INTO oauth_codes VALUES (x'01', 'c', 'https://c/', 'read', 'x', 9, 2, 1),
+                                            (x'02', 'c', 'https://c/', 'read', 'x', 9, NULL, NULL)",
+            "INSERT INTO oauth_tokens
+                (grant_id, refresh_hash, access_hash, access_expires_at, refresh_expires_at, created_at)
+             VALUES (1, x'01', x'01', 9, 9, 1), (2, x'02', x'02', 9, 9, 1)",
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+        }
+        for (statement, index) in [
+            (
+                "SELECT grant_id FROM oauth_tokens WHERE access_hash = x'01'",
+                "idx_oauth_tokens_access",
+            ),
+            (
+                "SELECT grant_id FROM oauth_tokens WHERE refresh_hash = x'01'",
+                "idx_oauth_tokens_refresh",
+            ),
+            (
+                "DELETE FROM oauth_tokens WHERE grant_id = 1 AND refresh_expires_at <= 1",
+                "idx_oauth_tokens_grant",
+            ),
+            (
+                "DELETE FROM oauth_grants WHERE id IN (
+                     SELECT grant_id FROM oauth_tokens
+                     WHERE consumed_at IS NULL AND refresh_expires_at <= 1
+                     ORDER BY refresh_expires_at LIMIT 10)",
+                "idx_oauth_tokens_expiry",
+            ),
+            (
+                "SELECT g.id FROM oauth_grants g
+                 JOIN oauth_clients c ON c.client_id = g.client_id
+                 WHERE (SELECT t.refresh_expires_at FROM oauth_tokens t
+                     WHERE t.grant_id = g.id AND t.consumed_at IS NULL) > 1
+                 ORDER BY g.id DESC LIMIT 50 OFFSET 0",
+                "idx_oauth_tokens_live",
+            ),
+            (
+                "DELETE FROM oauth_codes WHERE expires_at <= 1",
+                "idx_oauth_codes_expiry",
+            ),
+            (
+                "DELETE FROM oauth_clients WHERE created_at < 1 AND NOT EXISTS
+                    (SELECT 1 FROM oauth_grants g WHERE g.client_id = oauth_clients.client_id)",
+                "idx_oauth_grants_client",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {statement}"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(
+                plan.iter().any(|(.., step)| step.contains(index)),
+                "{statement}: {plan:?}"
+            );
+        }
+
+        let counts = "SELECT (SELECT COUNT(*) FROM oauth_client_redirect_uris),
+                             (SELECT COUNT(*) FROM oauth_grants),
+                             (SELECT COUNT(*) FROM oauth_codes),
+                             (SELECT COUNT(*) FROM oauth_tokens)";
+        for (statement, left) in [
+            ("DELETE FROM oauth_grants WHERE id = 1", (2, 1, 1, 1)),
+            (
+                "DELETE FROM oauth_clients WHERE client_id = 'c'",
+                (1, 1, 0, 1),
+            ),
+            (
+                "DELETE FROM oauth_clients WHERE client_id = 'd'",
+                (0, 0, 0, 0),
+            ),
+        ] {
+            sqlx::query(statement).execute(&pool).await.unwrap();
+            let kept: (i64, i64, i64, i64) = sqlx::query_as(counts).fetch_one(&pool).await.unwrap();
+            assert_eq!(kept, left, "{statement}");
+        }
+    }
+
+    // One secret, one row for each recovery code, one passkey for each
+    // credential, and an index behind every lookup.
+    #[tokio::test]
+    async fn the_one_time_code_and_passkey_migration_keys_its_tables() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("One-time codes"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+        let code = "INSERT INTO one_time_code (id, secret, algorithm, digits, period_seconds)
+                    VALUES";
+        let recovery = "INSERT INTO one_time_recovery_codes (code_hash) VALUES";
+        let passkey = "INSERT INTO passkeys (credential_id, name, rp_id, user_handle, created_at,
+                           credential_format, credential) VALUES";
+        for (statement, kept) in [
+            (format!("{code} (1, 's', 'SHA1', 6, 30)"), true),
+            (format!("{code} (1, 's', 'SHA1', 6, 30)"), false),
+            (format!("{code} (2, 's', 'SHA1', 6, 30)"), false),
+            (format!("{recovery} (x'01'), (x'02')"), true),
+            (format!("{recovery} (x'01')"), false),
+            (
+                format!("{passkey} (x'01', 'n', 'h', x'02', 1, 1, x'03')"),
+                true,
+            ),
+            (
+                format!("{passkey} (x'01', 'n', 'i', x'02', 1, 1, x'03')"),
+                false,
+            ),
+        ] {
+            let saved = sqlx::query(sqlx::AssertSqlSafe(statement.as_str()))
+                .execute(&pool)
+                .await;
+            assert_eq!(saved.is_ok(), kept, "{statement}");
+        }
+        for (statement, index) in [
+            (
+                "SELECT id FROM passkeys WHERE credential_id = x'01'",
+                "idx_passkeys_credential",
+            ),
+            (
+                "SELECT id FROM passkeys WHERE rp_id = 'h' ORDER BY id LIMIT 1",
+                "idx_passkeys_rp",
+            ),
+            (
+                "UPDATE one_time_recovery_codes SET used_at = 1
+                 WHERE code_hash = x'01' AND used_at IS NULL",
+                "sqlite_autoindex_one_time_recovery_codes_1",
+            ),
+        ] {
+            let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(sqlx::AssertSqlSafe(format!(
+                "EXPLAIN QUERY PLAN {statement}"
+            )))
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert!(
+                plan.iter()
+                    .all(|(.., step)| step.contains(index) && !step.contains("TEMP B-TREE")),
+                "{statement}: {plan:?}"
+            );
+        }
+    }
+
+    // Sessions kept before the sign-in provider were signed in with the
+    // password, and there is at most one provider.
+    #[tokio::test]
+    async fn the_sign_in_provider_migration_keeps_password_sessions() {
+        let catalog = embedded_catalog().unwrap();
+        let version = catalog
+            .migrations
+            .iter()
+            .find(|migration| migration.description.starts_with("OpenID Connect provider"))
+            .unwrap()
+            .version;
+        let payload = embedded_payload_bytes().unwrap();
+        let pool = SqlitePoolOptions::new()
+            .max_connections(1)
+            .connect("sqlite::memory:")
+            .await
+            .unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(version - 1), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO browser_sessions
+                (token_hash, csrf_verifier, origin, created_at, expires_at)
+             VALUES ('hash', 'csrf', 'http://localhost', 1, 2)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+
+        apply_version_range(
+            &pool,
+            &catalog,
+            &payload,
+            MigrationInstallKind::Upgrade,
+            version,
+            version,
+        )
+        .await
+        .unwrap();
+
+        let kept: (String, Option<String>) =
+            sqlx::query_as("SELECT sign_in, sign_in_subject FROM browser_sessions")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, ("password".to_string(), None));
+
+        // Ending one account's sessions reads the unexpired ones by the
+        // expiry index, not the whole table.
+        let plan: Vec<(i64, i64, i64, String)> = sqlx::query_as(
+            "EXPLAIN QUERY PLAN UPDATE browser_sessions SET revoked_at = ?1
+             WHERE expires_at > ?2 AND revoked_at IS NULL
+               AND sign_in = ?3 AND sign_in_subject = ?4",
+        )
+        .bind(1_i64)
+        .bind(1_i64)
+        .bind("oidc")
+        .bind("subject")
+        .fetch_all(&pool)
+        .await
+        .unwrap();
+        assert!(
+            plan.iter()
+                .any(|(.., step)| step.contains("idx_browser_sessions_expiry")),
+            "{plan:?}"
+        );
+        for (id, kept) in [(1, true), (1, false), (2, false)] {
+            let saved = sqlx::query(
+                "INSERT INTO oidc_provider
+                    (id, display_name, issuer, client_id, client_secret, extra_scopes,
+                     groups_claim, enabled, password_login_disabled)
+                 VALUES (?1, 'n', 'i', 'c', 's', '', 'groups', 0, 0)",
+            )
+            .bind(id)
+            .execute(&pool)
+            .await;
+            assert_eq!(saved.is_ok(), kept, "id {id}");
+        }
     }
 
     // 0151: an upload job kept before chose no servers, and a job's choice
@@ -1062,7 +1452,7 @@ mod tests {
             .collect();
         many[0] = format!("{}:6881", address(0));
         many[MAX_OPERATOR_BANS] = format!("{}:6881", address(MAX_OPERATOR_BANS));
-        let many = serde_json::to_string(&many).unwrap();
+        let many = weaver_json::to_string(&many).unwrap();
         for job_id in 1..=70_i64 {
             sqlx::query(
                 "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state)
@@ -1200,7 +1590,7 @@ mod tests {
         let catalog = embedded_catalog().unwrap();
         let payload = embedded_payload_bytes().unwrap();
         // The secret was written plain by old builds and sealed by later ones.
-        let sealed = crate::persistence::encryption::encrypt_value(
+        let sealed = crate::persistence::encryption::seal_value(
             &crate::persistence::encryption::EncryptionKey::generate(),
             &"ab".repeat(32),
         )
@@ -1606,7 +1996,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 165);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 214);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -2188,8 +2578,17 @@ mod tests {
                 "idx_torrents_added",
                 "idx_torrents_category_added",
                 "idx_torrents_category_private_added",
+                "idx_torrents_files_dir",
+                "idx_torrents_move_to",
                 "idx_torrents_private_added",
-                "idx_torrents_retiring"
+                "idx_torrents_retiring",
+                "idx_torrents_save_path",
+                "idx_torrents_storage_dir",
+                "idx_torrents_title_key",
+                "idx_torrents_title_key_bare",
+                "idx_torrents_title_key_bare_unfinished",
+                "idx_torrents_title_key_unfinished",
+                "idx_torrents_total_length"
             ]
         );
         let page: Vec<i64> = sqlx::query_scalar(
@@ -2238,6 +2637,7 @@ mod tests {
                     ids: ids.clone(),
                     none,
                     known: vec![3, 4, 5],
+                    ..CategoryIds::default()
                 }),
                 hashes: None,
                 private: None,
@@ -2378,6 +2778,7 @@ mod tests {
                     ids: vec![3],
                     none: false,
                     known: vec![3, 4],
+                    ..CategoryIds::default()
                 }),
                 "idx_torrents_category_private_added",
             ),
@@ -2386,6 +2787,7 @@ mod tests {
                     ids: vec![3],
                     none: true,
                     known: vec![3, 4],
+                    ..CategoryIds::default()
                 }),
                 "idx_torrents_category_private_added",
             ),
@@ -2620,7 +3022,7 @@ mod tests {
                     .collect(),
                 _ => vec![pair(FULL_FILE_NAMES_METADATA_KEY, format!(" {record}"))],
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         // A list's key and value pairs, any other element passed over.
         let expected = |job_id: i64| -> Vec<(String, String)> {
@@ -2628,7 +3030,7 @@ mod tests {
                 3 => Vec::new(),
                 9 => vec![pair("a", "1".into()), pair("b", "2".into())],
                 _ => stored(job_id)
-                    .and_then(|text| serde_json::from_str(&text).ok())
+                    .and_then(|text| weaver_json::from_str(&text).ok())
                     .unwrap_or_default(),
             }
         };
@@ -2750,7 +3152,7 @@ mod tests {
                     .collect(),
                 _ => return Some("not a list".to_owned()),
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         // A list's key and value pairs, any other element passed over.
         let expected = |id: i64| -> Vec<(String, String)> {
@@ -2758,7 +3160,7 @@ mod tests {
                 return vec![pair("a", "1".into()), pair("b", "2".into())];
             }
             stored(id)
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|text| weaver_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
         const FEEDS: i64 = 300;
@@ -2866,7 +3268,7 @@ mod tests {
             .unwrap();
         // `[["k","…"]]` is ten bytes beside its value.
         let list = |bytes: usize| -> String {
-            let text = serde_json::to_string(&vec![("k", "v".repeat(bytes - 10))]).unwrap();
+            let text = weaver_json::to_string(&vec![("k", "v".repeat(bytes - 10))]).unwrap();
             assert_eq!(text.len(), bytes);
             text
         };
@@ -2959,7 +3361,7 @@ mod tests {
                     pair("drone", "x".into()),
                 ],
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         // A list's key and value pairs, any other element passed over.
         let expected = |id: i64| -> Vec<(String, String)> {
@@ -2971,7 +3373,7 @@ mod tests {
                 ];
             }
             stored(id)
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|text| weaver_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
         const JOBS: i64 = 300;
@@ -3160,6 +3562,7 @@ mod tests {
         assert_eq!(
             names,
             [
+                "idx_job_history_attributes_job_key_position",
                 "idx_job_history_attributes_key_completed_job",
                 "idx_job_history_attributes_key_value_completed_job",
                 "idx_job_history_attributes_validated_archive_password",
@@ -3179,7 +3582,7 @@ mod tests {
             }),
             metadata_has_key: has.map(str::to_owned),
             category: category.map(str::to_owned),
-            statuses: Some(vec!["complete".to_owned()]),
+            statuses: Some(vec![crate::jobs::model::HistoryStatus::Complete]),
             limit,
             offset,
             order,
@@ -3288,10 +3691,13 @@ mod tests {
                     ),
                     "{statement}: {plan:?}"
                 );
+                // A job's earlier copy of the pair is one seek, not a walk
+                // of its rows.
+                let duplicate = "SEARCH d USING COVERING INDEX \
+                     idx_job_history_attributes_job_key_position \
+                     (job_id=? AND key=? AND position<?)";
                 assert!(
-                    plan.iter().any(|step| step
-                        == "SEARCH d USING INDEX sqlite_autoindex_job_history_attributes_1 \
-                            (job_id=? AND position<?)"),
+                    plan.iter().any(|step| step == duplicate),
                     "{statement}: {plan:?}"
                 );
                 assert!(
@@ -3374,7 +3780,7 @@ mod tests {
                     .collect(),
                 _ => return Some("not a list".to_owned()),
             };
-            Some(serde_json::to_string(&list).unwrap())
+            Some(weaver_json::to_string(&list).unwrap())
         };
         let expected = |id: i64| -> Vec<(String, String)> {
             if id % 5 == 2 {
@@ -3385,7 +3791,7 @@ mod tests {
                 ];
             }
             stored(id)
-                .and_then(|text| serde_json::from_str(&text).ok())
+                .and_then(|text| weaver_json::from_str(&text).ok())
                 .unwrap_or_default()
         };
         const JOBS: i64 = 300;
@@ -3583,6 +3989,386 @@ mod tests {
             );
         }
         pool.close().await;
+    }
+
+    // A lookup of the torrents' files, and the page of torrents still to
+    // index, are ranges of an index in order: nothing scanned or sorted.
+    #[tokio::test]
+    async fn torrent_files_are_looked_up_in_an_index() {
+        use crate::torrents::file_index::{BACKFILL_PAGE_SQL, FilesOf, OF_TOTAL_SQL};
+        use crate::torrents::search_sources::{HashColumn, held_hashes_sql, held_within_sql};
+        use crate::torrents::title_key::{Held, by_title_sql};
+        use crate::torrents::usenet_sources::{
+            USENET_OF_LENGTH_SQL, USENET_OF_TOTAL_SQL, usenet_by_title_sql, usenet_files_sql,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("files.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        let titled = |held, sized| by_title_sql(held, sized).replace("= {}", "= x'00'");
+        let blobs = |sql: String| sql.replace("{}", "x'00'");
+        let usenet_titled = |sized| usenet_by_title_sql(sized).replace("= {}", "= x'00'");
+        let rooted = |of: FilesOf| of.by_root_sql().replacen("{}", "x'00'", 1);
+        for (query, index) in [
+            (
+                FilesOf::Ended.by_length_sql(),
+                Some("idx_torrent_file_lengths_length"),
+            ),
+            (
+                FilesOf::Unfinished.by_length_sql(),
+                Some("idx_torrent_file_lengths_length"),
+            ),
+            (&rooted(FilesOf::Ended), Some("idx_torrent_file_roots_root")),
+            (
+                &rooted(FilesOf::Unfinished),
+                Some("idx_torrent_file_roots_root"),
+            ),
+            (OF_TOTAL_SQL, Some("idx_torrents_total_length")),
+            (
+                USENET_OF_LENGTH_SQL,
+                Some("idx_cross_seed_usenet_files_length"),
+            ),
+            (
+                USENET_OF_TOTAL_SQL,
+                Some("idx_cross_seed_usenet_jobs_total"),
+            ),
+            (&usenet_files_sql(2), Some("job_id=?")),
+            (
+                &usenet_titled(false),
+                Some("idx_cross_seed_usenet_jobs_title ("),
+            ),
+            (
+                &usenet_titled(false),
+                Some("idx_cross_seed_usenet_jobs_title_bare ("),
+            ),
+            (
+                &usenet_titled(true),
+                Some("idx_cross_seed_usenet_jobs_title ("),
+            ),
+            (
+                &usenet_titled(true),
+                Some("idx_cross_seed_usenet_jobs_title_bare ("),
+            ),
+            (BACKFILL_PAGE_SQL, None),
+            (
+                &titled(Held::Complete, false),
+                Some("idx_torrents_title_key ("),
+            ),
+            (
+                &titled(Held::Complete, false),
+                Some("idx_torrents_title_key_bare ("),
+            ),
+            (
+                &titled(Held::Complete, true),
+                Some("idx_torrents_title_key ("),
+            ),
+            (
+                &titled(Held::Complete, true),
+                Some("idx_torrents_title_key_bare ("),
+            ),
+            (
+                &titled(Held::Unfinished, false),
+                Some("idx_torrents_title_key_unfinished ("),
+            ),
+            (
+                &titled(Held::Unfinished, true),
+                Some("idx_torrents_title_key_bare_unfinished ("),
+            ),
+            (
+                &blobs(held_hashes_sql(HashColumn::V1, 3)),
+                Some("infohash_v1=?"),
+            ),
+            (
+                &blobs(held_hashes_sql(HashColumn::V2, 3)),
+                Some("infohash_v2=?"),
+            ),
+            (
+                &blobs(held_within_sql(3)),
+                Some("infohash_v2>? AND infohash_v2<?"),
+            ),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| !scans(step) && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            if let Some(index) = index {
+                assert!(
+                    plan.iter().any(|step| step.contains(index)),
+                    "{query}: {plan:?}"
+                );
+            }
+        }
+        pool.close().await;
+    }
+
+    // Who else lists a file at a path is a range of the path index for each
+    // path, and the page of torrents still to index one of their key.
+    #[tokio::test]
+    async fn torrent_file_paths_are_looked_up_in_an_index() {
+        use crate::torrents::{file_paths, shared};
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("paths.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (
+                shared::LISTED_SQL.replacen("{among}", "x'00', x'01'", 1),
+                Some("idx_torrent_file_paths_path"),
+            ),
+            (shared::UNINDEXED_SQL.to_owned(), None),
+            (file_paths::BACKFILL_PAGE_SQL.to_owned(), None),
+            (
+                file_paths::LISTED_AT_SQL.to_owned(),
+                Some("idx_torrent_file_paths_path"),
+            ),
+            (
+                file_paths::PLACED_NAME_SQL.to_owned(),
+                Some("sqlite_autoindex_torrent_outputs_"),
+            ),
+            (
+                crate::torrents::persistence::HISTORY_FILE_AT_SQL.to_owned(),
+                Some("sqlite_autoindex_job_history_files_"),
+            ),
+            (
+                shared::PLACED_SQL
+                    .replacen("{path}", "h.path", 1)
+                    .replacen("{among}", "'a', 'b'", 1),
+                Some("idx_torrent_held_paths_path"),
+            ),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| !step.contains("SCAN") && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+            if let Some(index) = index {
+                assert!(
+                    plan.iter().any(|step| step.contains(index)),
+                    "{query}: {plan:?}"
+                );
+            }
+        }
+        pool.close().await;
+    }
+
+    // Whether a torrent's row names a folder is one probe of each index for
+    // each folder asked about.
+    #[tokio::test]
+    async fn the_folders_torrents_name_are_looked_up_in_their_indexes() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("folders.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for but in [&[][..], &[crate::JobId(7)]] {
+            let query = crate::torrents::protected::named_sql(2, but).replace("{}", "'a'");
+            let plan = explain(&pool, &query).await;
+            for index in [
+                "idx_torrents_storage_dir",
+                "idx_torrents_files_dir",
+                "idx_torrents_save_path",
+                "idx_torrents_move_to",
+            ] {
+                let searched =
+                    |step: &String| step.starts_with("SEARCH t ") && step.contains(index);
+                assert!(plan.iter().any(searched), "{index}: {plan:?}");
+            }
+            assert!(!plan.iter().any(|step| step.starts_with("SCAN t")));
+        }
+        pool.close().await;
+    }
+
+    // Removing a source finds the torrents placed from it in an index.
+    #[tokio::test]
+    async fn a_removed_source_finds_its_cross_seeds_in_an_index() {
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("cross.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (
+                "SELECT job_id FROM torrent_cross_seeds WHERE source_job_id = 7",
+                "idx_torrent_cross_seeds_source",
+            ),
+            (
+                "SELECT job_id FROM torrent_cross_seeds WHERE usenet_job_id = 7",
+                "idx_torrent_cross_seeds_usenet",
+            ),
+            (
+                "UPDATE torrent_cross_seeds SET origin_id = NULL \
+                  WHERE origin = 'feed' AND origin_id = 7",
+                "idx_torrent_cross_seeds_origin",
+            ),
+            (
+                "SELECT 1 FROM cross_seed_snatches WHERE at < 7 LIMIT 1",
+                "idx_cross_seed_snatches_at",
+            ),
+            (
+                "SELECT 1 FROM cross_seed_snatch_metainfo WHERE at < 7 LIMIT 1",
+                "idx_cross_seed_snatch_metainfo_at",
+            ),
+            (
+                "DELETE FROM cross_seed_snatches WHERE origin = 'feed' AND origin_id = 7",
+                "origin=? AND origin_id=?",
+            ),
+            (
+                "SELECT link_kind FROM torrent_cross_seeds WHERE job_id IN (7, 8)",
+                "INTEGER PRIMARY KEY",
+            ),
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                plan.iter()
+                    .all(|step| step.starts_with("SEARCH") && step.contains(index)),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // The torrents to search a source for are read by page: those never
+    // searched for past an id, those searched for before by when, and none
+    // of either is sorted. When it was last searched is one step.
+    #[tokio::test]
+    async fn the_torrents_to_search_for_are_read_in_an_index() {
+        use crate::torrents::model::CrossSeedSourceKind;
+        use crate::torrents::search_sources::{
+            LAST_SEARCHES_SQL, due_on_sql, never_searched_sql, search_again_sql, searchee_sql,
+        };
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("searched.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, first) in [
+            (
+                never_searched_sql(false),
+                &["SEARCH t USING INTEGER PRIMARY KEY"][..],
+            ),
+            (
+                never_searched_sql(true),
+                &[
+                    "SEARCH t USING INTEGER PRIMARY KEY",
+                    "SEARCH j USING INTEGER PRIMARY KEY",
+                ],
+            ),
+            (search_again_sql(false), &["idx_cross_seed_searches_last"]),
+            (search_again_sql(true), &["idx_cross_seed_searches_last"]),
+            (
+                searchee_sql(CrossSeedSourceKind::Torrent),
+                &["SEARCH t USING INTEGER PRIMARY KEY"],
+            ),
+            (
+                searchee_sql(CrossSeedSourceKind::Usenet),
+                &["SEARCH j USING INTEGER PRIMARY KEY"],
+            ),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            for step in first {
+                assert!(
+                    plan.iter().any(|found| found.contains(step)),
+                    "{query}: {plan:?}"
+                );
+            }
+            assert!(
+                plan.iter()
+                    .all(|step| !scans(step) && !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+        }
+        // What one job is searched for as is a step of a key, and each of the
+        // few sources is looked at for it.
+        let plan = explain(&pool, &due_on_sql().replace("{}", "7")).await;
+        for step in [
+            "SEARCH t USING INTEGER PRIMARY KEY",
+            "SEARCH j USING INTEGER PRIMARY KEY",
+        ] {
+            assert!(plan.iter().any(|found| found.contains(step)), "{plan:?}");
+        }
+        for table in ["t", "j", "s", "q"] {
+            let scan = format!("SCAN {table} ");
+            assert!(
+                !plan
+                    .iter()
+                    .any(|step| format!("{step} ").starts_with(&scan)),
+                "{plan:?}"
+            );
+        }
+        // Each of the few sources, and one step of an index for it.
+        let plan = explain(&pool, LAST_SEARCHES_SQL).await;
+        assert!(
+            plan.iter().any(|step| step.starts_with("SEARCH s ")
+                && step.contains("idx_cross_seed_searches_last")),
+            "{plan:?}"
+        );
+        assert!(
+            plan.iter()
+                .all(|step| !step.starts_with("SCAN s ") && !step.contains("TEMP B-TREE")),
+            "{plan:?}"
+        );
+        pool.close().await;
+    }
+
+    // The cross-seeds of a torrent and the list of what they were asked for
+    // are ranges of an index in order, and each count is one.
+    #[tokio::test]
+    async fn cross_seeds_are_listed_and_counted_in_an_index() {
+        use crate::torrents::cross_seed::{COUNT_MADE_FROM_SQL, MADE_FROM_SQL};
+        use crate::torrents::snatches::{SNATCH_LIST_SQL, UNDECIDED_SNATCHES_SQL};
+        let temp = tempfile::tempdir().unwrap();
+        let pool = open_test_pool(&temp.path().join("listed.db")).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, None, true)
+            .await
+            .unwrap();
+        for (query, index) in [
+            (MADE_FROM_SQL, "idx_torrent_cross_seeds_source"),
+            (COUNT_MADE_FROM_SQL, "idx_torrent_cross_seeds_source"),
+            (SNATCH_LIST_SQL, "idx_cross_seed_snatches_at"),
+            (
+                UNDECIDED_SNATCHES_SQL.as_str(),
+                "idx_cross_seed_snatches_undecided",
+            ),
+        ] {
+            let query = query.replace("{}", "7");
+            let plan = explain(&pool, &query).await;
+            assert!(
+                plan.iter().any(|step| step.contains(index))
+                    && plan.iter().all(|step| !step.contains("SCAN")),
+                "{query}: {plan:?}"
+            );
+            assert!(
+                plan.iter().all(|step| !step.contains("TEMP B-TREE")),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // Whether a step reads the whole of a table, but for the few categories
+    // left out of cross-seeding, which a query reads once.
+    fn scans(step: &str) -> bool {
+        step.contains("SCAN") && !step.starts_with("SCAN x")
     }
 
     async fn explain(pool: &sqlx::SqlitePool, query: &str) -> Vec<String> {
@@ -4454,7 +5240,7 @@ mod tests {
             .await
             .unwrap();
 
-        let metadata = serde_json::to_string(&vec![
+        let metadata = weaver_json::to_string(&vec![
             ("*scryer_title_id".to_string(), "title-a".to_string()),
             (
                 crate::history::CLIENT_REQUEST_ID_ATTRIBUTE_KEY.to_string(),
@@ -4519,7 +5305,8 @@ mod tests {
                 .fetch_one(&pool)
                 .await
                 .unwrap();
-        let metadata_pairs: Vec<(String, String)> = serde_json::from_str(&stored_metadata).unwrap();
+        let metadata_pairs: Vec<(String, String)> =
+            weaver_json::from_str(&stored_metadata).unwrap();
         assert_eq!(
             metadata_pairs,
             vec![
@@ -4877,6 +5664,310 @@ mod tests {
                 .await
                 .unwrap();
         assert_eq!(stamped, 1);
+    }
+
+    // Migration 191 keeps every queued event and every result as a script's.
+    #[tokio::test]
+    async fn sqlite_migration_191_keeps_queued_events_and_results_as_scripts() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-queue-handlers.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(190), true)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO script_event_queue (run_id, job_id, event, priority, seq, state, payload, created_at, occurrence)
+             VALUES ('script-event-1', 5, 'NZB_ADDED', 3, 1, 'queued', '{}', 7, 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        sqlx::query(
+            "INSERT INTO script_outputs (id, job_id, event, script, seq, raw_bytes, truncated, output, stored_bytes, result_json, status, created_at)
+             VALUES ('script-output-1', 5, 'queue:NZB_ADDED', 'a.sh', 2, 0, 0, x'', 0, '{}', 'succeeded', 7)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let queued: (String, String, Option<i64>, i64, i64, Option<String>) = sqlx::query_as(
+            "SELECT run_id, handler, handler_id, attempts, due_at, delivery_id FROM script_event_queue",
+        )
+        .fetch_one(&pool)
+        .await
+        .unwrap();
+        assert_eq!(
+            queued,
+            ("script-event-1".into(), "script".into(), None, 0, 0, None)
+        );
+        let result: (String, String, Option<i64>) =
+            sqlx::query_as("SELECT id, handler, handler_id FROM script_outputs")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+        assert_eq!(result, ("script-output-1".into(), "script".into(), None));
+        pool.close().await;
+    }
+
+    // Migration 184 drops what was on disk before a torrent, and keeps the
+    // torrent as it was.
+    #[tokio::test]
+    async fn sqlite_migration_184_drops_what_was_there_before_a_torrent() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-adopted-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(183), true)
+            .await
+            .unwrap();
+        for (job_id, adopted) in [(1, Some(r#"{"all_files":true,"dirs":[""]}"#)), (2, None)] {
+            sqlx::query(
+                "INSERT INTO torrents (job_id, infohash_v1, name, source, added_at_ms, state,
+                                       adopted)
+                 VALUES (?, ?, 'kept', 'metainfo', 7, 'seeding', ?)",
+            )
+            .bind(job_id)
+            .bind(vec![job_id as u8; 20])
+            .bind(adopted)
+            .execute(&pool)
+            .await
+            .unwrap();
+        }
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        assert_eq!(
+            pragma_column_count(&pool, "torrents", &["adopted"]).await,
+            0
+        );
+        let kept: Vec<(i64, String, i64, String)> =
+            sqlx::query_as("SELECT job_id, name, added_at_ms, state FROM torrents ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(
+            kept,
+            [1, 2].map(|id| (id, "kept".to_owned(), 7, "seeding".to_owned()))
+        );
+        pool.close().await;
+    }
+
+    // Migration 185 drops the lookup of history's files by path, and keeps
+    // what each entry lists, read by its job.
+    #[tokio::test]
+    async fn sqlite_migration_185_drops_the_lookup_of_history_files_by_path() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-history-lookup-dropped.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(184), true)
+            .await
+            .unwrap();
+        let indexes = "SELECT COUNT(*) FROM sqlite_master
+                        WHERE type = 'index' AND name = 'idx_job_history_files_path'";
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 1);
+        sqlx::query(
+            "INSERT INTO job_history_files (job_id, path, whole)
+             VALUES (1, '/files/a', 0), (2, '/files/a', 0)",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let there: i64 = sqlx::query_scalar(indexes).fetch_one(&pool).await.unwrap();
+        assert_eq!(there, 0);
+        let kept: Vec<(i64, String)> =
+            sqlx::query_as("SELECT job_id, path FROM job_history_files ORDER BY job_id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+        assert_eq!(kept, [1, 2].map(|id| (id, "/files/a".to_owned())));
+        for query in [
+            "SELECT job_id, path, whole FROM job_history_files WHERE job_id IN (1, 2)",
+            "SELECT path FROM job_history_files \
+              WHERE (job_id = 1 AND path = 'a') OR (job_id = 2 AND path = 'b')",
+        ] {
+            let plan = explain(&pool, query).await;
+            assert!(
+                !plan.iter().any(|step| step.starts_with("SCAN")),
+                "{query}: {plan:?}"
+            );
+        }
+        pool.close().await;
+    }
+
+    // Every row of `sql`, each as one text.
+    async fn texts(pool: &SqlitePool, sql: &'static str) -> Vec<String> {
+        sqlx::query_scalar(sql).fetch_all(pool).await.unwrap()
+    }
+
+    #[tokio::test]
+    async fn sqlite_migration_189_keeps_every_instance_and_what_refers_to_it() {
+        // Written against the order of their ids, so an order taken from the
+        // key shows.
+        const INSTANCES: &str =
+            "SELECT id || '|' || name || '|' || script || '|' || trigger_kind || '|'
+                    || trigger_detail || '|' || enabled || '|' || blocking || '|'
+                    || COALESCE(timeout_seconds, 'none') || '|' || schedule_days || '|'
+                    || schedule_times || '|' || run_at_startup || '|' || run_order || '|'
+                    || created_at_ms || '|' || updated_at_ms
+             FROM script_instances ORDER BY rowid";
+        const INPUTS: &str = "SELECT instance_id || '|' || name || '|' || value || '|'
+                    || COALESCE(secret_id, 'none') || '|' || COALESCE(sealed_value, 'none')
+                    || '|' || position
+             FROM script_instance_inputs ORDER BY rowid";
+        const CATEGORIES: &str = "SELECT instance_id || '|' || category
+             FROM script_instance_categories ORDER BY rowid";
+        const FEEDS: &str = "SELECT feed_id || '|' || instance_id || '|' || run_order
+             FROM feed_scripts ORDER BY rowid";
+        const OUTPUTS: &str = "SELECT id || '|' || COALESCE(job_id, 'none') || '|' || event || '|'
+                    || script || '|' || seq || '|' || raw_bytes || '|' || truncated || '|'
+                    || hex(output) || '|' || stored_bytes || '|' || result_json || '|'
+                    || status || '|' || created_at || '|' || COALESCE(instance_id, 'none')
+             FROM script_outputs ORDER BY rowid";
+        // Without the index migration 191 adds to the outputs.
+        const INDEXES: &str = "SELECT name || '|' || tbl_name || '|' || COALESCE(sql, 'key')
+             FROM sqlite_master
+             WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex%'
+               AND name <> 'script_outputs_target_seq'
+               AND tbl_name IN ('script_instances', 'script_instance_inputs',
+                                'script_instance_categories', 'feed_scripts', 'script_outputs')
+             ORDER BY name";
+        // Without the webhooks migration 192 adds, and the finished Usenet
+        // jobs and what is left out of migration 202.
+        const REFERENCES: &str = "SELECT m.name || '|' || f.\"from\" || '|' || f.\"table\" || '|'
+                    || f.\"to\" || '|' || f.on_delete
+             FROM sqlite_master m JOIN pragma_foreign_key_list(m.name) f
+             WHERE m.type = 'table' AND m.name NOT LIKE 'webhook%'
+               AND m.name NOT LIKE 'cross_seed_usenet%'
+               AND m.name NOT LIKE 'cross_seed_excluded%'
+               AND m.name NOT IN ('search_source_secrets', 'rss_feed_secrets',
+                                  'script_instance_input_secrets', 'dns_server_list_secrets',
+                                  'setting_secrets') ORDER BY 1";
+        const ALL: [&str; 7] = [
+            INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("rule-trigger.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(188), true)
+            .await
+            .unwrap();
+        sqlx::raw_sql(
+            "INSERT INTO script_instances VALUES
+                 ('z', 'After', 'a.sh', 'post_processing', '', 1, 1, 60, '', '', 0, 4, 1, 2),
+                 ('m', 'Added', 'b.sh', 'queue', 'NZB_ADDED', 0, 0, NULL, '', '', 0, 3, 3, 4),
+                 ('a', 'Scan', 'c.sh', 'scan', '', 1, 1, NULL, '', '', 0, 2, 5, 6),
+                 ('k', 'Night', 'd.sh', 'schedule', '', 1, 0, 9, 'mon', '07:00', 1, 1, 7, 8),
+                 ('b', 'Feed', 'e.sh', 'feed', '', 1, 1, NULL, '', '', 0, 0, 9, 10);
+             INSERT INTO secrets VALUES ('s', 'Key', 'key', 'sealed-key', 1, 1);
+             INSERT INTO script_instance_inputs VALUES
+                 ('z', 'Plain', 'value', NULL, NULL, 1),
+                 ('z', 'Linked', '', 's', NULL, 0),
+                 ('b', 'Sealed', '', NULL, 'sealed-own', 0);
+             INSERT INTO script_instance_categories VALUES ('z', 'tv'), ('m', 'books');
+             INSERT INTO rss_feeds (id, name, url) VALUES (7, 'feed', 'https://example.invalid/');
+             INSERT INTO feed_scripts VALUES (7, 'b', 0);
+             INSERT INTO script_outputs VALUES
+                 ('two', 1, 'post_processing', 'a.sh', 2, 3, 0, X'0102', 2, '{}', 'succeeded', 5, 'z'),
+                 ('one', NULL, 'feed:7', 'e.sh', 1, 3, 1, X'03', 1, '{}', 'failed', 4, 'b'),
+                 ('old', 1, 'scan', 'gone.sh', 3, 0, 0, X'', 0, '{}', 'succeeded', 6, NULL);",
+        )
+        .execute(&pool)
+        .await
+        .unwrap();
+        let mut before = Vec::new();
+        for sql in ALL {
+            before.push(texts(&pool, sql).await);
+        }
+        assert_eq!(
+            before.iter().take(5).map(Vec::len).collect::<Vec<_>>(),
+            [5, 3, 2, 1, 3]
+        );
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        for (sql, before) in ALL.into_iter().zip(before) {
+            assert_eq!(texts(&pool, sql).await, before, "{sql}");
+        }
+        assert!(
+            sqlx::query("PRAGMA foreign_key_check")
+                .fetch_all(&pool)
+                .await
+                .unwrap()
+                .is_empty()
+        );
+        let add = "INSERT INTO script_instances
+                       (id, name, script, trigger_kind, enabled, blocking, run_order,
+                        created_at_ms, updated_at_ms)
+                   VALUES (?, 'n', 'f.sh', ?, 1, 1, 5, 1, 1)";
+        sqlx::query(add)
+            .bind("r")
+            .bind("rule")
+            .execute(&pool)
+            .await
+            .unwrap();
+        assert!(
+            sqlx::query(add)
+                .bind("x")
+                .bind("cron")
+                .execute(&pool)
+                .await
+                .is_err()
+        );
+        pool.close().await;
+    }
+
+    // Migration 190 adds the folders scripts may write, with none in it.
+    #[tokio::test]
+    async fn sqlite_migration_190_adds_the_script_folders() {
+        let temp = tempfile::tempdir().unwrap();
+        let db_path = temp.path().join("pre-script-folders.db");
+        let pool = open_test_pool(&db_path).await;
+        let catalog = embedded_catalog().unwrap();
+        let payload = embedded_payload_bytes().unwrap();
+        replay_catalog_into_fresh_db(&pool, &catalog, &payload, Some(189), true)
+            .await
+            .unwrap();
+        pool.close().await;
+
+        run_embedded_migrations_on_path_blocking(&db_path).unwrap();
+
+        let pool = open_test_pool(&db_path).await;
+        let rows: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM script_confinement_paths")
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+        assert_eq!(rows, 0);
+        for (place, inserted) in [(0, true), (0, false)] {
+            let result = sqlx::query(
+                "INSERT INTO script_confinement_paths (position, path) VALUES (?, '/library')",
+            )
+            .bind(place)
+            .execute(&pool)
+            .await;
+            assert_eq!(result.is_ok(), inserted);
+        }
+        pool.close().await;
     }
 
     // A connection caches the schema it last read; a migration that drops a

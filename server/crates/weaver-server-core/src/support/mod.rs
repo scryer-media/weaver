@@ -27,14 +27,22 @@ use std::fmt::Write as _;
 
 use serde::Serialize;
 use weaver_nzb::analysis::{NzbReport, analyze};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::history::JobEvent;
+use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::ingest::decode_persisted_nzb_bytes;
 use crate::jobs::Protocol;
-use crate::jobs::model::TerminalDiscardKind;
+use crate::jobs::give_up_reason::GiveUpReason;
+use crate::jobs::job_failure::JobFailureCode;
+use crate::jobs::model::{
+    ActiveStatus, DownloadState, HistoryStatus, PostState, RunState, TerminalDiscardKind,
+};
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
+use crate::jobs::stored_word::StoredWord;
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::torrents::service::{TorrentService, TorrentSupport};
 use crate::{JobHistoryRow, JobId, JobInfo, SchedulerHandle, StateError};
 
@@ -52,29 +60,54 @@ pub enum SupportReportError {
     #[error("the NZB for job {0} is no longer stored")]
     NzbUnavailable(u64),
     #[error("the NZB could not be read: {0}")]
-    Parse(String),
+    Parse(ReadFault),
     #[error("the torrent could not be read: {0}")]
-    TorrentParse(String),
+    TorrentParse(ReadFault),
     #[error("the torrent for job {0} is no longer held")]
     TorrentUnavailable(u64),
     #[error(transparent)]
     State(#[from] StateError),
     #[error("support report task failed: {0}")]
-    Task(String),
+    Task(ReportTaskFault),
+}
+
+// The reader's own error, kept as the source of the report's.
+type ReadFault = Box<dyn std::error::Error + Send + Sync>;
+
+// Why the task that makes a report gave none.
+#[derive(Debug, thiserror::Error)]
+pub enum ReportTaskFault {
+    #[error(transparent)]
+    Ended(#[from] tokio::task::JoinError),
+    // The finished report did not read back.
+    #[error(transparent)]
+    Unreadable(#[from] weaver_json::JsonError),
+}
+
+// Why a report could not be made: the stable snake_case code a reader tells
+// the failures apart by. The message is for people and can change.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SupportReportCode {
+    JobNotFound,
+    NzbUnavailable,
+    NzbUnreadable,
+    TorrentUnreadable,
+    TorrentUnavailable,
+    StateReadFailed,
+    ReportTaskFailed,
 }
 
 impl SupportReportError {
-    // The stable snake_case code a reader tells the failures apart by; the
-    // message is for people and can change.
-    pub fn code(&self) -> &'static str {
+    pub const fn code(&self) -> SupportReportCode {
         match self {
-            Self::NotFound(_) => "job_not_found",
-            Self::NzbUnavailable(_) => "nzb_unavailable",
-            Self::Parse(_) => "nzb_unreadable",
-            Self::TorrentParse(_) => "torrent_unreadable",
-            Self::TorrentUnavailable(_) => "torrent_unavailable",
-            Self::State(_) => "state_read_failed",
-            Self::Task(_) => "report_task_failed",
+            Self::NotFound(_) => SupportReportCode::JobNotFound,
+            Self::NzbUnavailable(_) => SupportReportCode::NzbUnavailable,
+            Self::Parse(_) => SupportReportCode::NzbUnreadable,
+            Self::TorrentParse(_) => SupportReportCode::TorrentUnreadable,
+            Self::TorrentUnavailable(_) => SupportReportCode::TorrentUnavailable,
+            Self::State(_) => SupportReportCode::StateReadFailed,
+            Self::Task(_) => SupportReportCode::ReportTaskFailed,
         }
     }
 }
@@ -83,7 +116,7 @@ impl SupportReportError {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ReportEnvironment {
     pub weaver_version: &'static str,
-    pub datastore: &'static str,
+    pub datastore: SqlEngine,
     pub os: &'static str,
     pub arch: &'static str,
     pub hardware_profile: Option<&'static str>,
@@ -93,7 +126,7 @@ impl ReportEnvironment {
     pub fn current(db: &Database, handle: &SchedulerHandle) -> Self {
         Self {
             weaver_version: env!("CARGO_PKG_VERSION"),
-            datastore: db.engine_name(),
+            datastore: db.engine(),
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             hardware_profile: handle
@@ -178,7 +211,7 @@ pub async fn job_support_report(
         build_job_support_report(&db, live, held, job_id, &environment, now_epoch_secs())
     })
     .await
-    .map_err(|error| SupportReportError::Task(error.to_string()))?
+    .map_err(|error| SupportReportError::Task(error.into()))?
 }
 
 // The blocking body of [`job_support_report`], with every input explicit.
@@ -242,10 +275,12 @@ fn build_nzb_job_report(
     let (path, compressed) = stored.ok_or(SupportReportError::NzbUnavailable(job_id))?;
     let raw = match compressed {
         Some(bytes) => bytes,
-        None => std::fs::read(&path).map_err(|_| SupportReportError::NzbUnavailable(job_id))?,
+        None => Disk::local()
+            .read_blocking(&Location::local(&path))
+            .map_err(|_| SupportReportError::NzbUnavailable(job_id))?,
     };
     let xml = decode_persisted_nzb_bytes(&raw)
-        .map_err(|error| SupportReportError::Parse(error.to_string()))?;
+        .map_err(|error| SupportReportError::Parse(error.into()))?;
     let nzb = analyze_xml(&xml, environment, now_epoch_secs)?;
     Ok(render(&nzb, Some(&job), environment))
 }
@@ -256,7 +291,7 @@ fn analyze_xml(
     now_epoch_secs: u64,
 ) -> Result<NzbReport, SupportReportError> {
     let (nzb, diagnostics) = weaver_nzb::parse_nzb_with_diagnostics(xml)
-        .map_err(|error| SupportReportError::Parse(error.to_string()))?;
+        .map_err(|error| SupportReportError::Parse(error.into()))?;
     Ok(analyze(&nzb, &diagnostics, now_epoch_secs).with_weaver_version(environment.weaver_version))
 }
 
@@ -284,7 +319,7 @@ fn render(
         job,
         environment,
     };
-    let json = serde_json::to_string_pretty(&combined).expect("report types always serialize");
+    let json = weaver_json::to_string_pretty(&combined).expect("report types always serialize");
     let mut text = nzb.to_text();
     if let Some(job) = job {
         job.render(&mut text);
@@ -313,13 +348,13 @@ pub enum JobSource {
     History,
 }
 
-// A failure message reduced to its cause. The message itself can name files.
+// A failure reduced to the class a report gives. Its message is left out: it
+// can name files.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FailureVerdict {
     Cancelled,
     Password,
-    Par3,
     Repair,
     Extraction,
     Disk,
@@ -327,60 +362,68 @@ pub enum FailureVerdict {
     Checksum,
     MissingArticles,
     Duplicate,
-    // A torrent's causes: its metadata never arrived, its trackers refused
-    // it, its route or session would not carry it, or it has no
-    // certificate to present.
+    // A stored secret does not open with this instance's key.
+    Secret,
+    // A torrent's causes: what it is made of never came or is no torrent,
+    // its trackers cannot be relied on, or its route or session would not
+    // carry it.
     Metadata,
     Tracker,
     Route,
     Session,
-    Certificate,
     Other,
 }
 
 impl FailureVerdict {
-    pub fn classify(message: &str) -> Self {
-        let lower = message.to_ascii_lowercase();
-        let any = |needles: &[&str]| needles.iter().any(|needle| lower.contains(needle));
-        if any(&["cancel"]) {
-            Self::Cancelled
-        } else if any(&["password", "encrypted", "decrypt"]) {
-            Self::Password
-        } else if any(&["par3"]) {
-            Self::Par3
-        } else if any(&["par2", "repair", "recovery"]) {
-            Self::Repair
-        } else if any(&["extract", "unrar", "7z", "archive", "unpack"]) {
-            Self::Extraction
-        } else if any(&["no space", "disk", "write", "permission", "read-only"]) {
-            Self::Disk
-        } else if any(&["script"]) {
-            Self::Script
-        } else if any(&["crc", "checksum", "hash mismatch"]) {
-            Self::Checksum
-        } else if any(&["certificate", "ssl"]) {
-            Self::Certificate
-        } else if any(&["metadata", "magnet"]) {
-            Self::Metadata
-        } else if any(&["tracker", "announce"]) {
-            Self::Tracker
-        } else if any(&["route", "egress", "proxy", "tunnel"]) {
-            Self::Route
-        } else if any(&["session", "listen port"]) {
-            Self::Session
-        } else if any(&[
-            "missing",
-            "not found",
-            "430",
-            "incomplete",
-            "health",
-            "unavailable",
-        ]) {
-            Self::MissingArticles
-        } else if any(&["duplicate"]) {
-            Self::Duplicate
-        } else {
-            Self::Other
+    pub const fn of(cause: JobFailureCode) -> Self {
+        match cause {
+            JobFailureCode::OperatorCancelled | JobFailureCode::Cancelled => Self::Cancelled,
+            JobFailureCode::RemovedAsDuplicate | JobFailureCode::TorrentConflict => Self::Duplicate,
+            JobFailureCode::SecretUnreadable => Self::Secret,
+            JobFailureCode::TorrentMetadataMissing | JobFailureCode::TorrentInvalid => {
+                Self::Metadata
+            }
+            JobFailureCode::TorrentTrackerFailed => Self::Tracker,
+            JobFailureCode::TorrentNoRoute => Self::Route,
+            JobFailureCode::TorrentSessionFailed => Self::Session,
+            JobFailureCode::PasswordRequired => Self::Password,
+            JobFailureCode::RepairFailed => Self::Repair,
+            JobFailureCode::ArchiveUnreadable
+            | JobFailureCode::ExtractionLimit
+            | JobFailureCode::ExtractionDeadline
+            | JobFailureCode::MemoryLimit => Self::Extraction,
+            JobFailureCode::DiskFull
+            | JobFailureCode::DiskError
+            | JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
+            | JobFailureCode::TorrentFolderUnusable => Self::Disk,
+            JobFailureCode::ScriptMarkedBad | JobFailureCode::ScriptsFailed => Self::Script,
+            JobFailureCode::CorruptArticles => Self::Checksum,
+            JobFailureCode::MissingArticles | JobFailureCode::ServersUnavailable => {
+                Self::MissingArticles
+            }
+            JobFailureCode::Shutdown
+            | JobFailureCode::FilesDamaged
+            | JobFailureCode::OutOfMemory
+            | JobFailureCode::UnwantedContent
+            | JobFailureCode::UnsafeDelivery
+            | JobFailureCode::ShareSendFailed
+            | JobFailureCode::NzbUnreadable
+            | JobFailureCode::StoreUnavailable
+            | JobFailureCode::Internal
+            | JobFailureCode::TorrentFailed
+            | JobFailureCode::Unrecorded
+            | JobFailureCode::Unclassified => Self::Other,
+        }
+    }
+
+    // The cause a history row keeps. A cancelled row is one whatever it says,
+    // and a failed one that kept no cause failed all the same.
+    fn of_history(row: &JobHistoryRow) -> Option<Self> {
+        match row.status {
+            HistoryStatus::Cancelled => Some(Self::Cancelled),
+            HistoryStatus::Failed => Some(row.failure_code().map_or(Self::Other, Self::of)),
+            HistoryStatus::Complete | HistoryStatus::Partial => row.failure_code().map(Self::of),
         }
     }
 
@@ -388,7 +431,6 @@ impl FailureVerdict {
         match self {
             Self::Cancelled => "cancelled",
             Self::Password => "password",
-            Self::Par3 => "par3",
             Self::Repair => "repair",
             Self::Extraction => "extraction",
             Self::Disk => "disk",
@@ -396,11 +438,11 @@ impl FailureVerdict {
             Self::Checksum => "checksum",
             Self::MissingArticles => "missing_articles",
             Self::Duplicate => "duplicate",
+            Self::Secret => "secret",
             Self::Metadata => "metadata",
             Self::Tracker => "tracker",
             Self::Route => "route",
             Self::Session => "session",
-            Self::Certificate => "certificate",
             Self::Other => "other",
         }
     }
@@ -429,15 +471,15 @@ pub struct ProviderOutcome {
     pub wire_bytes: u64,
 }
 
-// The job's first direct-store demotion.
+// The first of the job's archives that was given up on.
 //
-// `reason` is the demotion's stable label. A stored label that is not made
+// `reason` is its stable label. A stored label that is not made
 // of lowercase letters, digits and underscores is read back as `unknown`, so
 // the row cannot carry text into the report.
 #[derive(Debug, Clone, Serialize)]
 pub struct DemotionOutcome {
-    pub reason: String,
-    pub stage: &'static str,
+    pub reason: StoredWord<GiveUpReason>,
+    pub stage: ReportedStatus,
     pub at_epoch_secs: u64,
     pub age_secs: u64,
     pub sets: u32,
@@ -487,7 +529,11 @@ impl DemotionOutcome {
         let demotion = facts.demotion.as_ref()?;
         Some(Self {
             reason: demotion.reason.clone(),
-            stage: known_status(&demotion.stage),
+            stage: demotion
+                .stage
+                .known()
+                .filter(|stage| *stage != ActiveStatus::Cancelled)
+                .map_or(ReportedStatus::Other, ReportedStatus::Active),
             at_epoch_secs: demotion.at_epoch_secs,
             age_secs: now_epoch_secs.saturating_sub(demotion.at_epoch_secs),
             sets: demotion.sets,
@@ -605,7 +651,7 @@ impl OutputShape {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscardCount {
-    pub kind: &'static str,
+    pub kind: TerminalDiscardKind,
     pub files: u32,
     pub bytes: u64,
 }
@@ -614,10 +660,13 @@ pub struct DiscardCount {
 #[derive(Debug, Clone, Serialize)]
 pub struct JobSection {
     pub source: JobSource,
-    pub status: &'static str,
-    pub download_state: Option<&'static str>,
-    pub post_state: Option<&'static str>,
-    pub run_state: Option<&'static str>,
+    pub status: ReportedStatus,
+    #[serde(serialize_with = "download_state_word")]
+    pub download_state: Option<DownloadState>,
+    #[serde(serialize_with = "post_state_word")]
+    pub post_state: Option<PostState>,
+    #[serde(serialize_with = "run_state_word")]
+    pub run_state: Option<RunState>,
     pub failure: Option<FailureVerdict>,
     // 0-1000.
     pub health: u32,
@@ -644,37 +693,52 @@ pub struct JobSection {
     pub run_secs: Option<u64>,
 }
 
-// Statuses a job can be stored with. Anything else reads as `other`.
-const KNOWN_STATUSES: &[&str] = &[
-    "awaiting_queue_scripts",
-    "queued",
-    "downloading",
-    "checking",
-    "verifying",
-    "queued_repair",
-    "repairing",
-    "queued_extract",
-    "extracting",
-    "moving",
-    "queued_post_processing",
-    "post_processing",
-    "complete",
-    "partial",
-    "failed",
-    "paused",
-    "cancelled",
-    "fetching_metadata",
-    "checking_files",
-    "seeding",
-    "stalled",
-];
+// What a report says for a status it does not name.
+const OTHER_STATUS: &str = "other";
 
-fn known_status(status: &str) -> &'static str {
-    KNOWN_STATUSES
-        .iter()
-        .find(|known| **known == status)
-        .copied()
-        .unwrap_or("other")
+// A job's status as a report says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportedStatus {
+    Active(ActiveStatus),
+    History(HistoryStatus),
+    Other,
+}
+
+impl ReportedStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active(status) => status.as_str(),
+            Self::History(status) => status.as_str(),
+            Self::Other => OTHER_STATUS,
+        }
+    }
+}
+
+impl Serialize for ReportedStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+fn download_state_word<S: serde::Serializer>(
+    state: &Option<DownloadState>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    state.map(DownloadState::as_str).serialize(serializer)
+}
+
+fn post_state_word<S: serde::Serializer>(
+    state: &Option<PostState>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    state.map(PostState::as_str).serialize(serializer)
+}
+
+fn run_state_word<S: serde::Serializer>(
+    state: &Option<RunState>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    state.map(RunState::as_str).serialize(serializer)
 }
 
 fn providers(contributions: &[JobServerContribution]) -> Vec<ProviderOutcome> {
@@ -691,7 +755,7 @@ fn providers(contributions: &[JobServerContribution]) -> Vec<ProviderOutcome> {
 }
 
 impl JobSection {
-    fn empty(source: JobSource, status: &'static str) -> Self {
+    fn empty(source: JobSource, status: ReportedStatus) -> Self {
         Self {
             source,
             status,
@@ -725,11 +789,14 @@ impl JobSection {
     }
 
     pub fn from_live(info: &JobInfo) -> Self {
-        let mut section = Self::empty(JobSource::Queue, info.status.persisted_status());
-        section.download_state = Some(info.download_state.as_str());
-        section.post_state = Some(info.post_state.as_str());
-        section.run_state = Some(info.run_state.as_str());
-        section.failure = info.error.as_deref().map(FailureVerdict::classify);
+        let mut section = Self::empty(
+            JobSource::Queue,
+            ReportedStatus::Active(info.status.active()),
+        );
+        section.download_state = Some(info.download_state);
+        section.post_state = Some(info.post_state);
+        section.run_state = Some(info.run_state);
+        section.failure = info.failure_cause.map(FailureVerdict::of);
         section.health = info.health;
         section.total_bytes = info.total_bytes;
         section.downloaded_bytes = info.downloaded_bytes;
@@ -741,17 +808,13 @@ impl JobSection {
         section.remaining_par_files = Some(info.remaining_par_files);
         for discard in &info.terminal_discards {
             let kind: TerminalDiscardKind = discard.kind;
-            match section
-                .discards
-                .iter_mut()
-                .find(|count| count.kind == kind.as_str())
-            {
+            match section.discards.iter_mut().find(|count| count.kind == kind) {
                 Some(count) => {
                     count.files += 1;
                     count.bytes += discard.bytes;
                 }
                 None => section.discards.push(DiscardCount {
-                    kind: kind.as_str(),
+                    kind,
                     files: 1,
                     bytes: discard.bytes,
                 }),
@@ -765,15 +828,8 @@ impl JobSection {
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, known_status(&row.status));
-        section.failure = match (row.status.as_str(), row.error_message.as_deref()) {
-            ("cancelled", _) => Some(FailureVerdict::Cancelled),
-            ("failed", message) => Some(FailureVerdict::classify(message.unwrap_or(""))),
-            (_, Some(message)) if !message.trim().is_empty() => {
-                Some(FailureVerdict::classify(message))
-            }
-            _ => None,
-        };
+        let mut section = Self::empty(JobSource::History, ReportedStatus::History(row.status));
+        section.failure = FailureVerdict::of_history(row);
         section.health = row.health;
         section.total_bytes = row.total_bytes;
         section.downloaded_bytes = row.downloaded_bytes;
@@ -794,45 +850,90 @@ impl JobSection {
     // kinds are read; their messages can name files.
     pub fn apply_events(&mut self, events: &[JobEvent]) {
         for event in events {
-            self.apply_event_kind(&event.kind, 1);
+            if let Some(kind) = event.kind.known() {
+                self.apply_event_kind(kind, 1);
+            }
         }
     }
 
     // The same as applying the events counted, given each kind's count in
     // the order of each kind's newest event: every outcome a stage takes is
     // its newest event's, and the rest are counts.
-    pub fn apply_event_kind_counts(&mut self, counts: &[(String, u64, u64)]) {
+    pub fn apply_event_kind_counts(&mut self, counts: &[(StoredEventKind, u64, u64)]) {
         for (kind, count, _) in counts {
-            self.apply_event_kind(kind, *count);
+            if let Some(kind) = kind.known() {
+                self.apply_event_kind(kind, *count);
+            }
         }
     }
 
-    fn apply_event_kind(&mut self, kind: &str, count: u64) {
+    fn apply_event_kind(&mut self, kind: EventKind, count: u64) {
         let count = u32::try_from(count).unwrap_or(u32::MAX);
         match kind {
-            "JobVerificationComplete" | "Par3VerificationComplete" => {
+            EventKind::JobVerificationComplete => {
                 self.verification_runs = self.verification_runs.saturating_add(count);
             }
-            "RepairStarted" => self.repair = advance(self.repair, StageOutcome::Started),
-            "RepairComplete" => self.repair = advance(self.repair, StageOutcome::Complete),
-            "RepairFailed" => self.repair = advance(self.repair, StageOutcome::Failed),
-            "ExtractionReady" | "ExtractionMemberStarted" => {
+            EventKind::RepairStarted => self.repair = advance(self.repair, StageOutcome::Started),
+            EventKind::RepairComplete => self.repair = advance(self.repair, StageOutcome::Complete),
+            EventKind::RepairFailed => self.repair = advance(self.repair, StageOutcome::Failed),
+            EventKind::ExtractionReady | EventKind::ExtractionMemberStarted => {
                 self.extraction = advance(self.extraction, StageOutcome::Started);
             }
-            "ExtractionComplete" => {
+            EventKind::ExtractionComplete => {
                 self.extraction = advance(self.extraction, StageOutcome::Complete);
             }
-            "ExtractionFailed" => {
+            EventKind::ExtractionFailed => {
                 self.extraction = advance(self.extraction, StageOutcome::Failed);
             }
-            "ExtractionMemberFailed" => {
+            EventKind::ExtractionMemberFailed => {
                 self.extraction_member_failures =
                     self.extraction_member_failures.saturating_add(count);
             }
-            "FileMissing" => {
+            EventKind::FileMissing => {
                 self.files_reported_missing = self.files_reported_missing.saturating_add(count);
             }
-            _ => {}
+            EventKind::JobCreated
+            | EventKind::JobPaused
+            | EventKind::JobResumed
+            | EventKind::JobCancelled
+            | EventKind::JobCompleted
+            | EventKind::JobFailed
+            | EventKind::DownloadStarted
+            | EventKind::DownloadFinished
+            | EventKind::DownloadPipelineDrained
+            | EventKind::ServerAttempt
+            | EventKind::ArticleDownloaded
+            | EventKind::ArticleNotFound
+            | EventKind::SegmentDecoded
+            | EventKind::SegmentCommitted
+            | EventKind::FileComplete
+            | EventKind::VerificationStarted
+            | EventKind::VerificationComplete
+            | EventKind::JobVerificationStarted
+            | EventKind::ExtractionMemberWaitingStarted
+            | EventKind::ExtractionMemberWaitingFinished
+            | EventKind::ExtractionMemberAppendStarted
+            | EventKind::ExtractionMemberAppendFinished
+            | EventKind::ExtractionMemberFinished
+            | EventKind::ExtractionProgress
+            | EventKind::ArchiveDemoted
+            | EventKind::RecoverySetUnused
+            | EventKind::SfvMismatch
+            | EventKind::StagedDeliveryLeft
+            | EventKind::MoveToCompleteStarted
+            | EventKind::MoveToCompleteFinished
+            | EventKind::MoveToCompleteFailed
+            | EventKind::SegmentRetryScheduled
+            | EventKind::SegmentFailedPermanent
+            | EventKind::GlobalPaused
+            | EventKind::GlobalResumed
+            | EventKind::PhaseProgressUpdated
+            | EventKind::PostProcessingScript
+            | EventKind::ScriptError
+            | EventKind::ScriptWarning
+            | EventKind::ScriptOutput
+            | EventKind::ScriptDetail
+            | EventKind::ScriptDebug => {}
         }
     }
 
@@ -848,7 +949,7 @@ impl JobSection {
             JobSource::History => "history",
         };
         let _ = writeln!(text, "job ({source})");
-        let mut status = format!("  status {}", self.status);
+        let mut status = format!("  status {}", self.status.as_str());
         if let Some(failure) = self.failure {
             let _ = write!(status, "  verdict {}", failure.as_str());
         }
@@ -865,7 +966,13 @@ impl JobSection {
         if let (Some(download), Some(post), Some(run)) =
             (self.download_state, self.post_state, self.run_state)
         {
-            let _ = writeln!(text, "  states download {download}  post {post}  run {run}");
+            let _ = writeln!(
+                text,
+                "  states download {}  post {}  run {}",
+                download.as_str(),
+                post.as_str(),
+                run.as_str()
+            );
         }
         let _ = writeln!(
             text,
@@ -886,7 +993,7 @@ impl JobSection {
                 let _ = write!(
                     files,
                     "  discard {} x{} {}",
-                    discard.kind,
+                    discard.kind.as_str(),
                     discard.files,
                     human_bytes(discard.bytes)
                 );
@@ -917,8 +1024,8 @@ impl JobSection {
                 "{}",
                 clip(&format!(
                     "  demoted {}  in {}  sets {}  {} ago",
-                    demotion.reason,
-                    demotion.stage,
+                    demotion.reason.as_str(),
+                    demotion.stage.as_str(),
                     demotion.sets,
                     human_age(demotion.age_secs)
                 ))

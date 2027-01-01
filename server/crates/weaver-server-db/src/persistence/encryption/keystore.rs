@@ -8,30 +8,49 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
+use super::fault::KeyStoreFault;
+use weaver_server_base::closed_words::closed_words;
+
+closed_words! {
+    // Where the master key comes from, as the operator and a backup's
+    // secrets name it.
+    KeySource {
+        // The environment variable.
+        Variable => "WEAVER_ENCRYPTION_KEY",
+        DockerSecret => "Docker secret",
+        KeyFile => "key file",
+        MacosKeychain => "macOS Keychain",
+        WindowsCredentials => "Windows Credential Manager (weaver)",
+        WindowsDesktopCredentials => "Windows Credential Manager (ScryerMedia.Weaver.Desktop.v1)",
+        // No store holds it: it was made for this run.
+        Ephemeral => "ephemeral",
+    }
+}
+
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 const DISABLE_PLATFORM_KEYSTORE_ENV: &str = "WEAVER_DISABLE_PLATFORM_KEYSTORE";
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 static DISABLE_PLATFORM_KEYSTORE_FOR_PROCESS: AtomicBool = AtomicBool::new(false);
 
 pub trait KeyStore: Send + Sync {
-    fn get_key(&self) -> Result<Option<String>, String>;
+    fn get_key(&self) -> Result<Option<String>, KeyStoreFault>;
     // Persist a newly generated key without replacing an existing key.
     //
     // Stores that are externally managed or read-only return `Ok(None)`.
-    fn create_key_if_absent(&self, _key: &str) -> Result<Option<String>, String> {
+    fn create_key_if_absent(&self, _key: &str) -> Result<Option<String>, KeyStoreFault> {
         Ok(None)
     }
     // Atomically replace a Weaver-managed key. Externally managed stores
     // return `Ok(false)` and must be validated instead of overwritten.
-    fn replace_key(&self, _key: &str) -> Result<bool, String> {
+    fn replace_key(&self, _key: &str) -> Result<bool, KeyStoreFault> {
         Ok(false)
     }
     fn can_replace(&self) -> bool {
         false
     }
     #[allow(dead_code)]
-    fn delete_key(&self) -> Result<(), String>;
-    fn name(&self) -> &'static str;
+    fn delete_key(&self) -> Result<(), KeyStoreFault>;
+    fn name(&self) -> KeySource;
 }
 
 // Make platform keystores unreachable for the rest of this process and any
@@ -217,7 +236,7 @@ mod tests {
         assert!(
             platform_keystores(None)
                 .iter()
-                .all(|store| store.name() != "macOS Keychain")
+                .all(|store| store.name() != KeySource::MacosKeychain)
         );
 
         match original {
@@ -253,7 +272,7 @@ mod tests {
         assert!(
             platform_keystores(None)
                 .iter()
-                .all(|store| store.name() != "macOS Keychain")
+                .all(|store| store.name() != KeySource::MacosKeychain)
         );
     }
 

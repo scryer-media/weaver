@@ -167,6 +167,10 @@ impl DatagramSocket for Proxied {
 }
 
 impl SocketFactory for Route {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

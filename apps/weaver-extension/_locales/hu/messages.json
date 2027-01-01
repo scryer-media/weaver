@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Aktív"
+  },
+  "addPaused": {
+    "message": "Hozzáadás szüneteltetett állapotban"
+  },
+  "added": {
+    "message": "Hozzáadva"
+  },
+  "address": {
+    "message": "Weaver címe"
+  },
+  "addressMismatch": {
+    "message": "A Weaver másik címet használ"
+  },
+  "alreadyAdded": {
+    "message": "Már hozzáadva"
+  },
+  "ask": {
+    "message": "Kérdezés…"
+  },
+  "askFirst": {
+    "message": "Kérdés küldés előtt"
+  },
+  "back": {
+    "message": "Vissza"
+  },
+  "browsing": {
+    "message": "I2P-böngészés"
+  },
+  "browsingOff": {
+    "message": "Kikapcsolva a Weaverben"
+  },
+  "cancel": {
+    "message": "Mégse"
+  },
+  "cancelled": {
+    "message": "Megszakítva"
+  },
+  "catchClicks": {
+    "message": "Kattintások küldése a Weavernek az .i2p oldalakon"
+  },
+  "catching": {
+    "message": "Kattintások elfogása"
+  },
+  "catchingNotLinked": {
+    "message": "Nincs összekapcsolva"
+  },
+  "catchingSwitchedOff": {
+    "message": "Kikapcsolva"
+  },
+  "category": {
+    "message": "Kategória"
+  },
+  "controlledElsewhere": {
+    "message": "A proxyt máshonnan vezérlik"
+  },
+  "duplicateBlocked": {
+    "message": "Ismétlődés letiltva"
+  },
+  "edit": {
+    "message": "Szerkesztés"
+  },
+  "extDescription": {
+    "message": "I2P-oldalak és letöltések a Weavereden keresztül"
+  },
+  "failed": {
+    "message": "Sikertelen"
+  },
+  "fetchFailed": {
+    "message": "Nem sikerült lekérni"
+  },
+  "fetching": {
+    "message": "Lekérés"
+  },
+  "finished": {
+    "message": "Kész"
+  },
+  "forbidden": {
+    "message": "A Weaver nem engedélyezi"
+  },
+  "host": {
+    "message": "Gazdagép"
+  },
+  "interrupted": {
+    "message": "Megszakadt"
+  },
+  "invalid": {
+    "message": "Nem érvényes"
+  },
+  "limit": {
+    "message": "Korlát"
+  },
+  "link": {
+    "message": "Összekapcsolás"
+  },
+  "linkEnded": {
+    "message": "A Weaver megszüntette a kapcsolatot"
+  },
+  "linked": {
+    "message": "Összekapcsolva"
+  },
+  "linksOnPage": {
+    "message": "Hivatkozások ezen az oldalon"
+  },
+  "loading": {
+    "message": "Betöltés"
+  },
+  "loginRefused": {
+    "message": "Bejelentkezés elutasítva"
+  },
+  "newPassword": {
+    "message": "Új jelszó"
+  },
+  "newPasswordConfirm": {
+    "message": "A jelenlegi jelszó nem működik tovább."
+  },
+  "noAnswer": {
+    "message": "Nem érhető el"
+  },
+  "noLimit": {
+    "message": "Nincs korlát"
+  },
+  "noLinks": {
+    "message": "Nincsenek hivatkozások"
+  },
+  "noRecent": {
+    "message": "Nincs elküldött elem"
+  },
+  "none": {
+    "message": "Nincs"
+  },
+  "notADownload": {
+    "message": "Nem torrent és nem NZB"
+  },
+  "notALink": {
+    "message": "Nem letöltési hivatkozás"
+  },
+  "notConfigured": {
+    "message": "Nincs beállítva"
+  },
+  "notLinked": {
+    "message": "Nincs Weaverhez kapcsolva"
+  },
+  "notListening": {
+    "message": "Nem figyel"
+  },
+  "notPausable": {
+    "message": "NZB nem adható hozzá szüneteltetve"
+  },
+  "notWeaver": {
+    "message": "Ezen a címen nincs Weaver"
+  },
+  "notifyEnds": {
+    "message": "Értesítés, ha egy letöltés befejeződik vagy sikertelen"
+  },
+  "off": {
+    "message": "Ki"
+  },
+  "on": {
+    "message": "Be"
+  },
+  "options": {
+    "message": "Beállítások"
+  },
+  "otherDevicesOff": {
+    "message": "A többi eszköz ki van kapcsolva a Weaverben"
+  },
+  "pageUnreadable": {
+    "message": "Ez az oldal nem olvasható"
+  },
+  "password": {
+    "message": "Jelszó"
+  },
+  "pauseAll": {
+    "message": "A Weaver szüneteltetése"
+  },
+  "pauseFor": {
+    "message": "Szüneteltetés ennyi időre"
+  },
+  "paused": {
+    "message": "Szüneteltetve"
+  },
+  "permissionDenied": {
+    "message": "A webhely elérése nincs engedélyezve"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "Sorba állítva"
+  },
+  "recent": {
+    "message": "Legutóbbiak"
+  },
+  "redirectedAway": {
+    "message": "Másik webhelyre irányítva"
+  },
+  "refused": {
+    "message": "Elutasítva"
+  },
+  "required": {
+    "message": "Kötelező"
+  },
+  "resumeAll": {
+    "message": "Összes folytatása"
+  },
+  "resumesAt": {
+    "message": "Folytatódik"
+  },
+  "save": {
+    "message": "Mentés"
+  },
+  "saved": {
+    "message": "Mentve"
+  },
+  "send": {
+    "message": "Küldés"
+  },
+  "sendAll": {
+    "message": "Összes küldése"
+  },
+  "sendPaused": {
+    "message": "Küldés szüneteltetve"
+  },
+  "sendTab": {
+    "message": "Lap küldése"
+  },
+  "sendToWeaver": {
+    "message": "Küldés a Weavernek"
+  },
+  "sending": {
+    "message": "Küldés folyamatban"
+  },
+  "siteRefused": {
+    "message": "A webhely elutasította"
+  },
+  "speed": {
+    "message": "Sebesség"
+  },
+  "timedOut": {
+    "message": "Időtúllépés"
+  },
+  "tooLarge": {
+    "message": "Túl nagy"
+  },
+  "tooMany": {
+    "message": "Túl sok egyszerre"
+  },
+  "torrentsOff": {
+    "message": "A torrentek ki vannak kapcsolva a Weaverben"
+  },
+  "unlink": {
+    "message": "Leválasztás"
+  },
+  "unlinkedHereOnly": {
+    "message": "Csak itt lett leválasztva"
+  },
+  "username": {
+    "message": "Felhasználónév"
+  }
+}

@@ -4,11 +4,14 @@
 import {
   closedPath,
   directLeg,
+  mayReachI2p,
   routeInput,
+  type ConsumerKind,
   type NetworkRoute,
   type ProxyPool,
   type Rung,
 } from "./networking.ts";
+import type { ProxyFaultCode } from "./proxy-fault.ts";
 export type ProxyKind =
   "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD" | "I2P";
 export const proxyLabels: Record<ProxyKind, string> = {
@@ -58,14 +61,16 @@ export const I2P_BOUNDS = {
   variance: { min: -7, max: 7 },
 } as const;
 /**
- * The proxies a route may use: only a torrent route reaches an I2P proxy,
- * alone, in a pool or at the end of a chain.
+ * The proxies `kind`'s route may use: one that may not reach I2P is offered
+ * no I2P proxy, alone, in a pool or at the end of a chain.
  */
 export function routeOffers<T extends { kind: ProxyKind }>(
   items: readonly T[],
-  torrent: boolean,
+  kind: ConsumerKind,
 ): T[] {
-  return torrent ? [...items] : items.filter((item) => item.kind !== "I2P");
+  return mayReachI2p(kind)
+    ? [...items]
+    : items.filter((item) => item.kind !== "I2P");
 }
 export type RoutingPolicy = {
   proxyIds: number[];
@@ -111,13 +116,15 @@ export function routeFields(policy: RoutingPolicy) {
     ? { routing: blockedRouting }
     : { route: routeInput(route) };
 }
+/** Where a route stands as a whole. */
+export type RoutingStateWord = "IDLE" | "PROXY" | "DIRECT" | "BLOCKED";
 export type RoutingStatus = {
-  state: string;
+  state: RoutingStateWord;
   selectedProxyId: number | null;
   failures: {
     proxyId: number;
     message: string;
-    code: string;
+    code: ProxyFaultCode;
     params?: unknown;
   }[];
 };

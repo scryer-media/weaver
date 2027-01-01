@@ -6,7 +6,6 @@ use std::sync::Arc;
 use aws_lc_rs::{
     digest,
     encoding::{AsDer, PublicKeyX509Der},
-    rand::SystemRandom,
     rsa::KeySize,
     signature::{self, KeyPair},
 };
@@ -146,17 +145,20 @@ impl SigningKey {
     }
 
     fn sign(&self, bytes: &[u8]) -> Result<Vec<u8>, EquipmentError> {
-        let random = SystemRandom::new();
         match self.private.as_ref() {
             PrivateKey::P256(key) => key
-                .sign(&random, bytes)
+                .sign_digest(&digest::digest(&digest::SHA256, bytes))
                 .map(|s| s.as_ref().to_vec())
                 .map_err(|_| EquipmentError::Crypto),
             PrivateKey::Ed25519(key) => Ok(key.sign(bytes).as_ref().to_vec()),
             PrivateKey::Rsa(key) => {
                 let mut signature = vec![0; key.public_modulus_len()];
-                key.sign(&signature::RSA_PKCS1_SHA256, &random, bytes, &mut signature)
-                    .map_err(|_| EquipmentError::Crypto)?;
+                key.sign_digest(
+                    &signature::RSA_PKCS1_SHA256,
+                    &digest::digest(&digest::SHA256, bytes),
+                    &mut signature,
+                )
+                .map_err(|_| EquipmentError::Crypto)?;
                 Ok(signature)
             }
             PrivateKey::MlDsa44(key) => {

@@ -6,7 +6,7 @@
 // ones, and a repair taken down while it runs.
 
 use super::{Expect, articles, check, covered, lose_all, row};
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::engines::harness::{
     ARTICLE, Post, Scenario, one_block_article, par2_volumes, payload, run,
 };
@@ -106,7 +106,7 @@ async fn a_volume_missing_everywhere_moves_the_set_to_the_next_volume() {
         .damaged(0, 4);
     row(
         &short,
-        Expect::Failed(HistoryFailureKind::Repair),
+        Expect::Failed(JobFailureCode::RepairFailed),
         "every volume missing",
     )
     .await;
@@ -199,7 +199,7 @@ async fn a_set_damaged_far_past_its_blocks_fails_as_repair() {
     }
     row(
         &scenario,
-        Expect::Failed(HistoryFailureKind::Repair),
+        Expect::Failed(JobFailureCode::RepairFailed),
         "every slice damaged",
     )
     .await;

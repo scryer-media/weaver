@@ -4,97 +4,48 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 #![recursion_limit = "256"]
 
-pub mod auth;
-pub mod backup;
-pub mod categories;
 pub mod context;
-pub mod dns;
-pub mod history;
-pub mod jobs;
-pub mod networking;
-mod observability;
-pub mod post_processing;
-pub mod posting;
-pub mod proxies;
-pub mod rss;
-pub mod scalars;
 pub mod schema;
-pub mod servers;
-pub mod settings;
-pub mod speed_test;
-pub mod system;
-pub mod tags;
-pub mod torrents;
-pub mod vpn_providers;
+mod selected_field;
 
-// Allocation counter for the tests that assert a page push allocates by its
-// page, not by the queue. Test builds only; it counts per thread, so tests
-// running beside one another do not disturb each other's count.
-#[cfg(test)]
-pub(crate) mod alloc_probe {
-    use std::alloc::{GlobalAlloc, Layout, System};
-    use std::cell::Cell;
-
-    thread_local! {
-        static ALLOCATIONS: Cell<u64> = const { Cell::new(0) };
-    }
-
-    fn record() {
-        let _ = ALLOCATIONS.try_with(|count| count.set(count.get().wrapping_add(1)));
-    }
-
-    pub(crate) struct Counting;
-
-    unsafe impl GlobalAlloc for Counting {
-        unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
-            record();
-            unsafe { System.alloc(layout) }
-        }
-
-        unsafe fn dealloc(&self, ptr: *mut u8, layout: Layout) {
-            unsafe { System.dealloc(ptr, layout) }
-        }
-
-        unsafe fn realloc(&self, ptr: *mut u8, layout: Layout, new_size: usize) -> *mut u8 {
-            record();
-            unsafe { System.realloc(ptr, layout, new_size) }
-        }
-    }
-
-    // Allocations the calling thread has made so far.
-    pub(crate) fn allocations() -> u64 {
-        ALLOCATIONS.try_with(Cell::get).unwrap_or(0)
-    }
-}
-
-#[cfg(test)]
-#[global_allocator]
-static ALLOCATOR: alloc_probe::Counting = alloc_probe::Counting;
-
-pub use auth::types::*;
-pub use backup::{
-    BackupArtifact, BackupInspectResult, BackupManifest, BackupService, BackupServiceError,
-    BackupStatus, CategoryRemapInput, CategoryRemapRequirement, RestoreOptions, RestoreReport,
-    backup_error_status_code,
+// The areas, each in a crate of its own.
+pub use weaver_server_api_network::{
+    dns, networking, proxies, servers, smb_discovery, smb_shares, speed_test, vpn_providers,
 };
-pub use categories::types::*;
+pub use weaver_server_api_queue::{history, jobs, posting};
+pub use weaver_server_api_settings::{
+    categories, client_import, post_processing, rules, script_runtimes, settings, webhooks,
+};
+pub use weaver_server_api_system::{auth, backup, system};
+pub use weaver_server_api_torrents::{rss, torrents};
+
+// What the app names at the root.
 pub use context::{
     SchemaContext, SystemRuntimeContext, WeaverSchema, build_schema, export_schema_sdl,
 };
-pub use history::types::*;
-pub use jobs::release_display::release_display_names;
-pub use jobs::scheduled_resume::{ScheduledResumeCoordinator, ScheduledResumeError};
-pub use jobs::types::*;
-pub use observability::{TestDbTaskHookGuard, install_test_db_task_hook};
-pub use post_processing::types::*;
-pub use rss::RssService;
-pub use rss::types::*;
+pub use graphql_turbo::SchemaError;
 pub use schema::{MutationRoot, QueryRoot, SubscriptionRoot};
-pub use servers::types::*;
-pub use settings::types::*;
-pub use system::runtime::load_holds_from_db;
-pub use system::types::*;
-pub use weaver_server_core::ingest::{
-    SubmissionOptions, SubmitNzbError, SubmittedJob, fetch_nzb_from_url, init_job_counter,
-    submit_nzb_bytes, submit_nzb_bytes_with_options,
+pub use weaver_server_api_core::refusal_code;
+pub use weaver_server_api_core::release_display::release_display_names;
+pub use weaver_server_api_core::scheduled_resume::{
+    ScheduledResumeCoordinator, ScheduledResumeError,
 };
+pub use weaver_server_api_queue::history::types::{HistoryItem, history_item_from_row};
+pub use weaver_server_api_queue::jobs::types::queue_item_from_job;
+pub use weaver_server_api_system::backup::backup_error_status_code;
+pub use weaver_server_api_types::jobs::types::{
+    AttentionCode, Attribute, AttributeInput, CLIENT_REQUEST_ID_ATTRIBUTE_KEY, HideRssLinks,
+    PRIORITY_ATTRIBUTE_KEY, QueueItem, QueueItemState, QueuePhase, QueuePhaseProgress,
+    QueuePostState, QueuePriority, QueueStateFacts, queue_item_state,
+    queue_item_state_for_download_accounting,
+    queue_item_state_from_job_info_for_download_accounting, submit_metadata,
+};
+pub use weaver_server_api_types::system::types::PipelineEventGql;
+pub use weaver_server_core::ingest::{
+    IntakeStep, SubmissionOptions, SubmitNzbError, fetch_nzb_from_url,
+    submit_nzb_bytes_with_options,
+};
+pub use weaver_server_core::operations::{
+    BackupService, BackupStatus, CategoryRemapInput, RestoreOptions,
+};
+pub use weaver_server_core::rss::RssService;

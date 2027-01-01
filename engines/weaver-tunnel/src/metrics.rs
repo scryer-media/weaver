@@ -7,6 +7,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use crate::dns::WireKind;
+pub use crate::i2p::proxy::Refusal as BrowsingRefusal;
 use crate::pipe::DialError;
 use crate::resolution::record::TrustOutcome;
 
@@ -99,8 +100,15 @@ impl DialResult {
             Err(DialError::Bind(_)) => Self::Bind,
             Err(DialError::Egress(_)) => Self::Egress,
             Err(DialError::Hop { .. }) => Self::Hop,
-            Err(DialError::Destination(_)) => Self::Destination,
+            Err(
+                DialError::Destination(_)
+                | DialError::I2pNameOffI2p { .. }
+                | DialError::NotAnI2pName { .. },
+            ) => Self::Destination,
             Err(DialError::Refused(_)) => Self::Refused,
+            // The far side's failure, or the I2P leg's own.
+            Err(DialError::I2p(fault)) if fault.is_destinations() => Self::Destination,
+            Err(DialError::I2p(_)) => Self::Hop,
             Err(DialError::Timeout { .. }) => Self::Timeout,
             Err(DialError::Fatal(_)) => Self::Fatal,
         }
@@ -201,15 +209,79 @@ pub fn record_session_retirement(kind: TunnelKind) {
 
 pub fn record_resolution(resolver: Resolver, ok: bool) {
     RESOLUTIONS[resolver as usize][usize::from(ok)].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    counted_here(resolver);
 }
 
 pub fn record_cache(resolver: Resolver, outcome: CacheOutcome) {
     CACHE[resolver as usize][outcome as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    counted_here(resolver);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The resolutions and cache answers counted on this thread, by
+    // resolver. A test on a runtime of one thread reads its own lookups
+    // here, whatever other tests count at the same time. A lookup made on a
+    // blocking thread is counted on that thread.
+    static RESOLVED_HERE: std::cell::Cell<[u64; Resolver::ALL.len()]> =
+        const { std::cell::Cell::new([0; Resolver::ALL.len()]) };
+}
+
+#[cfg(any(test, feature = "test-support"))]
+fn counted_here(resolver: Resolver) {
+    RESOLVED_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[resolver as usize] += 1;
+        counted.set(all);
+    });
+}
+
+// The resolutions and cache answers of `resolver` counted on this thread.
+#[cfg(any(test, feature = "test-support"))]
+pub fn resolved_here(resolver: Resolver) -> u64 {
+    RESOLVED_HERE.with(|counted| counted.get()[resolver as usize])
 }
 
 // A lookup of routed DNS came to an answer from a server on `wire`.
 pub fn record_dns_wire(wire: WireKind) {
     DNS_WIRES[wire as usize].fetch_add(1, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    WIRES_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[wire as usize] += 1;
+        counted.set(all);
+    });
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The routed DNS answers and judgements counted on this thread, by wire
+    // and by outcome. A test on a runtime of one thread reads its own
+    // lookups' counts here, whatever other tests count at the same time.
+    static WIRES_HERE: std::cell::Cell<[u64; WireKind::ALL.len()]> =
+        const { std::cell::Cell::new([0; WireKind::ALL.len()]) };
+    static JUDGED_HERE: std::cell::Cell<[u64; TrustOutcome::ALL.len()]> =
+        const { std::cell::Cell::new([0; TrustOutcome::ALL.len()]) };
+}
+
+// `dns_snapshot` of the counts made on this thread only.
+#[cfg(any(test, feature = "test-support"))]
+pub fn dns_here() -> DnsMetricsSnapshot {
+    let wires = WIRES_HERE.get();
+    let judged = JUDGED_HERE.get();
+    DnsMetricsSnapshot {
+        wires: WireKind::ALL
+            .into_iter()
+            .map(|wire| (wire, wires[wire as usize]))
+            .collect(),
+        trust: TrustOutcome::ALL
+            .into_iter()
+            .map(|outcome| (outcome, judged[outcome as usize]))
+            .collect(),
+        dnssec_queries: DNSSEC_QUERIES_HERE.get(),
+    }
 }
 
 // How a lookup of routed DNS was judged: an answer taken as sent,
@@ -220,6 +292,12 @@ pub fn record_dns_trust(outcome: TrustOutcome) {
     DNS_TRUST[outcome as usize].fetch_add(1, Ordering::Relaxed);
     #[cfg(test)]
     TRUST_HERE.with_borrow_mut(|judged| judged.push(outcome));
+    #[cfg(any(test, feature = "test-support"))]
+    JUDGED_HERE.with(|counted| {
+        let mut all = counted.get();
+        all[outcome as usize] += 1;
+        counted.set(all);
+    });
 }
 
 #[cfg(test)]
@@ -238,6 +316,21 @@ static DNSSEC_QUERIES: AtomicU64 = AtomicU64::new(0);
 
 pub fn record_dnssec_queries(sent: u64) {
     DNSSEC_QUERIES.fetch_add(sent, Ordering::Relaxed);
+    #[cfg(any(test, feature = "test-support"))]
+    DNSSEC_QUERIES_HERE.set(DNSSEC_QUERIES_HERE.get() + sent);
+}
+
+#[cfg(any(test, feature = "test-support"))]
+thread_local! {
+    // The DNSSEC queries counted on this thread. A test on a runtime of one
+    // thread reads its own lookups' queries here, whatever other tests
+    // count at the same time.
+    static DNSSEC_QUERIES_HERE: std::cell::Cell<u64> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn dnssec_queries_here() -> u64 {
+    DNSSEC_QUERIES_HERE.get()
 }
 
 pub fn dnssec_queries() -> u64 {
@@ -273,6 +366,184 @@ pub fn record_socket_peers_dropped(peers: u64) {
 // Idle usenet connections retired to give a tunnel's bytes back.
 pub fn record_socket_idle_retired(connections: u64) {
     SOCKET_IDLE_RETIRED.fetch_add(connections, Ordering::Relaxed);
+}
+
+// What the browser proxy used a site's stream for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingRequest {
+    Http,
+    // A `CONNECT`.
+    Tunnel,
+}
+
+impl BrowsingRequest {
+    pub const ALL: [Self; 2] = [Self::Http, Self::Tunnel];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Http => "http",
+            Self::Tunnel => "tunnel",
+        }
+    }
+}
+
+// How a request of the browser proxy came by its site's stream.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingStream {
+    Opened,
+    // One that carried a request before. A request sent again after such a
+    // stream was found dead counts here and as `Opened`.
+    Reused,
+    // One of those that brought no byte of its answer in time, and was given up.
+    Silent,
+}
+
+impl BrowsingStream {
+    pub const ALL: [Self; 3] = [Self::Opened, Self::Reused, Self::Silent];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Reused => "reused",
+            Self::Silent => "silent",
+        }
+    }
+}
+
+// The stream a site's answer to a request came on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingAnswer {
+    // One opened for the request: the wait is for the stream and the answer.
+    Opened,
+    // One a request before it had used.
+    Reused,
+}
+
+impl BrowsingAnswer {
+    pub const ALL: [Self; 2] = [Self::Opened, Self::Reused];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Opened => "opened",
+            Self::Reused => "reused",
+        }
+    }
+}
+
+// The way a browser's or a site's body, or a tunnel's bytes, went through the browser proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BrowsingBytes {
+    // To sites.
+    Sent,
+    Received,
+}
+
+impl BrowsingBytes {
+    pub const ALL: [Self; 2] = [Self::Sent, Self::Received];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Sent => "sent",
+            Self::Received => "received",
+        }
+    }
+}
+
+static BROWSING_ACCEPTED: AtomicU64 = AtomicU64::new(0);
+static BROWSING_OPEN: AtomicU64 = AtomicU64::new(0);
+static BROWSING_REQUESTS: [AtomicU64; BrowsingRequest::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingRequest::ALL.len()];
+static BROWSING_STREAMS: [AtomicU64; BrowsingStream::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingStream::ALL.len()];
+static BROWSING_ANSWERS: [AtomicU64; BrowsingAnswer::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingAnswer::ALL.len()];
+static BROWSING_ANSWER_WAIT_MILLIS: [AtomicU64; BrowsingAnswer::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingAnswer::ALL.len()];
+static BROWSING_REFUSALS: [AtomicU64; BrowsingRefusal::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingRefusal::ALL.len()];
+static BROWSING_BYTES: [AtomicU64; BrowsingBytes::ALL.len()] =
+    [const { AtomicU64::new(0) }; BrowsingBytes::ALL.len()];
+
+// The browser proxy took a connection.
+pub fn record_browsing_opened() {
+    BROWSING_ACCEPTED.fetch_add(1, Ordering::Relaxed);
+    BROWSING_OPEN.fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_closed() {
+    BROWSING_OPEN.fetch_sub(1, Ordering::Relaxed);
+}
+
+// A request had a site's stream, opened for it or used before.
+pub fn record_browsing_request(request: BrowsingRequest) {
+    BROWSING_REQUESTS[request as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_stream(stream: BrowsingStream) {
+    BROWSING_STREAMS[stream as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+// A site's answer began, `waited` after it was asked for.
+pub fn record_browsing_answer(answer: BrowsingAnswer, waited: std::time::Duration) {
+    let millis = u64::try_from(waited.as_millis()).unwrap_or(u64::MAX);
+    BROWSING_ANSWERS[answer as usize].fetch_add(1, Ordering::Relaxed);
+    BROWSING_ANSWER_WAIT_MILLIS[answer as usize].fetch_add(millis, Ordering::Relaxed);
+}
+
+pub fn record_browsing_refusal(refusal: BrowsingRefusal) {
+    BROWSING_REFUSALS[refusal as usize].fetch_add(1, Ordering::Relaxed);
+}
+
+pub fn record_browsing_bytes(way: BrowsingBytes, bytes: u64) {
+    BROWSING_BYTES[way as usize].fetch_add(bytes, Ordering::Relaxed);
+}
+
+// The browser proxy's counters, apart from the tunnel snapshot as the DNS
+// counters are.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct BrowsingMetricsSnapshot {
+    pub accepted: u64,
+    pub open: u64,
+    pub requests: Vec<(BrowsingRequest, u64)>,
+    pub streams: Vec<(BrowsingStream, u64)>,
+    // The answers that began, and the milliseconds waited for them in all.
+    pub answers: Vec<(BrowsingAnswer, u64, u64)>,
+    pub refusals: Vec<(BrowsingRefusal, u64)>,
+    pub bytes: Vec<(BrowsingBytes, u64)>,
+}
+
+pub fn browsing_snapshot() -> BrowsingMetricsSnapshot {
+    let load = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
+    BrowsingMetricsSnapshot {
+        accepted: load(&BROWSING_ACCEPTED),
+        open: load(&BROWSING_OPEN),
+        requests: BrowsingRequest::ALL
+            .into_iter()
+            .map(|request| (request, load(&BROWSING_REQUESTS[request as usize])))
+            .collect(),
+        streams: BrowsingStream::ALL
+            .into_iter()
+            .map(|stream| (stream, load(&BROWSING_STREAMS[stream as usize])))
+            .collect(),
+        answers: BrowsingAnswer::ALL
+            .into_iter()
+            .map(|answer| {
+                (
+                    answer,
+                    load(&BROWSING_ANSWERS[answer as usize]),
+                    load(&BROWSING_ANSWER_WAIT_MILLIS[answer as usize]),
+                )
+            })
+            .collect(),
+        refusals: BrowsingRefusal::ALL
+            .into_iter()
+            .map(|refusal| (refusal, load(&BROWSING_REFUSALS[refusal as usize])))
+            .collect(),
+        bytes: BrowsingBytes::ALL
+            .into_iter()
+            .map(|way| (way, load(&BROWSING_BYTES[way as usize])))
+            .collect(),
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -380,18 +651,20 @@ mod tests {
     fn every_dial_error_has_its_own_result_label() {
         let io = || std::io::Error::other("x");
         let errors = [
-            DialError::Skipped("x".into()),
+            DialError::Skipped(crate::Skip::NoDestination),
             DialError::AtCapacity(Default::default()),
             DialError::Bind(io()),
             DialError::Egress(io()),
             DialError::Hop {
                 proxy: 1,
-                source: crate::TunnelError::Configuration("x".into()),
+                source: crate::TunnelError::Configuration(crate::ConfigFault::NoDns),
             },
             DialError::Destination(io()),
             DialError::Refused(io()),
-            DialError::Timeout { stage: "x".into() },
-            DialError::Fatal(crate::TunnelError::Configuration("x".into())),
+            DialError::Timeout {
+                stage: crate::pipe::TimedOut::Stage("x".into()),
+            },
+            DialError::Fatal(crate::TunnelError::Configuration(crate::ConfigFault::NoDns)),
         ];
         let mut results: Vec<DialResult> = errors
             .into_iter()

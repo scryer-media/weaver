@@ -9,7 +9,7 @@ import { empty, fromValue, make, mergeMap, pipe } from "wonka";
 import { TORRENT_UPDATES_SUBSCRIPTION } from "@/graphql/queries";
 import { TranslateContext } from "@/lib/context/translate-context";
 import en from "@/lib/i18n/locales/en";
-import type { JobData } from "@/lib/job-types";
+import type { DownloadWait, JobData } from "@/lib/job-types";
 import { ProtocolTag } from "@/next/components/chrome";
 import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { statusDetail, useStatusLabel } from "@/next/data/status";
@@ -176,7 +176,16 @@ const client = new Client({
                     },
                   ],
                 }
-              : {};
+              : name === "TorrentRouteNames"
+                ? {
+                    torrentRoutes: [
+                      {
+                        key: "5e0c",
+                        scopes: [{ scope: "CATEGORY", name: "linux images" }],
+                      },
+                    ],
+                  }
+                : {};
           return fromValue({ operation, data: answer });
         }),
       ),
@@ -348,6 +357,7 @@ function Queue({ cards = false }: { cards?: boolean }) {
                 status.textContent = `opened ${id}`;
               }}
               onPause={() => {}}
+              onMenu={() => {}}
               statusLabel={statusLabel}
               held={null}
               hold={null}
@@ -376,6 +386,7 @@ function Queue({ cards = false }: { cards?: boolean }) {
             held={null}
             hold={null}
             onPause={() => {}}
+            onMenu={() => {}}
             onCancel={() => {}}
           />
         </li>
@@ -452,7 +463,13 @@ const torrent = (
   unpacking: null,
   seedingGoalLeft: null,
   routeKey: null,
-  routeConsumer: "torrent:default",
+  routeConsumerKind: "TORRENT_DEFAULT",
+  routeConsumerId: 0,
+  crossSeedOf: null,
+  crossSeedUsenetJobId: null,
+  crossSeedOrigin: null,
+  crossSeedSourceKind: null,
+  crossSeedLink: null,
   seedingOverride: override,
   seedingPolicy: {
     ratioGoal: override?.ratioGoal.value ?? (level === "CATEGORY" ? 1.5 : 1),
@@ -609,6 +626,7 @@ function SeedingRows() {
             held={null}
             hold={null}
             onPause={() => {}}
+            onMenu={() => {}}
             onCancel={() => {}}
             seeding={seeding}
             seedingColumn
@@ -640,9 +658,13 @@ function Fixture() {
   }
   if (screen === "detail") {
     const details = [
-      job({ downloadWaitReason: "Not seeding: route down" }),
-      job({ downloadWaitReason: "PROPAGATION_DELAY" }),
-      job({ downloadWaitReason: "SOME_NEW_CODE" }),
+      job({
+        downloadWait: "TORRENT_DETAIL",
+        downloadWaitDetail: "Not seeding: route down",
+        downloadWaitReason: "Not seeding: route down",
+      }),
+      job({ downloadWait: "PROPAGATION_DELAY" }),
+      job({ downloadWait: "SOME_NEW_CODE" as DownloadWait }),
     ].map((entry) => statusDetail(t, entry, null));
     return (
       <ul aria-label="details">
@@ -670,6 +692,7 @@ function Fixture() {
       status: "WORKING",
       updating: false,
       message: null,
+      i2pCause: null,
       seeders: 1,
       leechers: 0,
       peers: 1,
@@ -677,6 +700,7 @@ function Fixture() {
     const named = {
       ...torrent(5, "GLOBAL", null),
       private: screen === "privateTrackers",
+      routeKey: "5e0c",
       trackers: [
         tracker("http://a.test/announce", "TORRENT"),
         tracker("http://b.test/announce", "OPERATOR"),

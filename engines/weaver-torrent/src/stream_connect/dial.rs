@@ -114,16 +114,36 @@ impl Drop for Idle<'_> {
 
 /// Counts one transport's attempt: started when the connect starts, and
 /// ended once, as it ended, or, when it is dropped unfinished, as timed out
-/// when the dial's time ran out and as failed otherwise.
+/// when the dial's time ran out and as failed otherwise. `caller` is whom
+/// the attempt is for, which a route that shares its opens between its
+/// users is told. `first` is what a transport that sends bytes with its
+/// open sends first: the plain handshake on an I2P dial, nothing otherwise.
 pub(crate) struct Tally<'a> {
     pub(super) stat: &'a SingleStatAtomic,
     pub(super) expired: &'a AtomicBool,
+    pub(super) caller: weaver_tunnel::i2p::session::Caller,
+    pub(super) first: weaver_tunnel::i2p::session::FirstBytes<'a>,
 }
 
 impl<'a> Tally<'a> {
     #[cfg(test)]
     pub(crate) fn new(stat: &'a SingleStatAtomic, expired: &'a AtomicBool) -> Self {
-        Self { stat, expired }
+        Self {
+            stat,
+            expired,
+            caller: weaver_tunnel::i2p::session::Caller::SHARED,
+            first: weaver_tunnel::i2p::session::FirstBytes::NONE,
+        }
+    }
+
+    /// Whom the attempt is for.
+    pub(crate) fn caller(&self) -> weaver_tunnel::i2p::session::Caller {
+        self.caller
+    }
+
+    /// What the open sends first.
+    pub(crate) fn first(&self) -> weaver_tunnel::i2p::session::FirstBytes<'a> {
+        self.first
     }
 
     pub(crate) async fn count<R, E: Failed>(
@@ -806,6 +826,8 @@ mod tests {
                 |kind| Tally {
                     stat: &self.stats[kind as usize],
                     expired: &self.expired,
+                    caller: weaver_tunnel::i2p::session::Caller::SHARED,
+                    first: weaver_tunnel::i2p::session::FirstBytes::NONE,
                 },
                 PeerHandle::from(TO),
                 transports,
@@ -1148,6 +1170,8 @@ mod tests {
             |kind| Tally {
                 stat: &rig.stats[kind as usize],
                 expired: &rig.expired,
+                caller: weaver_tunnel::i2p::session::Caller::SHARED,
+                first: weaver_tunnel::i2p::session::FirstBytes::NONE,
             },
             PeerHandle::from(TO),
             Transports::Any,

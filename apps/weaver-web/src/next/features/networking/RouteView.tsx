@@ -40,6 +40,7 @@ export type LiveLeg = {
  */
 export function RoutePlanView({
   consumer,
+  cards = true,
   route,
   targets,
   overrides,
@@ -52,10 +53,9 @@ export function RoutePlanView({
   endpoint,
   onToggle,
 }: {
-  /** Its kind where it is known: at touch width the flow is drawn as cards only then. */
-  consumer: Pick<Consumer, "key" | "name" | "cap"> & {
-    kind?: Consumer["kind"];
-  };
+  consumer: Pick<Consumer, "key" | "name" | "cap" | "kind">;
+  /** Whether the flow is drawn as cards at touch width, as it is unless told otherwise. */
+  cards?: boolean;
   route: NetworkRoute;
   /** The connections each leg is given. */
   targets: number[];
@@ -85,6 +85,7 @@ export function RoutePlanView({
       return {
         ...leg,
         consumer: consumer.key,
+        consumerKind: consumer.kind,
         position,
         target: Math.max(targets[position] ?? 0, open),
         open,
@@ -97,10 +98,10 @@ export function RoutePlanView({
             : rungs.length && firstUp >= 0
               ? firstUp
               : null,
-        state: down[position]
-          ? "DOWN"
-          : closedPath(leg.path)
-            ? "BLOCKED"
+        state: closedPath(leg.path)
+          ? "BLOCKED"
+          : down[position]
+            ? "DOWN"
             : open > 0
               ? "ACTIVE"
               : "IDLE",
@@ -120,10 +121,10 @@ export function RoutePlanView({
   };
   const drawn = egresses.map((egress) =>
     overrides.downEgresses.includes(egress.id)
-      ? { ...egress, health: "DOWN", reason: null }
+      ? { ...egress, health: "DOWN" as const, reason: null }
       : egress,
   );
-  if (touch && consumer.kind !== undefined) {
+  if (touch && cards) {
     return (
       <div className="flex flex-col gap-2">
         <TouchFlow
@@ -131,7 +132,7 @@ export function RoutePlanView({
           egresses={drawn}
           profiles={profiles}
           pools={pools}
-          consumers={[{ ...consumer, id: 0, kind: consumer.kind, route }]}
+          consumers={[{ ...consumer, id: 0, route }]}
           endpoint={endpoint}
         />
         {onToggle ? (

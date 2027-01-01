@@ -21,6 +21,25 @@ const sv: LocaleDictionary = {
   "applicationUpgrade.install": "Installera v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver kan inte uppdatera den här installationen inifrån appen ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "uppdateringar i appen är avstängda",
+  "applicationUpgrade.eligibility.managed_by_docker": "den körs i Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "den hanteras av Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "en Windows-övervakare hanterar den",
+  "applicationUpgrade.eligibility.managed_by_winget": "den hanteras av WinGet",
+  "applicationUpgrade.eligibility.eligible": "den kan uppdateras",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "dess mappstruktur stöds inte",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "dess mapp är skrivskyddad",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS kör appen från en tillfällig kopia",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "appen ligger på en skrivskyddad volym",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "appen startades inte från sin menyradsikon",
   "applicationUpgrade.failed":
     "Uppdateringen till v{{version}} misslyckades: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -56,6 +75,7 @@ const sv: LocaleDictionary = {
   "status.postProcessing": "Efterbehandling",
   "status.awaitingQueueScripts": "Väntar på köskript",
   "status.moving": "Flyttar",
+  "status.sending": "Skickar till resursen",
   "status.complete": "Färdig",
   "status.failed": "Misslyckades",
   "status.paused": "Pausad",
@@ -65,6 +85,7 @@ const sv: LocaleDictionary = {
   "phase.repairing": "Reparerar",
   "phase.extracting": "Extraherar",
   "phase.moving": "Flyttar",
+  "phase.sending": "Skickar till resursen",
 
   // Actions
   "action.pause": "Pausa",

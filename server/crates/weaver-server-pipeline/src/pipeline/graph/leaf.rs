@@ -16,7 +16,6 @@
 // through the sparse marker.
 
 use std::collections::BTreeMap;
-use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, OnceLock};
@@ -28,15 +27,15 @@ use weaver_graph::{Algorithm, ByteRange, Digest, Evidenced};
 use crate::pipeline::graph::limits::Device;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 use weaver_server_disk::operations::disk::writer::{Barrier, Create, Opened, Submitter};
-use weaver_server_disk::pipeline::graph::sparse::{
-    PlatformMarker, create_sized, create_sized_known, create_sparse,
-};
+use weaver_server_disk::pipeline::graph::sparse::{PlatformMarker, create_sized_known};
+pub use weaver_server_disk::store::FileId;
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode, Stat};
 
 #[derive(Debug, thiserror::Error)]
 pub enum LeafError {
-    #[error("{}: {source}", path.display())]
+    #[error("{path}: {source}")]
     Io {
-        path: PathBuf,
+        path: Location,
         source: io::Error,
         // The device the file lies on: the output directory's for a file
         // the job delivers, else the working directory's.
@@ -45,10 +44,13 @@ pub enum LeafError {
 }
 
 impl LeafError {
-    fn on(path: &Path, device: Device) -> impl FnOnce(io::Error) -> LeafError + '_ {
+    pub(crate) fn on<E: Into<io::Error>>(
+        at: &Location,
+        device: Device,
+    ) -> impl FnOnce(E) -> LeafError + '_ {
         move |source| LeafError::Io {
-            path: path.to_path_buf(),
-            source,
+            path: at.clone(),
+            source: source.into(),
             device,
         }
     }
@@ -56,43 +58,10 @@ impl LeafError {
     // Whether the file system refused the name itself: too long for it, or
     // one it never takes. A full disk, a permission or a read-only volume
     // is another error.
-    fn into_io(self) -> io::Error {
-        match self {
-            LeafError::Io { source, .. } => source,
-        }
-    }
-
     pub fn names_unusable(&self) -> bool {
         match self {
             LeafError::Io { source, .. } => source.kind() == io::ErrorKind::InvalidFilename,
         }
-    }
-}
-
-// A file as the file system tells files apart: its device and its number
-// there. Every name of one file gives the same; a file made anew in its
-// place gives another.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct FileId {
-    device: u64,
-    number: u64,
-}
-
-impl FileId {
-    #[cfg(unix)]
-    fn of(metadata: &std::fs::Metadata) -> Option<Self> {
-        use std::os::unix::fs::MetadataExt;
-        Some(Self {
-            device: metadata.dev(),
-            number: metadata.ino(),
-        })
-    }
-
-    // Without a stable way to read a file's number, no two files are said
-    // to be one, and every byte is written.
-    #[cfg(not(unix))]
-    fn of(_: &std::fs::Metadata) -> Option<Self> {
-        None
     }
 }
 
@@ -104,11 +73,11 @@ pub struct Leaf {
     revision: u64,
     // The directory the leaf's names join under: the job's output root for
     // a member it delivers, its working directory for one it keeps.
-    root: PathBuf,
+    root: Location,
     // The device that root lies on, for the error a write there ends in.
     device: Device,
-    path: PathBuf,
-    // The name the file sits at, as `path` joins it under the directory.
+    at: Location,
+    // The name the file sits at, as `at` joins it under the directory.
     name: String,
     // The name the file is to move to once the checkpoint that records it
     // has committed; `None` while it sits at its name.
@@ -118,7 +87,7 @@ pub struct Leaf {
     directory: bool,
     // Open while bytes are still arriving; dropped when the member is
     // covered, and reopened only for a repair.
-    file: Option<File>,
+    file: Option<DiskFile>,
     // Whether the file is on disk: the leaf made it, or was handed one
     // that sits at its name. Never read off the disk, where the name may
     // already hold a newer file another leaf was given.
@@ -169,7 +138,7 @@ pub struct Queued {
     // leaf that writes the file itself reads through its handle. Given up
     // before any operation that closes, cuts, moves or removes the file is
     // submitted, so no operation of the writer finds it held.
-    reader: OnceLock<File>,
+    reader: OnceLock<DiskFile>,
     // The last operation submitted for the file that is not a write of
     // bytes into it as it stands: the write that made or opened it, a cut,
     // a close, a start over, a move. Every read of the file waits for it.
@@ -323,13 +292,13 @@ fn owned(bytes: &[u8]) -> Bytes {
 
 // Open the file at `path` for a volume's writer, as a leaf opens its own,
 // with the length it was left at when that is known.
-fn open_sized(path: &Path, length: Option<u64>, _: Option<&Path>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
     let began = std::time::Instant::now();
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
+    if let Some(parent) = at.above() {
+        Disk::local().create_dir_all_blocking(parent)?;
     }
     let folders = began.elapsed();
-    let mut opened = create_sized_known(path, &PlatformMarker, length)?;
+    let mut opened = create_sized_known(at, &PlatformMarker, length)?;
     opened.steps.create = opened.steps.create.map(|create| create + folders);
     Ok(opened)
 }
@@ -347,13 +316,13 @@ pub struct Written {
 
 impl Leaf {
     // Where the leaf for `output_name` under `dir` lies.
-    pub(crate) fn path_at(dir: &Path, output_name: &str) -> PathBuf {
+    pub(crate) fn place_at(dir: &Location, output_name: &str) -> Location {
         dir.join(relative_path(output_name))
     }
 
     // The leaf for `output_name` under `dir`. Nothing is created until the
     // first byte arrives.
-    pub fn at(dir: &Path, output_name: &str) -> Self {
+    pub fn at(dir: &Location, output_name: &str) -> Self {
         Self::over(dir, output_name, false)
     }
 
@@ -361,25 +330,24 @@ impl Leaf {
     // `output_name`. Whether the file is there is read once, here: nothing
     // has been given a name since the restore began, so what sits at the
     // name is the leaf's own file.
-    pub fn found(dir: &Path, output_name: &str) -> Result<Self, LeafError> {
+    pub fn found(dir: &Location, output_name: &str) -> Result<Self, LeafError> {
         let mut leaf = Self::at(dir, output_name);
-        leaf.on_disk = leaf
-            .path
-            .try_exists()
-            .map_err(LeafError::on(&leaf.path, leaf.device))?;
+        leaf.on_disk = Disk::local()
+            .exists_blocking(&leaf.at)
+            .map_err(LeafError::on(&leaf.at, leaf.device))?;
         Ok(leaf)
     }
 
     // The leaf for a file at `output_name` under `dir` that another leaf
     // hands it, with `on_disk` whether that file is there, as that leaf
     // knows.
-    pub fn over(dir: &Path, output_name: &str, on_disk: bool) -> Self {
+    pub fn over(dir: &Location, output_name: &str, on_disk: bool) -> Self {
         Self {
             identity: NEXT_LEAF.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
             revision: 0,
-            root: dir.to_path_buf(),
             device: Device::Working,
-            path: Self::path_at(dir, output_name),
+            at: Self::place_at(dir, output_name),
+            root: dir.clone(),
             name: output_name.to_owned(),
             wants: None,
             directory: Self::is_directory(output_name),
@@ -405,7 +373,7 @@ impl Leaf {
     // already submitted, one that puts the file at its name; otherwise one
     // that does nothing is submitted here.
     pub fn handed(
-        dir: &Path,
+        dir: &Location,
         output_name: &str,
         on_disk: bool,
         to: Option<&Arc<Submitter>>,
@@ -416,7 +384,7 @@ impl Leaf {
             return leaf;
         };
         let fence = match made {
-            0 => to.run(None, leaf.path.clone(), || Ok(())),
+            0 => to.fence(leaf.at.clone()),
             made => made,
         };
         leaf.after(fence)
@@ -468,7 +436,7 @@ impl Leaf {
 
     fn create(&self, length: Option<u64>) -> Create {
         Create {
-            path: self.path.clone(),
+            path: self.at.clone(),
             length,
             open: open_sized,
             within: None,
@@ -476,7 +444,7 @@ impl Leaf {
     }
 
     // The directory the leaf's name is under.
-    pub(crate) fn root(&self) -> &Path {
+    pub(crate) fn root(&self) -> &Location {
         &self.root
     }
 
@@ -567,8 +535,9 @@ impl Leaf {
         self.changed.clear();
     }
 
-    pub fn path(&self) -> &Path {
-        &self.path
+    // Where the file sits.
+    pub fn location(&self) -> &Location {
+        &self.at
     }
 
     // The name the file sits at.
@@ -601,15 +570,14 @@ impl Leaf {
 
     pub(crate) fn create_directory(&mut self) -> Result<(), LeafError> {
         if let Some(queued) = &mut self.queued {
-            let path = self.path.clone();
-            let made = queued
-                .to
-                .run(None, path.clone(), move || std::fs::create_dir_all(&path));
+            let made = queued.to.make_folders(self.at.clone());
             queued.shape(made);
             self.on_disk = true;
             return Ok(());
         }
-        std::fs::create_dir_all(&self.path).map_err(LeafError::on(&self.path, self.device))?;
+        Disk::local()
+            .create_dir_all_blocking(&self.at)
+            .map_err(LeafError::on(&self.at, self.device))?;
         self.on_disk = true;
         Ok(())
     }
@@ -646,18 +614,18 @@ impl Leaf {
         if let Some(queued) = self.queued.as_ref().filter(|queued| queued.last > 0) {
             queued.to.wait_for(site, queued.read_after(0, 0)).ok()?;
             if let Some(file) = queued.reader.get().filter(|_| queued.open) {
-                return FileId::of(&file.metadata().ok()?);
+                return file.stat().ok()?.id;
             }
         } else if let Some(file) = &self.file {
-            return FileId::of(&file.metadata().ok()?);
+            return file.stat().ok()?.id;
         }
-        FileId::of(&std::fs::metadata(&self.path).ok()?)
+        Disk::local().stat_blocking(&self.at).ok()?.id
     }
 
     // Write `bytes` at `offset`, folding nothing: a file whose bytes no
     // check is stated for. A new file is made at its declared length, all
     // of it holes, where its filesystem is known to make holes
-    // (`sparse::create_sized` has the rule); anywhere else writes grow the
+    // (`sparse::create_sized_known` has the rule); anywhere else writes grow the
     // file only as far as their bytes, so a declared length never takes
     // unwritten space. Close sets the final size either way. `record`: a
     // repair's read may still be checked against what it replaces
@@ -719,7 +687,7 @@ impl Leaf {
             // the disk would refuse it in place.
             #[cfg(any(test, feature = "pipeline-test-fixtures"))]
             if counting::full(bytes.len()) {
-                return Err(LeafError::on(&self.path, self.device)(io::Error::from(
+                return Err(LeafError::on(&self.at, self.device)(io::Error::from(
                     counting::refusal(),
                 )));
             }
@@ -740,7 +708,7 @@ impl Leaf {
             self.on_disk = true;
         } else {
             let file = self.file.as_ref().expect("opened above");
-            write_all_at(file, offset, bytes).map_err(LeafError::on(&self.path, self.device))?;
+            write_all_at(file, offset, bytes).map_err(LeafError::on(&self.at, self.device))?;
         }
         self.wrote(span, fold, &overlapped, &replaced);
         Ok(())
@@ -1023,9 +991,9 @@ impl Leaf {
             "a queued leaf is made by its first write"
         );
         if self.file.is_none() {
-            let file = create_sparse(&self.path, &PlatformMarker)
-                .map_err(LeafError::on(&self.path, self.device))?;
-            self.file = Some(file);
+            let opened = create_sized_known(&self.at, &PlatformMarker, None)
+                .map_err(LeafError::on(&self.at, self.device))?;
+            self.file = Some(opened.file);
             self.on_disk = true;
         }
         Ok(())
@@ -1041,19 +1009,24 @@ impl Leaf {
             if settled.unwritten() {
                 return Err(LeafError::Io {
                     device: self.device,
-                    path: self.path.clone(),
+                    path: self.at.clone(),
                     source: io::Error::other(
                         "a write of the file failed or is still out, so its length on disk is not its own",
                     ),
                 });
             }
         }
+        self.look()
+            .map(|found| found.len)
+            .map_err(LeafError::on(&self.at, self.device))
+    }
+
+    // The open file, or what sits at its place.
+    fn look(&self) -> weaver_server_disk::store::Result<Stat> {
         match &self.file {
-            Some(file) => file.metadata(),
-            None => std::fs::metadata(&self.path),
+            Some(file) => file.stat(),
+            None => Disk::local().stat_blocking(&self.at),
         }
-        .map(|metadata| metadata.len())
-        .map_err(LeafError::on(&self.path, self.device))
     }
 
     // How far the file reaches, without waiting: `None` while something
@@ -1063,12 +1036,7 @@ impl Leaf {
         if self.settled().is_some_and(|settled| settled.unwritten()) {
             return None;
         }
-        match &self.file {
-            Some(file) => file.metadata(),
-            None => std::fs::metadata(&self.path),
-        }
-        .ok()
-        .map(|metadata| metadata.len())
+        self.look().ok().map(|found| found.len)
     }
 
     // Fill `into` with `len` bytes from `offset`. The caller only asks for
@@ -1092,17 +1060,17 @@ impl Leaf {
             queued
                 .to
                 .wait_for(site, queued.read_after(offset, end))
-                .map_err(LeafError::on(&self.path, self.device))?;
+                .map_err(LeafError::on(&self.at, self.device))?;
             let began = Instant::now();
             let start = into.len();
             into.resize(start + len, 0);
-            let read = queued_read(queued, &self.path, offset, &mut into[start..]);
+            let read = queued_read(queued, &self.at, offset, &mut into[start..]);
             queued.to.loop_read(began);
             return read.map_err(|source| {
                 into.truncate(start);
                 LeafError::Io {
                     device: self.device,
-                    path: self.path.clone(),
+                    path: self.at.clone(),
                     source,
                 }
             });
@@ -1131,7 +1099,7 @@ impl Leaf {
             if settled.unwritten() {
                 return Err(LeafError::Io {
                     device: self.device,
-                    path: self.path.clone(),
+                    path: self.at.clone(),
                     source: io::Error::other(
                         "the writes of the file are not down for it to be read",
                     ),
@@ -1146,14 +1114,13 @@ impl Leaf {
         into.resize(start + len, 0);
         let read = match &self.file {
             Some(file) => read_exact_at(file, offset, &mut into[start..]),
-            None => File::open(&self.path)
-                .and_then(|file| read_exact_at(&file, offset, &mut into[start..])),
+            None => read_once(&self.at, offset, &mut into[start..]),
         };
         read.map_err(|source| {
             into.truncate(start);
             LeafError::Io {
                 device: self.device,
-                path: self.path.clone(),
+                path: self.at.clone(),
                 source,
             }
         })
@@ -1204,7 +1171,7 @@ impl Leaf {
         self.cut(site, length, record)?;
         let file = self.file.as_ref().expect("opened above");
         file.set_len(length)
-            .map_err(LeafError::on(&self.path, self.device))?;
+            .map_err(LeafError::on(&self.at, self.device))?;
         self.file = None;
         Ok(())
     }
@@ -1247,16 +1214,15 @@ impl Leaf {
             return Ok(());
         }
         if self.file.is_none()
-            && !self
-                .path
-                .try_exists()
-                .map_err(LeafError::on(&self.path, self.device))?
+            && !Disk::local()
+                .exists_blocking(&self.at)
+                .map_err(LeafError::on(&self.at, self.device))?
         {
             return Ok(());
         }
         let file = self.open(None)?;
         file.set_len(0)
-            .map_err(LeafError::on(&self.path, self.device))
+            .map_err(LeafError::on(&self.at, self.device))
     }
 
     // The member was named again: the file is to follow it, once the
@@ -1273,50 +1239,41 @@ impl Leaf {
         let Some(wants) = self.wants.clone() else {
             return Ok(None);
         };
-        let path = self.root.join(relative_path(&wants));
+        let at = Self::place_at(&self.root, &wants);
         self.release_handle();
         // Ownership comes from this leaf, not a best-effort lookup. A
         // missing owned file must fail the move, and a file this leaf never
         // made must not be taken merely because its old name now exists.
         let had_file = self.on_disk;
-        if let Some(queued) = self
-            .queued
-            .as_mut()
-            .filter(|_| had_file && path != self.path)
-        {
+        if let Some(queued) = self.queued.as_mut().filter(|_| had_file && at != self.at) {
             // The move follows everything submitted for the file, and
             // everything submitted after follows the move.
-            let (from, to, directory) = (self.path.clone(), path.clone(), self.directory);
-            let wanted = wants.clone();
+            let (from, to) = (self.at.clone(), at.clone());
             queued.let_go();
             queued.open = false;
-            let moved = queued.to.run(Some(self.identity), from.clone(), move || {
-                if directory {
-                    std::fs::create_dir_all(&to)?;
-                    return remove_directory(&from).map_err(LeafError::into_io);
-                }
-                if let Some(parent) = to.parent() {
-                    std::fs::create_dir_all(parent)?;
-                }
-                weaver_server_disk::runtime::fs::rename_path_exclusive(&from, &to)?;
-                // The file sits at its new name and nothing records that yet.
-                weaver_server_base::e2e_failpoint::fire_rename(&wanted);
-                Ok(())
-            });
+            let moved = if self.directory {
+                queued.to.move_folder(Some(self.identity), from, to)
+            } else {
+                queued
+                    .to
+                    .move_file(Some(self.identity), from, to, wants.clone())
+            };
             queued.shape(moved);
-        } else if had_file && path != self.path && self.directory {
+        } else if had_file && at != self.at && self.directory {
             // A directory is shared and holds no bytes of its own: it is
             // made where it is wanted, whoever else already made it, and
             // the empty one it waited in goes.
-            std::fs::create_dir_all(&path).map_err(LeafError::on(&path, self.device))?;
-            remove_directory(&self.path)?;
-        } else if had_file && path != self.path {
-            create_parent(&path, self.device)?;
-            weaver_server_disk::runtime::fs::rename_path_exclusive(&self.path, &path)
-                .map_err(LeafError::on(&self.path, self.device))?;
+            Disk::local()
+                .create_dir_all_blocking(&at)
+                .map_err(LeafError::on(&at, self.device))?;
+            remove_directory(&self.at)?;
+        } else if had_file && at != self.at {
+            create_parent(&at, self.device)?;
+            weaver_server_disk::runtime::fs::rename_exclusive(Disk::local(), &self.at, &at)
+                .map_err(LeafError::on(&self.at, self.device))?;
             weaver_server_base::e2e_failpoint::fire_rename(&wants);
         }
-        self.path = path;
+        self.at = at;
         self.wants = None;
         Ok(Some(std::mem::replace(&mut self.name, wants)))
     }
@@ -1331,45 +1288,39 @@ impl Leaf {
             // The removal closes the handle itself.
             queued.let_go();
             queued.last = 0;
-            let (path, directory) = (self.path.clone(), self.directory);
-            queued.to.run(Some(self.identity), self.path, move || {
-                if directory {
-                    return remove_directory(&path).map_err(LeafError::into_io);
-                }
-                match std::fs::remove_file(&path) {
-                    Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-                    _ => Ok(()),
-                }
-            });
+            let at = self.at;
+            if self.directory {
+                queued.to.remove_folder(Some(self.identity), at);
+            } else {
+                queued.to.remove_file(Some(self.identity), at);
+            }
             return Ok(());
         }
         self.file = None;
         if self.directory {
-            return remove_directory(&self.path);
+            return remove_directory(&self.at);
         }
         if !self.on_disk {
             return Ok(());
         }
-        match std::fs::remove_file(&self.path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(LeafError::Io {
-                device: self.device,
-                path: self.path,
-                source: error,
-            }),
+        match Disk::local().remove_file_blocking(&self.at) {
+            Err(error) if error.cause() != Cause::NotFound => {
+                Err(LeafError::on(&self.at, self.device)(error))
+            }
             _ => Ok(()),
         }
     }
 
     // Opens the file, making it when it is not there. A file made with a
     // declared `length` takes it where its filesystem is known to make
-    // holes (`sparse::create_sized`); close still sets the final length.
-    fn open(&mut self, length: Option<u64>) -> Result<&File, LeafError> {
+    // holes (`sparse::create_sized_known`); close still sets the final length.
+    fn open(&mut self, length: Option<u64>) -> Result<&DiskFile, LeafError> {
         if self.file.is_none() {
-            create_parent(&self.path, self.device)?;
-            let file = create_sized(&self.path, &PlatformMarker, length)
-                .map_err(LeafError::on(&self.path, self.device))?;
+            create_parent(&self.at, self.device)?;
+            let opened = create_sized_known(&self.at, &PlatformMarker, length)
+                .map_err(LeafError::on(&self.at, self.device))?;
             self.on_disk = true;
-            self.file = Some(file);
+            self.file = Some(opened.file);
         }
         Ok(self.file.as_ref().expect("opened above"))
     }
@@ -1379,17 +1330,23 @@ impl Leaf {
 // operations: through the loop's handle while the writer holds the file
 // open, opened once and kept; by a fresh open once it does not, when the
 // file may since have been closed, cut, moved or removed.
-fn queued_read(queued: &Queued, path: &Path, offset: u64, into: &mut [u8]) -> io::Result<()> {
+fn queued_read(queued: &Queued, at: &Location, offset: u64, into: &mut [u8]) -> io::Result<()> {
     if !queued.open {
-        return File::open(path).and_then(|file| read_exact_at(&file, offset, into));
+        return read_once(at, offset, into);
     }
     if let Some(file) = queued.reader.get() {
         return read_exact_at(file, offset, into);
     }
-    let file = File::open(path)?;
+    let file = Disk::local().open_blocking(at, OpenMode::Read)?;
     let read = read_exact_at(&file, offset, into);
     let _ = queued.reader.set(file);
     read
+}
+
+// A read through a handle opened for it alone.
+fn read_once(at: &Location, offset: u64, into: &mut [u8]) -> io::Result<()> {
+    let file = Disk::local().open_blocking(at, OpenMode::Read)?;
+    read_exact_at(&file, offset, into)
 }
 
 // An output name as a path relative to the directory it is written under.
@@ -1423,81 +1380,43 @@ fn relative_path(output_name: &str) -> PathBuf {
 
 // Remove the directory at `path` unless something is still in it: a
 // directory is shared, and what another member wrote into it stays.
-fn remove_directory(path: &Path) -> Result<(), LeafError> {
-    match std::fs::remove_dir(path) {
+fn remove_directory(at: &Location) -> Result<(), LeafError> {
+    match Disk::local().remove_dir_blocking(at) {
         Err(error)
             if !matches!(
-                error.kind(),
-                io::ErrorKind::NotFound | io::ErrorKind::DirectoryNotEmpty
+                error.cause(),
+                Cause::NotFound | Cause::Other(io::ErrorKind::DirectoryNotEmpty)
             ) =>
         {
-            Err(LeafError::Io {
-                device: Device::Working,
-                path: path.to_path_buf(),
-                source: error,
-            })
+            Err(LeafError::on(at, Device::Working)(error))
         }
         _ => Ok(()),
     }
 }
 
-fn create_parent(path: &Path, device: Device) -> Result<(), LeafError> {
-    match path.parent() {
-        Some(parent) => std::fs::create_dir_all(parent).map_err(LeafError::on(parent, device)),
+fn create_parent(at: &Location, device: Device) -> Result<(), LeafError> {
+    match at.above() {
+        Some(parent) => Disk::local()
+            .create_dir_all_blocking(parent)
+            .map_err(|error| LeafError::on(&parent.to_location(), device)(error)),
         None => Ok(()),
     }
 }
 
-fn write_all_at(file: &File, offset: u64, bytes: &[u8]) -> io::Result<()> {
+fn write_all_at(file: &DiskFile, offset: u64, bytes: &[u8]) -> io::Result<()> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     if counting::full(bytes.len()) {
         return Err(io::Error::from(counting::refusal()));
     }
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     counting::wrote(bytes.len());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.write_all_at(bytes, offset)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut written = 0usize;
-        while written < bytes.len() {
-            // A zero-byte `seek_write` is no progress, and looping on it
-            // would never end.
-            let progress = file.seek_write(&bytes[written..], offset + written as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::WriteZero));
-            }
-            written += progress;
-        }
-        Ok(())
-    }
+    Ok(file.write_all_at(offset, bytes)?)
 }
 
-pub fn read_exact_at(file: &File, offset: u64, out: &mut [u8]) -> io::Result<()> {
+pub fn read_exact_at(file: &DiskFile, offset: u64, out: &mut [u8]) -> io::Result<()> {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     counting::read(out.len());
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::FileExt;
-        file.read_exact_at(out, offset)
-    }
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::FileExt;
-        let mut read = 0usize;
-        while read < out.len() {
-            let progress = file.seek_read(&mut out[read..], offset + read as u64)?;
-            if progress == 0 {
-                return Err(io::Error::from(io::ErrorKind::UnexpectedEof));
-            }
-            read += progress;
-        }
-        Ok(())
-    }
+    Ok(file.read_exact_at(offset, out)?)
 }
 
 pub fn index(len: u64) -> usize {

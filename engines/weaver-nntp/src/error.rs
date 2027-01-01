@@ -5,7 +5,10 @@ use std::fmt;
 
 use thiserror::Error;
 
-use crate::types::StatusCode;
+use crate::{
+    response_fault::{ResponseFault, TlsFault},
+    types::StatusCode,
+};
 
 // Render [`NntpError::AcquireTimeout`], whose zero case is not a duration at
 // all but the statement that we declined to wait.
@@ -17,6 +20,34 @@ fn acquire_timeout_message(seconds: u64) -> String {
     }
 }
 
+// What was being read when a server's reply ran out of time. It decides the
+// words of the fault and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoftRead {
+    ArticleBody,
+    CapabilityListing,
+    // Whether the server has an article: the reply to STAT or HEAD.
+    ArticleProbe,
+}
+
+impl SoftRead {
+    pub const ALL: [Self; 3] = [
+        Self::ArticleBody,
+        Self::CapabilityListing,
+        Self::ArticleProbe,
+    ];
+}
+
+impl fmt::Display for SoftRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ArticleBody => "article fetch soft timeout",
+            Self::CapabilityListing => "timed out reading the server's capability listing",
+            Self::ArticleProbe => "timed out checking whether the server has an article",
+        })
+    }
+}
+
 // Errors that can occur during NNTP operations.
 #[derive(Debug, Error)]
 pub enum NntpError {
@@ -25,7 +56,7 @@ pub enum NntpError {
     // --- Transport errors ---
     // An I/O error occurred on the underlying transport.
     #[error("I/O error: {0}")]
-    Io(#[from] std::io::Error),
+    Io(#[source] std::sync::Arc<std::io::Error>),
 
     // A TLS error occurred during handshake or encrypted communication.
     #[error("TLS error: {0}")]
@@ -46,7 +77,7 @@ pub enum NntpError {
 
     // The server sent a response that could not be parsed.
     #[error("malformed response: {0}")]
-    MalformedResponse(String),
+    MalformedResponse(ResponseFault),
 
     // The server disconnected while a multi-line article body was still in flight.
     #[error("server disconnected mid-body")]
@@ -171,13 +202,13 @@ pub enum NntpError {
     #[error("transfer stopped by its caller")]
     Stopped,
 
-    // An article fetch exceeded the soft timeout, triggering failover to the next server.
+    // A reply exceeded its time, triggering failover to the next server.
     //
     // This is a *live connection* condition: the command was sent (or the
     // socket was already ours) and the reply never arrived in time, so the
     // server is implicated.
-    #[error("article fetch soft timeout ({0}s)")]
-    SoftTimeout(u64),
+    #[error("{reading} ({seconds}s)")]
+    SoftTimeout { reading: SoftRead, seconds: u64 },
 
     // No pooled connection became available before the caller's deadline.
     //
@@ -206,6 +237,24 @@ pub enum NntpError {
         preceding_rejection: Box<crate::transfer::QuotaRejection>,
         requested_body_bytes: u64,
     },
+}
+
+impl From<std::io::Error> for NntpError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Io(std::sync::Arc::new(error))
+    }
+}
+
+impl From<ResponseFault> for NntpError {
+    fn from(fault: ResponseFault) -> Self {
+        Self::MalformedResponse(fault)
+    }
+}
+
+impl From<TlsFault> for NntpError {
+    fn from(fault: TlsFault) -> Self {
+        Self::MalformedResponse(ResponseFault::Tls(fault))
+    }
 }
 
 // Convenience type alias.
@@ -781,7 +830,7 @@ mod tests {
         let sc = |raw| StatusCode::new(raw);
         for error in [
             NntpError::unexpected(sc(500), "maintenance"),
-            NntpError::MalformedResponse("garbage".into()),
+            NntpError::MalformedResponse(ResponseFault::NoBodyLine),
             NntpError::CommandNotRecognized,
             NntpError::TlsRequired,
         ] {

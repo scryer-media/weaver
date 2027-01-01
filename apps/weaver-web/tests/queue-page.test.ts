@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { UNCATEGORISED } from "../src/next/data/categories.ts";
 import { UNTAGGED } from "../src/next/data/tags.ts";
+import { QUEUE_ITEM_STATES } from "../src/lib/status-tokens.ts";
 import {
   batchTarget,
   conflictCount,
@@ -12,11 +13,12 @@ import {
   diskPace,
   etaById,
   groupCounts,
-  QUEUE_ITEM_STATES,
   queuePageInput,
   queueSelection,
   tabCounts,
   everyJobPaused,
+  queueLeft,
+  type QueueStateCount,
   tabStates,
   withoutIds,
 } from "../src/next/data/queue-page.ts";
@@ -120,6 +122,24 @@ test("a queue is paused only when every job in it is", () => {
   for (const state of ["EXTRACTING", "VERIFYING", "SEEDING", "QUEUED"])
     assert.equal(everyJobPaused([paused, { state, count: 1 }]), false, state);
   assert.equal(everyJobPaused([]), false);
+});
+
+test("no bytes left to fetch says why: nothing queued, all paused, stalled, or still at work", () => {
+  const paused = { state: "PAUSED", count: 2 };
+  const stalled = { state: "STALLED", count: 1 };
+  assert.deepEqual(queueLeft([paused, stalled], 5), {
+    kind: "bytes",
+    bytes: 5,
+  });
+  const kind = (counts: QueueStateCount[]) => queueLeft(counts, 0).kind;
+  assert.equal(kind([]), "clear");
+  assert.equal(kind([{ state: "QUEUED", count: 0 }]), "clear");
+  assert.equal(kind([paused, { state: "STALLED", count: 0 }]), "paused");
+  assert.equal(kind([stalled]), "stalled");
+  assert.equal(kind([paused, stalled]), "stalled");
+  assert.equal(kind([stalled, { state: "SEEDING", count: 1 }]), "stalled");
+  for (const state of ["EXTRACTING", "SEEDING"])
+    assert.equal(kind([paused, { state, count: 1 }]), "working", state);
 });
 
 test("time left follows each row's bytes through it, and nothing without speed", () => {

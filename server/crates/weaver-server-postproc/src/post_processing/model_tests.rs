@@ -218,6 +218,34 @@ fn settings_bound_concurrency_and_require_a_grace_period() {
 }
 
 #[test]
+fn a_sandbox_that_is_off_cannot_be_required() {
+    use crate::post_processing::confinement::CONFINE_SCRIPTS_DEFAULT;
+    use crate::post_processing::model::PostProcessingValidationError;
+
+    let mut settings = PostProcessingSettings::default();
+    assert_eq!(settings.confine_scripts, CONFINE_SCRIPTS_DEFAULT);
+    for (confine, require, saved) in [
+        (true, true, Ok(())),
+        (true, false, Ok(())),
+        (false, false, Ok(())),
+        (
+            false,
+            true,
+            Err(PostProcessingValidationError::RequiredSandboxOff),
+        ),
+    ] {
+        settings.confine_scripts = confine;
+        settings.require_confinement = require;
+        assert_eq!(settings.validate(), saved);
+    }
+    // Settings stored before there was a choice take the default.
+    let mut stored = weaver_json::to_value(&PostProcessingSettings::default()).unwrap();
+    stored.as_object_mut().unwrap().remove("confine_scripts");
+    let read: PostProcessingSettings = weaver_json::from_value(stored).unwrap();
+    assert_eq!(read.confine_scripts, CONFINE_SCRIPTS_DEFAULT);
+}
+
+#[test]
 fn unacceptable_extension_patterns_are_normalized_and_match_final_extensions() {
     let settings = PostProcessingSettings {
         unacceptable_extensions: vec![
@@ -284,10 +312,10 @@ fn the_rename_executable_floor_matches_the_default_unacceptable_extensions() {
 #[test]
 fn a_result_says_it_was_not_waited_for_only_when_that_is_so() {
     let stored = r#"{"script":"notify.sh","adapter":"sabnzbd","status":"succeeded","exitCode":0,"durationMs":1,"finishedAtEpochMs":1}"#;
-    let result: super::model::ScriptResult = serde_json::from_str(stored).unwrap();
+    let result: super::model::ScriptResult = weaver_json::from_str(stored).unwrap();
     assert!(!result.background);
     assert!(
-        !serde_json::to_string(&result)
+        !weaver_json::to_string(&result)
             .unwrap()
             .contains("background")
     );
@@ -295,9 +323,9 @@ fn a_result_says_it_was_not_waited_for_only_when_that_is_so() {
         background: true,
         ..result
     };
-    let stored = serde_json::to_string(&detached).unwrap();
+    let stored = weaver_json::to_string(&detached).unwrap();
     assert!(
-        serde_json::from_str::<super::model::ScriptResult>(&stored)
+        weaver_json::from_str::<super::model::ScriptResult>(&stored)
             .unwrap()
             .background
     );
@@ -306,17 +334,21 @@ fn a_result_says_it_was_not_waited_for_only_when_that_is_so() {
 #[test]
 fn a_result_names_its_instance_only_when_it_ran_as_one() {
     let stored = r#"{"script":"notify.sh","adapter":"sabnzbd","status":"succeeded","exitCode":0,"durationMs":1,"finishedAtEpochMs":1}"#;
-    let result: super::model::ScriptResult = serde_json::from_str(stored).unwrap();
+    let result: super::model::ScriptResult = weaver_json::from_str(stored).unwrap();
     assert_eq!(result.instance_id, None);
     assert_eq!(result.instance_name, None);
-    assert!(!serde_json::to_string(&result).unwrap().contains("instance"));
+    assert!(
+        !weaver_json::to_string(&result)
+            .unwrap()
+            .contains("instance")
+    );
     let named = super::model::ScriptResult {
         instance_id: Some("one".into()),
         instance_name: Some("Notify the family".into()),
         ..result
     };
     let read_back: super::model::ScriptResult =
-        serde_json::from_str(&serde_json::to_string(&named).unwrap()).unwrap();
+        weaver_json::from_str(&weaver_json::to_string(&named).unwrap()).unwrap();
     assert_eq!(read_back, named);
 }
 
@@ -337,17 +369,17 @@ fn moving_facts(recovery_named: Option<&str>) -> super::model::PostProcessingFac
 fn a_recovery_named_path_reads_back_as_written() {
     let facts = moving_facts(Some("show/silver horizon.mkv"));
     let read_back: super::model::PostProcessingFacts =
-        serde_json::from_str(&serde_json::to_string(&facts).unwrap()).unwrap();
+        weaver_json::from_str(&weaver_json::to_string(&facts).unwrap()).unwrap();
     assert_eq!(read_back, facts);
 }
 
 // A row written before the field was kept reads as naming none.
 #[test]
 fn a_row_without_a_recovery_named_path_reads_as_none() {
-    let mut row = serde_json::to_value(moving_facts(None)).unwrap();
+    let mut row = weaver_json::to_value(&moving_facts(None)).unwrap();
     assert!(row.get("recoveryNamed").is_none());
     row.as_object_mut().unwrap().remove("recoveryNamed");
-    let read_back: super::model::PostProcessingFacts = serde_json::from_value(row).unwrap();
+    let read_back: super::model::PostProcessingFacts = weaver_json::from_value(row).unwrap();
     assert_eq!(read_back, moving_facts(None));
 }
 
@@ -357,25 +389,25 @@ fn a_row_without_a_recovery_named_path_reads_as_none() {
 fn an_undecodable_or_overlong_recovery_named_path_reads_as_none() {
     let too_long = "a".repeat(super::model::MAX_RECOVERY_NAMED_PATH_BYTES + 1);
     for value in [
-        serde_json::json!(42),
-        serde_json::json!({"path": "x.mkv"}),
-        serde_json::json!(["x.mkv"]),
-        serde_json::Value::Null,
-        serde_json::json!(too_long),
+        weaver_json::json!(42),
+        weaver_json::json!({"path": "x.mkv"}),
+        weaver_json::json!(["x.mkv"]),
+        weaver_json::Value::Null,
+        weaver_json::json!(too_long),
     ] {
-        let mut row = serde_json::to_value(moving_facts(None)).unwrap();
+        let mut row = weaver_json::to_value(&moving_facts(None)).unwrap();
         row.as_object_mut()
             .unwrap()
-            .insert("recoveryNamed".to_string(), value.clone());
-        let read_back: super::model::PostProcessingFacts = serde_json::from_value(row)
+            .insert("recoveryNamed", value.clone());
+        let read_back: super::model::PostProcessingFacts = weaver_json::from_value(row)
             .unwrap_or_else(|error| panic!("{value} did not read: {error}"));
         assert_eq!(read_back, moving_facts(None), "{value}");
     }
     let longest = "a".repeat(super::model::MAX_RECOVERY_NAMED_PATH_BYTES);
-    let mut row = serde_json::to_value(moving_facts(None)).unwrap();
+    let mut row = weaver_json::to_value(&moving_facts(None)).unwrap();
     row.as_object_mut()
         .unwrap()
-        .insert("recoveryNamed".to_string(), serde_json::json!(longest));
-    let read_back: super::model::PostProcessingFacts = serde_json::from_value(row).unwrap();
+        .insert("recoveryNamed", weaver_json::json!(longest));
+    let read_back: super::model::PostProcessingFacts = weaver_json::from_value(row).unwrap();
     assert_eq!(read_back.recovery_named.as_deref(), Some(longest.as_str()));
 }

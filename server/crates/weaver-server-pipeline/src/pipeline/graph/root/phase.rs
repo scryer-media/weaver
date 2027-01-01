@@ -5,20 +5,10 @@
 // what a graph job reports as its status, and it is stored with the job so a
 // restart shows the same phase before anything has been re-derived.
 
-use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{NodeId, Tree};
 
-use crate::jobs::model::JobStatus;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
-pub enum RootPhase {
-    Downloading,
-    Verifying,
-    Repairing,
-    Extracting,
-    Done,
-}
+pub use crate::jobs::root_phase::RootPhase;
 
 // What the job's recovery objects are doing, read off what each has ruled
 // and whether a repair run is out.
@@ -51,46 +41,16 @@ pub fn activity(
         })
 }
 
-impl RootPhase {
-    // The first that holds wins: bytes still to fetch, the payload's or the
-    // recovery volumes a set waits on, then a recovery object at work, then
-    // an object still producing members, then done.
-    pub fn derive(waiting: bool, activity: Activity, extracting: bool) -> Self {
-        match (waiting, activity, extracting) {
-            (true, _, _) | (false, Activity::Fetching, _) => Self::Downloading,
-            (false, Activity::Repairing, _) => Self::Repairing,
-            (false, Activity::Verifying, _) => Self::Verifying,
-            (false, Activity::Idle, true) => Self::Extracting,
-            (false, Activity::Idle, false) => Self::Done,
-        }
-    }
-
-    pub(crate) fn as_str(self) -> &'static str {
-        match self {
-            Self::Downloading => "downloading",
-            Self::Verifying => "verifying",
-            Self::Repairing => "repairing",
-            Self::Extracting => "extracting",
-            Self::Done => "done",
-        }
-    }
-
-    // The job status the phase shows as. Done has none: from there the job
-    // is finalised, and finalisation owns the status.
-    pub fn job_status(self) -> Option<JobStatus> {
-        match self {
-            Self::Downloading => Some(JobStatus::Downloading),
-            Self::Verifying => Some(JobStatus::Verifying),
-            Self::Repairing => Some(JobStatus::Repairing),
-            Self::Extracting => Some(JobStatus::Extracting),
-            Self::Done => None,
-        }
-    }
-
-    // Whether the phase may replace this status. The root speaks for the
-    // job only while the job is in progress.
-    pub fn may_replace(status: &JobStatus) -> bool {
-        status.in_progress()
+// The first that holds wins: bytes still to fetch, the payload's or the
+// recovery volumes a set waits on, then a recovery object at work, then
+// an object still producing members, then done.
+pub fn derive(waiting: bool, activity: Activity, extracting: bool) -> RootPhase {
+    match (waiting, activity, extracting) {
+        (true, _, _) | (false, Activity::Fetching, _) => RootPhase::Downloading,
+        (false, Activity::Repairing, _) => RootPhase::Repairing,
+        (false, Activity::Verifying, _) => RootPhase::Verifying,
+        (false, Activity::Idle, true) => RootPhase::Extracting,
+        (false, Activity::Idle, false) => RootPhase::Done,
     }
 }
 

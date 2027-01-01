@@ -20,10 +20,10 @@ use bytes::Bytes;
 use futures::future::{Either, select};
 use parking_lot::Mutex;
 
-use super::CreateError;
 use super::listing::{Listing, modified_ms};
 use super::plan::Plan;
 use super::write::{self, Hashes, TorrentMeta};
+use super::{CreateError, HashingFault, UnloadableFault};
 use crate::clone_to_owned::CloneToOwned;
 use crate::core::Id32;
 use crate::core::merkle::{self, BLOCK_SIZE};
@@ -111,10 +111,15 @@ impl Stop {
     }
 }
 
-/// What a run tells the system of the reads it is about to make. A hint
-/// the system refuses changes nothing; one that is not given changes
-/// nothing either.
+/// How a run reaches the files it reads: how each is opened, and what it
+/// tells the system of the reads it is about to make. A hint the system
+/// refuses changes nothing; one that is not given changes nothing either.
 pub trait ReadHints: Sync {
+    /// The listed file at `path`, open to read.
+    fn open(&self, path: &Path) -> std::io::Result<File> {
+        File::open(path)
+    }
+
     /// `file` is read front to back.
     fn sequential(&self, _file: &File) {}
 
@@ -606,13 +611,17 @@ impl<'a> Worker<'a> {
     }
 
     // The source file of entry `entry`, open.
-    fn file(&mut self, entry: usize) -> Result<&File, CreateError> {
+    fn file(&mut self, entry: usize, work: &Work<'_, '_>) -> Result<&File, CreateError> {
         if self.open.as_ref().is_none_or(|(open, _)| *open != entry) {
             let source = self.shape.plan.entries[entry]
                 .source
                 .ok_or(CreateError::SourceChanged)?;
             let path = &self.shape.listing.files[source].disk;
-            let file = File::open(path).map_err(|_| CreateError::SourceChanged)?;
+            let file = work
+                .run
+                .hints
+                .open(path)
+                .map_err(|_| CreateError::SourceChanged)?;
             self.open = Some((entry, file));
         }
         match &self.open {
@@ -657,7 +666,7 @@ impl<'a> Worker<'a> {
                 let file_start = shape.ends[entry] - length;
                 let (from, to) = (pos - file_start, entry_end - file_start);
                 let opened = self.open.as_ref().is_none_or(|(open, _)| *open != entry);
-                let file = self.file(entry).map_err(Halt::Failed)?;
+                let file = self.file(entry, work).map_err(Halt::Failed)?;
                 if opened && length > CHECK_MEMORY.slice as u64 {
                     work.run.hints.sequential(file);
                 }
@@ -671,7 +680,7 @@ impl<'a> Worker<'a> {
                     let len = usize::try_from(entry_end - pos)
                         .map_or(self.buf.len(), |l| l.min(self.buf.len()));
                     let mut buf = std::mem::take(&mut self.buf);
-                    let read = self.file(entry).and_then(|file| {
+                    let read = self.file(entry, work).and_then(|file| {
                         file.pread_exact(pos - file_start, &mut buf[..len])
                             .map_err(|_| CreateError::SourceChanged)
                     });
@@ -700,14 +709,14 @@ pub(super) fn in_order(
     run: &HashRun<'_>,
 ) -> Result<Hashes, CreateError> {
     let metadata = stand_in(plan)?;
-    let storage = SourceFiles::new(listing, plan, &metadata, run.read_turns.until(run.stop))?;
+    let storage = SourceFiles::new(listing, plan, &metadata, run)?;
     let made = MadeHashes::new(plan);
     let outcome = FileOps::making(&metadata, &storage, &made)
         .initial_check_from(run.threads, run.progress, &run.stop.0.set, None)
         .map_err(|e| match run.stop.is_set() {
             // The wait for a turn the stop ended.
             true => CreateError::Stopped,
-            false => CreateError::Hashing(format!("{e:#}")),
+            false => CreateError::Hashing(HashingFault::Check(e)),
         })?;
     if let CheckOutcome::Paused(_) = outcome {
         return Err(CreateError::Stopped);
@@ -740,27 +749,28 @@ fn stand_in(plan: &Plan) -> Result<TorrentMetadata, CreateError> {
 /// The metadata a session holds for the torrent file `bytes`.
 pub(super) fn load(bytes: &Bytes) -> Result<TorrentMetadata, CreateError> {
     let meta = torrent_from_bytes(bytes)
-        .map_err(|e| CreateError::Unloadable(format!("{e:#}")))?
+        .map_err(|e| CreateError::Unloadable(UnloadableFault::Metainfo(e)))?
         .clone_to_owned(Some(bytes));
     TorrentMetadata::from_torrent(meta, bytes.clone())
-        .map_err(|e| CreateError::Unloadable(format!("{e:#}")))
+        .map_err(|e| CreateError::Unloadable(UnloadableFault::Metadata(e)))
 }
 
 /// The source's files, read in place and never written. One file is open
 /// at a time: the check reads them in order on one thread.
-struct SourceFiles {
+struct SourceFiles<'a> {
     /// By the torrent's file index; `None` for padding.
     paths: Vec<Option<PathBuf>>,
     open: Mutex<Option<(usize, Arc<File>)>>,
     turns: ReadTurns,
+    hints: &'a dyn ReadHints,
 }
 
-impl SourceFiles {
+impl<'a> SourceFiles<'a> {
     fn new(
         listing: &Listing,
         plan: &Plan,
         metadata: &TorrentMetadata,
-        turns: ReadTurns,
+        run: &HashRun<'a>,
     ) -> Result<Self, CreateError> {
         let mut files = plan.files();
         let mut paths = Vec::with_capacity(metadata.file_infos.len());
@@ -772,19 +782,20 @@ impl SourceFiles {
             let entry = files
                 .next()
                 .filter(|e| e.length == info.len)
-                .ok_or_else(|| CreateError::Unloadable("the layout loads otherwise".into()))?;
+                .ok_or_else(|| CreateError::Unloadable(UnloadableFault::Layout))?;
             let source = entry
                 .source
-                .ok_or_else(|| CreateError::Unloadable("a file has no source".into()))?;
+                .ok_or_else(|| CreateError::Unloadable(UnloadableFault::NoSource))?;
             paths.push(Some(listing.files[source].disk.clone()));
         }
         if files.next().is_some() {
-            return Err(CreateError::Unloadable("the layout loads otherwise".into()));
+            return Err(CreateError::Unloadable(UnloadableFault::Layout));
         }
         Ok(Self {
             paths,
             open: Mutex::new(None),
-            turns,
+            turns: run.read_turns.until(run.stop),
+            hints: run.hints,
         })
     }
 
@@ -800,13 +811,13 @@ impl SourceFiles {
             .get(file_id)
             .and_then(Option::as_ref)
             .ok_or_else(|| anyhow::anyhow!("no file {file_id}"))?;
-        let file = Arc::new(File::open(path)?);
+        let file = Arc::new(self.hints.open(path)?);
         *open = Some((file_id, file.clone()));
         Ok(file)
     }
 }
 
-impl TorrentStorage for SourceFiles {
+impl TorrentStorage for SourceFiles<'_> {
     fn init(&mut self, _: &ManagedTorrentShared, _: &TorrentMetadata) -> anyhow::Result<()> {
         Ok(())
     }

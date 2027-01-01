@@ -7,6 +7,8 @@ use std::mem::MaybeUninit;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::sql_engine::SqlEngine;
+
 const ENABLE_ENV: &str = "WEAVER_PROFILE_HOT_PATHS";
 const INTERVAL_ENV: &str = "WEAVER_PROFILE_HOT_PATHS_INTERVAL_SECS";
 const TOP_N_ENV: &str = "WEAVER_PROFILE_HOT_PATHS_TOP_N";
@@ -128,7 +130,7 @@ pub fn cpu_scope(label: &'static str) -> CpuScope {
     }
 }
 
-pub fn record_sql_op(engine: &'static str, op_name: &'static str, elapsed: Duration) {
+pub fn record_sql_op(engine: SqlEngine, op_name: &'static str, elapsed: Duration) {
     if !enabled() {
         return;
     }
@@ -136,7 +138,7 @@ pub fn record_sql_op(engine: &'static str, op_name: &'static str, elapsed: Durat
 }
 
 pub fn record_sql_statement(
-    engine: &'static str,
+    engine: SqlEngine,
     action: &'static str,
     template: &str,
     elapsed: Duration,
@@ -638,9 +640,14 @@ fn classify_sql(template: &str) -> String {
         "job_events",
         "integration_events",
         "job_history_archived_files",
+        "job_sent_files",
         "job_history_files",
         "job_history_incomplete_files",
         "job_history_completed_files",
+        "cross_seed_excluded_categories",
+        "cross_seed_excluded_tags",
+        "cross_seed_usenet_files",
+        "cross_seed_usenet_jobs",
         "job_history",
         "settings",
         "servers",

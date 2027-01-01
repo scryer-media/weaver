@@ -8,15 +8,20 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import media.scryer.weaver.core.InboundReads
 import media.scryer.weaver.server.AppSettings
 import media.scryer.weaver.server.Notifications
 import media.scryer.weaver.server.ServerModel
+import media.scryer.weaver.ui.DeviceCookie
 
 class WeaverApplication : Application() {
     lateinit var model: ServerModel
         private set
     lateinit var settings: AppSettings
         private set
+
+    /** One for the app, so an activity created anew does not start another beside a read that never ends. */
+    val inboundReads = InboundReads()
 
     /** Android TV and Google TV: D-pad first, no browser. */
     var isTv: Boolean = false
@@ -27,6 +32,7 @@ class WeaverApplication : Application() {
         isTv = detectTv(this)
         settings = AppSettings(this, isTv)
         model = ServerModel()
+        model.observe { DeviceCookie.follow(it.deviceToken) }
         Notifications.createChannels(this)
     }
 

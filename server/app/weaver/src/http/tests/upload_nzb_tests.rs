@@ -3,7 +3,7 @@
 
 use super::*;
 use weaver_server_core::posting::store::{
-    NewUploadJob, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
+    NewUploadJob, PostingCode, PostingStore, Settle, UploadCounters, UploadKind, UploadStatus,
 };
 
 const READ_KEY: &str = "upload-read-key";
@@ -13,7 +13,7 @@ fn upload_nzb_router(db: Database) -> Router {
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(READ_KEY),
         id: 9_997,
-        scope: "read".to_string(),
+        scope: CallerScope::Read,
     });
     let request_auth = RequestAuthContext {
         db,
@@ -21,6 +21,7 @@ fn upload_nzb_router(db: Database) -> Router {
         api_key_cache,
         session_token: SessionToken(Arc::new("browser-session-token".to_string())),
         security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
     };
     Router::new()
         .route(
@@ -66,6 +67,7 @@ async fn a_posted_jobs_nzb_is_read_with_a_read_key() {
             plan: vec![0],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     store
@@ -130,6 +132,7 @@ async fn a_failed_jobs_nzb_is_served_under_the_failed_name() {
             plan: vec![0],
             tags: Vec::new(),
             servers: Vec::new(),
+            password: None,
         })
         .unwrap();
     store
@@ -140,7 +143,7 @@ async fn a_failed_jobs_nzb_is_served_under_the_failed_name() {
                 settled_at: 1,
                 counters: UploadCounters::default(),
                 totals: None,
-                error: Some(("POSTING_POST_FAILED".to_owned(), "refused".to_owned())),
+                error: Some((PostingCode::PostFailed.into(), "refused".to_owned())),
                 failure: None,
                 nzb: Some((path.to_string_lossy().into_owned(), nzb.len() as u64, hash)),
             },

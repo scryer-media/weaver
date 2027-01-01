@@ -1,7 +1,9 @@
-# Global script settings: the scripts directory, whether scripts run at all,
-# and the values SetScriptSettings must send back unchanged. Scope: ADMIN.
+# Global script settings: whether the server offers scripts, the scripts
+# directory, whether scripts run at all, and the values SetScriptSettings must
+# send back unchanged. Scope: ADMIN.
 # Variables: none.
 query ScriptSettings {
+  scriptOffer
   postProcessingSettings {
     scriptDirectory
     executionEnabled
@@ -14,5 +16,8 @@ query ScriptSettings {
     powershellInterpreter
     batchInterpreter
     goInterpreter
+    confineScripts
+    requireConfinement
+    confinementPaths
   }
 }

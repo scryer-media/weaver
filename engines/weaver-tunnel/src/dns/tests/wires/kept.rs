@@ -583,7 +583,7 @@ impl crate::TunnelProvider for Forward {
     ) -> Result<Box<dyn crate::TunnelStream>, TunnelError> {
         let ip = host
             .parse()
-            .map_err(|_| TunnelError::Engine(format!("not an address: {host}")))?;
+            .map_err(|_| crate::error::saying(format!("not an address: {host}")))?;
         let server = DnsServer {
             address: SocketAddr::new(ip, port),
             wire: Wire::Plain,
@@ -600,8 +600,11 @@ struct Beneath;
 
 #[async_trait::async_trait]
 impl Dialer for Beneath {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<crate::pipe::Dialed, DialError> {
-        Err(DialError::Skipped("nothing beneath".into()))
+        Err(DialError::Skipped(crate::Skip::NoDestination))
     }
     fn budget(&self) -> Duration {
         Duration::from_secs(1)

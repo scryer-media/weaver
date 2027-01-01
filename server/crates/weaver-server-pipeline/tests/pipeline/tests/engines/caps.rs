@@ -13,11 +13,11 @@
 use super::harness::{ARTICLE, Post, Scenario, assert_fetched_once, payload, run, run_then};
 use super::restart::run_restarting;
 use super::streams::{gzip, tar, xz};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::{multi_member_store_set, single_member_store_set};
 use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_disk::pipeline::extraction::safety::ExtractionLimits;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_pipeline::settings::queries::SettingsQueries;
 
@@ -73,7 +73,7 @@ async fn a_member_past_its_byte_cap_fails_naming_member_bytes() {
     let graph = run(&scenario).await;
     assert_refused(&graph, "member_bytes");
     // Counted once, under its reason.
-    assert_eq!(graph.rejections, [0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(graph.rejections, [1, 0, 0, 0, 0, 0, 0]);
 }
 
 // A stored member whose header declares more than the cap, of which only
@@ -147,6 +147,62 @@ async fn an_archive_past_the_entry_cap_fails_naming_entries() {
         .limits(limits(|limits| limits.max_entries = 3));
     let graph = run(&scenario).await;
     assert_refused(&graph, "entries");
+}
+
+// A link's body is written nowhere, and is decoded all the same: it counts
+// toward what the job may write.
+#[tokio::test]
+async fn a_7z_decoding_past_the_ratio_into_no_member_fails_naming_ratio() {
+    use sevenz_turbo::{ArchiveEntry, ArchiveWriter};
+    use std::io::Cursor;
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut link = ArchiveEntry::new_file("ember");
+    link.has_windows_attributes = true;
+    link.windows_attributes = (0o120_777 << 16) | 0x8000;
+    let body = vec![0; 4 * FLOOR as usize];
+    writer
+        .push_archive_entry(link, Some(Cursor::new(body)))
+        .unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("quill.bin"),
+            Some(Cursor::new(payload(ARTICLE, 79))),
+        )
+        .unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    let scenario =
+        Scenario::new(vec![Post::plain("lantern.7z", archive)]).limits(limits(|limits| {
+            limits.max_ratio = 4;
+            limits.ratio_floor_bytes = FLOOR;
+        }));
+    let graph = run(&scenario).await;
+    assert_refused(&graph, "ratio");
+}
+
+// Links are no members, so nothing of them is announced: the archive that
+// lists them is still held to the job's entry limit.
+#[tokio::test]
+async fn an_archive_of_links_past_the_entry_cap_fails_naming_entries() {
+    let mut writer = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = ::zip::write::SimpleFileOptions::default();
+    for index in 0..5 {
+        writer
+            .add_symlink(format!("ember{index}"), "ember.bin", options)
+            .unwrap();
+    }
+    let archive = writer.finish().unwrap().into_inner();
+    let scenario = Scenario::new(vec![Post::plain("lantern.zip", archive)])
+        .limits(limits(|limits| limits.max_entries = 3));
+    let graph = run(&scenario).await;
+    assert_refused(&graph, "entries");
+    assert!(
+        graph
+            .failure
+            .as_deref()
+            .is_some_and(|failure| failure.ends_with("archive contains 5 entries, limit is 3")),
+        "{:?}",
+        graph.failure
+    );
 }
 
 // One member in `lantern.tar`, named `levels` directories deep.
@@ -433,7 +489,9 @@ async fn a_member_the_extension_policy_rejects_fails_the_job_at_any_depth() {
             "{:?}",
             graph.status
         );
-        assert_eq!(graph.failure_kind, Some(HistoryFailureKind::Unpack));
+        assert_eq!(graph.failure_cause, Some(JobFailureCode::UnwantedContent));
+        // Counted once, under its own reason.
+        assert_eq!(graph.rejections, [0, 0, 0, 0, 0, 0, 1]);
         assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     }
 }
@@ -532,9 +590,9 @@ async fn a_restored_job_whose_policy_does_not_parse_is_judged_by_the_default() {
     assert_eq!(
         restarted.status,
         Some(JobStatus::Failed {
-            error:
+            error: crate::jobs::job_failure::JobFailure::unwanted_content(
                 "no usable file was delivered whole; removed for an unwanted extension: beacon.exe"
-                    .into()
+            )
         })
     );
     assert!(restarted.files.is_empty(), "{:?}", restarted.files.keys());
@@ -586,7 +644,7 @@ async fn a_job_restarted_mid_extraction_keeps_counting_its_bytes() {
         matches!(
             &restarted.status,
             Some(JobStatus::Failed { error })
-                if error.starts_with("WEAVER_EXTRACTION_REJECTED[job_bytes]: ")
+                if error.to_string().starts_with("WEAVER_EXTRACTION_REJECTED[job_bytes]: ")
         ),
         "{:?}",
         restarted.status
@@ -742,7 +800,7 @@ async fn a_breadth_post_restarted_counts_its_entries_and_resident_bytes_as_befor
             matches!(
                 &restarted.status,
                 Some(JobStatus::Failed { error })
-                    if error.starts_with(&format!("WEAVER_EXTRACTION_REJECTED[{reason}]: "))
+                    if error.to_string().starts_with(&format!("WEAVER_EXTRACTION_REJECTED[{reason}]: "))
             ),
             "{reason}: {:?}",
             restarted.status
@@ -972,8 +1030,9 @@ mod unwanted {
         assert_eq!(
             graph.status,
             Some(JobStatus::Failed {
-                error: "no file was delivered whole; removed for an unwanted extension: beacon.exe"
-                    .into()
+                error: crate::jobs::job_failure::JobFailure::unwanted_content(
+                    "no file was delivered whole; removed for an unwanted extension: beacon.exe"
+                )
             })
         );
         assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
@@ -1127,7 +1186,9 @@ mod unwanted {
         assert_eq!(
             restarted.status,
             Some(JobStatus::Failed {
-                error: "unwanted extension '.exe' in 'setup.exe'".into()
+                error: crate::jobs::job_failure::JobFailure::unwanted_content(
+                    "unwanted extension '.exe' in 'setup.exe'"
+                )
             })
         );
         assert!(restarted.files.is_empty());
@@ -1146,7 +1207,9 @@ mod unwanted {
         assert_eq!(
             restarted.status,
             Some(JobStatus::Failed {
-                error: "unwanted extension '.exe' in 'setup.exe'".into()
+                error: crate::jobs::job_failure::JobFailure::unwanted_content(
+                    "unwanted extension '.exe' in 'setup.exe'"
+                )
             })
         );
     }

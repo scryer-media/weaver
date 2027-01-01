@@ -8,9 +8,9 @@
 
 use super::harness::*;
 use super::rar::{body, posts, rar5_revs};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::single_member_store_set;
 use weaver_graph::recovery::RepairOutcome;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use weaver_server_pipeline::pipeline::tests::engines::stall_fixtures::{stall_lines, warnings};
 

@@ -97,7 +97,7 @@ Object.assign(window, {
 let settings = {
   seeding: null,
   uploadCap: null,
-  torrent: { enabled: presence?.enabled ?? true },
+  torrent: { enabled: presence?.enabled ?? true, stunServer: "" },
 };
 // An empty queue: Downloads shows its empty state.
 const emptyPage = {
@@ -216,6 +216,15 @@ const nextData: NextData = {
   pausedClasses: [],
   torrents: torrentsStateFrom(presence),
   torrentPresence: presence,
+  scriptsOffered: true,
+  crossSeedInBuild: true,
+  crossSeeding: "ON",
+  refreshCrossSeeding: () => {},
+  searchInBuild: true,
+  rssInBuild: true,
+  i2pBrowsingInBuild: true,
+  i2pBrowsing: "OFF",
+  refreshI2pBrowsing: () => {},
   resumeAt: null,
   speedLimit: null,
   downloadBlock: {

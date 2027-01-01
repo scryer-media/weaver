@@ -4,6 +4,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicU32, AtomicU64};
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use tokio::sync::watch;
 
@@ -227,7 +228,7 @@ pub struct Globals {
     pub holds: crate::jobs::HoldSet,
     pub post_processing_paused: bool,
     pub schedule_replay_paused: bool,
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<crate::jobs::control::ScheduleHoldReason>,
     pub shutting_down: bool,
     // The operator's global bandwidth limits.
     pub bandwidth: crate::proxies::Bandwidth,
@@ -244,7 +245,7 @@ pub struct Globals {
     pub webrtc: bool,
     pub random_read_iops: Option<f64>,
     pub storage_classification: Option<(
-        weaver_server_base::runtime::system_profile::StorageClass,
+        weaver_server_base::runtime::system_profile::StorageKind,
         weaver_server_base::runtime::system_profile::FilesystemType,
     )>,
     pub runtime_paths: Option<RuntimePaths>,
@@ -271,8 +272,8 @@ impl Globals {
 #[derive(Clone, PartialEq, Eq)]
 pub struct RuntimePaths {
     pub data: std::path::PathBuf,
-    pub intermediate: std::path::PathBuf,
-    pub complete: std::path::PathBuf,
+    pub intermediate: Location,
+    pub complete: Location,
 }
 
 pub struct JobRow {
@@ -351,9 +352,33 @@ pub struct JobCounters {
     pub(crate) lane_refusals_sent: AtomicU64,
     pub(crate) lane_refusals_heard: AtomicU64,
     pub(crate) drained_through: AtomicU64,
+    // The job's articles its download lanes hold, leased and not yet asked
+    // for or on the wire. Written by the lanes alone, through the holds they
+    // keep; see [`Self::lane_held_articles`].
+    lane_held: AtomicU64,
 }
 
 impl JobCounters {
+    // A lane took `articles` of the job's from the pipeline.
+    pub(crate) fn record_lane_took(&self, articles: u64) {
+        self.lane_held
+            .fetch_add(articles, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // A lane is rid of `articles` it took: each one's result, or the article
+    // itself unfetched, is on its way to the pipeline.
+    pub(crate) fn record_lane_gave_up(&self, articles: u64) {
+        self.lane_held
+            .fetch_sub(articles, std::sync::atomic::Ordering::Relaxed);
+    }
+
+    // How many of the job's articles download lanes hold now. It falls as a
+    // lane sends, not as the pipeline receives, so it reaches zero whether or
+    // not the pipeline is taking what the lanes send.
+    pub(crate) fn lane_held_articles(&self) -> u64 {
+        self.lane_held.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
     pub(crate) fn record_decoded(&self, bytes: u64) {
         self.decoded
             .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
@@ -467,7 +492,7 @@ impl JobRow {
                 )
             });
         if propagation.is_some() {
-            job.download_wait_reason = Some(crate::jobs::handle::PROPAGATION_WAIT_REASON.into());
+            job.download_wait_reason = Some(crate::jobs::wait_reason::WaitCode::Propagation.into());
             job.download_retry_at_epoch_ms = propagation;
         }
         // A pause or resume the pipeline has not applied yet is already the

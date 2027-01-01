@@ -1,6 +1,49 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::error::Error;
+use std::fmt::{self, Debug, Display, Formatter};
+use std::sync::Arc;
+
+use super::asked::AskedUrl;
+
+// The typed failure behind a report, held by all who carry it: the component
+// that met it owns its type, and the report its words. Two are equal when
+// they say the same.
+#[derive(Clone)]
+pub struct Cause(Arc<dyn Error + Send + Sync>);
+
+impl Cause {
+    pub fn new(fault: impl Error + Send + Sync + 'static) -> Self {
+        Self(Arc::new(fault))
+    }
+
+    // The failure itself, for whoever knows its type.
+    pub fn is<E: Error + 'static>(&self) -> bool {
+        self.0.is::<E>()
+    }
+}
+
+impl Display for Cause {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Display::fmt(&self.0, f)
+    }
+}
+
+impl Debug for Cause {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
+        Debug::fmt(&self.0, f)
+    }
+}
+
+impl PartialEq for Cause {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.to_string() == other.to_string()
+    }
+}
+
+impl Eq for Cause {}
+
 // Why a run that started failed, or why one of its connections ended. A
 // cause of its own is a variant a client words itself; `Display` is the
 // daemon's own account, naming the URL, host or status, for logs and for a
@@ -23,7 +66,7 @@ pub enum SpeedTestFailure {
     // absent when it answered with no address.
     Unresolved {
         host: String,
-        reason: Option<String>,
+        reason: Option<Cause>,
     },
     // The host resolves to an address the egress block rules refuse.
     AddressNotAllowed {
@@ -37,7 +80,7 @@ pub enum SpeedTestFailure {
     LeaseRefused {
         server: u32,
         name: String,
-        reason: String,
+        reason: weaver_server_base::operations::speed_test::LeaseRefusal,
     },
     ServerLeftPool,
     // Stopped from outside the run, as when Weaver shuts down.
@@ -46,13 +89,18 @@ pub enum SpeedTestFailure {
     StoppedUnexpectedly,
     // Nothing was received, and no connection said why.
     NoBytes,
-    // Any other cause, in the daemon's words.
-    Other(String),
+    // Any other cause, in its own words.
+    Other(Cause),
 }
 
 impl SpeedTestFailure {
+    // A cause with no variant of its own.
+    pub fn other(fault: impl Error + Send + Sync + 'static) -> Self {
+        Self::Other(Cause::new(fault))
+    }
+
     // A GET of `url` answered with `status`, which is not a success.
-    pub fn answered(url: &url::Url, status: http::StatusCode) -> Self {
+    pub fn answered(url: &AskedUrl, status: http::StatusCode) -> Self {
         if status == http::StatusCode::TOO_MANY_REQUESTS {
             Self::RateLimited {
                 url: url.to_string(),
@@ -66,26 +114,33 @@ impl SpeedTestFailure {
     }
 
     // The values a client's sentence for the failure may name.
-    pub fn params(&self) -> serde_json::Map<String, serde_json::Value> {
+    pub fn params(&self) -> weaver_json::Map {
         let value = match self {
-            Self::RateLimited { url } => serde_json::json!({ "url": url }),
+            Self::RateLimited { url } => weaver_json::json!({ "url": url }),
             Self::HttpStatus { url, status } => {
-                serde_json::json!({ "url": url, "status": status })
+                weaver_json::json!({ "url": url, "status": status })
             }
             Self::TlsVerification { host }
             | Self::Unresolved { host, .. }
-            | Self::AddressNotAllowed { host } => serde_json::json!({ "host": host }),
-            Self::EgressQuotaUsed { egress } => serde_json::json!({ "egressId": egress }),
+            | Self::AddressNotAllowed { host } => weaver_json::json!({ "host": host }),
+            Self::EgressQuotaUsed { egress } => weaver_json::json!({ "egressId": egress }),
             Self::LeaseRefused {
                 server,
                 name,
                 reason,
-            } => serde_json::json!({ "serverId": server, "name": name, "reason": reason }),
-            _ => return serde_json::Map::new(),
+            } => {
+                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
+            }
+            Self::NoLegUp
+            | Self::ServerLeftPool
+            | Self::Stopped
+            | Self::StoppedUnexpectedly
+            | Self::NoBytes
+            | Self::Other(_) => return weaver_json::Map::new(),
         };
         match value {
-            serde_json::Value::Object(params) => params,
-            _ => serde_json::Map::new(),
+            weaver_json::Value::Object(params) => params,
+            _ => weaver_json::Map::new(),
         }
     }
 }
@@ -97,8 +152,8 @@ fn status_line(status: u16) -> String {
         .unwrap_or_else(|_| status.to_string())
 }
 
-impl std::fmt::Display for SpeedTestFailure {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+impl Display for SpeedTestFailure {
+    fn fmt(&self, f: &mut Formatter<'_>) -> fmt::Result {
         match self {
             Self::RateLimited { url } => write!(
                 f,
@@ -128,22 +183,9 @@ impl std::fmt::Display for SpeedTestFailure {
             Self::Stopped => f.write_str("the speed test was stopped"),
             Self::StoppedUnexpectedly => f.write_str("the speed test stopped unexpectedly"),
             Self::NoBytes => f.write_str("no bytes were received"),
-            Self::Other(detail) => f.write_str(detail),
+            Self::Other(cause) => Display::fmt(cause, f),
         }
     }
 }
 
-impl std::error::Error for SpeedTestFailure {}
-
-// A cause with no variant of its own is kept in the daemon's words.
-impl From<String> for SpeedTestFailure {
-    fn from(detail: String) -> Self {
-        Self::Other(detail)
-    }
-}
-
-impl From<&str> for SpeedTestFailure {
-    fn from(detail: &str) -> Self {
-        Self::Other(detail.to_owned())
-    }
-}
+impl Error for SpeedTestFailure {}

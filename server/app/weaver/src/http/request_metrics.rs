@@ -19,6 +19,7 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 
+use weaver_server_core::closed_words::closed_words;
 use weaver_server_core::operations::instrumentation::{
     AtomicHistogram, HTTP_REQUEST_DURATION_BOUNDS, HttpMetricsSnapshot, HttpRequestCount,
 };
@@ -35,15 +36,27 @@ pub(crate) enum RouteLabel {
     JobNzb,
     JobOutputFile,
     Backup,
+    TorrentImport,
     Login,
     Logout,
     AuthStatus,
+    OidcStart,
+    OidcCallback,
+    OidcBackChannelLogout,
+    PasskeyStart,
+    PasskeyFinish,
+    OauthMetadata,
+    OauthRegister,
+    OauthDecision,
+    OauthToken,
+    OauthRevoke,
     Static,
     Other,
+    SabnzbdApi,
 }
 
 impl RouteLabel {
-    pub(crate) const ALL: [Self; 14] = [
+    pub(crate) const ALL: [Self; 26] = [
         Self::Graphql,
         Self::GraphqlWs,
         Self::Mcp,
@@ -53,11 +66,23 @@ impl RouteLabel {
         Self::JobNzb,
         Self::JobOutputFile,
         Self::Backup,
+        Self::TorrentImport,
         Self::Login,
         Self::Logout,
         Self::AuthStatus,
+        Self::OidcStart,
+        Self::OidcCallback,
+        Self::OidcBackChannelLogout,
+        Self::PasskeyStart,
+        Self::PasskeyFinish,
+        Self::OauthMetadata,
+        Self::OauthRegister,
+        Self::OauthDecision,
+        Self::OauthToken,
+        Self::OauthRevoke,
         Self::Static,
         Self::Other,
+        Self::SabnzbdApi,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -71,11 +96,23 @@ impl RouteLabel {
             Self::JobNzb => "/api/jobs/{job_id}/nzb",
             Self::JobOutputFile => "/api/jobs/{job_id}/output-file",
             Self::Backup => "/api/backup/*",
+            Self::TorrentImport => "/api/import/qbittorrent/*",
             Self::Login => "/api/login",
             Self::Logout => "/api/logout",
             Self::AuthStatus => "/api/auth/status",
+            Self::OidcStart => "/auth/oidc/start",
+            Self::OidcCallback => "/auth/oidc/callback",
+            Self::OidcBackChannelLogout => "/auth/oidc/backchannel-logout",
+            Self::PasskeyStart => "/api/auth/passkey/start",
+            Self::PasskeyFinish => "/api/auth/passkey/finish",
+            Self::OauthMetadata => super::oauth::METADATA_PATH,
+            Self::OauthRegister => "/oauth/register",
+            Self::OauthDecision => "/oauth/authorize/decision",
+            Self::OauthToken => "/oauth/token",
+            Self::OauthRevoke => "/oauth/revoke",
             Self::Static => "static",
             Self::Other => "other",
+            Self::SabnzbdApi => "/sabnzbd/api",
         }
     }
 
@@ -90,11 +127,23 @@ impl RouteLabel {
             Self::JobNzb => 6,
             Self::JobOutputFile => 7,
             Self::Backup => 8,
-            Self::Login => 9,
-            Self::Logout => 10,
-            Self::AuthStatus => 11,
-            Self::Static => 12,
-            Self::Other => 13,
+            Self::TorrentImport => 9,
+            Self::Login => 10,
+            Self::Logout => 11,
+            Self::AuthStatus => 12,
+            Self::OidcStart => 13,
+            Self::OidcCallback => 14,
+            Self::OidcBackChannelLogout => 15,
+            Self::PasskeyStart => 16,
+            Self::PasskeyFinish => 17,
+            Self::OauthMetadata => 18,
+            Self::OauthRegister => 19,
+            Self::OauthDecision => 20,
+            Self::OauthToken => 21,
+            Self::OauthRevoke => 22,
+            Self::Static => 23,
+            Self::Other => 24,
+            Self::SabnzbdApi => 25,
         }
     }
 
@@ -104,6 +153,10 @@ impl RouteLabel {
     // produces the same labels as one served at the root. Job-scoped paths are
     // matched structurally so the job id never reaches a label.
     pub(crate) fn classify(path: &str, base_url: &str) -> Self {
+        // The one path that names the base URL last.
+        if path.strip_prefix(super::oauth::METADATA_PATH) == Some(base_url) {
+            return Self::OauthMetadata;
+        }
         let path = if !base_url.is_empty() {
             path.trim_prefix(base_url)
         } else {
@@ -118,10 +171,21 @@ impl RouteLabel {
             "/jsonrpc" => return Self::JsonRpc,
             "/xmlrpc" => return Self::XmlRpc,
             "/metrics" => return Self::Metrics,
+            // One facade at two paths.
+            "/api" | "/sabnzbd/api" => return Self::SabnzbdApi,
             "/api/login" => return Self::Login,
             "/api/logout" => return Self::Logout,
             "/api/auth/status" => return Self::AuthStatus,
-            "/healthz" | "/readyz" => return Self::Other,
+            "/auth/oidc/start" => return Self::OidcStart,
+            "/auth/oidc/callback" => return Self::OidcCallback,
+            "/auth/oidc/backchannel-logout" => return Self::OidcBackChannelLogout,
+            "/api/auth/passkey/start" => return Self::PasskeyStart,
+            "/api/auth/passkey/finish" => return Self::PasskeyFinish,
+            "/oauth/register" => return Self::OauthRegister,
+            "/oauth/authorize/decision" => return Self::OauthDecision,
+            "/oauth/token" => return Self::OauthToken,
+            "/oauth/revoke" => return Self::OauthRevoke,
+            "/healthz" | "/readyz" | "/i2p/proxy.pac" => return Self::Other,
             _ => {}
         }
         if let Some(label) = Self::classify_nzbget_rpc(path) {
@@ -130,6 +194,9 @@ impl RouteLabel {
 
         if path.starts_with("/api/backup") {
             return Self::Backup;
+        }
+        if path.starts_with("/api/import/qbittorrent/") {
+            return Self::TorrentImport;
         }
         if let Some(rest) = path.strip_prefix("/api/jobs/") {
             // ".../{job_id}/<leaf>" — the id segment is discarded, never labelled.
@@ -142,7 +209,7 @@ impl RouteLabel {
             }
             return Self::Other;
         }
-        if path.starts_with("/api/") {
+        if path.starts_with("/api/") || path.starts_with("/i2p/icon/") {
             return Self::Other;
         }
         // Everything else is served by the SPA asset fallback.
@@ -177,7 +244,28 @@ impl RouteLabel {
 
 // HTTP methods that get their own label. Anything else is folded into `other`
 // so a scanner probing exotic verbs cannot mint series.
-const METHODS: [&str; 6] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"];
+closed_words! {
+    MethodLabel {
+        Get => "GET",
+        Post => "POST",
+        Put => "PUT",
+        Delete => "DELETE",
+        Head => "HEAD",
+        Options => "OPTIONS",
+        Other => "other",
+    }
+}
+
+impl MethodLabel {
+    fn of(method: &str) -> Self {
+        Self::parse(method).unwrap_or(Self::Other)
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 // Status codes reported exactly. This is the closed set weaver's own handlers
 // and middleware produce (plus the class boundaries); anything outside it
 // collapses onto its class boundary (`200`, `300`, `400`, `500`) so a scanner
@@ -189,17 +277,6 @@ const STATUS_CODES: [u16; 23] = [
     500, 501, 502, 503,
 ];
 const STATUS_SLOTS: usize = STATUS_CODES.len();
-
-fn method_index(method: &str) -> usize {
-    METHODS
-        .iter()
-        .position(|candidate| *candidate == method)
-        .unwrap_or(METHODS.len())
-}
-
-fn method_label(index: usize) -> &'static str {
-    METHODS.get(index).copied().unwrap_or("other")
-}
 
 // Map a status code onto its slot: exact when it is in [`STATUS_CODES`],
 // otherwise the class boundary (`101` stands in for every 1xx, since the
@@ -244,7 +321,7 @@ impl Default for HttpMetrics {
 }
 
 impl HttpMetrics {
-    const METHOD_SLOTS: usize = METHODS.len() + 1;
+    const METHOD_SLOTS: usize = MethodLabel::ALL.len();
 
     pub(crate) fn new() -> Self {
         let cells = RouteLabel::ALL.len() * Self::METHOD_SLOTS * STATUS_SLOTS;
@@ -265,11 +342,11 @@ impl HttpMetrics {
     pub(crate) fn record(
         &self,
         route: RouteLabel,
-        method: &str,
+        method: MethodLabel,
         status: u16,
         elapsed: std::time::Duration,
     ) {
-        let cell = Self::cell(route.index(), method_index(method), status_slot(status));
+        let cell = Self::cell(route.index(), method.index(), status_slot(status));
         self.requests[cell].fetch_add(1, Ordering::Relaxed);
         self.duration[route.index()].observe(elapsed);
     }
@@ -280,16 +357,16 @@ impl HttpMetrics {
     pub(crate) fn snapshot(&self) -> HttpMetricsSnapshot {
         let mut requests = Vec::new();
         for route in RouteLabel::ALL {
-            for method in 0..Self::METHOD_SLOTS {
+            for method in MethodLabel::ALL {
                 for status in 0..STATUS_SLOTS {
-                    let count = self.requests[Self::cell(route.index(), method, status)]
+                    let count = self.requests[Self::cell(route.index(), method.index(), status)]
                         .load(Ordering::Relaxed);
                     if count == 0 {
                         continue;
                     }
                     requests.push(HttpRequestCount {
                         route: route.as_str(),
-                        method: method_label(method),
+                        method: method.as_str(),
                         status: status_label(status),
                         count,
                     });
@@ -344,7 +421,7 @@ pub(crate) async fn track_requests(
     let response = next.run(request).await;
     handle.metrics.record(
         route,
-        method.as_str(),
+        MethodLabel::of(method.as_str()),
         response.status().as_u16(),
         started.elapsed(),
     );
@@ -374,6 +451,52 @@ mod tests {
         assert_eq!(
             RouteLabel::classify("/api/backup/export", ""),
             RouteLabel::Backup
+        );
+        assert_eq!(
+            RouteLabel::classify("/weaver/api/import/qbittorrent/torrent", "/weaver"),
+            RouteLabel::TorrentImport
+        );
+        assert_eq!(
+            RouteLabel::classify("/weaver/i2p/icon/a.i2p", "/weaver"),
+            RouteLabel::Other
+        );
+    }
+
+    #[tokio::test]
+    async fn the_sabnzbd_api_is_one_label_at_both_paths_and_never_shows_its_key() {
+        use tower::ServiceExt as _;
+
+        for base_url in ["", "/weaver"] {
+            let handle = HttpMetricsHandle::new(base_url.to_owned());
+            let tracked = handle.clone();
+            let app = axum::Router::new().fallback(|| async { "answered" }).layer(
+                axum::middleware::from_fn(move |request, next| {
+                    track_requests(tracked.clone(), request, next)
+                }),
+            );
+            for path in ["/api", "/sabnzbd/api"] {
+                let path = format!("{base_url}{path}");
+                assert_eq!(
+                    RouteLabel::classify(&path, base_url),
+                    RouteLabel::SabnzbdApi,
+                    "{path}"
+                );
+                let request = Request::builder()
+                    .uri(format!("{path}?mode=queue&apikey=secret-key"))
+                    .body(axum::body::Body::empty())
+                    .unwrap();
+                app.clone().oneshot(request).await.unwrap();
+            }
+            let requests = handle.snapshot().requests;
+            assert_eq!(requests.len(), 1, "{requests:?}");
+            assert_eq!(requests[0].route, "/sabnzbd/api");
+            assert_eq!(requests[0].count, 2);
+        }
+        // Only the exact paths are the facade's.
+        assert_eq!(RouteLabel::classify("/api/", ""), RouteLabel::Other);
+        assert_eq!(
+            RouteLabel::classify("/sabnzbd/api/secret-key", ""),
+            RouteLabel::Static
         );
     }
 
@@ -451,6 +574,15 @@ mod tests {
             RouteLabel::classify("/weaver", "/weaver"),
             RouteLabel::Static
         );
+        for base_url in ["", "/weaver"] {
+            assert_eq!(
+                RouteLabel::classify(
+                    &format!("/.well-known/oauth-authorization-server{base_url}"),
+                    base_url
+                ),
+                RouteLabel::OauthMetadata
+            );
+        }
     }
 
     #[test]
@@ -458,19 +590,19 @@ mod tests {
         let metrics = HttpMetrics::new();
         metrics.record(
             RouteLabel::Graphql,
-            "POST",
+            MethodLabel::Post,
             200,
             std::time::Duration::from_millis(12),
         );
         metrics.record(
             RouteLabel::Graphql,
-            "POST",
+            MethodLabel::Post,
             200,
             std::time::Duration::from_millis(8),
         );
         metrics.record(
             RouteLabel::Login,
-            "POST",
+            MethodLabel::Post,
             401,
             std::time::Duration::from_millis(3),
         );
@@ -508,7 +640,7 @@ mod tests {
         let metrics = HttpMetrics::new();
         metrics.record(
             RouteLabel::Other,
-            "PROPFIND",
+            MethodLabel::of("PROPFIND"),
             418,
             std::time::Duration::from_millis(1),
         );
@@ -524,7 +656,7 @@ mod tests {
         for status in [421u16, 413, 503, 401, 404, 304] {
             metrics.record(
                 RouteLabel::JsonRpc,
-                "POST",
+                MethodLabel::Post,
                 status,
                 std::time::Duration::from_millis(1),
             );

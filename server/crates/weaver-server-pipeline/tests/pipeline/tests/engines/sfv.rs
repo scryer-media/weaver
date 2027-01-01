@@ -15,8 +15,8 @@ pub(super) use weaver_server_pipeline::pipeline::tests::engines::sfv::{
 use super::harness::{
     ARTICLE, Claim, JOB, Post, Scenario, assert_fetched_once, par2_set, payload, run, run_then,
 };
-use crate::jobs::model::JobStatus;
 use weaver_server_base::events::model::{PipelineEvent, sfv_mismatch_message};
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::restart_fixtures::{
     assert_restarted, run_restarting,
 };
@@ -94,7 +94,7 @@ async fn an_sfv_mismatch_leaves_the_job_as_without_the_listing() {
         "{:?}",
         graph.failure
     );
-    assert_eq!(graph.failure_kind, None);
+    assert_eq!(graph.failure_cause, None);
     assert_eq!(graph.files.len(), 3, "{:?}", graph.files.keys());
     let view = graph.graph();
     assert_eq!(view.claims["lantern.mkv"], Claim::Complete);

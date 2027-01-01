@@ -96,6 +96,11 @@ pub fn hash_decoded(snapshot: &HashingSnapshot, result: &mut DecodeResult) {
         return;
     };
     let len = result.data.len_bytes() as u64;
+    // Where the bytes end no file can: the article's placement is refused
+    // for it, and no hash is made. Every offset below stays short of the end.
+    if offset.checked_add(len).is_none() {
+        return;
+    }
     let mut results = Vec::new();
     let mut at = offset;
     result.data.for_each_slice(|bytes| {
@@ -123,6 +128,9 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use super::*;
+    use crate::pipeline::decode::{
+        ExpectedSegmentLayout, YencLayoutMismatch, validate_yenc_layout,
+    };
     use crate::pipeline::{DecodedChunk, UuSegmentFacts, YencLayoutAssertions};
     use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
 
@@ -221,6 +229,28 @@ mod tests {
         hash_decoded(&snapshot, &mut uu);
         assert!(uu.hashed.is_none());
         assert_eq!(counting.0.load(Ordering::Relaxed), 0);
+    }
+
+    // A part that states it starts at the last offset there is, its bytes
+    // running past it: hashed nowhere, and then refused where it is placed.
+    #[test]
+    fn an_article_stated_to_end_past_every_offset_is_not_hashed_and_then_refused() {
+        let (snapshot, counting) = snapshot(2);
+        let mut result = article(2, Some(u64::MAX), b"ab");
+        hash_decoded(&snapshot, &mut result);
+        assert!(result.hashed.is_none());
+        assert_eq!(counting.0.load(Ordering::Relaxed), 0);
+        let expected = ExpectedSegmentLayout {
+            max_file_offset: 1 << 20,
+            max_file_size: 1 << 20,
+            max_decoded_size: 1 << 20,
+            part: 1,
+            total: 1,
+        };
+        assert!(matches!(
+            validate_yenc_layout(expected, result.yenc_layout, result.data.len_bytes(), None),
+            Err(YencLayoutMismatch::EndAboveDeclaredFileSize)
+        ));
     }
 
     #[test]

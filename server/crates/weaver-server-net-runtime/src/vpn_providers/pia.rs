@@ -14,11 +14,11 @@
 // speak it, so no region is listed as forwarding ports.
 
 use super::{
-    PROVIDER_REQUEST_TIMEOUT, PinnedCertificate, ProviderDescriptor, ProviderHttp, ProviderMethod,
-    ProviderRequest, ProviderServer, RegisteredTunnel, ServerFilterKind, SessionBlob, SignInKind,
-    SignInOutcome, SignInRequest, TunnelRequest, TunnelSource, VpnProvider, VpnProviderRefusal,
-    WireGuardDefaults, base_server, bounded, country_name, decode_json, expect_ok, fetch_list,
-    is_wireguard_key, parse_off_runtime,
+    BuiltinProvider, PROVIDER_REQUEST_TIMEOUT, PinnedCertificate, ProviderDescriptor, ProviderHttp,
+    ProviderMethod, ProviderRequest, ProviderServer, RegisteredTunnel, ServerFilterKind,
+    SessionBlob, SessionFormat, SignInKind, SignInOutcome, SignInRequest, TunnelRequest,
+    TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
+    country_name, decode_json, expect_ok, fetch_list, is_wireguard_key, parse_off_runtime,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -31,7 +31,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "pia",
+    id: BuiltinProvider::Pia,
     name: "PIA (Private Internet Access)",
     sign_in: SignInKind::UsernamePassword,
     tunnel: TunnelSource::Registered,
@@ -68,8 +68,6 @@ const REGISTERED_AT_ONCE: usize = 8;
 const REGIONS_TTL: Duration = Duration::from_secs(10 * 60);
 // A token is replaced once it has less than this left.
 const RENEW_WITHIN: TimeDelta = TimeDelta::days(21);
-
-const SESSION_FORMAT: &str = "pia-session-v1";
 
 type Regions = HashMap<String, Vec<KeyServer>>;
 
@@ -114,15 +112,22 @@ struct Session {
 impl Session {
     fn blob(&self) -> SessionBlob {
         SessionBlob {
-            format: SESSION_FORMAT.to_owned(),
+            format: SessionFormat::PiaV1,
             data: serde_json::to_value(self).expect("a session serializes"),
         }
     }
     fn from_blob(blob: &SessionBlob) -> Option<Self> {
-        (blob.format == SESSION_FORMAT)
-            .then(|| serde_json::from_value(blob.data.clone()).ok())
-            .flatten()
+        match blob.format {
+            SessionFormat::PiaV1 => serde_json::from_value(blob.data.clone()).ok(),
+            SessionFormat::ProtonVpnV1 => None,
+        }
     }
+}
+
+#[derive(Serialize)]
+struct SignIn<'a> {
+    username: &'a str,
+    password: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -236,10 +241,10 @@ impl VpnProvider for Pia {
         if username.is_empty() || request.password.is_empty() {
             return Err(VpnProviderRefusal::CredentialsMissing);
         }
-        let body = serde_json::to_vec(&serde_json::json!({
-            "username": username,
-            "password": request.password,
-        }))
+        let body = weaver_json::to_vec(&SignIn {
+            username,
+            password: &request.password,
+        })
         .expect("a request serializes");
         let response = http
             .send(api_request(
@@ -439,10 +444,12 @@ async fn register(
     Err(refusal)
 }
 
+super::provider_words! { KeyStatus { Ok => "OK", } }
+
 #[derive(Deserialize)]
 struct KeyAnswer {
     #[serde(default)]
-    status: String,
+    status: KeyStatus,
     #[serde(default)]
     server_key: String,
     #[serde(default)]
@@ -481,7 +488,7 @@ async fn register_at(
     let status = response.status;
     let body = authorized(response, VpnProviderRefusal::SessionRejected)?;
     let answer: KeyAnswer = decode_json(&body)?;
-    if answer.status != "OK" {
+    if answer.status != KeyStatus::Ok {
         return Err(VpnProviderRefusal::ProviderError { status, code: None });
     }
     let address = tunnel_address(&answer.peer_ip).ok_or(VpnProviderRefusal::BadResponse)?;

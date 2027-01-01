@@ -4,7 +4,7 @@
   "description": "PAR2 describes only unposted tinder.bin and cannot reconstruct it. An unrelated XZ preserves its magic but has an invalid stream-header checksum, so recognition succeeds and decoding fails before producing usable bytes. The result must be Failed with a Repair reason, retaining only the exact posted files and ownership marker.",
   "category": "2000",
   "expected_outcome": "repair_failure",
-  "expectedFailureKind": "repair",
+  "expectedFailureCause": "repair_failed",
   "expectedErrorContains": "PAR2 recovery failed",
   "expectedRetainedOutputBLAKE3": {
     "ember.bin.xz": "993853e8b3990280ee6710f28527df11718dfec2db62cfa1998d9993c5409f23",

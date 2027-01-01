@@ -3,9 +3,12 @@
 
 import { useState } from "react";
 import { useNavigate } from "react-router";
-import { useClient, useMutation } from "urql";
+import { useClient, useMutation, useQuery } from "urql";
+import { usePostingAbilities } from "./use-posting-abilities";
 import {
   CREATE_TORRENT_JOB_MUTATION,
+  I2P_TORRENT_AVAILABLE_QUERY,
+  I2P_TORRENT_NAMES_QUERY,
   TORRENT_CREATE_PLAN_QUERY,
 } from "@/graphql/posting";
 import { useTranslate } from "@/lib/context/translate-context";
@@ -17,6 +20,7 @@ import {
   TextField,
 } from "../../components/controls";
 import { formatCount, formatSize } from "../../data/format";
+import { postingIds, testIds } from "../../testids";
 import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
 import {
@@ -52,6 +56,13 @@ export function NewTorrentJob() {
   const t = useTranslate();
   const navigate = useNavigate();
   const client = useClient();
+  const { admin } = usePostingAbilities();
+  const [{ data: availability }] = useQuery<{ i2pTorrentAvailable: boolean }>({
+    query: I2P_TORRENT_AVAILABLE_QUERY,
+    requestPolicy: "network-only",
+  });
+  const [alternate, setAlternate] = useState("");
+  const [pages, setPages] = useState<string[]>([]);
   const [, createJob] = useMutation(CREATE_TORRENT_JOB_MUTATION);
   const [draft, setDraft] = useState<TorrentJobDraft>(EMPTY_TORRENT_DRAFT);
   const [plan, setPlan] = useState<TorrentCreatePlan | null>(null);
@@ -94,8 +105,19 @@ export function NewTorrentJob() {
     if (id !== undefined) void navigate(uploadJobPath(id));
   };
 
-  const badTrackers = badUrlLines(draft.trackers);
-  const badWebSeeds = badUrlLines(draft.webSeeds);
+  const [{ data: page, fetching }] = useQuery<{
+    i2pNames: { items: { name: string }[]; more: boolean };
+  }>({
+    query: I2P_TORRENT_NAMES_QUERY,
+    variables: { after: pages.at(-1) ?? null },
+    pause: !admin || !draft.i2pOnly,
+  });
+  const names =
+    admin && draft.i2pOnly && !fetching ? page?.i2pNames : undefined;
+  const selected =
+    names && new Set(draft.trackers.split(/\r?\n/).map((line) => line.trim()));
+  const badTrackers = badUrlLines(draft.trackers, draft.i2pOnly);
+  const badWebSeeds = draft.i2pOnly ? [] : badUrlLines(draft.webSeeds);
   const notUrl = (lines: number[], example: string) =>
     lines.length === 0
       ? undefined
@@ -107,6 +129,8 @@ export function NewTorrentJob() {
     !busy &&
     torrentDraftReady(draft) &&
     badTrackers.length === 0 &&
+    (!draft.i2pOnly ||
+      (!!availability?.i2pTorrentAvailable && draft.trackers.trim() !== "")) &&
     badWebSeeds.length === 0;
   const fields: FieldSpec[] = [
     {
@@ -118,6 +142,7 @@ export function NewTorrentJob() {
         control: (
           <div className="flex flex-col gap-2">
             <TextField
+              testId={testIds.field("torrent-source-path")}
               value={draft.sourcePath}
               onChange={(sourcePath) => change({ sourcePath })}
               label={t("next.posting.torrent.source")}
@@ -182,6 +207,76 @@ export function NewTorrentJob() {
         onChange: (value) => change({ private: value }),
       },
     },
+    ...(availability?.i2pTorrentAvailable || draft.i2pOnly
+      ? [
+          {
+            id: "torrent-i2p",
+            label: t("next.posting.torrent.i2p"),
+            control: {
+              kind: "toggle",
+              value: !!draft.i2pOnly,
+              onChange: (i2pOnly: boolean) => {
+                setAlternate(draft.trackers);
+                change({ i2pOnly, trackers: alternate });
+              },
+            },
+          } satisfies FieldSpec,
+        ]
+      : []),
+    ...(names && (names.items.length || pages.length)
+      ? [
+          {
+            id: "torrent-i2p-names",
+            label: t("next.posting.torrent.trackers"),
+            stacked: true,
+            control: {
+              kind: "custom",
+              control: (
+                <div className="flex flex-wrap gap-2">
+                  {names.items.map(({ name }) => {
+                    const url = "http://" + name + "/announce";
+                    return (
+                      <SecondaryButton
+                        size="compact"
+                        key={name}
+                        testId={testIds.row("i2p-trackers", name)}
+                        disabled={selected?.has(url)}
+                        onClick={() =>
+                          change({
+                            trackers: [draft.trackers.trim(), url]
+                              .filter(Boolean)
+                              .join("\n\n"),
+                          })
+                        }
+                      >
+                        {name}
+                      </SecondaryButton>
+                    );
+                  })}
+                  {pages.length > 0 && (
+                    <SecondaryButton
+                      size="compact"
+                      onClick={() => setPages(pages.slice(0, -1))}
+                    >
+                      {t("next.vpn.previousPage")}
+                    </SecondaryButton>
+                  )}
+                  {names.more && (
+                    <SecondaryButton
+                      size="compact"
+                      onClick={() =>
+                        setPages([...pages, names.items.at(-1)!.name])
+                      }
+                    >
+                      {t("next.vpn.nextPage")}
+                    </SecondaryButton>
+                  )}
+                </div>
+              ),
+            },
+          } satisfies FieldSpec,
+        ]
+      : []),
     {
       id: "torrent-trackers",
       label: t("next.posting.torrent.trackers"),
@@ -193,7 +288,10 @@ export function NewTorrentJob() {
         secret: true,
         onChange: (trackers) => change({ trackers }),
       },
-      under: notUrl(badTrackers, "udp://tracker.example:1337/announce"),
+      under: draft.i2pOnly
+        ? (notUrl(badTrackers, "http://<hash>.b32.i2p/announce") ??
+          "http://<hash>.b32.i2p/announce")
+        : notUrl(badTrackers, "udp://tracker.example:1337/announce"),
     },
     {
       id: "torrent-web-seeds",
@@ -249,7 +347,13 @@ export function NewTorrentJob() {
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto">
       <DetailBlock title={t("next.posting.newTorrent")}>
-        <FieldRows fields={fields} />
+        <FieldRows
+          fields={
+            draft.i2pOnly
+              ? fields.filter((f) => f.id !== "torrent-web-seeds")
+              : fields
+          }
+        />
       </DetailBlock>
       {plan ? (
         <DetailBlock title={t("next.posting.plan")}>
@@ -286,6 +390,7 @@ export function NewTorrentJob() {
       ) : null}
       <div className="flex flex-wrap justify-end gap-2 px-4 py-4 sm:px-[22px]">
         <SecondaryButton
+          testId={postingIds.preview}
           icon="inspectFile"
           disabled={!canPlan}
           onClick={() => void preview()}
@@ -293,6 +398,7 @@ export function NewTorrentJob() {
           {t("next.posting.preview")}
         </SecondaryButton>
         <PrimaryButton
+          testId={postingIds.start}
           icon="go"
           disabled={!canPlan}
           onClick={() => void start()}

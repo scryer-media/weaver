@@ -7,7 +7,7 @@ use std::net::SocketAddr;
 use crate::{
     AddTorrent, AddTorrentOptions, EncryptionPolicy, Session, SessionOptions,
     listen::Accept,
-    peer_handle::PeerHandle,
+    peer_handle::{Candidate, PeerHandle, TrackerPeerId},
     peer_info_reader::tests::halves,
     peer_protocol::Handshake,
     storage::StorageFactory,
@@ -23,7 +23,7 @@ use tokio::{
 
 /// Each session has only this accept queue. The test pairs two endpoints
 /// directly, taking the place of the tracker and the ICE and DTLS exchanges.
-struct FakeRtc {
+pub(crate) struct FakeRtc {
     session: std::sync::OnceLock<std::sync::Weak<Session>>,
     signalling: Signalling,
     mappings: std::sync::OnceLock<crate::tracker::ListenPort>,
@@ -141,7 +141,7 @@ async fn offers_accept_early_checks_and_end_on_answer_expiry_or_revocation() {
 }
 
 impl FakeRtc {
-    fn push(
+    pub(crate) fn push(
         &self,
         stream: DuplexStream,
         addr: SocketAddr,
@@ -159,7 +159,10 @@ impl FakeRtc {
         );
         let checked = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let session = self.session.get().unwrap().upgrade().unwrap();
-        let Some(reservation) = session.reserve_rtc(hash, None) else {
+        let offered_by = if ours { OfferedBy::Us } else { OfferedBy::Peer };
+        let Some(reservation) =
+            session.reserve_rtc(hash, TrackerPeerId(Id20::new([0; 20])), offered_by)
+        else {
             return checked;
         };
         link.rtc = Some(Offer {
@@ -179,7 +182,7 @@ impl FakeRtc {
     }
 }
 
-async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
+pub(crate) async fn session(dir: &TempDir, id: u8) -> (Arc<Session>, Arc<FakeRtc>) {
     let (tx, rx) = mpsc::channel(8);
     let rtc = Arc::new(FakeRtc {
         session: Default::default(),
@@ -215,9 +218,12 @@ async fn torrent_rule_can_disable_the_session_endpoint() {
     let dir = TempDir::new().unwrap();
     let (session, _) = session(&dir, 1).await;
     let torrent = TestTorrent::new("rtc_disabled", 2048, 1024).await.unwrap();
-    let mut options = serde_json::to_value(AddTorrentOptions::default()).unwrap();
-    options["disable_webrtc"] = true.into();
-    let mut options: AddTorrentOptions = serde_json::from_value(options).unwrap();
+    let mut options = weaver_json::to_value(&AddTorrentOptions::default()).unwrap();
+    options
+        .as_object_mut()
+        .unwrap()
+        .insert("disable_webrtc", true);
+    let mut options: AddTorrentOptions = weaver_json::from_value(options).unwrap();
     options.storage_factory = Some(MemoryStorageFactory::default().clone_box());
     let handle = session
         .add_torrent(
@@ -279,8 +285,8 @@ async fn rtc_permits_answer_while_the_torrent_lock_is_held() {
     handle.ban_peers(&[banned.ip()]).unwrap();
     {
         let _held = handle.locked.write();
-        assert!(session.rtc_permits(hash, None, Some("192.0.2.1:5000".parse().unwrap())));
-        assert!(!session.rtc_permits(hash, None, Some(banned)));
+        assert!(session.rtc_permits(hash, Candidate::Ip("192.0.2.1:5000".parse().unwrap())));
+        assert!(!session.rtc_permits(hash, Candidate::Ip(banned)));
     }
     session.stop().await;
 }
@@ -592,10 +598,17 @@ async fn rtc_rejects_blocked_hosts_privileged_ports_crossed_hashes_and_i2p() {
     assert!(second.peers().is_empty());
 
     // The channel still waiting for the remote greeting occupies the
-    // torrent's only place. The I2P mark cancels it at once.
+    // torrent's only place, so an answer to our offer starts nothing. The
+    // I2P mark cancels it at once.
     let mut pending = rtc.probe(addr, second.info_hash());
     pending.read_exact(&mut buf).await.unwrap();
-    let mut full = rtc.probe("192.0.2.2:5000".parse().unwrap(), second.info_hash());
+    let (ours, mut full) = tokio::io::duplex(1 << 16);
+    rtc.push(
+        ours,
+        "192.0.2.2:5000".parse().unwrap(),
+        second.info_hash(),
+        true,
+    );
     assert_eq!(full.read(&mut [0]).await.unwrap(), 0);
     second.mark_i2p();
     assert_eq!(pending.read(&mut [0]).await.unwrap(), 0);

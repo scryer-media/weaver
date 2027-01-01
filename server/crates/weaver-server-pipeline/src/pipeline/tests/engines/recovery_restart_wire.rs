@@ -3,7 +3,6 @@
 
 use super::harness::{self, JOB};
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
-use crate::jobs::model::{DownloadState, PostState, RunState};
 use crate::jobs::queries::JobsQueries;
 use crate::pipeline::Pipeline;
 use crate::pipeline::tests::{pump_pipeline_runtime_queues, submit_decoded_segment_declaring};
@@ -261,20 +260,14 @@ pub async fn restore_from_database(pipeline: &mut Pipeline, spec: crate::JobSpec
     pipeline
         .restore_job(crate::RestoreJobRequest {
             job_id: JOB,
+            status: recovered.status.job_status(recovered.failure()),
             job_hash: recovered.nzb_hash,
             spec,
             detected_archives: recovered.detected_archives,
             file_identities: recovered.file_identities,
-            status: crate::jobs::model::job_status_from_persisted_str(
-                &recovered.status,
-                recovered.error.as_deref(),
-            ),
-            download_state: recovered
-                .download_state
-                .as_deref()
-                .and_then(DownloadState::parse),
-            post_state: recovered.post_state.as_deref().and_then(PostState::parse),
-            run_state: recovered.run_state.as_deref().and_then(RunState::parse),
+            download_state: recovered.download_state.known(),
+            post_state: recovered.post_state.known(),
+            run_state: recovered.run_state.known(),
             queued_repair_at_epoch_ms: recovered.queued_repair_at_epoch_ms,
             queued_extract_at_epoch_ms: recovered.queued_extract_at_epoch_ms,
             paused_resume_status: None,

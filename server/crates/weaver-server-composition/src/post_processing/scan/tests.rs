@@ -70,6 +70,7 @@ fn scan_rejects_incomplete_runs_but_ignores_completed_exit_codes() {
         output_truncated: false,
         error_message: None,
         finished_at_epoch_ms: 0,
+        confinement: Default::default(),
     };
     assert!(scan_run_incomplete(&result));
     result.status = ScriptStatus::TimedOut;

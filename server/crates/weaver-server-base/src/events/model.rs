@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::jobs::give_up_reason::{GiveUpReason, UnusedSetReason};
 use crate::jobs::ids::{JobId, NzbFileId, SegmentId, ServerId};
+use crate::jobs::job_failure::JobFailure;
 use weaver_model::files::FileRole;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -11,6 +13,14 @@ pub enum ServerAttemptOutcome {
     AuthenticationFailure,
     TransientFailure,
     PermanentFailure,
+}
+
+// The recovery data within reach does not make up for the damage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("not repairable: {damaged} damaged slices, only {reachable} recovery blocks reachable")]
+pub struct NotRepairable {
+    pub damaged: u64,
+    pub reachable: u64,
 }
 
 // Pipeline events emitted by the scheduler and consumed by the state journal,
@@ -58,7 +68,7 @@ pub enum PipelineEvent {
     // Job failed permanently.
     JobFailed {
         job_id: JobId,
-        error: String,
+        failure: JobFailure,
     },
 
     // ---- Download stage ----
@@ -116,12 +126,6 @@ pub enum PipelineEvent {
         delay_secs: f64,
     },
 
-    // A segment permanently failed after exhausting all retries.
-    SegmentFailedPermanent {
-        segment_id: SegmentId,
-        error: String,
-    },
-
     // ---- Decode stage ----
     // yEnc decode completed.
     SegmentDecoded {
@@ -129,12 +133,6 @@ pub enum PipelineEvent {
         decoded_size: u32,
         file_offset: u64,
         crc_valid: bool,
-    },
-
-    // yEnc decode failed for a segment.
-    SegmentDecodeFailed {
-        segment_id: SegmentId,
-        error: String,
     },
 
     // ---- Assembly stage ----
@@ -225,7 +223,7 @@ pub enum PipelineEvent {
     // earlier run of the process.
     RepairFailed {
         job_id: JobId,
-        error: String,
+        fault: NotRepairable,
         ended_at_ms: Option<i64>,
     },
 
@@ -287,43 +285,27 @@ pub enum PipelineEvent {
         member: String,
     },
 
-    // A specific archive member failed extraction or CRC validation.
-    ExtractionMemberFailed {
-        job_id: JobId,
-        set_name: String,
-        member: String,
-        error: String,
-    },
-
     // All archive members extracted.
     ExtractionComplete {
         job_id: JobId,
     },
 
-    // Extraction failed.
-    ExtractionFailed {
-        job_id: JobId,
-        error: String,
-    },
-
     // An archive was given up on as an archive for one of its members, which
     // is delivered or withheld as its bytes stand. `container` is the kind
-    // of archive that gave it back, empty when none held it; `reason` is the
-    // reason's stable label, such as `compressed`.
+    // of archive that gave it back, empty when none held it.
     ArchiveDemoted {
         job_id: JobId,
         member: String,
         container: String,
-        reason: String,
+        reason: GiveUpReason,
     },
 
     // A recovery set the job ended with that bound no file, said once when
-    // the job is done. `set` is what carries it; `reason` is the reason's
-    // stable label, such as `undescribed`.
+    // the job is done. `set` is what carries it.
     RecoverySetUnused {
         job_id: JobId,
         set: String,
-        reason: String,
+        reason: UnusedSetReason,
     },
 
     // A file a checksum listing names whose bytes have another CRC32 than
@@ -334,6 +316,14 @@ pub enum PipelineEvent {
         job_id: JobId,
         file: String,
         listing: String,
+    },
+
+    // A failed job's delivery that could not all go back from its staging
+    // directory to its working directory: what is left stays staged, the
+    // job's for as long as it has a record.
+    StagedDeliveryLeft {
+        job_id: JobId,
+        left: StagedLeft,
     },
 
     // ---- File classification (discovered during download) ----
@@ -353,6 +343,13 @@ pub enum PipelineEvent {
         job_id: JobId,
     },
 
+    // Final move stopped with at least one usable file in complete: the job
+    // ends in part, for this failure.
+    MoveToCompleteFailed {
+        job_id: JobId,
+        failure: JobFailure,
+    },
+
     // Runtime-only phase progress or download wait metadata changed for a job.
     PhaseProgressUpdated {
         job_id: JobId,
@@ -360,17 +357,42 @@ pub enum PipelineEvent {
 }
 
 // What a job's history and its log say of a recovery set that bound no
-// file, from its name and the reason's label.
-pub fn recovery_set_unused_message(set: &str, reason: &str) -> String {
+// file.
+pub fn recovery_set_unused_message(set: &str, reason: UnusedSetReason) -> String {
     let why = match reason {
-        "no_set" => "no recovery set was found in it",
-        "undescribed" => "its index never arrived whole",
-        "unreadable" => "its index could not be read",
-        "too_large" => "too many packets to read",
-        "unmatched" => "no file fits its descriptions",
-        _ => "of an unnamed reason",
+        UnusedSetReason::NoSet => "no recovery set was found in it",
+        UnusedSetReason::Undescribed => "its index never arrived whole",
+        UnusedSetReason::Unreadable => "its index could not be read",
+        UnusedSetReason::TooLarge => "too many packets to read",
+        UnusedSetReason::Unmatched => "no file fits its descriptions",
     };
     format!("recovery set {set} was not used: {why}")
+}
+
+// Why a failed job's delivery is left in its staging directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StagedLeft {
+    // Other files hold the names of this many staged entries.
+    NamesTaken { entries: u32 },
+    // The staging directory could not be read, or an entry not moved.
+    MoveFailed,
+}
+
+// What a job's history says of a delivery left in its staging directory.
+pub fn staged_delivery_left_message(left: StagedLeft) -> String {
+    match left {
+        StagedLeft::NamesTaken { entries: 1 } => {
+            "1 delivered entry stays in the staging folder: its name is taken in the working folder"
+                .to_string()
+        }
+        StagedLeft::NamesTaken { entries } => format!(
+            "{entries} delivered entries stay in the staging folder: their names are taken in the working folder"
+        ),
+        StagedLeft::MoveFailed => {
+            "delivered files stay in the staging folder: they could not be moved to the working folder"
+                .to_string()
+        }
+    }
 }
 
 // What a job's history and its log say of a file whose CRC32 disagrees

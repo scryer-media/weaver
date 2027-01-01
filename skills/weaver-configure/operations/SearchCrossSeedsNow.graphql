@@ -1,0 +1,10 @@
+# Write. Starts a sweep of the search sources for cross-seeds at once.
+# jobId, left out or null for none, puts that torrent or finished Usenet job
+# first. The waits between searches, a source's own limit and the 3 days until
+# a torrent is searched for again hold as in the daily sweep. STARTED: it began,
+# and what comes of it is in crossSeedSnatches. Any other answer says why none
+# did. Needs the operator's yes. Scope: CONTROL.
+# Variables: {"jobId": 42}
+mutation SearchCrossSeedsNow($jobId: Int) {
+  searchCrossSeedsNow(jobId: $jobId)
+}

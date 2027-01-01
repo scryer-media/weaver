@@ -1,0 +1,16 @@
+# Write. Switches browsing I2P sites on or off, or changes its port or interfaces.
+# A field left out keeps its value. Turning it on opens the proxy port and
+# fetches the address book over the outbound route; the first time, `login`
+# holds the username and password for browsers on other hosts, and no later
+# answer has that password. Turning it off closes the port and empties the
+# address book. Refused with NOT_IN_BUILD in a build without it, and with
+# INVALID_INPUT for a `bind` that `bindChoices` leaves out. Scope: ADMIN.
+# Variables: {"input": {"enabled": true, "port": 4444, "bind": "LOOPBACK"}}
+mutation SaveI2pBrowsing($input: I2pBrowsingInput!) {
+  saveI2pBrowsing(input: $input) {
+    login {
+      username
+      password
+    }
+  }
+}

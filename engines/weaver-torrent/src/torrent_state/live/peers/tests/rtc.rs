@@ -8,7 +8,7 @@ fn enabled() -> PeerStates {
 }
 
 fn channel(peers: &PeerStates, addr: SocketAddr, ours: bool) -> Result<PeerRx, IncomingRefused> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     peers.attach_rtc(PeerHandle::Rtc(addr.into()), Id20::new([1; 20]), tx, ours)?;
     Ok(rx)
 }

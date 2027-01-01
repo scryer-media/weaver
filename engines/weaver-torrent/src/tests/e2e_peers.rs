@@ -82,7 +82,10 @@ async fn empty(
 async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Result<()> {
     setup_test_logging();
     let t = TestTorrent::new("test_peers_listing", FILE_SIZE, PIECE_LENGTH).await?;
-    let (_a, _, a) = empty(&t, "a", opts(Ipv4Addr::LOCALHOST.into(), *b"qB"), vec![]).await?;
+    let (_a, theirs, a) = empty(&t, "a", opts(Ipv4Addr::LOCALHOST.into(), *b"qB"), vec![]).await?;
+    // It turns a connection away until its torrent runs, and is not dialled
+    // again at once.
+    theirs.wait_until_initialized().await?;
     let (_us, handle, ours) =
         empty(&t, "us", opts(Ipv4Addr::LOCALHOST.into(), *b"DE"), vec![a]).await?;
 
@@ -113,7 +116,7 @@ async fn test_peers_listing_shows_the_peer_and_a_ban_refuses_it() -> anyhow::Res
     };
     assert_eq!(
         live.per_peer_stats_snapshot(all).peers[&a.to_string()].state,
-        "dead"
+        crate::torrent_state::live::peer::PeerStateKind::Dead
     );
     assert_eq!(
         handle.resume_peers().context("no peer list")?.banned,

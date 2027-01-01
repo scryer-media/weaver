@@ -54,12 +54,15 @@ fn refused(articles: u32) -> Vec<(u32, u32, String)> {
 // What each post below ended with before the feed weighed the post once
 // per batch of refusals rather than once per refusal.
 fn ended(articles: u32, queued: (usize, usize), events: Vec<String>) -> Ended {
-    let bytes = u64::from(articles) * ARTICLE as u64;
+    // The one article every server refused is all that failed: the rest was
+    // never asked for.
+    let lost = ARTICLE as u64;
     Ended {
         booked: refused(articles),
-        failed_bytes: bytes,
-        derived_failed_bytes: bytes,
-        missing_bytes: ARTICLE as u64,
+        failed_bytes: lost,
+        derived_failed_bytes: lost,
+        missing_bytes: lost,
+        abandoned_bytes: u64::from(articles - 1) * lost,
         abandoned_files: Some(BTreeSet::from([0])),
         queued: Some(queued),
         status: "Some(Downloading)".into(),

@@ -19,6 +19,7 @@ use crate::torrents::storage::Pieces;
 use crate::torrents::store::{Kept, TorrentStore};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_disk::operations::disk::CapacityReader;
+use weaver_server_disk::store::Location;
 
 const ARCHIVE: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
@@ -64,7 +65,7 @@ fn parts(
         job_id: JobId(1),
         layout: Arc::clone(layout),
         plan: Plan::of(layout).unwrap(),
-        work: work.to_path_buf(),
+        work: Location::local(work.to_path_buf()),
         repairs,
         signal: Arc::default(),
         outside: Arc::new(Outside::default()),
@@ -78,7 +79,7 @@ fn parts(
 // Where a tee's job writes, reading the free disk through `free_disk`.
 fn storage(work: &Path, mail: &RunMail, free_disk: CapacityReader) -> Storage {
     Storage {
-        working_dir: work.to_path_buf(),
+        working_dir: weaver_server_disk::store::Location::local(work),
         output: None,
         decode: crate::pipeline::graph::engine::DecodePool::unbounded(),
         data_dir: None,
@@ -234,7 +235,12 @@ async fn a_piece_the_job_lacks_is_replayed_from_the_files_once() {
         checking: false,
     };
 
-    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
+    let files = Files::new(
+        &layout,
+        &Default::default(),
+        Location::local(dir.path().join("files")),
+    )
+    .unwrap();
     let store = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -266,7 +272,12 @@ async fn a_piece_the_torrent_lost_is_fetched_again_and_not_delivered_twice() {
     let pieces = layout.piece_count();
     let lost = pieces / 2;
     let tee = tee(&layout, &dir.path().join("work"), &mail);
-    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
+    let files = Files::new(
+        &layout,
+        &Default::default(),
+        Location::local(dir.path().join("files")),
+    )
+    .unwrap();
     let store = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -283,7 +294,12 @@ async fn a_piece_the_torrent_lost_is_fetched_again_and_not_delivered_twice() {
 
     assert!(store.failed(lost).unwrap());
     let kept = store.kept();
-    let files = Files::new(&layout, &Default::default(), dir.path().join("files")).unwrap();
+    let files = Files::new(
+        &layout,
+        &Default::default(),
+        Location::local(dir.path().join("files")),
+    )
+    .unwrap();
     let again = TorrentStore::new(
         Arc::clone(&layout),
         files,
@@ -722,11 +738,13 @@ mod numbered_outputs {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use weaver_server_disk::operations::disk::beneath::Under;
+    use weaver_server_disk::store::Location;
 
     use super::super::{GOES, Placed, place_outputs, walk};
 
     // The product's move, as one job's.
-    fn move_file_exclusive(from: &Path, to: &Path) -> io::Result<()> {
+    fn move_file_exclusive(from: Under<'_>, to: Under<'_>) -> io::Result<()> {
         weaver_server_disk::runtime::fs::JobMoves::of(1).move_file(from, to)
     }
 
@@ -741,12 +759,12 @@ mod numbered_outputs {
         dir: &Path,
         kept: &[&str],
         listed: &[&str],
-        moved: impl Fn(&Path, &Path) -> io::Result<()>,
+        moved: impl Fn(Under<'_>, Under<'_>) -> io::Result<()>,
     ) -> Placed {
         let kept: Vec<String> = kept.iter().map(|name| (*name).to_owned()).collect();
         place_outputs(
-            work,
-            dir,
+            &Location::local(work),
+            &Location::local(dir),
             &listed.iter().map(PathBuf::from).collect(),
             &HashSet::new(),
             &kept,
@@ -784,7 +802,7 @@ mod numbered_outputs {
     // Every file under `dir`, by its path under it, in order.
     fn on_disk(dir: &Path) -> Vec<String> {
         let mut found = Vec::new();
-        walk(dir, Path::new(""), &mut found);
+        walk(&Location::local(dir), Path::new(""), &mut found);
         let mut found: Vec<String> = found.into_iter().map(|path| slashed(&path)).collect();
         found.sort_unstable();
         found
@@ -845,8 +863,8 @@ mod numbered_outputs {
         std::fs::write(work.join("movie.mkv"), b"unpacked").unwrap();
         std::fs::write(work.join("subs.srt"), b"subs").unwrap();
         let placed = place_using(&work, &dir, &[], &[], |from, to| {
-            if to.ends_with("movie.mkv") {
-                std::fs::write(to, b"another's").unwrap();
+            if to.1.ends_with("movie.mkv") {
+                std::fs::write(to.1, b"another's").unwrap();
             }
             move_file_exclusive(from, to)
         });
@@ -871,7 +889,7 @@ mod numbered_outputs {
         std::fs::write(work.join("subs.srt"), b"subs").unwrap();
         let goes = AtomicUsize::new(0);
         let placed = place_using(&work, &dir, &[], &[], |from, to| {
-            if from.ends_with("movie.mkv") {
+            if from.1.ends_with("movie.mkv") {
                 goes.fetch_add(1, Ordering::Relaxed);
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
@@ -1152,8 +1170,8 @@ mod numbered_outputs {
         std::fs::write(work.join("movie.mkv"), b"unpacked").unwrap();
         std::fs::write(work.join("subs.srt"), b"subs").unwrap();
         let placed = place_using(&work, &dir, &[], &[], |from, to| {
-            if from.ends_with("subs.srt") {
-                std::fs::remove_file(from).unwrap();
+            if from.1.ends_with("subs.srt") {
+                std::fs::remove_file(from.1).unwrap();
             }
             move_file_exclusive(from, to)
         });

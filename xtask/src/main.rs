@@ -27,6 +27,7 @@ use std::time::{Duration as StdDuration, Instant};
 use toml_edit::{DocumentMut, value};
 
 mod cross_lto;
+mod i2p_list;
 mod monitor;
 mod par2_kit;
 mod perf;
@@ -49,11 +50,7 @@ const BACKEND_SHUTDOWN_GRACE_PERIOD: StdDuration = StdDuration::from_secs(5);
 const LOCAL_AGENT_API_KEY_NAME: &str = "xtask-local-agent";
 const LOCAL_AGENT_API_KEY_SCOPE: &str = "admin";
 const LOCAL_AGENT_API_KEY_FILENAME: &str = "local-agent-api-key";
-const RELEASE_ALLOWED_CARGO_AUDIT_IDS: &[ReleaseAuditAllow] = &[ReleaseAuditAllow {
-    id: "RUSTSEC-2026-0620",
-    expires_on: "2026-12-29",
-    reason: "curve25519-dalek 4.1.3 AVX-512 scalar multiplication, compiled only by a nightly compiler; Weaver builds with stable, and its one user, x25519-dalek 2.0.1, multiplies x-only, which the advisory names unaffected. Fixed in 5.1.0, which gotatun 0.10.3, the newest, does not accept.",
-}];
+const RELEASE_ALLOWED_CARGO_AUDIT_IDS: &[ReleaseAuditAllow] = &[];
 const RELEASE_LOCAL_PATH_TOKENS: &[&str] = &[
     concat!("/", "Users/"),
     concat!("/", "home/"),
@@ -115,6 +112,8 @@ enum Commands {
     /// Print shell exports that build a target with cross-language LTO; prints
     /// nothing for targets and profiles that build without it.
     CrossLtoEnv(cross_lto::CrossLtoEnvArgs),
+    /// The signed I2P starter list Weaver is built with.
+    I2pList(i2p_list::I2pListArgs),
 }
 
 #[derive(Args)]
@@ -229,7 +228,6 @@ struct VerifyCryptoTargetArgs {
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 enum ReleaseLane {
     Portable,
-    Haswell,
     #[value(name = "cortex-a76")]
     CortexA76,
     #[value(name = "apple-m1")]
@@ -240,7 +238,6 @@ impl ReleaseLane {
     fn as_suffix(self) -> &'static str {
         match self {
             Self::Portable => "portable",
-            Self::Haswell => "haswell",
             Self::CortexA76 => "cortex-a76",
             Self::AppleM1 => "apple-m1",
         }
@@ -478,6 +475,7 @@ fn main() -> Result<()> {
         Commands::PrintRustflags(args) => run_print_rustflags(args),
         Commands::VerifyCryptoTarget(args) => run_verify_crypto_target(args),
         Commands::CrossLtoEnv(args) => cross_lto::run(args),
+        Commands::I2pList(args) => i2p_list::run(&ctx, &args),
     }
 }
 
@@ -534,15 +532,10 @@ fn ci_rustflags_for_target(target: &str, lane: ReleaseLane) -> Result<String> {
 
     let mut flags = Vec::new();
     if target.starts_with("x86_64-pc-windows-") {
-        if lane == ReleaseLane::Haswell {
-            flags.push("-C target-cpu=haswell");
-        }
         flags.push("-C target-feature=+crt-static");
         flags.push("-C linker=rust-lld");
     } else if target.starts_with("x86_64-") {
-        if lane == ReleaseLane::Haswell {
-            flags.push("-C target-cpu=haswell");
-        }
+        // No flags: rustc's default CPU.
     } else if target.starts_with("aarch64-apple-") {
         if lane == ReleaseLane::AppleM1 {
             flags.push("-C target-cpu=apple-m1");
@@ -583,12 +576,7 @@ fn native_crypto_supported_target(target: &str) -> bool {
 
 fn release_lane_supported_for_target(target: &str, lane: ReleaseLane) -> bool {
     match lane {
-        ReleaseLane::Portable => {
-            native_crypto_supported_target(target) && !target.starts_with("x86_64-apple-")
-        }
-        ReleaseLane::Haswell => {
-            target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl")
-        }
+        ReleaseLane::Portable => native_crypto_supported_target(target),
         ReleaseLane::CortexA76 => target.starts_with("aarch64-unknown-linux-musl"),
         ReleaseLane::AppleM1 => target.starts_with("aarch64-apple-"),
     }
@@ -614,11 +602,8 @@ fn verify_crypto_target(target: &str, lane: ReleaseLane) -> Result<()> {
     };
 
     if target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl") {
-        if lane == ReleaseLane::Haswell && !has("target-cpu=haswell") {
-            bail!("missing haswell target-cpu for {target}: {flags}");
-        }
-        if lane == ReleaseLane::Portable && has("target-cpu=haswell") {
-            bail!("unexpected haswell target-cpu for portable {target}: {flags}");
+        if has_prefix("target-cpu=") {
+            bail!("unexpected x86_64 optimized target-cpu for {target}: {flags}");
         }
         if has("aes_armv8") || has("chacha20_force_neon") || has("linker=rust-lld") {
             bail!("unexpected ARM or Windows flags for {target}: {flags}");
@@ -1678,7 +1663,7 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
     command.args(["--", "-D", "warnings"]);
     run_checked(&mut command)?;
 
-    install_host_name_lookup_lint(ctx)?;
+    install_lint_tools(ctx, HOST_NAME_LOOKUP_LINT)?;
     println!("Running the host name lookup lint");
     let mut command = ctx.command_in("cargo", &ctx.repo_root);
     command.args([
@@ -1689,6 +1674,14 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
         "--",
     ]);
     command.args(CI_CLIPPY_ARGS.iter().filter(|arg| **arg != "--workspace"));
+    run_checked(&mut command)?;
+
+    install_lint_tools(ctx, DIRECT_JSON_LINT)?;
+    println!("Running the direct JSON lint");
+    let mut command = ctx.command_in("cargo", &ctx.repo_root);
+    command.args(["dylint", "--path", DIRECT_JSON_LINT, "--workspace", "--"]);
+    // Tests read and write with serde_json as they like.
+    command.args(["--locked", "--lib", "--bins"]);
     run_checked(&mut command)?;
 
     if !command_available("cargo-xwin")? {
@@ -1702,20 +1695,46 @@ fn run_clippy_ci(ctx: &TaskContext) -> Result<()> {
     command.args(["xwin", "clippy", "--target", WINDOWS_CLIPPY_TARGET]);
     command.args(CI_CLIPPY_ARGS);
     command.args(["--", "-D", "warnings"]);
+    if std::env::var_os(WINDOWS_SPECTRE_LIB_DIR_VAR).is_none()
+        && let Some(dir) = xwin_crt_lib_dir()
+    {
+        command.env(WINDOWS_SPECTRE_LIB_DIR_VAR, dir);
+    }
     run_checked(&mut command)
 }
 
+// A dependency's Windows build refuses to go on without the MSVC Spectre
+// libraries, which the xwin SDK does not carry. Clippy checks and never links,
+// so it is given the SDK's own libraries; a set variable is left as it is.
+const WINDOWS_SPECTRE_LIB_DIR_VAR: &str = "MSVC_SPECTRE_LIB_DIR_x86_64_pc_windows_msvc";
+
+// Where cargo-xwin keeps the SDK's C runtime libraries for the clippy target.
+fn xwin_crt_lib_dir() -> Option<PathBuf> {
+    let cache = match std::env::var_os("XWIN_CACHE_DIR") {
+        Some(dir) => PathBuf::from(dir),
+        None => {
+            let home = PathBuf::from(std::env::var_os("HOME")?);
+            if cfg!(target_os = "macos") {
+                home.join("Library/Caches/cargo-xwin")
+            } else {
+                std::env::var_os("XDG_CACHE_HOME")
+                    .map_or_else(|| home.join(".cache"), PathBuf::from)
+                    .join("cargo-xwin")
+            }
+        }
+    };
+    Some(cache.join("xwin/crt/lib/x86_64"))
+}
+
 const HOST_NAME_LOOKUP_LINT: &str = "lints/host_name_lookup";
+const DIRECT_JSON_LINT: &str = "lints/direct_json";
 const DYLINT_VERSION: &str = "6.4.0";
 
-// The nightly the lint's own rust-toolchain.toml names, and the dylint tools
+// The nightly a lint's own rust-toolchain.toml names, and the dylint tools
 // at the version CI pins, each installed only when missing. The tools are
 // built with that nightly: they need a newer compiler than Weaver's own.
-fn install_host_name_lookup_lint(ctx: &TaskContext) -> Result<()> {
-    let path = ctx
-        .repo_root
-        .join(HOST_NAME_LOOKUP_LINT)
-        .join("rust-toolchain.toml");
+fn install_lint_tools(ctx: &TaskContext, lint: &str) -> Result<()> {
+    let path = ctx.repo_root.join(lint).join("rust-toolchain.toml");
     let toolchain = fs::read_to_string(&path)?
         .parse::<DocumentMut>()
         .with_context(|| format!("failed to parse {}", path.display()))?;
@@ -2135,14 +2154,18 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
             // The refreshed GraphQL schema artifact is committed with the
             // version bump, not with the prep changes.
             let schema_artifact = ctx.path(GRAPHQL_SCHEMA_ARTIFACT);
-            let prep_generated_paths: Vec<_> =
+            let (starter_list_paths, prep_generated_paths): (Vec<_>, Vec<_>) =
                 new_tracked_dirty_paths(ctx, &tracked_dirty_paths_before_validation)?
                     .into_iter()
                     .filter(|path| *path != schema_artifact)
-                    .collect();
+                    .partition(|path| i2p_list::is_pin(ctx, path));
 
             if !args.dry_run {
                 step("Committing prep-generated changes");
+                let message = "build: update the built-in I2P starter list";
+                if commit_release_generated_changes(ctx, &starter_list_paths, message)? {
+                    ok("Committed the new I2P starter list");
+                }
                 if commit_release_generated_changes(ctx, &prep_generated_paths, "chore: fmt")? {
                     ok("Committed prep-generated changes");
                 } else {
@@ -2337,6 +2360,7 @@ fn run_weaver_release_prep(
     graphql: GraphqlOverrides,
 ) -> Result<()> {
     run_weaver_release_container_contract_validation(ctx, prefix)?;
+    i2p_list::refresh(ctx)?;
     run_weaver_web_audit(ctx, prefix)?;
     run_weaver_rust_audit(ctx, prefix)?;
     run_weaver_rust_fmt(ctx, prefix)?;

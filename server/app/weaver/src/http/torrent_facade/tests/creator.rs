@@ -37,7 +37,7 @@ async fn rig_creating() -> (Rig, TorrentCreateService, PathBuf) {
     rig.keys.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(CONTROLLER),
         id: 3,
-        scope: "control".to_owned(),
+        scope: CallerScope::Control,
     });
     (rig, creator, complete)
 }
@@ -91,7 +91,7 @@ async fn a_task_is_made_listed_read_and_deleted() {
     assert_eq!(task["format"], "v1");
     assert_eq!(task["ignoreDotfiles"], true);
     assert_eq!(task["private"], false);
-    assert!(task["timeFinished"].is_i64());
+    assert!(task["timeFinished"].as_i64().is_some());
     assert!(task.get("progress").is_none());
     let store = creator.store().clone();
     let job = made.id;
@@ -285,7 +285,10 @@ async fn a_task_whose_seeding_failed_is_listed_failed() {
     }
     let row = settled(&creator, ids[1].parse().unwrap()).await;
     assert_eq!(row.status, UploadStatus::Created);
-    assert_eq!(row.error_code.as_deref(), Some("TORRENT_SEED_FAILED"));
+    assert_eq!(
+        row.error_code.as_ref().map(|code| code.as_str()),
+        Some("TORRENT_SEED_FAILED")
+    );
 
     let status = rig
         .get(&format!("/api/v2/torrentcreator/status?taskID={}", ids[1]))

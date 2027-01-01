@@ -14,16 +14,19 @@
 // below the root or one a set sealed, is neither noted nor named.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome};
 use weaver_graph::{
     ByteRange, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId, Namespace,
-    Object, ObjectId, Placement, Pull, Recovery, Seek, Segment, SliceVerdict, Take, VolumeIndex,
+    Object, ObjectId, PartsFault, Placement, Pull, Recovery, Seek, Segment, SliceVerdict, Take,
+    VolumeIndex,
 };
 
 use crate::grid::{crc32, crc32_combine};
+use crate::kept::Stretches;
 
 // An SFV is a line per file; past this it is not one.
 const TEXT_CAP: usize = 4 * 1024 * 1024;
@@ -34,15 +37,17 @@ pub struct Sfv {
     id: ObjectId,
     // The text as far as it arrived contiguously.
     text: Vec<u8>,
-    // Pieces that arrived past the end of the text, by offset, until the
-    // text reaches them. They are not facts: a restored SFV asks again for
-    // whatever lies past its text.
+    // Bytes that arrived past the end of the text, until the text reaches
+    // them: each offset once, the bytes that came last, so what is held is
+    // never more than the cap however the pieces overlap. They are not
+    // facts: a restored SFV asks again for whatever lies past its text.
     #[serde(skip)]
-    held: BTreeMap<usize, Vec<u8>>,
-    // The entries of the text, parsed when the text changes. A restored
-    // listing parses its text again where it reads them.
+    held: Stretches,
+    // The entries of the text, parsed where they are first read and let go
+    // when the text changes: a text that comes in many pieces is parsed once
+    // for each time it is read, not once for each piece.
     #[serde(skip)]
-    listed: Option<Listing>,
+    listed: OnceLock<Listing>,
     // What the source's checksums said of each member asked for, by
     // member id, under the name it had then. Kept with the text, so a
     // listing restored, or back from being out of its node, asks no
@@ -78,11 +83,11 @@ impl Durable for Sfv {
     //    CRC32 the source's checksums gave each member it asked for.
     const VERSION: u16 = 4;
 
-    fn parts(&self, _take: &mut Take) -> Result<(), String> {
+    fn parts(&self, _take: &mut Take) -> Result<(), PartsFault> {
         Ok(())
     }
 
-    fn restore_parts(&mut self, _give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, _give: &mut Give) -> Result<(), PartsFault> {
         Ok(())
     }
 
@@ -96,18 +101,15 @@ impl Sfv {
         Self {
             id,
             text: Vec::new(),
-            held: BTreeMap::new(),
-            listed: None,
+            held: Stretches::default(),
+            listed: OnceLock::new(),
             checked: BTreeMap::new(),
         }
     }
 
-    // The entries, parsed now when the text was restored and not read since.
-    fn with_listing<R>(&self, read: impl FnOnce(&Listing) -> R) -> R {
-        match &self.listed {
-            Some(listed) => read(listed),
-            None => read(&entries(&self.text)),
-        }
+    // The entries, parsed now when the text was not read since it changed.
+    fn listing(&self) -> &Listing {
+        self.listed.get_or_init(|| entries(&self.text))
     }
 
     // Bytes of the text at `offset`, which the text reaches.
@@ -240,18 +242,14 @@ impl Object for Sfv {
         let end = offset.saturating_add(delivery.bytes.len()).min(TEXT_CAP);
         let bytes = &delivery.bytes[..end - offset];
         if offset > self.text.len() {
-            self.held.insert(offset, bytes.to_vec());
+            self.held.put(offset as u64, bytes);
             return;
         }
         self.write(offset, bytes);
-        while let Some(piece) = self.held.first_entry() {
-            if *piece.key() > self.text.len() {
-                break;
-            }
-            let (at, bytes) = piece.remove_entry();
-            self.write(at, &bytes);
+        if let Some(reached) = self.held.take_from(self.text.len() as u64) {
+            self.text.extend_from_slice(&reached);
         }
-        self.listed = Some(entries(&self.text));
+        self.listed = OnceLock::new();
     }
 
     fn volume_closed(&mut self, _volume: VolumeIndex, _out: &mut Vec<Emit>) {}
@@ -355,34 +353,30 @@ impl Recovery for Sfv {
         covered: &dyn Fn(MemberId) -> bool,
         out: &mut Vec<MemberId>,
     ) {
-        self.with_listing(|listed| {
-            if listed.is_empty() {
-                return;
+        let listed = self.listing();
+        if listed.is_empty() {
+            return;
+        }
+        let mut answered = BTreeSet::new();
+        let mut unnamed = Vec::new();
+        for member in namespace.members() {
+            let key = sfv_basename(&member.name);
+            let named = listed.contains_key(&key);
+            if named {
+                answered.insert(key);
             }
-            let mut answered = BTreeSet::new();
-            let mut unnamed = Vec::new();
-            for member in namespace.members() {
-                let key = sfv_basename(&member.name);
-                let named = listed.contains_key(&key);
-                if named {
-                    answered.insert(key);
-                }
-                if !member.is_whole()
-                    || self.checked.contains_key(&member.id.0)
-                    || covered(member.id)
-                {
-                    continue;
-                }
-                if named {
-                    out.push(member.id);
-                } else {
-                    unnamed.push(member.id);
-                }
+            if !member.is_whole() || self.checked.contains_key(&member.id.0) || covered(member.id) {
+                continue;
             }
-            if answered.len() < listed.len() {
-                out.extend(unnamed);
+            if named {
+                out.push(member.id);
+            } else {
+                unnamed.push(member.id);
             }
-        });
+        }
+        if answered.len() < listed.len() {
+            out.extend(unnamed);
+        }
     }
 
     // An entry no member answers names the one member its CRC32 is the
@@ -393,12 +387,7 @@ impl Recovery for Sfv {
     // the member after renames it again, and the listing never takes it
     // back: its name is no longer the one it was asked under.
     fn bind(&mut self, namespace: &mut Namespace, renamed: &mut Vec<MemberId>) {
-        if self.listed.is_none() {
-            self.listed = Some(entries(&self.text));
-        }
-        let Some(listed) = &self.listed else {
-            return;
-        };
+        let listed = self.listing();
         let answered: BTreeSet<String> = namespace
             .members()
             .map(|member| sfv_basename(&member.name))
@@ -472,23 +461,22 @@ impl Recovery for Sfv {
     // Each member it names whose bytes, as the source checked them at the
     // length the member has, have another CRC32 than the entry states.
     fn disputed(&self, namespace: &Namespace, out: &mut Vec<MemberId>) {
-        self.with_listing(|listed| {
-            for (member, checked) in &self.checked {
-                let member = MemberId(*member);
-                let Some(record) = namespace.get(member) else {
-                    continue;
-                };
-                let Some(crc32) = checked.crc32 else {
-                    continue;
-                };
-                let Some(entry) = listed.get(&sfv_basename(&record.name)) else {
-                    continue;
-                };
-                if record.length == Some(checked.length) && entry.crc32 != crc32 {
-                    out.push(member);
-                }
+        let listed = self.listing();
+        for (member, checked) in &self.checked {
+            let member = MemberId(*member);
+            let Some(record) = namespace.get(member) else {
+                continue;
+            };
+            let Some(crc32) = checked.crc32 else {
+                continue;
+            };
+            let Some(entry) = listed.get(&sfv_basename(&record.name)) else {
+                continue;
+            };
+            if record.length == Some(checked.length) && entry.crc32 != crc32 {
+                out.push(member);
             }
-        });
+        }
     }
 
     fn wants(&self, _out: &mut Vec<Seek>) {}

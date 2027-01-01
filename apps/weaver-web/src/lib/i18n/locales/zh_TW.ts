@@ -21,6 +21,21 @@ const zhTw: LocaleDictionary = {
   "applicationUpgrade.install": "安裝 v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver 無法在應用程式內更新此安裝（{{reason}}）。",
+  "applicationUpgrade.eligibility.disabled_by_operator": "應用程式內更新已關閉",
+  "applicationUpgrade.eligibility.managed_by_docker": "它在 Docker 中執行",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "由 Homebrew 管理",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "由 Windows 監管程式管理",
+  "applicationUpgrade.eligibility.managed_by_winget": "由 WinGet 管理",
+  "applicationUpgrade.eligibility.eligible": "可以更新",
+  "applicationUpgrade.eligibility.unsupported_layout": "不支援其資料夾配置",
+  "applicationUpgrade.eligibility.install_dir_not_writable": "其資料夾無法寫入",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS 正從暫存副本執行此應用程式",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "應用程式位於唯讀卷宗上",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "應用程式不是從選單列圖示啟動的",
   "applicationUpgrade.failed": "更新至 v{{version}} 失敗：{{error}}",
   "applicationUpgrade.githubUnavailable":
     "GitHub 暫時無法使用，請稍後再試一次更新。",
@@ -53,6 +68,7 @@ const zhTw: LocaleDictionary = {
   "status.postProcessing": "後處理中",
   "status.awaitingQueueScripts": "正在等待佇列指令碼",
   "status.moving": "移動中",
+  "status.sending": "正在傳送到共用",
   "status.complete": "已完成",
   "status.failed": "失敗",
   "status.paused": "已暫停",
@@ -62,6 +78,7 @@ const zhTw: LocaleDictionary = {
   "phase.repairing": "修復中",
   "phase.extracting": "解壓縮中",
   "phase.moving": "移動中",
+  "phase.sending": "正在傳送到共用",
 
   // Actions
   "action.pause": "暫停",

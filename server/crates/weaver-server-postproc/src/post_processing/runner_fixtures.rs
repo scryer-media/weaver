@@ -45,8 +45,9 @@ pub(super) fn request(adapter: ScriptAdapter) -> ScriptExecutionRequest {
             final_directory: PathBuf::from("/complete/job"),
             pipeline_outcome: PipelineOutcome::Failed {
                 stage: PipelineFailureStage::Extract,
-                code: "extract_failed".into(),
-                message: "archive failed".into(),
+                failure: weaver_server_jobs::jobs::job_failure::JobFailure::archive_unreadable(
+                    "archive failed",
+                ),
             },
             par_status: 2,
             unpack_status: 2,
@@ -56,7 +57,7 @@ pub(super) fn request(adapter: ScriptAdapter) -> ScriptExecutionRequest {
             run_id: "run-1".into(),
             instance_id: "instance-1".into(),
             instance_name: "Example instance".into(),
-            trigger: "post_processing".into(),
+            trigger: Some(super::instances::InstanceTrigger::PostProcessing),
             api_url: None,
             token: None,
             output: Default::default(),
@@ -64,6 +65,7 @@ pub(super) fn request(adapter: ScriptAdapter) -> ScriptExecutionRequest {
         timeout: Some(Duration::from_secs(60)),
         termination_grace: Duration::from_secs(10),
         interpreters: InterpreterConfig::default(),
+        confinement: Default::default(),
         supervisor_executable: None,
     }
 }

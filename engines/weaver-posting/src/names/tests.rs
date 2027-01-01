@@ -215,7 +215,7 @@ fn reasons_are_stable() {
 
 // The set names of `raws`, with or without (c).
 fn set(raws: &[&[u8]], par3: bool) -> Vec<(String, RenameReasons)> {
-    let (names, reasons) = clean_names(raws, par3);
+    let (names, reasons) = clean_names(raws, par3, None);
     names.into_iter().zip(reasons).collect()
 }
 
@@ -321,6 +321,7 @@ fn lines(identity: &IdentityPlan, total_files: u32) -> Rules<'_> {
             article_bytes: MIN_ARTICLE_BYTES,
             line_length: DEFAULT_LINE_LENGTH,
             total_files,
+            recovery: &[],
         }),
     }
 }
@@ -432,6 +433,73 @@ fn posted_names_are_unique_across_folders() {
         cleaned[3].1,
         reasons(&[RenameReason::DuplicateAfterCleaning])
     );
+}
+
+// (e) over posted names, told apart as the NZB's hash entries tell them:
+// two names that differ only by spaces at their ends are the same name, and
+// the later is renamed.
+#[test]
+fn posted_names_differing_only_by_end_spaces_are_made_unique() {
+    let cleaned = post(&[b"clip.bin", b"clip.bin "], Rules::BASIC, 1);
+    let names: Vec<&str> = cleaned.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["clip.bin", "clip (2).bin "]);
+    assert_eq!(
+        cleaned[1].1,
+        reasons(&[RenameReason::DuplicateAfterCleaning])
+    );
+    let keys: std::collections::HashSet<&str> = names.iter().map(|name| hash_name(name)).collect();
+    assert_eq!(keys.len(), 2);
+}
+
+// (e) over posted names: a recovery file's posted name is never a payload
+// file's, even the first that has it.
+#[test]
+fn a_recovery_file_holds_its_posted_name() {
+    let identity = identity(Obfuscation::None);
+    let recovery = ["set.par2".to_owned(), "set.vol0+1.par2".to_owned()];
+    let rules = Rules {
+        par3: false,
+        lines: Some(Lines {
+            identity: &identity,
+            article_bytes: MIN_ARTICLE_BYTES,
+            line_length: DEFAULT_LINE_LENGTH,
+            total_files: 4,
+            recovery: &recovery,
+        }),
+    };
+    let cleaned = post(&[b"a/set.par2", b"b/set.par2"], rules, 1);
+    let names: Vec<&str> = cleaned.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(names, ["set (2).par2", "set (3).par2"]);
+    assert_eq!(
+        cleaned[0].1,
+        reasons(&[RenameReason::DuplicateAfterCleaning])
+    );
+    assert_eq!(
+        cleaned[1].1,
+        reasons(&[RenameReason::SameNameInAnotherFolder])
+    );
+}
+
+// (e) over set names: a file whose cleaned name is a folder another entry
+// sits in, or an empty folder's, is renamed; the folder keeps its name.
+#[test]
+fn a_file_never_takes_a_folders_set_name() {
+    let mut walked = Walked::default();
+    for raw in [&b"foo\n"[..], b"foo_/bar.bin", b"gone\x01"] {
+        walked.files.push(walked_file(raw));
+        walked.raw.files.push(raw.to_vec());
+    }
+    walked.raw.empty_dirs.push(b"gone_".to_vec());
+    let renames = name_walked(&mut walked, Rules::BASIC);
+    let names: Vec<&str> = walked.files.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["foo_ (2)", "foo_/bar.bin", "gone_ (2)"]);
+    assert_eq!(walked.empty_dirs, ["gone_"]);
+    assert_eq!(renames.count, 2);
+    assert!(renames.listed.iter().all(|rename| {
+        rename
+            .reasons
+            .contains(RenameReason::DuplicateAfterCleaning)
+    }));
 }
 
 // (e) with (d): a mark that would pass the bound is kept, and the stem is
@@ -549,6 +617,7 @@ fn shortened_names_pass_the_builder() {
                 article_bytes: MIN_ARTICLE_BYTES,
                 line_length,
                 total_files,
+                recovery: &[],
             }),
         };
         let (name, _) = posted(raw.as_bytes(), rules, file_size);
@@ -575,7 +644,7 @@ fn shortened_names_pass_the_builder() {
 fn duplicates_of_one_name_do_not_search_from_the_start() {
     let names: Vec<String> = std::iter::repeat_n("sample.bin".to_owned(), 2_000).collect();
     let mut tries = 0usize;
-    let renamed = suffix_taken(&names, |_, n| {
+    let renamed = suffix_taken(&names, &HashSet::new(), as_is, |_, n| {
         tries += 1;
         let mut name = "sample.bin".to_owned();
         add_suffix(&mut name, n);
@@ -590,7 +659,7 @@ fn duplicates_of_one_name_do_not_search_from_the_start() {
     let names: Vec<String> = ["a.bin", "a (2).bin", "a.bin", "a.bin"]
         .map(str::to_owned)
         .to_vec();
-    let renamed = suffix_taken(&names, |_, n| {
+    let renamed = suffix_taken(&names, &HashSet::new(), as_is, |_, n| {
         let mut name = "a.bin".to_owned();
         add_suffix(&mut name, n);
         (name, RenameReasons::default())

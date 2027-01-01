@@ -45,7 +45,7 @@ impl TunnelProvider for SystemEgress {
                 (pin.dial_port, pin.addresses.clone())
             }
             Some(pin) => {
-                return Err(TunnelError::Engine(format!(
+                return Err(crate::error::saying(format!(
                     "{host}:{port}: the client is held to {}:{}",
                     pin.host, pin.port
                 )));
@@ -61,7 +61,7 @@ impl TunnelProvider for SystemEgress {
             .egress
             .dial(&target)
             .await
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| crate::HopFault::from(error).engine())?;
         Ok(dialed.into_observed_stream())
     }
 

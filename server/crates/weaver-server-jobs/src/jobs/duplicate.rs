@@ -7,12 +7,15 @@
 // submitted XML bytes.  The raw NZB hash remains an archival integrity value;
 // it is not reused as a duplicate identity.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
+use weaver_server_base::closed_words::closed_words;
+pub use weaver_server_base::jobs::submission_origin::SubmissionOrigin;
 
+use super::job_failure::JobFailureCode;
 use super::{JobId, JobSpec};
 
 pub const FINGERPRINT_VERSION: u16 = 1;
@@ -24,61 +27,68 @@ pub const FINGERPRINT_VERSION: u16 = 1;
 // compares kind, version and digest together.
 pub const NAME_FINGERPRINT_VERSION: u16 = 2;
 
-static DUPLICATE_ADMISSION_METRICS: LazyLock<Mutex<BTreeMap<(&'static str, &'static str), u64>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
-static SEMANTIC_DUPLICATE_LIFECYCLE_METRICS: LazyLock<Mutex<BTreeMap<&'static str, u64>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+type AdmissionCounts = HashMap<(SubmissionOrigin, DuplicateAdmissionStatus), u64>;
+
+static DUPLICATE_ADMISSION_METRICS: LazyLock<Mutex<AdmissionCounts>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static SEMANTIC_DUPLICATE_LIFECYCLE_METRICS: LazyLock<
+    Mutex<HashMap<SemanticDuplicateLifecycleEvent, u64>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+closed_words! {
+    // What duplicate admission did with a submission.
+    DuplicateAdmissionStatus {
+        Accepted => "accepted",
+        Warned => "warned",
+        Paused => "paused",
+        Blocked => "blocked",
+        ForceAccepted => "force_accepted",
+        Parked => "parked",
+        IdempotentReplay => "idempotent_replay",
+        IdempotencyConflict => "idempotency_conflict",
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateAdmissionMetric {
-    pub origin: &'static str,
-    pub status: &'static str,
+    pub origin: SubmissionOrigin,
+    pub status: DuplicateAdmissionStatus,
     pub count: u64,
 }
 
-// Fixed semantic-arbitration lifecycle events. These are intentionally a
-// closed allowlist so Prometheus never receives a release name, key, digest,
-// job identifier, or caller identity as a label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SemanticDuplicateLifecycleEvent {
-    Park,
-    Supersede,
-    Promote,
-    PromotionRecovery,
-    PromotionRetry,
-    PromotionFailure,
-    PromotionNoFallback,
-}
-
-impl SemanticDuplicateLifecycleEvent {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Park => "park",
-            Self::Supersede => "supersede",
-            Self::Promote => "promote",
-            Self::PromotionRecovery => "promotion_recovery",
-            Self::PromotionRetry => "promotion_retry",
-            Self::PromotionFailure => "promotion_failure",
-            Self::PromotionNoFallback => "promotion_no_fallback",
-        }
+closed_words! {
+    // Fixed semantic-arbitration lifecycle events. These are intentionally a
+    // closed allowlist so Prometheus never receives a release name, key, digest,
+    // job identifier, or caller identity as a label.
+    SemanticDuplicateLifecycleEvent {
+        Park => "park",
+        Supersede => "supersede",
+        Promote => "promote",
+        PromotionRecovery => "promotion_recovery",
+        PromotionRetry => "promotion_retry",
+        PromotionFailure => "promotion_failure",
+        PromotionNoFallback => "promotion_no_fallback",
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticDuplicateLifecycleMetric {
-    pub event: &'static str,
+    pub event: SemanticDuplicateLifecycleEvent,
     pub count: u64,
 }
 
-pub fn record_duplicate_admission_metric(origin: &SubmissionOrigin, status: &'static str) {
+pub fn record_duplicate_admission_metric(
+    origin: &SubmissionOrigin,
+    status: DuplicateAdmissionStatus,
+) {
     let mut metrics = DUPLICATE_ADMISSION_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *metrics.entry((origin.as_str(), status)).or_insert(0) += 1;
+    *metrics.entry((*origin, status)).or_insert(0) += 1;
 }
 
 pub fn duplicate_admission_metrics_snapshot() -> Vec<DuplicateAdmissionMetric> {
-    DUPLICATE_ADMISSION_METRICS
+    let mut rows = DUPLICATE_ADMISSION_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
@@ -87,23 +97,27 @@ pub fn duplicate_admission_metrics_snapshot() -> Vec<DuplicateAdmissionMetric> {
             status,
             count,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| (row.origin.as_str(), row.status.as_str()));
+    rows
 }
 
 pub fn record_semantic_duplicate_lifecycle_metric(event: SemanticDuplicateLifecycleEvent) {
     let mut metrics = SEMANTIC_DUPLICATE_LIFECYCLE_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *metrics.entry(event.as_str()).or_insert(0) += 1;
+    *metrics.entry(event).or_insert(0) += 1;
 }
 
 pub fn semantic_duplicate_lifecycle_metrics_snapshot() -> Vec<SemanticDuplicateLifecycleMetric> {
-    SEMANTIC_DUPLICATE_LIFECYCLE_METRICS
+    let mut rows = SEMANTIC_DUPLICATE_LIFECYCLE_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
         .map(|(&event, &count)| SemanticDuplicateLifecycleMetric { event, count })
-        .collect()
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| row.event.as_str());
+    rows
 }
 
 // The independently versioned shapes used to compare two validated NZBs.
@@ -279,6 +293,14 @@ fn framed_hasher(domain: &str) -> blake3::Hasher {
     hasher
 }
 
+/// The first 16 bytes of the BLAKE3 of `bytes`: a key of any length, as it is
+/// stored to be looked up by.
+pub fn short_digest(bytes: &[u8]) -> [u8; 16] {
+    blake3::hash(bytes).as_bytes()[..16]
+        .try_into()
+        .expect("a digest is longer")
+}
+
 fn write_count(hasher: &mut blake3::Hasher, count: usize) {
     hasher.update(&(count as u64).to_be_bytes());
 }
@@ -377,6 +399,8 @@ impl DuplicateMode {
         }
     }
 
+    // The mode a client or a script names, in any letters. No stored value is
+    // read here: a job keeps the client's own text as an attribute.
     pub fn from_persisted(value: &str) -> Option<Self> {
         match value.trim().to_ascii_lowercase().as_str() {
             "enforce" | "normal" => Some(Self::Enforce),
@@ -482,75 +506,85 @@ impl SemanticTerminalCause {
                 | Self::PasswordFailure
         )
     }
-}
 
-// Classifies the terminal pipeline result once at the history boundary. This
-// intentionally does not become a caller-controlled string protocol.
-pub fn classify_semantic_terminal_cause(
-    status: super::model::HistoryStatus,
-    raw_error: Option<&str>,
-    health: u32,
-    failed_bytes: u64,
-) -> SemanticTerminalCause {
-    use super::model::HistoryStatus;
-    match status {
-        HistoryStatus::Complete => return SemanticTerminalCause::Success,
-        HistoryStatus::Cancelled => return SemanticTerminalCause::UserCancelled,
-        // Classified by what went wrong, below.
-        HistoryStatus::Partial | HistoryStatus::Failed => {}
+    // How a job ended, for what follows from it: whether a duplicate held in
+    // reserve takes its place. `failure` is the job's own cause, `articles`
+    // what the download counted against the articles it lost.
+    pub fn of_ended(
+        status: super::model::HistoryStatus,
+        failure: Option<JobFailureCode>,
+        articles: Option<Self>,
+    ) -> Self {
+        use super::model::HistoryStatus;
+        match status {
+            HistoryStatus::Complete => Self::Success,
+            HistoryStatus::Cancelled => Self::UserCancelled,
+            HistoryStatus::Partial | HistoryStatus::Failed => {
+                Self::of_failure(failure.unwrap_or(JobFailureCode::Unrecorded), articles)
+            }
+        }
     }
 
-    let error = raw_error.unwrap_or_default().to_ascii_lowercase();
-    let contains = |needles: &[&str]| needles.iter().any(|needle| error.contains(needle));
-    if contains(&["shutdown", "shutting down", "interrupted by signal"]) {
-        SemanticTerminalCause::Shutdown
-    } else if contains(&[
-        "permission denied",
-        "read-only",
-        "no space",
-        "disk full",
-        "write error",
-        "move error",
-        "rename error",
-        "i/o error",
-    ]) {
-        SemanticTerminalCause::DiskOrPermissionFailure
-    } else if contains(&[
-        "authentication",
-        "authorization",
-        "unauthorized",
-        "access denied",
-        "quota",
-        "outage",
-        "server unavailable",
-        "connection refused",
-        "connection reset",
-        "connection timed out",
-        "connection timeout",
-        "timed out",
-        "timeout",
-    ]) {
-        SemanticTerminalCause::ServerAuthQuotaOrOutage
-    } else if contains(&["password", "passphrase", "encrypted archive"]) {
-        SemanticTerminalCause::PasswordFailure
-    } else if contains(&["par2", "repair failed", "repair error"]) {
-        SemanticTerminalCause::RepairFailure
-    } else if contains(&["unpack", "extract", "archive", "unrar", "7z", "zip"]) {
-        SemanticTerminalCause::ArchiveOrUnpackFailure
-    } else if contains(&["decode", "yenc", "corrupt", "crc mismatch", "checksum"]) {
-        SemanticTerminalCause::DecodeOrCorruptData
-    } else if failed_bytes > 0
-        || health < 1_000
-        || contains(&[
-            "missing article",
-            "article not found",
-            "incomplete",
-            "low health",
-        ])
-    {
-        SemanticTerminalCause::MissingArticlesOrLowHealth
-    } else {
-        SemanticTerminalCause::UnknownFailure
+    // `articles` says why the articles were lost, so it decides only of a
+    // failure that lost articles are behind. A disk, a password or a script
+    // that failed the job is what failed it, whatever else was missing.
+    fn of_failure(failure: JobFailureCode, articles: Option<Self>) -> Self {
+        match failure {
+            JobFailureCode::MissingArticles => articles.unwrap_or(Self::MissingArticlesOrLowHealth),
+            JobFailureCode::CorruptArticles | JobFailureCode::FilesDamaged => {
+                articles.unwrap_or(Self::DecodeOrCorruptData)
+            }
+            JobFailureCode::RepairFailed => match articles {
+                Some(outage @ Self::ServerAuthQuotaOrOutage) => outage,
+                None
+                | Some(
+                    Self::Success
+                    | Self::MissingArticlesOrLowHealth
+                    | Self::DecodeOrCorruptData
+                    | Self::RepairFailure
+                    | Self::ArchiveOrUnpackFailure
+                    | Self::PasswordFailure
+                    | Self::DiskOrPermissionFailure
+                    | Self::Shutdown
+                    | Self::UserCancelled
+                    | Self::UnknownFailure,
+                ) => Self::RepairFailure,
+            },
+            JobFailureCode::ServersUnavailable => Self::ServerAuthQuotaOrOutage,
+            JobFailureCode::PasswordRequired => Self::PasswordFailure,
+            JobFailureCode::ArchiveUnreadable
+            | JobFailureCode::ExtractionLimit
+            | JobFailureCode::ExtractionDeadline
+            | JobFailureCode::MemoryLimit
+            | JobFailureCode::UnwantedContent => Self::ArchiveOrUnpackFailure,
+            JobFailureCode::DiskFull
+            | JobFailureCode::DiskError
+            | JobFailureCode::MoveFailed
+            | JobFailureCode::NameRefused
+            | JobFailureCode::ShareSendFailed => Self::DiskOrPermissionFailure,
+            JobFailureCode::Shutdown => Self::Shutdown,
+            JobFailureCode::OperatorCancelled
+            | JobFailureCode::Cancelled
+            | JobFailureCode::RemovedAsDuplicate => Self::UserCancelled,
+            JobFailureCode::OutOfMemory
+            | JobFailureCode::UnsafeDelivery
+            | JobFailureCode::NzbUnreadable
+            | JobFailureCode::ScriptMarkedBad
+            | JobFailureCode::ScriptsFailed
+            | JobFailureCode::StoreUnavailable
+            | JobFailureCode::Internal
+            | JobFailureCode::TorrentFailed
+            | JobFailureCode::TorrentMetadataMissing
+            | JobFailureCode::TorrentInvalid
+            | JobFailureCode::TorrentConflict
+            | JobFailureCode::TorrentFolderUnusable
+            | JobFailureCode::TorrentTrackerFailed
+            | JobFailureCode::TorrentNoRoute
+            | JobFailureCode::TorrentSessionFailed
+            | JobFailureCode::SecretUnreadable
+            | JobFailureCode::Unrecorded
+            | JobFailureCode::Unclassified => Self::UnknownFailure,
+        }
     }
 }
 
@@ -720,37 +754,6 @@ const fn default_article_layout_failed_or_cancelled_action() -> DuplicateAction 
 
 const fn default_warn_action() -> DuplicateAction {
     DuplicateAction::Warn
-}
-
-// Classifies the submitting boundary without making external transport text an
-// untyped policy input.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubmissionOrigin {
-    Api,
-    NzbGet,
-    Rss,
-    WatchFolder,
-    Cli,
-    InternalRedownload,
-    Recovery,
-}
-
-impl SubmissionOrigin {
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Api => "api",
-            Self::NzbGet => "nzbget",
-            Self::Rss => "rss",
-            Self::WatchFolder => "watch-folder",
-            Self::Cli => "cli",
-            Self::InternalRedownload => "internal-redownload",
-            Self::Recovery => "recovery",
-        }
-    }
-
-    pub const fn bypasses_duplicate_policy(&self) -> bool {
-        matches!(self, Self::InternalRedownload | Self::Recovery)
-    }
 }
 
 // An idempotency key only has meaning within the submitting caller's scope.

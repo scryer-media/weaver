@@ -2346,6 +2346,50 @@ fn an_object_refused_before_any_set_reports_too_many_packets() {
     );
 }
 
+// An article of nothing but magics, no two of them a packet: the walk steps
+// over each, charged for each, and moves the article's bytes no more than
+// once after they came. A packet behind them is still found.
+#[test]
+fn an_article_of_magics_is_stepped_over_without_moving_it_each_time() {
+    use super::walker::Walker;
+    use par2_rs::packet::MAGIC;
+
+    let article = |places: usize| {
+        let mut article = MAGIC.repeat(places);
+        let valid = recovery_packet(1, &payload(59, 4000));
+        let copy = ByteRange::at(article.len() as u64, valid.len() as u64);
+        article.extend_from_slice(&valid);
+        (article, copy)
+    };
+    let (long, copy) = article(8 * 1024 * 1024 / MAGIC.len());
+    let mut walker = Walker::default();
+    let mut found = Vec::new();
+    walker.sized(long.len() as u64, &mut found);
+    walker.deliver(0, &long, &mut found);
+    assert_eq!(recovered(&found), vec![(1, copy)]);
+    assert_eq!(walker.front(), long.len() as u64);
+    assert!(found.len() < 4, "{}", found.len());
+    let copied = walker.copied();
+    assert!(copied < 3 * long.len() as u64, "{copied}");
+
+    let places = 100_000;
+    let (article, copy) = article(places as usize);
+    // Within what is left of the job's meter it is charged a place at a
+    // time; past it the object is refused.
+    let object = |spent: u64| {
+        let mut object = Par2::new(OWN);
+        object.meter = super::walker::Meter::spent(spent);
+        object.sized(VolumeIndex(0), article.len() as u64, &mut Vec::new());
+        walk_asked_again(&mut object, &article);
+        object
+    };
+    let within = object(super::walker::MAX_EXAMINED - places - 1);
+    assert!(!within.refused);
+    assert_eq!(within.meter.examined(), super::walker::MAX_EXAMINED);
+    assert_eq!(found_ranges(&within), vec![(1, copy)]);
+    assert!(object(super::walker::MAX_EXAMINED - places).refused);
+}
+
 fn found_ranges(object: &Par2) -> Vec<(u32, ByteRange)> {
     let mut found: Vec<(u32, ByteRange)> = object
         .sets

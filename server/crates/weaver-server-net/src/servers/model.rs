@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 
 // Largest byte count accepted by persistence-backed per-server policies.
 pub const MAX_PERSISTED_SERVER_DOWNLOAD_BYTES: u64 = i64::MAX as u64;
@@ -50,7 +50,7 @@ pub struct ServerDownloadQuotaConfig {
     #[serde(default)]
     pub reset_time_minutes_local: u16,
     #[serde(default = "default_quota_weekday")]
-    pub weekly_reset_weekday: QuotaWeekday,
+    pub weekly_reset_weekday: Weekday,
     #[serde(default = "default_monthly_reset_day")]
     pub monthly_reset_day: u8,
 }
@@ -98,17 +98,6 @@ impl DownloadQuotaFault {
 }
 
 impl ServerDownloadQuotaConfig {
-    pub fn validate(&self) -> Result<(), String> {
-        self.validate_for("server")
-    }
-
-    // The same bounds for a quota held by something other than a server;
-    // `subject` names it in the error.
-    pub fn validate_for(&self, subject: &str) -> Result<(), String> {
-        self.fault()
-            .map_or(Ok(()), |fault| Err(fault.message(subject)))
-    }
-
     // The first bound this quota breaks.
     pub fn fault(&self) -> Option<DownloadQuotaFault> {
         if self.limit_bytes > MAX_PERSISTED_SERVER_DOWNLOAD_BYTES {
@@ -184,17 +173,40 @@ pub struct ServerConfig {
     pub posting_allowed: bool,
 }
 
+// What is out of bounds in a server's download settings.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DownloadLimitsFault {
+    SpeedTooLarge,
+    // A certificate that may name another host, on a server without TLS.
+    MismatchCertificateWithoutTls,
+    Quota(DownloadQuotaFault),
+}
+
+impl std::fmt::Display for DownloadLimitsFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::SpeedTooLarge => f.write_str("server max download speed exceeds database range"),
+            Self::MismatchCertificateWithoutTls => {
+                f.write_str("a hostname-mismatch TLS certificate requires TLS to be enabled")
+            }
+            Self::Quota(fault) => f.write_str(&fault.message("server")),
+        }
+    }
+}
+
+impl std::error::Error for DownloadLimitsFault {}
+
 impl ServerConfig {
-    pub fn validate_download_limits(&self) -> Result<(), String> {
+    pub fn validate_download_limits(&self) -> Result<(), DownloadLimitsFault> {
         if self.max_download_speed > MAX_PERSISTED_SERVER_DOWNLOAD_BYTES {
-            return Err("server max download speed exceeds database range".to_string());
+            return Err(DownloadLimitsFault::SpeedTooLarge);
         }
         if !self.tls && self.tls_name_mismatch_certificate_der.is_some() {
-            return Err(
-                "a hostname-mismatch TLS certificate requires TLS to be enabled".to_string(),
-            );
+            return Err(DownloadLimitsFault::MismatchCertificateWithoutTls);
         }
-        self.download_quota.validate()
+        self.download_quota
+            .fault()
+            .map_or(Ok(()), |fault| Err(DownloadLimitsFault::Quota(fault)))
     }
 }
 
@@ -202,8 +214,8 @@ fn default_true() -> bool {
     true
 }
 
-fn default_quota_weekday() -> QuotaWeekday {
-    QuotaWeekday::Mon
+fn default_quota_weekday() -> Weekday {
+    Weekday::Mon
 }
 
 fn default_monthly_reset_day() -> u8 {

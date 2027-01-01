@@ -8,9 +8,13 @@ mod admission;
 mod cancels;
 mod discovery;
 mod disk_jobs;
+mod ended_run;
+mod floods;
+mod i2p_dht;
 mod i2p_links;
 mod i2p_pex;
 mod lifecycle;
+mod link_polls;
 mod mapped_endpoint_tests;
 mod mapped_filter_tests;
 mod on_i2p;
@@ -28,7 +32,7 @@ use super::peer::MAX_ALLOWED_IN_REQUEST_QUEUE;
 use super::peer::PeerRx;
 use crate::limits::LimitKind;
 use crate::peer_connection::PeerConnectionHandler;
-use crate::peer_connection::WriterRequest;
+use crate::peer_connection::{Answer, WriterRequest};
 use crate::peer_protocol::MY_EXTENDED_UT_HOLEPUNCH;
 use crate::peer_protocol::Message;
 use crate::peer_protocol::Piece;
@@ -281,7 +285,7 @@ impl Harness {
         peer_id: Id20,
         kind: ConnectionKind,
     ) -> (PeerHandler, PeerRx) {
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         self.live
             .peers
             .add_incoming(addr, peer_id, tx.clone(), kind, 6881)
@@ -314,16 +318,19 @@ impl Harness {
             sent_dht_port: AtomicBool::new(false),
             let_go_in_upload_mode: AtomicU64::new(0),
             pex_started: AtomicBool::new(false),
+            heard_i2p_dht: AtomicBool::new(false),
+            sent_i2p_dht_port: AtomicBool::new(false),
             flow_control: Mutex::new(PeerFlowControl::new(self.live.max_request_window())),
             state: self.live.clone(),
             tx,
-            answers: Default::default(),
             counters,
             first_message_received: AtomicBool::new(false),
             transport: AtomicU8::new(0),
             disk: Default::default(),
             upload: upload.map_or_else(Default::default, Into::into),
             requests: Default::default(),
+            reads: Default::default(),
+            writes: Default::default(),
             cancel_token: self.live.cancellation_token.child_token(),
             client_name_and_version: String::new(),
         }
@@ -394,7 +401,8 @@ impl std::ops::Deref for Harness {
 type Task<'a> = Pin<Box<dyn Future<Output = crate::Result<()>> + 'a>>;
 
 /// The next message `task` queues for the peer, polling it until it does. An
-/// Interested is skipped: the requester sends one before it requests.
+/// Interested is skipped: the requester sends one before it requests. So is
+/// what is queued behind requests the peer took back, which writes nothing.
 async fn next_message(task: &mut Task<'_>, rx: &mut PeerRx) -> Message<'static> {
     loop {
         let sent = tokio::select! {
@@ -403,7 +411,8 @@ async fn next_message(task: &mut Task<'_>, rx: &mut PeerRx) -> Message<'static> 
             res = task.as_mut() => panic!("the peer task ended: {res:?}"),
         };
         match sent {
-            WriterRequest::Message(Message::Interested) => {}
+            WriterRequest::Answer(Answer::Interested) | WriterRequest::TakenBack { .. } => {}
+            WriterRequest::Answer(Answer::NotInterested) => return Message::NotInterested,
             WriterRequest::Message(msg) => return msg,
             other => panic!("unexpected writer request {other:?}"),
         }
@@ -487,13 +496,10 @@ enum Sent {
 
 fn sent(request: WriterRequest) -> Sent {
     match request {
-        WriterRequest::Message(Message::Choke) => Sent::Choke,
-        WriterRequest::Message(Message::Unchoke) => Sent::Unchoke,
-        WriterRequest::Message(Message::Reject(r))
-        | WriterRequest::Answer(crate::peer_connection::Answer::Reject(r)) => {
-            Sent::Reject(r.index, r.begin)
-        }
-        WriterRequest::Message(Message::AllowedFast(piece)) => Sent::AllowedFast(piece),
+        WriterRequest::Answer(Answer::Choke) => Sent::Choke,
+        WriterRequest::Answer(Answer::Unchoke) => Sent::Unchoke,
+        WriterRequest::Answer(Answer::Reject(r)) => Sent::Reject(r.index, r.begin),
+        WriterRequest::Answer(Answer::AllowedFast(piece)) => Sent::AllowedFast(piece),
         WriterRequest::ReadChunkRequest(c) => Sent::Block(c.piece_index.get(), c.offset),
         other => panic!("unexpected writer request {other:?}"),
     }
@@ -570,7 +576,7 @@ impl Harness {
 
     /// Whether a peer connecting from `addr` is turned away.
     fn refused(&self, addr: &str) -> bool {
-        let (tx, _rx) = unbounded_channel();
+        let (tx, _rx) = PeerTx::channel();
         self.peers
             .add_incoming(
                 crate::peer_handle::PeerHandle::from(addr.parse::<std::net::SocketAddr>().unwrap()),
@@ -721,6 +727,10 @@ impl HeldUdp {
 }
 
 impl crate::network::SocketFactory for HeldUdp {
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _addr: SocketAddr,

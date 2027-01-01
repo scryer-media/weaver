@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import type { JobStatus } from "@/lib/status-tokens";
+import { knownLabel } from "../i18n/labels.ts";
 import type { WaterfallSegment, WaterfallStage } from "../components/Waterfall";
 import { formatClockSeconds, formatSpan } from "./format";
 import { WV } from "./palette";
@@ -33,7 +35,7 @@ export interface TimelineSpan {
 }
 
 export interface TimelineLane {
-  stage: string;
+  stage: TimelineStage;
   spans: TimelineSpan[];
 }
 
@@ -60,7 +62,7 @@ export interface ExtractionGroup {
 export interface JobTimelineData {
   startedAt: number;
   endedAt: number | null;
-  outcome: string;
+  outcome: JobStatus | "QUEUED_POST_PROCESSING";
   lanes: TimelineLane[];
   extractionGroups?: ExtractionGroup[] | null;
 }
@@ -77,8 +79,9 @@ const STAGE_ORDER = [
   "FINAL_MOVE",
   "INTERRUPTED",
 ] as const;
+type TimelineStage = (typeof STAGE_ORDER)[number];
 
-const STAGE_COLOR: Record<string, string> = {
+const STAGE_COLOR: Record<TimelineStage, string> = {
   PENDING_DOWNLOAD: WV.idle,
   DOWNLOADING: WV.info,
   PAUSED: WV.warn,
@@ -136,11 +139,31 @@ export function downloadingMs(
   return total > 0 ? total : null;
 }
 
-/** The label under `key`, or the engine's own word made readable when there is no key for it. */
-function engineLabel(t: Translate, key: string, value: string): string {
-  const label = t(key);
-  return label === key ? value.toLowerCase().replace(/_/g, " ") : label;
-}
+const STAGE_LABELS: Record<TimelineStage, string> = {
+  PENDING_DOWNLOAD: "next.timeline.stage.PENDING_DOWNLOAD",
+  DOWNLOADING: "next.timeline.stage.DOWNLOADING",
+  PAUSED: "next.timeline.stage.PAUSED",
+  FINALIZING_DOWNLOAD: "next.timeline.stage.FINALIZING_DOWNLOAD",
+  VERIFYING: "next.timeline.stage.VERIFYING",
+  REPAIRING: "next.timeline.stage.REPAIRING",
+  EXTRACTING: "next.timeline.stage.EXTRACTING",
+  FINAL_MOVE: "next.timeline.stage.FINAL_MOVE",
+  INTERRUPTED: "next.timeline.stage.INTERRUPTED",
+};
+
+const SPAN_LABELS: Record<ExtractionMemberSpan["kind"], string> = {
+  EXTRACTING: "next.timeline.span.EXTRACTING",
+  WAITING_FOR_VOLUME: "next.timeline.span.WAITING_FOR_VOLUME",
+  APPENDING: "next.timeline.span.APPENDING",
+};
+
+const MEMBER_LABELS: Record<ExtractionMember["state"], string> = {
+  RUNNING: "next.timeline.member.RUNNING",
+  INTERRUPTED: "next.timeline.member.INTERRUPTED",
+  COMPLETE: "next.timeline.member.COMPLETE",
+  AWAITING_REPAIR: "next.timeline.member.AWAITING_REPAIR",
+  FAILED: "next.timeline.member.FAILED",
+};
 
 export function buildTimelineView(
   t: Translate,
@@ -186,7 +209,7 @@ export function buildTimelineView(
     const label =
       propagating && lane.stage === "PENDING_DOWNLOAD"
         ? t("next.timeline.propagating")
-        : engineLabel(t, `next.timeline.stage.${lane.stage}`, lane.stage);
+        : knownLabel(t, STAGE_LABELS, lane.stage);
     const color = STAGE_COLOR[lane.stage] ?? WV.slate;
     const failed = lane.spans.some((entry) => entry.state === "FAILED");
     const pending = lane.spans.length === 0;
@@ -218,11 +241,7 @@ export function buildTimelineView(
       group.members.map((member) => {
         const name = member.member.split("/").pop() || member.member;
         const extent = extentOf(member.spans, to);
-        const state = engineLabel(
-          t,
-          `next.timeline.member.${member.state}`,
-          member.state,
-        );
+        const state = knownLabel(t, MEMBER_LABELS, member.state);
         const stage: WaterfallStage = {
           id: `${group.setName}:${member.member}`,
           label: name,
@@ -243,11 +262,7 @@ export function buildTimelineView(
             .filter(Boolean)
             .join(" · "),
           segments: member.spans.map((entry) => {
-            const kind = engineLabel(
-              t,
-              `next.timeline.span.${entry.kind}`,
-              entry.kind,
-            );
+            const kind = knownLabel(t, SPAN_LABELS, entry.kind);
             return segmentOf(
               entry,
               entry.state === "FAILED"

@@ -3,6 +3,7 @@
 
 use super::*;
 use crate::proxies::{NetworkRefusal as R, ProxyKind, ResolvedBy};
+use weaver_server_secrets::SecretValue;
 
 fn list(wires: Vec<ListedWire>) -> DnsServerList {
     DnsServerList {
@@ -463,7 +464,10 @@ fn stored_servers_read_back_and_refuse_what_they_cannot_hold() {
         "{{\"v\":1,\"pad\":\"{}\"}}",
         "a".repeat(MAX_STORED_SERVERS_BYTES)
     );
-    assert!(read_servers(&large).unwrap_err().contains("over the limit"));
+    assert!(matches!(
+        read_servers(&large),
+        Err(StoredServersFault::TooLarge { .. })
+    ));
     for who in [DnsWho::System, DnsWho::Proxy, DnsWho::Weaver] {
         assert_eq!(who_of(who_text(who)), Some(who));
     }
@@ -482,7 +486,7 @@ fn stored_servers_read_back_and_refuse_what_they_cannot_hold() {
 // named one keeps its name through a save and into the engine.
 #[test]
 fn a_doh_server_saved_without_a_name_loads_and_a_named_one_keeps_it() {
-    let old: ListedServer = serde_json::from_str(
+    let old: ListedServer = weaver_json::from_str(
         r#"{"address":"192.0.2.53:443","wire":{"Https":{"path":"/dns-query"}}}"#,
     )
     .unwrap();
@@ -500,8 +504,11 @@ fn a_doh_server_saved_without_a_name_loads_and_a_named_one_keeps_it() {
             name: Some("dns.example".into()),
         },
     };
-    let saved = serde_json::to_string(&named).unwrap();
-    assert_eq!(serde_json::from_str::<ListedServer>(&saved).unwrap(), named);
+    let saved = weaver_json::to_string(&named).unwrap();
+    assert_eq!(
+        weaver_json::from_str::<ListedServer>(&saved).unwrap(),
+        named
+    );
     assert_eq!(
         named.engine(),
         DnsServer {
@@ -512,4 +519,77 @@ fn a_doh_server_saved_without_a_name_loads_and_a_named_one_keeps_it() {
             },
         }
     );
+}
+
+// A DoH path links secrets short of its query, is checked without what they
+// hold, and is asked with it.
+#[test]
+fn a_doh_path_links_secrets() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let linked = |path: &str| {
+        vec![ListedWire::Https {
+            path: path.into(),
+            name: None,
+        }]
+    };
+    let saved = list(linked(&format!("/{{secret:{id}}}/dns-query")));
+    saved.validate().unwrap();
+    let [secret] = saved.secrets().try_into().unwrap();
+    assert_eq!(
+        checked(linked(&format!("/dns-query?key={{secret:{id}}}"))),
+        Err(R::ProxyDnsUrlSecretMisplaced)
+    );
+
+    let holding = |value: &str| {
+        SecretValues::from_iter([(secret.clone(), SecretValue::Open(value.to_owned()))])
+    };
+    let filled = saved.filled(&holding("k3y/{x}")).unwrap();
+    let ListedWire::Https { path, .. } = &filled.servers[0].wire else {
+        panic!("another wire");
+    };
+    assert!(
+        path.starts_with("/k3y") && path.ends_with("/dns-query"),
+        "{path}"
+    );
+    assert!(is_https_path(path), "{path}");
+    assert_eq!(filled.secrets(), []);
+    assert_eq!(
+        saved.filled(&SecretValues::from_iter([])),
+        Err(LinkFault::Gone)
+    );
+    assert_eq!(
+        saved.filled(&SecretValues::from_iter([(
+            secret.clone(),
+            SecretValue::Sealed
+        )])),
+        Err(LinkFault::Sealed)
+    );
+    assert_eq!(
+        saved.filled(&holding(&"a".repeat(MAX_HTTPS_PATH_BYTES))),
+        Err(LinkFault::Unusable)
+    );
+}
+
+// A secret goes where it did not when a server that links none, or one
+// elsewhere, links it: not when the servers are in another order.
+#[test]
+fn a_list_directs_a_secret_to_a_server_it_was_not_at() {
+    let id = "0123456789abcdef0123456789abcdef";
+    let doh = |path: &str| ListedWire::Https {
+        path: path.into(),
+        name: None,
+    };
+    let path = format!("/{{secret:{id}}}");
+    let saved = list(vec![doh(&path), doh("/dns-query")]);
+    assert!(saved.directs_secret(None));
+    assert!(!saved.directs_secret(Some(&saved)));
+    let mut turned = saved.clone();
+    turned.servers.reverse();
+    assert!(!turned.directs_secret(Some(&saved)));
+    assert!(!list(vec![doh(&format!("/x{path}"))]).directs_secret(Some(&saved)));
+    assert!(list(vec![doh("/dns-query"), doh(&path)]).directs_secret(Some(&saved)));
+    let mut port = saved.clone();
+    port.servers[0].address.set_port(8443);
+    assert!(port.directs_secret(Some(&saved)));
+    assert!(!list(vec![doh("/dns-query")]).directs_secret(None));
 }

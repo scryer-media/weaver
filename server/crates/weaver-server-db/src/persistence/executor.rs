@@ -3,14 +3,17 @@
 
 use crate::persistence::StateError;
 use crate::persistence::database_target::DatabaseTarget;
+use crate::persistence::store_fault::{OpenFault, StoreFault, WorkerFault};
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::pin::Pin;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc as std_mpsc;
-use std::time::Instant;
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetrics;
+use weaver_server_base::sql_engine::SqlEngine;
 
 type SqliteDatabaseRuntimeJob = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send + 'static>;
 enum PostgresDatabaseRuntimeJob {
@@ -68,7 +71,7 @@ impl DatabaseRuntimeWorker {
         actor_thread::note(caller);
         match self {
             Self::Sqlite { writer, .. } => writer.block_on(caller, future),
-            Self::Postgres(worker) => worker.block_on(future),
+            Self::Postgres(worker) => worker.block_on(caller, future),
         }
     }
 
@@ -88,9 +91,7 @@ impl DatabaseRuntimeWorker {
         actor_thread::note(caller);
         match self {
             Self::Sqlite { writer, .. } => writer.block_on_local(caller, build),
-            Self::Postgres(_) => Err(StateError::Database(
-                "run_sql_blocking_local requires sqlite datastore".to_string(),
-            )),
+            Self::Postgres(_) => Err(StateError::from(OpenFault::LocalCallNeedsSqlite)),
         }
     }
 
@@ -110,7 +111,7 @@ impl DatabaseRuntimeWorker {
         actor_thread::note(caller);
         match self {
             Self::Sqlite { reads, .. } => reads.block_on(caller, future),
-            Self::Postgres(worker) => worker.block_on(future),
+            Self::Postgres(worker) => worker.block_on(caller, future),
         }
     }
 
@@ -128,7 +129,7 @@ impl DatabaseRuntimeWorker {
         blocking_call_probe::note(caller);
         match self {
             Self::Sqlite { writer, .. } => writer.block_on_local(caller, build),
-            Self::Postgres(worker) => worker.block_on_local(build),
+            Self::Postgres(worker) => worker.block_on_local(caller, build),
         }
     }
 
@@ -250,6 +251,81 @@ fn caller_label(location: &std::panic::Location<'static>) -> String {
     format!("{short}:{}", location.line())
 }
 
+// How long a call waits for the database before it is named in the log, and
+// how often one call site may be.
+const SLOW_WAIT: Duration = Duration::from_secs(10);
+const SLOW_WAIT_LOG_EVERY: Duration = Duration::from_secs(60);
+
+type CallSite = &'static std::panic::Location<'static>;
+
+// When each call site was last named. One entry for each site in the build.
+static SLOW_WAITS: Mutex<BTreeMap<CallSite, Instant>> = Mutex::new(BTreeMap::new());
+
+// Whether `site` may be named now, counted as named if so.
+fn may_name(sites: &mut BTreeMap<CallSite, Instant>, site: CallSite, now: Instant) -> bool {
+    let recent = sites
+        .get(site)
+        .is_some_and(|last| now.saturating_duration_since(*last) < SLOW_WAIT_LOG_EVERY);
+    if !recent {
+        sites.insert(site, now);
+    }
+    !recent
+}
+
+weaver_server_base::closed_words::closed_words! {
+    // The worker a database call waits on, as the log names it.
+    ExecutorName {
+        Sqlite => "sqlite",
+        SqliteRead => "sqlite_read",
+        Postgres => "postgres",
+    }
+}
+
+// Waits for a job's answer, however long it takes. A wait that runs long is
+// logged from the waiting thread itself, so it is seen even where that
+// thread is the one the rest of the process is stalled behind.
+fn wait_for_reply<T>(
+    reply: &std_mpsc::Receiver<T>,
+    executor: ExecutorName,
+    caller: CallSite,
+) -> Result<T, std_mpsc::RecvError> {
+    wait_with_notice(reply, SLOW_WAIT, |waited| {
+        let mut sites = SLOW_WAITS.lock().unwrap_or_else(PoisonError::into_inner);
+        let named = may_name(&mut sites, caller, Instant::now());
+        drop(sites);
+        if named {
+            tracing::warn!(
+                db_executor = executor.as_str(),
+                caller = %caller_label(caller),
+                waited_ms = waited.as_millis() as u64,
+                "a database call has not been answered yet"
+            );
+        }
+    })
+}
+
+// Calls `notice` once the wait has lasted `first`, and again each time it has
+// doubled.
+fn wait_with_notice<T>(
+    reply: &std_mpsc::Receiver<T>,
+    first: Duration,
+    mut notice: impl FnMut(Duration),
+) -> Result<T, std_mpsc::RecvError> {
+    let mut waited = Duration::ZERO;
+    let mut next = first;
+    loop {
+        match reply.recv_timeout(next) {
+            Ok(value) => return Ok(value),
+            Err(std_mpsc::RecvTimeoutError::Disconnected) => return Err(std_mpsc::RecvError),
+            Err(std_mpsc::RecvTimeoutError::Timeout) => {
+                waited = waited.saturating_add(next);
+                next = waited;
+                notice(waited);
+            }
+        }
+    }
+}
+
 impl SqliteDatabaseRuntimeWorker {
     fn start() -> Result<Self, StateError> {
         let (tx, rx) = std_mpsc::channel::<SqliteDatabaseRuntimeJob>();
@@ -267,8 +343,7 @@ impl SqliteDatabaseRuntimeWorker {
                     .worker_threads(1)
                     .thread_name("weaver-sqlite-db-runtime-worker")
                     .enable_all()
-                    .build()
-                    .map_err(|error| error.to_string());
+                    .build();
                 let runtime = match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -284,17 +359,17 @@ impl SqliteDatabaseRuntimeWorker {
                     job(&runtime);
                 }
             })
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(StoreFault::Io(error)))?;
 
         ready_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?
-            .map_err(StateError::Database)?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?
+            .map_err(StoreFault::Io)?;
 
         Ok(Self {
             tx,
             // The sqlite runtime is a single serialized worker thread.
-            metrics: Arc::new(DbRuntimeMetrics::new("sqlite", 1)),
+            metrics: Arc::new(DbRuntimeMetrics::new(SqlEngine::Sqlite, 1)),
             queue_depth: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -317,10 +392,9 @@ impl SqliteDatabaseRuntimeWorker {
                 let _execution = submission.start();
                 let _ = reply_tx.send(runtime.block_on(future));
             }))
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?;
-        let result = reply_rx
-            .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?;
+        let result = wait_for_reply(&reply_rx, ExecutorName::Sqlite, caller)
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record("db.runtime.sqlite.block_on", elapsed);
         self.metrics.note_submission_finished(elapsed);
@@ -346,10 +420,9 @@ impl SqliteDatabaseRuntimeWorker {
                 let _execution = submission.start();
                 let _ = reply_tx.send(runtime.block_on(build()));
             }))
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?;
-        let result = reply_rx
-            .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?;
+        let result = wait_for_reply(&reply_rx, ExecutorName::Sqlite, caller)
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.sqlite.block_on_local",
@@ -387,8 +460,7 @@ impl PostgresDatabaseRuntimeWorker {
                 let runtime = tokio::runtime::Builder::new_multi_thread()
                     .enable_all()
                     .thread_name("weaver-postgres-db-runtime")
-                    .build()
-                    .map_err(|error| error.to_string());
+                    .build();
                 let runtime = match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -411,7 +483,7 @@ impl PostgresDatabaseRuntimeWorker {
                             let in_flight = worker_in_flight.clone();
                             let active = in_flight.fetch_add(1, Ordering::AcqRel) + 1;
                             tracing::trace!(
-                                db_executor = "postgres",
+                                db_executor = ExecutorName::Postgres.as_str(),
                                 db_in_flight = active,
                                 db_concurrency = concurrency,
                                 "starting postgres database runtime job"
@@ -422,7 +494,7 @@ impl PostgresDatabaseRuntimeWorker {
                                 let remaining =
                                     in_flight.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
                                 tracing::trace!(
-                                    db_executor = "postgres",
+                                    db_executor = ExecutorName::Postgres.as_str(),
                                     db_in_flight = remaining,
                                     db_concurrency = concurrency,
                                     "finished postgres database runtime job"
@@ -432,23 +504,30 @@ impl PostgresDatabaseRuntimeWorker {
                     }
                 }
             })
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(StoreFault::Io(error)))?;
 
         ready_rx
             .recv()
-            .map_err(|_| StateError::Database("database runtime worker stopped".to_string()))?
-            .map_err(StateError::Database)?;
+            .map_err(|_| StateError::from(WorkerFault::Stopped))?
+            .map_err(StoreFault::Io)?;
 
         Ok(Self {
             tx,
             in_flight,
             blocked_submissions,
             concurrency,
-            metrics: Arc::new(DbRuntimeMetrics::new("postgres", concurrency as u64)),
+            metrics: Arc::new(DbRuntimeMetrics::new(
+                SqlEngine::Postgres,
+                concurrency as u64,
+            )),
         })
     }
 
-    fn block_on<T, Fut>(&self, future: Fut) -> Result<T, StateError>
+    fn block_on<T, Fut>(
+        &self,
+        caller: &'static std::panic::Location<'static>,
+        future: Fut,
+    ) -> Result<T, StateError>
     where
         T: Send + 'static,
         Fut: Future<Output = Result<T, StateError>> + Send + 'static,
@@ -469,15 +548,15 @@ impl PostgresDatabaseRuntimeWorker {
                 self.metrics.note_submission_blocked();
                 let blocked = self.blocked_submissions.fetch_add(1, Ordering::AcqRel) + 1;
                 tracing::debug!(
-                    db_executor = "postgres",
+                    db_executor = ExecutorName::Postgres.as_str(),
                     db_in_flight = self.in_flight.load(Ordering::Acquire),
                     db_concurrency = self.concurrency,
                     db_blocked_submissions = blocked,
                     "postgres database executor queue full; blocking caller"
                 );
-                self.tx.send(job).map_err(|_| {
-                    StateError::Database("database runtime worker stopped".to_string())
-                })?;
+                self.tx
+                    .send(job)
+                    .map_err(|_| StateError::from(WorkerFault::Stopped))?;
                 weaver_server_base::runtime::perf_probe::record(
                     "db.runtime.postgres.submit_blocked",
                     blocked_started.elapsed(),
@@ -485,27 +564,28 @@ impl PostgresDatabaseRuntimeWorker {
             }
             Err(std_mpsc::TrySendError::Disconnected(_)) => {
                 tracing::warn!(
-                    db_executor = "postgres",
+                    db_executor = ExecutorName::Postgres.as_str(),
                     db_in_flight = self.in_flight.load(Ordering::Acquire),
                     db_concurrency = self.concurrency,
                     "postgres database executor rejected job because queue is closed"
                 );
-                return Err(StateError::Database(
-                    "database runtime worker stopped".to_string(),
-                ));
+                return Err(StateError::from(WorkerFault::Stopped));
             }
         }
 
-        let result = reply_rx
-            .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+        let result = wait_for_reply(&reply_rx, ExecutorName::Postgres, caller)
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record("db.runtime.postgres.block_on", elapsed);
         self.metrics.note_submission_finished(elapsed);
         result
     }
 
-    fn block_on_local<T, Build, Fut>(&self, build: Build) -> Result<T, StateError>
+    fn block_on_local<T, Build, Fut>(
+        &self,
+        caller: &'static std::panic::Location<'static>,
+        build: Build,
+    ) -> Result<T, StateError>
     where
         T: Send + 'static,
         Build: FnOnce() -> Fut + Send + 'static,
@@ -525,30 +605,27 @@ impl PostgresDatabaseRuntimeWorker {
                 self.metrics.note_submission_blocked();
                 let blocked = self.blocked_submissions.fetch_add(1, Ordering::AcqRel) + 1;
                 tracing::debug!(
-                    db_executor = "postgres",
+                    db_executor = ExecutorName::Postgres.as_str(),
                     db_in_flight = self.in_flight.load(Ordering::Acquire),
                     db_concurrency = self.concurrency,
                     db_blocked_submissions = blocked,
                     "postgres database executor queue full; blocking startup caller"
                 );
-                self.tx.send(job).map_err(|_| {
-                    StateError::Database("database runtime worker stopped".to_string())
-                })?;
+                self.tx
+                    .send(job)
+                    .map_err(|_| StateError::from(WorkerFault::Stopped))?;
                 weaver_server_base::runtime::perf_probe::record(
                     "db.runtime.postgres.submit_blocked_local",
                     blocked_started.elapsed(),
                 );
             }
             Err(std_mpsc::TrySendError::Disconnected(_)) => {
-                return Err(StateError::Database(
-                    "database runtime worker stopped".to_string(),
-                ));
+                return Err(StateError::from(WorkerFault::Stopped));
             }
         }
 
-        let result = reply_rx
-            .recv()
-            .map_err(|_| StateError::Database("database runtime worker panicked".to_string()))?;
+        let result = wait_for_reply(&reply_rx, ExecutorName::Postgres, caller)
+            .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.postgres.block_on_local",
@@ -595,8 +672,7 @@ impl SqliteReadRuntimeWorker {
                     .worker_threads(concurrency)
                     .thread_name("weaver-sqlite-read")
                     .enable_all()
-                    .build()
-                    .map_err(|error| error.to_string());
+                    .build();
                 let runtime = match runtime {
                     Ok(runtime) => {
                         let _ = ready_tx.send(Ok(()));
@@ -614,12 +690,12 @@ impl SqliteReadRuntimeWorker {
                     job(&runtime);
                 }
             })
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(StoreFault::Io(error)))?;
 
         ready_rx
             .recv()
-            .map_err(|_| StateError::Database("database read worker stopped".to_string()))?
-            .map_err(StateError::Database)?;
+            .map_err(|_| StateError::from(WorkerFault::ReadStopped))?
+            .map_err(StoreFault::Io)?;
 
         Ok(Self {
             tx,
@@ -680,10 +756,9 @@ impl SqliteReadRuntimeWorker {
                     let _ = reply_tx.send(result);
                 });
             }))
-            .map_err(|_| StateError::Database("database read worker stopped".to_string()))?;
-        let result = reply_rx
-            .recv()
-            .map_err(|_| StateError::Database("database read worker panicked".to_string()))?;
+            .map_err(|_| StateError::from(WorkerFault::ReadStopped))?;
+        let result = wait_for_reply(&reply_rx, ExecutorName::SqliteRead, caller)
+            .map_err(|_| StateError::from(WorkerFault::ReadPanicked))?;
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.sqlite.block_on_read",
             started.elapsed(),
@@ -792,5 +867,49 @@ pub mod blocking_call_probe {
                 calls.push(caller);
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod slow_wait_tests {
+    use super::*;
+
+    #[test]
+    fn a_long_wait_is_noticed_and_still_answered() {
+        let (tx, rx) = std_mpsc::sync_channel(1);
+        let mut waits = Vec::new();
+        // Only the third notice sends the answer.
+        let answer = wait_with_notice(&rx, Duration::from_millis(1), |waited| {
+            waits.push(waited.as_millis());
+            if waits.len() == 3 {
+                tx.send(7).unwrap();
+            }
+        });
+        assert_eq!(answer, Ok(7));
+        assert_eq!(waits, [1, 2, 4]);
+    }
+
+    #[test]
+    fn a_lost_worker_ends_the_wait_without_a_notice() {
+        let (tx, rx) = std_mpsc::sync_channel::<()>(1);
+        drop(tx);
+        let ended = wait_with_notice(&rx, SLOW_WAIT, |_| panic!("noticed"));
+        assert_eq!(ended, Err(std_mpsc::RecvError));
+    }
+
+    #[test]
+    fn each_call_site_is_named_once_a_minute() {
+        let (one, other): (CallSite, CallSite) = (
+            std::panic::Location::caller(),
+            std::panic::Location::caller(),
+        );
+        assert_ne!(one, other);
+        let mut sites = BTreeMap::new();
+        let start = Instant::now();
+        assert!(may_name(&mut sites, one, start));
+        assert!(may_name(&mut sites, other, start));
+        let almost = start + SLOW_WAIT_LOG_EVERY - Duration::from_millis(1);
+        assert!(!may_name(&mut sites, one, almost));
+        assert!(may_name(&mut sites, one, start + SLOW_WAIT_LOG_EVERY));
     }
 }

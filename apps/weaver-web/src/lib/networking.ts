@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { ProxyKind } from "./proxies";
+import type { ProxyFaultCode } from "./proxy-fault.ts";
 
 export type Rung = {
   kind: "PROXY" | "POOL" | "CHAIN";
@@ -20,6 +21,8 @@ export type NetworkRoute = {
   failover: "REDISTRIBUTE" | "HOLD";
   dnsProfileId?: number;
 };
+/** Whether an egress carries traffic, as its last look found it. */
+export type EgressHealth = "UP" | "DOWN" | "UNKNOWN";
 export type Egress = {
   addresses?: string[];
   id: number;
@@ -32,7 +35,7 @@ export type Egress = {
   uploadBps: number | null;
   quota?: EgressQuota;
   quotaUsage?: EgressQuotaUsage | null;
-  health: string;
+  health: EgressHealth;
   reason: string | null;
 };
 export type QuotaPeriod = "ONE_TIME" | "DAILY" | "WEEKLY" | "MONTHLY";
@@ -96,14 +99,25 @@ export type ProxyPool = {
   memberIds: number[];
   enabled: boolean;
 };
+/** Where one leg of a route stands, as the daemon reports it. */
+export type LegState =
+  "UP" | "DOWN" | "IDLE" | "OPENING" | "PROBING" | "BLOCKED";
+/** What one rung of a leg's ladder is doing, as the daemon reports it. */
+export type RungState = "STANDBY" | "FAILING" | "COOLDOWN";
+/**
+ * A leg as the flow draws it: one the daemon sampled, or one of a route drawn
+ * ahead of it or from a speed test, which carries traffic or has a part taken
+ * out by hand.
+ */
 export type LegFlow = Leg & {
-  rungStates?: string[];
+  rungStates?: (RungState | "DOWN")[];
   consumer: string;
+  consumerKind: ConsumerKind;
   position: number;
   target: number;
   open: number;
   opening: number;
-  state: string;
+  state: LegState | "ACTIVE";
   reason: string | null;
   pinnedAddress: string | null;
   sourceAddress?: string | null;
@@ -127,11 +141,24 @@ export type FailingHop = {
   rung: number;
   proxyId: number;
   reason: string;
-  code: string;
+  code: ProxyFaultCode;
   params?: unknown;
 };
+/** Where a pool's member stands on one egress, as the daemon reports it. */
+export type PoolMemberFlowState =
+  | "BLOCKED"
+  | "DISABLED"
+  | "HOLDOFF"
+  | "SUSPECT"
+  | "PROBING"
+  | "PINNED"
+  | "LEADER"
+  | "CHALLENGER"
+  | "FAILING"
+  | "UNMEASURED"
+  | "HEALTHY";
 export type PoolMemberFlow = {
-  state?: string;
+  state?: PoolMemberFlowState;
   id: number;
   open: number;
   opening: number;
@@ -167,15 +194,21 @@ export type PoolFlow = {
   members: PoolMemberFlow[];
 };
 /**
- * What owns a route: a server, a server's posting, a feed, Default outbound,
- * which carries every other fetch, or torrent traffic: the default route, or
- * one category's or one tracker rule's own.
+ * What owns a route: a server, a server's posting, a feed, the sign-in
+ * provider, the search for cross-seeds, Default outbound, which carries every
+ * other fetch, an SMB share, the search for SMB servers, or torrent traffic:
+ * the default route, or one category's or one tracker rule's own.
  */
 export type ConsumerKind =
   | "SERVER"
   | "SERVER_POSTING"
   | "RSS"
   | "OUTBOUND"
+  | "SIGN_IN"
+  | "CROSS_SEED_SEARCH"
+  | "I2P_BROWSING"
+  | "SHARE"
+  | "SHARE_DISCOVERY"
   | "TORRENT_DEFAULT"
   | "TORRENT_CATEGORY"
   | "TORRENT_TRACKER";
@@ -190,10 +223,31 @@ export const isTorrentConsumer = (
   kind === "TORRENT_DEFAULT" ||
   kind === "TORRENT_CATEGORY" ||
   kind === "TORRENT_TRACKER";
-/** Default outbound's key: there is one, and it is never made or removed. */
-export const OUTBOUND_CONSUMER = "outbound";
-/** The default torrent route's key: there is one, like Default outbound. */
-export const TORRENT_DEFAULT_CONSUMER = "torrent:default";
+/**
+ * Whether a consumer's route may end at an I2P proxy, as the daemon rules it:
+ * torrent traffic, a feed and the search for cross-seeds can ask an I2P host.
+ */
+export function mayReachI2p(kind: ConsumerKind): boolean {
+  switch (kind) {
+    case "TORRENT_DEFAULT":
+    case "TORRENT_CATEGORY":
+    case "TORRENT_TRACKER":
+    case "RSS":
+    case "CROSS_SEED_SEARCH":
+    case "I2P_BROWSING":
+      return true;
+    case "SERVER":
+    case "SERVER_POSTING":
+    case "OUTBOUND":
+    case "SIGN_IN":
+    case "SHARE":
+    case "SHARE_DISCOVERY":
+      return false;
+  }
+}
+/** Whether a consumer is there for torrents alone: their traffic, or the search for cross-seeds. */
+export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
+  isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";
 export const directLeg = (): Leg => ({
   egressId: 0,
   weight: 100,
@@ -202,6 +256,9 @@ export const directLeg = (): Leg => ({
 /** A path nothing can take: a ladder with no rung on it and no going direct. It is how a kill switch is stored. */
 export const closedPath = (path: Leg["path"]) =>
   path.kind === "LADDER" && !path.rungs.length && !path.directFallback;
+/** A route nothing can leave by: it has paths, and every one of them is closed. */
+export const blockedRoute = (route: NetworkRoute) =>
+  route.legs.length > 0 && route.legs.every((leg) => closedPath(leg.path));
 export function routeInput(route: NetworkRoute) {
   return {
     failover: route.failover,
@@ -467,7 +524,7 @@ export function toggleDown(
  * The route as a speed test takes it with these boxes down: which legs are down and
  * which rungs each leg loses. A pool rung is down when every member is, a chain when
  * any hop is, and a leg when it is downed, its egress is, or its ladder loses every
- * rung with no going direct.
+ * rung with no going direct. A closed path has no rung to lose: it is blocked, not down.
  */
 export function testedPlan(
   route: NetworkRoute,
@@ -492,6 +549,7 @@ export function testedPlan(
       overrides.downLegs.includes(position) ||
       overrides.downEgresses.includes(leg.egressId) ||
       (leg.path.kind === "LADDER" &&
+        !closedPath(leg.path) &&
         !leg.path.directFallback &&
         rungDown[position]!.every(Boolean)),
   );
@@ -667,14 +725,28 @@ export type SpeedTestFailure = {
   message: string;
   params: Record<string, unknown>;
 };
+/** Where a running test is, in the order it goes. */
+export type SpeedTestPhase =
+  | "PREPARING"
+  | "PAUSING"
+  | "DRAINING"
+  | "LEASING"
+  | "MEASURING"
+  | "UPLOADING"
+  | "RELEASING";
+/** What a name kept with a run is the name of. */
+export type SpeedTestNamedKind = "EGRESS" | "PROXY" | "POOL";
 export type SpeedTestRun = {
   id: number;
   consumer: string;
+  consumerKind: ConsumerKind;
   consumerName: string;
   kind: SpeedTestKind;
   request: SpeedTestRequest;
   status: SpeedTestStatus;
-  phase: string | null;
+  phase: SpeedTestPhase | null;
+  /** The articles a draining run still waits for. */
+  drainingArticles: number | null;
   /** Epoch milliseconds. */
   startedAt: number;
   finishedAt: number | null;
@@ -683,7 +755,7 @@ export type SpeedTestRun = {
     legs: TestedLeg[];
     failover: NetworkRoute["failover"];
     overrides: PathOverride;
-    names: { kind: string; id: number; name: string }[];
+    names: { kind: SpeedTestNamedKind; id: number; name: string }[];
   };
   result: SpeedTestResult | null;
 };

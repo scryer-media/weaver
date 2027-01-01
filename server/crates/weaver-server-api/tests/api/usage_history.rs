@@ -3,7 +3,7 @@
 
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
-use weaver_server_core::history::nzbget_state::HistoryNzbgetStateQueries;
+use weaver_server_core::jobs::model::HistoryStatus;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 
@@ -18,7 +18,7 @@ fn day(y: i32, m: u32, d: u32) -> Option<NaiveDate> {
 fn usage(date: Option<NaiveDate>, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
     UsageDayRow {
         day: date,
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts: UsageCounts {
             bytes,
@@ -65,8 +65,8 @@ query Usage($range: UsageRange!, $kind: UsageConsumerKind) {
 }
 "#;
 
-fn variables(value: serde_json::Value) -> async_graphql::Variables {
-    async_graphql::Variables::from_json(value)
+fn variables(value: serde_json::Value) -> graphql_turbo::Variables {
+    serde_json::from_value::<graphql_turbo::Variables>(value).unwrap()
 }
 
 #[tokio::test]
@@ -86,7 +86,7 @@ async fn a_custom_range_sums_each_server_and_the_total() {
     let usage = &data["usageHistory"];
     assert_eq!(usage["rangeStart"], "2024-05-01");
     assert_eq!(usage["rangeEnd"], "2024-05-03");
-    assert_eq!(usage["total"]["kind"], "server");
+    assert_eq!(usage["total"]["kind"], "SERVER");
     assert_eq!(usage["total"]["range"]["bytes"], 440);
     assert_eq!(usage["total"]["allTime"]["bytes"], 447);
     assert_eq!(
@@ -100,8 +100,8 @@ async fn a_custom_range_sums_each_server_and_the_total() {
     // With no kind asked, every consumer comes back; the total stays servers.
     let all = usage["consumers"].as_array().unwrap();
     assert_eq!(all.len(), 3);
-    assert_eq!(all[0]["kind"], "category");
-    let consumers: Vec<_> = all.iter().filter(|c| c["kind"] == "server").collect();
+    assert_eq!(all[0]["kind"], "CATEGORY");
+    let consumers: Vec<_> = all.iter().filter(|c| c["kind"] == "SERVER").collect();
     assert_eq!(consumers.len(), 2);
     assert_eq!(consumers[0]["id"], "1");
     assert_eq!(
@@ -131,11 +131,11 @@ async fn the_kind_picks_categories() {
     assert_no_errors(&response);
     let data = response_data(&response);
     let usage = &data["usageHistory"];
-    assert_eq!(usage["total"]["kind"], "category");
+    assert_eq!(usage["total"]["kind"], "CATEGORY");
     assert_eq!(usage["total"]["range"]["bytes"], 340);
     let consumers = usage["consumers"].as_array().unwrap();
     assert_eq!(consumers.len(), 1);
-    assert_eq!(consumers[0]["kind"], "category");
+    assert_eq!(consumers[0]["kind"], "CATEGORY");
     assert_eq!(consumers[0]["id"], "tv");
 }
 
@@ -148,10 +148,10 @@ async fn jobs_finished_in_the_range_count_by_how_they_ended() {
         .unwrap()
         .timestamp();
     for (id, status, at) in [
-        (1, "complete", start),
-        (2, "partial", start + 60),
-        (3, "failed", start + 120),
-        (4, "complete", start - 3 * 86_400),
+        (1, HistoryStatus::Complete, start),
+        (2, HistoryStatus::Partial, start + 60),
+        (3, HistoryStatus::Failed, start + 120),
+        (4, HistoryStatus::Complete, start - 3 * 86_400),
     ] {
         harness.insert_history_row(&finished_row(id, status, at));
     }
@@ -216,13 +216,16 @@ async fn an_empty_ledger_reads_as_zero() {
     );
 }
 
-fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistoryRow {
+fn finished_row(id: u64, status: HistoryStatus, at: i64) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::jobs::Protocol::Nzb,
         job_id: id,
         job_hash: None,
         name: format!("job-{id}"),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 0,
         downloaded_bytes: 0,
@@ -242,8 +245,7 @@ fn finished_row(id: u64, status: &str, at: i64) -> weaver_server_core::JobHistor
 }
 
 // The Overview's finished count links to History from the same start; the
-// two must agree. History shows a cancelled job as failed, and a paused row
-// has not finished.
+// two must agree. History shows a cancelled job as failed.
 #[tokio::test]
 async fn the_finished_count_matches_the_history_it_links_to() {
     let harness = TestHarness::new().await;
@@ -254,13 +256,11 @@ async fn the_finished_count_matches_the_history_it_links_to() {
         .unwrap()
         .timestamp();
     for (id, status) in [
-        (1, "complete"),
-        (2, "failed"),
-        (3, "cancelled"),
-        (4, "paused"),
+        (1, HistoryStatus::Complete),
+        (2, HistoryStatus::Failed),
+        (3, HistoryStatus::Cancelled),
     ] {
-        // As stored: no writer uses `paused`.
-        harness.insert_stored_history_row(&finished_row(id, status, start + 3_600 + id as i64));
+        harness.insert_history_row(&finished_row(id, status, start + 3_600 + id as i64));
     }
     let response = harness
         .execute_with_variables(
@@ -291,7 +291,7 @@ fn counted(
 ) -> UsageDayRow {
     UsageDayRow {
         day: date,
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts,
     }
@@ -367,22 +367,17 @@ async fn integrity_reads_the_job_ledger_and_the_history() {
         .unwrap()
         .timestamp();
     for (id, status, at, available, fetched) in [
-        (1, "complete", noon, 100, 0),
-        (2, "failed", noon + 60, 40, 40),
-        (3, "failed", noon - 30 * 86_400, 7, 7),
+        (1, HistoryStatus::Complete, noon, 100, 0),
+        (2, HistoryStatus::Failed, noon + 60, 40, 40),
+        (3, HistoryStatus::Failed, noon - 30 * 86_400, 7, 7),
     ] {
         let mut row = finished_row(id, status, at);
         row.optional_recovery_bytes = available;
         row.optional_recovery_downloaded_bytes = fetched;
+        row.failure_cause = (id == 2)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::RepairFailed.into());
         harness.insert_history_row(&row);
     }
-    harness
-        .db
-        .set_history_failure_kind(
-            2,
-            Some(weaver_server_core::history::HistoryFailureKind::Repair),
-        )
-        .unwrap();
     let response = harness
         .execute_with_variables(
             INTEGRITY,
@@ -415,7 +410,7 @@ async fn integrity_reads_the_job_ledger_and_the_history() {
     );
     assert_eq!(
         integrity["failures"],
-        serde_json::json!([{ "cause": "repair", "count": 1 }])
+        serde_json::json!([{ "cause": "REPAIR", "count": 1 }])
     );
 }
 
@@ -455,7 +450,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
         (2, noon(day(2024, 5, 1).unwrap()), 5),
         (3, noon(day(2024, 5, 2).unwrap()), 40),
     ] {
-        let mut row = finished_row(id, "failed", at);
+        let mut row = finished_row(id, HistoryStatus::Failed, at);
         row.optional_recovery_bytes = recovery;
         harness.insert_history_row(&row);
     }
@@ -476,7 +471,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
         assert_eq!(integrity["finished"]["range"]["events"], 1, "{range}");
         assert_eq!(
             integrity["failures"],
-            serde_json::json!([{ "cause": "", "count": 1 }]),
+            serde_json::json!([{ "cause": null, "count": 1 }]),
             "{range}"
         );
         assert_eq!(
@@ -516,7 +511,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
     assert_eq!(integrity["finished"]["range"]["events"], 3);
     assert_eq!(
         integrity["failures"],
-        serde_json::json!([{ "cause": "", "count": 3 }])
+        serde_json::json!([{ "cause": null, "count": 3 }])
     );
 }
 
@@ -599,7 +594,7 @@ async fn torrents_read_the_total_and_each_tracker() {
     assert_no_errors(&response);
     let data = response_data(&response);
     let torrents = &data["torrentHistory"];
-    assert_eq!(torrents["total"]["kind"], "torrent");
+    assert_eq!(torrents["total"]["kind"], "TORRENT");
     assert_eq!(
         torrents["total"]["range"],
         serde_json::json!({ "bytes": 30, "bytesUploaded": 90, "durationMs": 5000 })

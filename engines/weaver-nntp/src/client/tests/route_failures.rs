@@ -102,15 +102,18 @@ fn state(client: &NntpClient) -> String {
 // walks the server's health down to its quarantine.
 fn every_failure() -> Vec<NntpError> {
     vec![
-        NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
-        NntpError::SoftTimeout(15),
+        NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 15,
+        },
         NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Egress(
             std::io::Error::other("leg down"),
         ))),
         NntpError::ServiceUnavailable,
-        NntpError::MalformedResponse("odd".into()),
+        NntpError::MalformedResponse(crate::ResponseFault::NoBodyLine),
         NntpError::TooManyConnections,
         NntpError::ServerDisconnectedMidBody,
         NntpError::TruncatedMultilineBody,
@@ -235,10 +238,13 @@ fn a_posting_route_keeps_its_path_failures_to_itself() {
         .build()
         .unwrap();
     for error in [
-        NntpError::Io(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
+        NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
-        NntpError::SoftTimeout(15),
+        NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 15,
+        },
         NntpError::ServerDisconnectedMidBody,
     ] {
         let client = booking_client(&runtime, true);
@@ -460,7 +466,7 @@ fn a_lane_dial_books_what_a_probe_books() {
                 std::io::Error::from(std::io::ErrorKind::ConnectionReset),
             )),
             route(weaver_tunnel::pipe::DialError::Timeout {
-                stage: "connect".into(),
+                stage: weaver_tunnel::pipe::TimedOut::Stage("connect".into()),
             }),
             NntpError::Tls(tokio_rustls::rustls::Error::General("fixture".into())),
             NntpError::ServiceUnavailable,

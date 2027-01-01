@@ -21,6 +21,7 @@ use zeroize::Zeroizing;
 
 use super::image::{SparseImage, readable};
 use crate::kept::Kept;
+use crate::span_end;
 
 // What read_signature reads before it scans.
 const SIGNATURE: u64 = 8;
@@ -56,6 +57,10 @@ pub(super) struct Walk {
     // starts: the first header there, as a scan from the front finds it.
     // Filed wherever the facts are taken, so no look scans the headers.
     parts: HashMap<u64, usize>,
+    // How far the members' data reaches up to each one, and the services':
+    // the last of each is how far all of them do.
+    members_reach: Vec<u64>,
+    services_reach: Vec<u64>,
     // What the end record says of a volume after this one, once the walk
     // read an end record that arrived whole.
     more: Option<bool>,
@@ -238,6 +243,17 @@ pub(crate) fn data_end(facts: &RarVolumeFacts) -> u64 {
     members.chain(services).fold(signature_len(facts), u64::max)
 }
 
+// How far data areas reach up to each one, filed on from `from`: what was
+// filed before it stands.
+fn file_reach(filed: &mut Vec<u64>, from: usize, areas: impl Iterator<Item = (u64, u64)>) {
+    filed.truncate(from);
+    let mut reach = filed.last().copied().unwrap_or(0);
+    filed.extend(areas.map(|(at, len)| {
+        reach = reach.max(at.saturating_add(len));
+        reach
+    }));
+}
+
 // The first byte at or after `from` the walk may not read.
 fn hole(kept: &Kept, from: u64, closed: bool) -> u64 {
     let mut at = from;
@@ -361,23 +377,20 @@ fn quick_open_cross_check(
 // placing no data past it, is asked again over the image stating the length.
 fn past_length(
     facts: &RarVolumeFacts,
-    short_at: Option<u64>,
+    short_at: u64,
+    length: u64,
     kept: &Kept,
-    length: Option<u64>,
     password: Option<&str>,
     kdf: &Arc<KdfCache>,
     closed: bool,
 ) -> Option<u64> {
-    let short_at = short_at?;
-    let Some(length) = length.filter(|length| short_at > *length && data_end(facts) <= *length)
-    else {
-        return Some(short_at);
-    };
     let stated = RarArchive::parse_volume_facts_walk_with_shared_kdf_cache(
         SparseImage::of(kept, closed).ending_at(length),
         password,
         Arc::clone(kdf),
     );
+    #[cfg(not(test))]
+    let _ = facts;
     // Stating the length changes where the walk says it ran short, and
     // nothing it read.
     #[cfg(test)]
@@ -398,7 +411,7 @@ impl Walk {
     // Facts read before, as a checkpoint kept them.
     pub(super) fn restore(&mut self, facts: Option<RarVolumeFacts>) {
         self.facts = facts;
-        self.file_parts();
+        self.file_from(0, 0);
         self.stamp = next_stamp();
         self.handed = Handed::default();
     }
@@ -413,15 +426,55 @@ impl Walk {
         (part.data_offset == data).then_some(part)
     }
 
-    fn file_parts(&mut self) {
-        self.parts.clear();
-        for (at, part) in self
-            .facts
-            .iter()
-            .flat_map(|facts| facts.members.iter().enumerate())
-        {
-            self.parts.entry(part.data_offset).or_insert(at);
+    // File the facts held now by what is looked up of them: the members from
+    // `members` on and the services from `services` on. Those before are the
+    // ones filed already, so a step costs what it read and not what it holds.
+    fn file_from(&mut self, members: usize, services: usize) {
+        for (at, block) in self.blocks.iter().enumerate().skip(members) {
+            if self.parts.get(&block.data.start) == Some(&at) {
+                self.parts.remove(&block.data.start);
+            }
         }
+        self.blocks.truncate(members);
+        let (read, serving) = self.facts.as_ref().map_or((&[][..], &[][..]), |facts| {
+            (
+                facts.members.get(members..).unwrap_or_default(),
+                facts.services.get(services..).unwrap_or_default(),
+            )
+        });
+        #[cfg(test)]
+        super::counts::bump(|counts| counts.filed += read.len() + serving.len());
+        for (at, part) in read.iter().enumerate() {
+            self.parts.entry(part.data_offset).or_insert(members + at);
+        }
+        self.blocks.extend(read.iter().map(|member| Block {
+            data: ByteRange::at(member.data_offset, member.data_size),
+        }));
+        file_reach(
+            &mut self.members_reach,
+            members,
+            read.iter()
+                .map(|member| (member.data_offset, member.data_size)),
+        );
+        file_reach(
+            &mut self.services_reach,
+            services,
+            serving
+                .iter()
+                .map(|service| (service.data_offset, service.data_size)),
+        );
+    }
+
+    // Where the last data area the facts name ends, as `data_end` reads it
+    // of them.
+    fn data_end(&self) -> Option<u64> {
+        let facts = self.facts.as_ref()?;
+        let reach = signature_len(facts)
+            .max(self.members_reach.last().copied().unwrap_or(0))
+            .max(self.services_reach.last().copied().unwrap_or(0));
+        #[cfg(test)]
+        assert_eq!(reach, data_end(facts));
+        Some(reach)
     }
 
     // A layout took the volume on the facts it holds now.
@@ -458,16 +511,16 @@ impl Walk {
     // How far the headers place bytes: nothing before any are read, every
     // byte once the volume has ended.
     pub(super) fn reach(&self) -> Option<u64> {
-        let facts = self.facts.as_ref()?;
+        let reach = self.data_end()?;
         Some(match self.ended {
             true => u64::MAX,
-            false => data_end(facts),
+            false => reach,
         })
     }
 
     // The first byte the next walk needs and may not read yet.
     pub(super) fn hole(&self, kept: &Kept, closed: bool) -> u64 {
-        hole(kept, self.facts.as_ref().map_or(0, data_end), closed)
+        hole(kept, self.data_end().unwrap_or(0), closed)
     }
 
     // Whether a hole at `at` is the main header, the first header after
@@ -659,14 +712,31 @@ impl Walk {
     ) -> Step {
         #[cfg(test)]
         super::counts::bump(|counts| counts.read_members += delta.facts.members.len());
+        // A header whose data ends past what a position can say is one the
+        // parser would not read, wherever its size was stated: a Quick Open
+        // record states one no walk of the volume was held to.
+        if !holds(&delta.facts) {
+            self.cursor.restart();
+            return self.unparsed(kept, length, closed);
+        }
         let differs = changes(self.facts.as_ref(), &delta);
         // What stands of the facts last handed to a layout.
         self.handed.members = self.handed.members.min(delta.members_from);
         self.handed.services = self.handed.services.min(delta.services_from);
         let facts = applied(self.facts.take(), &delta);
         let short_at = delta.short_at;
-        let past = past_length(&facts, short_at, kept, length, password, kdf, closed);
-        let reach = data_end(&facts);
+        self.facts = Some(facts);
+        self.file_from(delta.members_from, delta.services_from);
+        let reach = self.data_end().unwrap_or(0);
+        let Some(facts) = self.facts.as_ref() else {
+            return self.waiting(kept, closed, false);
+        };
+        let past = match (short_at, length) {
+            (Some(short_at), Some(length)) if short_at > length && reach <= length => {
+                past_length(facts, short_at, length, kept, password, kdf, closed)
+            }
+            _ => short_at,
+        };
         let ended = match (past, length) {
             (None, _) => true,
             (Some(short_at), Some(length)) => short_at > length,
@@ -699,18 +769,9 @@ impl Walk {
         // may be its own.
         let more = (short_at.is_none() && !damaged_past(kept, reach)).then_some(facts.more_volumes);
         let moved = differs || self.ended != ended || self.more != more;
-        self.blocks = facts
-            .members
-            .iter()
-            .map(|member| Block {
-                data: ByteRange::at(member.data_offset, member.data_size),
-            })
-            .collect();
         if differs {
             self.stamp = next_stamp();
         }
-        self.facts = Some(facts);
-        self.file_parts();
         self.more = more;
         self.ended = ended;
         match damaged {
@@ -748,13 +809,28 @@ impl Walk {
     // The bytes a walk that failed read: from the last data area to the
     // first byte it could not see, or from the front.
     fn broken(&self, kept: &Kept, closed: bool) -> ByteRange {
-        let from = self.facts.as_ref().map_or(0, data_end);
+        let from = self.data_end().unwrap_or(0);
         let end = hole(kept, from, closed);
         match end > from {
             true => ByteRange::new(from, end),
             false => ByteRange::new(0, hole(kept, 0, closed)),
         }
     }
+}
+
+// Whether every data area the headers state ends where a position can say.
+fn holds(facts: &RarVolumeFacts) -> bool {
+    let members = facts
+        .members
+        .iter()
+        .map(|member| (member.data_offset, member.data_size));
+    let services = facts
+        .services
+        .iter()
+        .map(|service| (service.data_offset, service.data_size));
+    members
+        .chain(services)
+        .all(|(at, len)| span_end(at, len).is_some())
 }
 
 #[cfg(test)]
@@ -918,6 +994,58 @@ mod tests {
                 ),
                 "at {at}"
             );
+        }
+    }
+
+    // Headers stating a data area no position says the end of, a member's
+    // or a service's, are answered as headers that do not parse: they are
+    // not taken, and the closed volume's bytes make no RAR headers.
+    #[test]
+    fn a_data_area_ending_past_any_position_is_answered_as_headers_that_do_not_parse() {
+        use super::super::tests::writer::{Item, Options, Version, write};
+
+        let mut options = Options::new(Version::Rar5);
+        options.recovery = true;
+        let volume = write(
+            &[Item::File("alpha.bin", crate::testing::payload(1, 3_000))],
+            &options,
+        )
+        .remove(0);
+        let read =
+            RarArchive::parse_volume_facts(Cursor::new(volume.clone()), None).expect("the volume");
+        assert_eq!((read.members.len(), read.services.len()), (1, 1));
+        let whole = ByteRange::new(0, volume.len() as u64);
+        let kdf = Arc::new(KdfCache::new());
+        let accepted = |facts: &RarVolumeFacts| {
+            let mut kept = Kept::default();
+            kept.want(whole);
+            kept.absorb(whole, &volume, Provenance::Fresh);
+            let mut walk = Walk::default();
+            let delta = RarVolumeFactsDelta {
+                facts: facts.clone(),
+                members_from: 0,
+                services_from: 0,
+                short_at: None,
+            };
+            let step = walk.accept(delta, &mut kept, Some(whole.end), None, &kdf, true);
+            (step, walk.facts.is_some())
+        };
+        let (step, taken) = accepted(&read);
+        assert!(
+            matches!(step, Step::Walked { damaged: None, .. }),
+            "{step:?}"
+        );
+        assert!(taken);
+        let mut member = read.clone();
+        member.members[0].data_size = u64::MAX;
+        let mut service = read.clone();
+        service.services[0].data_size = u64::MAX;
+        let mut start = read.clone();
+        start.services[0].data_offset = 1 << 63;
+        for facts in [member, service, start] {
+            let (step, taken) = accepted(&facts);
+            assert!(matches!(step, Step::Broken(_)), "{step:?}");
+            assert!(!taken);
         }
     }
 }

@@ -53,7 +53,7 @@ export function providerActivityLabel(
   });
 
   switch (provider.activity) {
-    case "disabled":
+    case "DISABLED":
       return {
         word: t("next.rail.activity.disabled"),
         // Only a runtime quarantine reaches the rail: a server switched off in
@@ -65,7 +65,7 @@ export function providerActivityLabel(
         fraction: counts,
         tone: "error",
       };
-    case "cooling_down":
+    case "COOLING_DOWN":
       return {
         word: t("next.rail.activity.coolingDown"),
         cause: remaining
@@ -74,7 +74,7 @@ export function providerActivityLabel(
         fraction: counts,
         tone: "warn",
       };
-    case "over_limit":
+    case "OVER_LIMIT":
       return {
         word: t("next.rail.activity.overLimit"),
         cause: remaining
@@ -83,32 +83,37 @@ export function providerActivityLabel(
         fraction: counts,
         tone: "warn",
       };
-    case "degraded":
+    case "DEGRADED":
       return {
         word: t("next.rail.activity.degraded"),
         cause: t("next.rail.cause.degraded"),
         fraction: counts,
         tone: "error",
       };
-    case "preparing":
+    case "PREPARING":
       return {
         word: t("next.rail.activity.preparing"),
         cause: t("next.rail.cause.preparing"),
         fraction: counts,
         tone: "inert",
       };
-    case "downloading":
+    case "DOWNLOADING":
       return {
         word: t("next.rail.activity.downloading"),
         cause: null,
         fraction: counts,
         tone: "accent",
       };
-    // A server the daemon has not classified is not worth inventing a word
-    // for; idle is what the rail said before any of this existed.
-    default:
+    case "IDLE":
       return {
         word: t("next.rail.idle"),
+        cause: null,
+        fraction: counts,
+        tone: "inert",
+      };
+    default:
+      return {
+        word: t("next.security.unknown"),
         cause: null,
         fraction: counts,
         tone: "inert",

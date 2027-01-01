@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use weaver_server_jobs::jobs::model::HistoryStatus;
+
 #[derive(Clone, Debug, Default)]
 pub struct HistoryMetadataEquals {
     pub key: String,
@@ -43,13 +45,13 @@ impl Default for HistoryOrder {
 
 #[derive(Clone, Debug, Default)]
 pub struct HistoryFilter {
-    pub statuses: Option<Vec<String>>,
+    pub statuses: Option<Vec<HistoryStatus>>,
     // Exclude rows whose `status` is in this list (exact equality, `NOT IN`).
     //
     // This complements `statuses` for predicates that are more naturally
     // expressed as an exclusion (e.g. the History-page "Failure" bucket, which
     // is every row that is neither `complete` nor `paused`).
-    pub status_not_in: Option<Vec<String>>,
+    pub status_not_in: Option<Vec<HistoryStatus>>,
     pub item_ids: Option<Vec<u64>>,
     // Exclude rows whose job id is in this list (`NOT IN`). An empty list
     // excludes nothing.
@@ -87,13 +89,35 @@ pub struct HistoryFilter {
 }
 
 // What a history row records of how and where its job ended: its status,
-// its output folder, its protocol and when it was archived.
+// its output folder, its protocol, when it was archived and its share.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryOutput {
-    pub status: String,
+    pub status: HistoryStatus,
     pub output_dir: Option<String>,
     pub protocol: weaver_server_jobs::jobs::model::Protocol,
     pub archived_at: Option<i64>,
+    // Where its files were sent; `None` when they stayed on this machine.
+    pub output_share: Option<weaver_server_jobs::jobs::share_send::OutputShare>,
+}
+
+// Who reads one history row, for the timing probe that counts each apart.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum HistoryRowReader {
+    ApiItem,
+    ApiEvents,
+    ApiIntegrationEvents,
+    QueueRestart,
+}
+
+impl HistoryRowReader {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::ApiItem => "db.get_job_history.api_history_item",
+            Self::ApiEvents => "db.get_job_history.api_history_events",
+            Self::ApiIntegrationEvents => "db.get_job_history.api_history_integration_events",
+            Self::QueueRestart => "queue.restart.history",
+        }
+    }
 }
 
 // The columns of a history row that a history edit changes, and when it was

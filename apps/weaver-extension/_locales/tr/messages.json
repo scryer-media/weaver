@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Etkin"
+  },
+  "addPaused": {
+    "message": "Duraklatılmış ekle"
+  },
+  "added": {
+    "message": "Eklendi"
+  },
+  "address": {
+    "message": "Weaver adresi"
+  },
+  "addressMismatch": {
+    "message": "Weaver başka bir adres kullanıyor"
+  },
+  "alreadyAdded": {
+    "message": "Zaten eklendi"
+  },
+  "ask": {
+    "message": "Sor…"
+  },
+  "askFirst": {
+    "message": "Göndermeden önce sor"
+  },
+  "back": {
+    "message": "Geri"
+  },
+  "browsing": {
+    "message": "I2P’de gezinme"
+  },
+  "browsingOff": {
+    "message": "Weaver'da kapalı"
+  },
+  "cancel": {
+    "message": "İptal"
+  },
+  "cancelled": {
+    "message": "İptal edildi"
+  },
+  "catchClicks": {
+    "message": ".i2p sitelerindeki tıklamaları Weaver'a gönder"
+  },
+  "catching": {
+    "message": "Tıklama yakalama"
+  },
+  "catchingNotLinked": {
+    "message": "Bağlı değil"
+  },
+  "catchingSwitchedOff": {
+    "message": "Devre dışı"
+  },
+  "category": {
+    "message": "Kategori"
+  },
+  "controlledElsewhere": {
+    "message": "Proxy başka bir yerden denetleniyor"
+  },
+  "duplicateBlocked": {
+    "message": "Yinelenen engellendi"
+  },
+  "edit": {
+    "message": "Düzenle"
+  },
+  "extDescription": {
+    "message": "Weaver'ınız üzerinden I2P siteleri ve indirmeler"
+  },
+  "failed": {
+    "message": "Başarısız"
+  },
+  "fetchFailed": {
+    "message": "Alınamadı"
+  },
+  "fetching": {
+    "message": "Alınıyor"
+  },
+  "finished": {
+    "message": "Tamamlandı"
+  },
+  "forbidden": {
+    "message": "Weaver izin vermiyor"
+  },
+  "host": {
+    "message": "Ana makine"
+  },
+  "interrupted": {
+    "message": "Kesildi"
+  },
+  "invalid": {
+    "message": "Geçerli değil"
+  },
+  "limit": {
+    "message": "Sınır"
+  },
+  "link": {
+    "message": "Bağla"
+  },
+  "linkEnded": {
+    "message": "Weaver bağlantıyı sonlandırdı"
+  },
+  "linked": {
+    "message": "Bağlandı"
+  },
+  "linksOnPage": {
+    "message": "Bu sayfadaki bağlantılar"
+  },
+  "loading": {
+    "message": "Yükleniyor"
+  },
+  "loginRefused": {
+    "message": "Oturum açma reddedildi"
+  },
+  "newPassword": {
+    "message": "Yeni parola"
+  },
+  "newPasswordConfirm": {
+    "message": "Geçerli parola artık çalışmaz."
+  },
+  "noAnswer": {
+    "message": "Ulaşılamıyor"
+  },
+  "noLimit": {
+    "message": "Sınır yok"
+  },
+  "noLinks": {
+    "message": "Bağlantı yok"
+  },
+  "noRecent": {
+    "message": "Hiçbir şey gönderilmedi"
+  },
+  "none": {
+    "message": "Yok"
+  },
+  "notADownload": {
+    "message": "Torrent veya NZB değil"
+  },
+  "notALink": {
+    "message": "İndirme bağlantısı değil"
+  },
+  "notConfigured": {
+    "message": "Yapılandırılmadı"
+  },
+  "notLinked": {
+    "message": "Bir Weaver'a bağlı değil"
+  },
+  "notListening": {
+    "message": "Dinlemiyor"
+  },
+  "notPausable": {
+    "message": "NZB duraklatılmış olarak eklenemez"
+  },
+  "notWeaver": {
+    "message": "Bu adreste Weaver yok"
+  },
+  "notifyEnds": {
+    "message": "İndirme bittiğinde veya başarısız olduğunda bildir"
+  },
+  "off": {
+    "message": "Kapalı"
+  },
+  "on": {
+    "message": "Açık"
+  },
+  "options": {
+    "message": "Ayarlar"
+  },
+  "otherDevicesOff": {
+    "message": "Diğer cihazlar Weaver'da kapalı"
+  },
+  "pageUnreadable": {
+    "message": "Bu sayfa okunamıyor"
+  },
+  "password": {
+    "message": "Parola"
+  },
+  "pauseAll": {
+    "message": "Weaver'ı duraklat"
+  },
+  "pauseFor": {
+    "message": "Duraklatma süresi"
+  },
+  "paused": {
+    "message": "Duraklatıldı"
+  },
+  "permissionDenied": {
+    "message": "Site erişimine izin verilmedi"
+  },
+  "port": {
+    "message": "Bağlantı noktası"
+  },
+  "queued": {
+    "message": "Kuyruğa alınan"
+  },
+  "recent": {
+    "message": "Son"
+  },
+  "redirectedAway": {
+    "message": "Başka bir siteye yönlendirildi"
+  },
+  "refused": {
+    "message": "Reddedildi"
+  },
+  "required": {
+    "message": "Gerekli"
+  },
+  "resumeAll": {
+    "message": "Tümünü sürdür"
+  },
+  "resumesAt": {
+    "message": "Sürdürülecek"
+  },
+  "save": {
+    "message": "Kaydet"
+  },
+  "saved": {
+    "message": "Kaydedildi"
+  },
+  "send": {
+    "message": "Gönder"
+  },
+  "sendAll": {
+    "message": "Tümünü gönder"
+  },
+  "sendPaused": {
+    "message": "Duraklatılmış gönder"
+  },
+  "sendTab": {
+    "message": "Bu sekmeyi gönder"
+  },
+  "sendToWeaver": {
+    "message": "Weaver'a gönder"
+  },
+  "sending": {
+    "message": "Gönderiliyor"
+  },
+  "siteRefused": {
+    "message": "Site reddetti"
+  },
+  "speed": {
+    "message": "Hız"
+  },
+  "timedOut": {
+    "message": "Zaman aşımı"
+  },
+  "tooLarge": {
+    "message": "Çok büyük"
+  },
+  "tooMany": {
+    "message": "Aynı anda çok fazla"
+  },
+  "torrentsOff": {
+    "message": "Torrentler Weaver'da kapalı"
+  },
+  "unlink": {
+    "message": "Bağlantıyı kaldır"
+  },
+  "unlinkedHereOnly": {
+    "message": "Bağlantı yalnızca burada kaldırıldı"
+  },
+  "username": {
+    "message": "Kullanıcı adı"
+  }
+}

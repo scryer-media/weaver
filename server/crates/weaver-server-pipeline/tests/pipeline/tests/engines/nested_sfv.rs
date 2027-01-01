@@ -9,8 +9,8 @@
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, payload, run};
 use super::sfv::{assert_twin, crc, listing_text};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const MOVIE: &str = "quill.mkv";

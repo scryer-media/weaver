@@ -4,12 +4,13 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use weaver_server_api::auth::CallerScope;
+use serde_json::json;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
 use weaver_server_core::proxies::ProxyRuntime;
-use weaver_server_core::rss::RssQueries;
+use weaver_server_core::rss::{RssPersistenceQueries, RssQueries};
 
 #[tokio::test(flavor = "multi_thread")]
 #[ignore = "requires the frontend dependencies and Playwright runtime"]
@@ -36,7 +37,7 @@ async fn networking_browser_against_isolated_graphql() {
     let subscriptions = h.clone();
     let app = Router::new().route(
         "/graphql",
-        post(move |Json(request): Json<async_graphql::Request>| {
+        post(move |Json(request): Json<graphql_turbo::Request>| {
             let h = handler.clone();
             async move {
                 Json(
@@ -44,54 +45,59 @@ async fn networking_browser_against_isolated_graphql() {
                         .execute(
                             request
                                 .data(CallerScope::Local)
-                                .data(weaver_server_api::auth::CallerIdentity::Local([7; 32])),
+                                .data(weaver_server_api_core::auth::CallerIdentity::Local([7; 32])),
                         )
                         .await,
                 )
             }
         })
         .get(move |ws: axum::extract::WebSocketUpgrade| {
-            use async_graphql::futures_util::{SinkExt, StreamExt};
+            use graphql_turbo::futures_util::{SinkExt, StreamExt};
+            use graphql_turbo::http::{
+                MessageTransport, RequestHead, WebSocketConnection, WebSocketOptions, WsClosed,
+                WsFrame, WsMessage,
+            };
             let h = subscriptions.clone();
             async move {
                 ws.protocols(["graphql-transport-ws"])
                     .on_upgrade(move |socket| async move {
-                        let (mut sender, receiver) = socket.split();
+                        let (sender, receiver) = socket.split();
                         let input = receiver.filter_map(|message| async move {
                             match message {
-                                Ok(axum::extract::ws::Message::Text(text)) => Some(
-                                    serde_json::from_str::<async_graphql::http::ClientMessage>(
-                                        &text,
-                                    ),
-                                ),
+                                Ok(axum::extract::ws::Message::Text(text)) => {
+                                    Some(WsFrame::Message(text.into()))
+                                }
                                 _ => None,
                             }
                         });
-                        let mut data = async_graphql::Data::default();
+                        let mut data = graphql_turbo::Data::default();
                         data.insert(CallerScope::Local);
-                        data.insert(weaver_server_api::auth::CallerIdentity::Local([7; 32]));
-                        let mut output = Box::pin(
-                            async_graphql::http::WebSocket::from_message_stream(
-                                h.schema.clone(),
-                                input,
-                                async_graphql::http::WebSocketProtocols::GraphQLWS,
-                            )
-                            .connection_data(data),
+                        data.insert(weaver_server_api_core::auth::CallerIdentity::Local([7; 32]));
+                        let accepted = WebSocketOptions::default()
+                            .accept(&RequestHead::new(
+                                "GET",
+                                "",
+                                [("sec-websocket-protocol", "graphql-transport-ws")],
+                            ))
+                            .unwrap();
+                        let transport = MessageTransport::new(
+                            input,
+                            sender,
+                            |mut sender, message| async move {
+                                let WsMessage::Text(text) = message else {
+                                    return Err(WsClosed);
+                                };
+                                sender
+                                    .send(axum::extract::ws::Message::Text(text.into()))
+                                    .await
+                                    .map_err(|_| WsClosed)?;
+                                Ok(sender)
+                            },
                         );
-                        while let Some(message) = output.next().await {
-                            match message {
-                                async_graphql::http::WsMessage::Text(text) => {
-                                    if sender
-                                        .send(axum::extract::ws::Message::Text(text.into()))
-                                        .await
-                                        .is_err()
-                                    {
-                                        break;
-                                    }
-                                }
-                                async_graphql::http::WsMessage::Close(_, _) => break,
-                            }
-                        }
+                        WebSocketConnection::new(h.schema.clone(), accepted)
+                            .connection_data(data)
+                            .serve(transport, &graphql_turbo::runtime::Runtime::tokio())
+                            .await;
                     })
             }
         }),
@@ -135,7 +141,7 @@ async fn harness() -> TestHarness {
 
 // The one error a refused mutation answers with, as (message, code, params).
 // A refusal is worded for the operator: nothing in it reads as a storage fault.
-fn refusal(response: &async_graphql::Response) -> (String, String, serde_json::Value) {
+fn refusal(response: &graphql_turbo::Response) -> (String, String, serde_json::Value) {
     assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
     let error = serde_json::to_value(&response.errors[0]).unwrap();
     let message = error["message"].as_str().unwrap().to_owned();
@@ -179,6 +185,111 @@ async fn a_route_repeating_a_proxy_is_refused_by_code_in_plain_words() {
     let response = h.execute(&format!(r#"mutation{{updateRssFeed(id:{feed},input:{{name:"Routed",url:"https://feed.invalid/rss",enabled:false,route:{{legs:[{{egressId:0,weight:100,path:{{ladder:{{rungs:[{{proxy:{proxy}}},{{proxy:{proxy}}}],directFallback:false}}}}}}]}}}}){{id}}}}"#)).await;
     assert_eq!(refusal(&response).1, "ROUTE_PROXY_REPEATED");
     assert!(h.db.list_proxy_routes().unwrap().is_empty());
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
+// A feed is saved only with an address its route can ask: an I2P host over
+// http on a route that ends at an I2P proxy, any other host on one that does
+// not. A refusal stores nothing.
+#[tokio::test]
+async fn a_feeds_address_and_its_route_are_saved_only_together() {
+    let h = harness().await;
+    let result = h
+        .execute(
+            r#"mutation{saveProxyProfile(input:{name:"router",kind:I2P,enabled:true,host:"127.0.0.1",port:7656}){id}}"#,
+        )
+        .await;
+    assert_no_errors(&result);
+    let proxy = response_data(&result)["saveProxyProfile"]["id"]
+        .as_u64()
+        .unwrap();
+    let direct = "{direct:true}".to_owned();
+    let i2p = format!("{{ladder:{{rungs:[{{proxy:{proxy}}}],directFallback:false}}}}");
+    let input = |url: &str, path: &str| {
+        format!(
+            r#"input:{{name:"A feed",url:"{url}",enabled:false,route:{{legs:[{{egressId:0,weight:100,path:{path}}}]}}}}"#
+        )
+    };
+    let refused_for = |response: &graphql_turbo::Response| {
+        assert_eq!(response.errors.len(), 1, "{:?}", response.errors);
+        let error = serde_json::to_value(&response.errors[0]).unwrap();
+        let said = |name: &str| error["extensions"][name].clone();
+        (said("code"), said("reason"), said("field"))
+    };
+    let refused = [
+        ("http://site.i2p/rss", &direct, "I2P_HOST_OFF_I2P"),
+        ("http://feed.invalid/rss", &i2p, "OTHER_HOST_ON_I2P"),
+        ("https://site.i2p/rss", &i2p, "HTTPS_ON_I2P"),
+    ];
+    for (url, path, reason) in &refused {
+        let response = h
+            .execute(&format!(
+                "mutation{{addRssFeed({}){{id}}}}",
+                input(url, path)
+            ))
+            .await;
+        assert_eq!(
+            refused_for(&response),
+            (json!("INVALID_INPUT"), json!(reason), json!("URL")),
+            "{url}"
+        );
+    }
+    assert!(h.db.list_rss_feeds().unwrap().is_empty());
+
+    let made = h
+        .execute(&format!(
+            "mutation{{addRssFeed({}){{id lastFault}}}}",
+            input("http://site.i2p/rss", &i2p)
+        ))
+        .await;
+    assert_no_errors(&made);
+    let made = response_data(&made)["addRssFeed"].clone();
+    assert_eq!(made["lastFault"], json!(null));
+    let feed = made["id"].as_u64().unwrap();
+    for (url, path, reason) in &refused {
+        let response = h
+            .execute(&format!(
+                "mutation{{updateRssFeed(id:{feed},{}){{id}}}}",
+                input(url, path)
+            ))
+            .await;
+        assert_eq!(refused_for(&response).1, json!(reason), "{url}");
+    }
+    // An edit that gives no route is held to the one the feed has.
+    let kept = |url: &str| {
+        format!(
+            r#"mutation{{updateRssFeed(id:{feed},input:{{name:"A feed",url:"{url}",enabled:false}}){{id}}}}"#
+        )
+    };
+    let response = h.execute(&kept("http://feed.invalid/rss")).await;
+    assert_eq!(refused_for(&response).1, json!("OTHER_HOST_ON_I2P"));
+    assert_no_errors(&h.execute(&kept("http://other.i2p/rss")).await);
+    let stored = || h.db.get_rss_feed(feed as u32).unwrap().unwrap().url;
+    assert_eq!(stored(), "http://other.i2p/rss");
+    // The address and the route move off I2P in one save.
+    assert_no_errors(
+        &h.execute(&format!(
+            "mutation{{updateRssFeed(id:{feed},{}){{id}}}}",
+            input("https://feed.invalid/rss", &direct)
+        ))
+        .await,
+    );
+    assert_eq!(stored(), "https://feed.invalid/rss");
+
+    // The cause a poll stored is given by its code.
+    h.db.record_rss_poll_failure(
+        feed as u32,
+        10,
+        "not fetched",
+        weaver_server_core::rss::FeedFetchFault::I2pHostOffI2p,
+    )
+    .unwrap();
+    let shown = h.execute("{rssFeeds{lastError lastFault}}").await;
+    assert_no_errors(&shown);
+    assert_eq!(
+        response_data(&shown)["rssFeeds"],
+        json!([{"lastError": "not fetched", "lastFault": "I2P_HOST_OFF_I2P"}])
+    );
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 
@@ -471,7 +582,7 @@ async fn pool_route_keeps_member_projection_and_prevents_pool_deletion() {
 
 #[tokio::test]
 async fn topology_queries_and_subscription_require_admin_scope() {
-    use async_graphql::futures_util::StreamExt;
+    use graphql_turbo::futures_util::StreamExt;
     let h = harness().await;
     let queries = [
         "{ egressInterfaces { id } }",
@@ -500,7 +611,7 @@ async fn topology_queries_and_subscription_require_admin_scope() {
             }
         }
         let request =
-            async_graphql::Request::new("subscription { networkFlow { legs { consumer } } }")
+            graphql_turbo::Request::new("subscription { networkFlow { legs { consumer } } }")
                 .data(scope);
         let response = h.schema.execute_stream(request).next().await.unwrap();
         if matches!(scope, CallerScope::Read | CallerScope::Control) {
@@ -514,10 +625,10 @@ async fn topology_queries_and_subscription_require_admin_scope() {
 
 #[tokio::test(start_paused = true)]
 async fn network_flow_subscription_sends_changes_and_otherwise_a_slow_heartbeat() {
-    use async_graphql::futures_util::StreamExt;
+    use graphql_turbo::futures_util::StreamExt;
     let h = harness().await;
     let request =
-        async_graphql::Request::new("subscription { networkFlow { egresses { id name } } }")
+        graphql_turbo::Request::new("subscription { networkFlow { egresses { id name } } }")
             .data(CallerScope::Admin);
     let mut stream = h.schema.execute_stream(request);
     assert_no_errors(&stream.next().await.unwrap());

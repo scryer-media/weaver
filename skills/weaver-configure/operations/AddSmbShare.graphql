@@ -1,0 +1,17 @@
+# Write. Saves an SMB share. Contacts no server. Scope: ADMIN.
+# port left out = 445, requireEncryption = false, verifyUploads = true.
+# Needs the operator's yes.
+# Variables: {"input": {"name": "Tower", "host": "tower.lan", "share": "media", "username": "weaver", "password": "..."}}
+mutation AddSmbShare($input: SmbShareInput!) {
+  addSmbShare(input: $input) {
+    id
+    name
+    host
+    port
+    share
+    domain
+    hasPassword
+    requireEncryption
+    verifyUploads
+  }
+}

@@ -14,7 +14,7 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import type { Bandwidth, BandwidthSplit, Egress } from "@/lib/networking";
 import { SectionHeader } from "@/next/components/chrome";
 import { PrimaryButton, SecondaryButton } from "@/next/components/controls";
-import { Dialog } from "@/next/components/Dialog";
+import { Dialog, DismissButton } from "@/next/components/Dialog";
 import { FormRow } from "@/next/components/rows";
 import { formatRate } from "@/next/data/format";
 import { useNextData } from "@/next/data/next-data";
@@ -102,7 +102,7 @@ const UPLOAD_CAP_FIELDS = [
  * written through `setBandwidth`, so the two never disagree and a limit set
  * here outlives a restart. While torrents are on it holds every global limit
  * that page does: download, the split of it between usenet and torrents, and
- * upload. `setBandwidth` replaces both directions, so with torrents off the
+ * upload. It sends both directions, so with torrents off the
  * upload limit is read when the dialog opens and sent back as it was, and
  * the split is left out, which keeps it. The download limit it starts from
  * is the one the live metrics stream carries, so every opener sees a change
@@ -125,6 +125,8 @@ export function useSpeedLimitDialog() {
   const [saveState, setBandwidth] = useMutation(SET_BANDWIDTH);
   const [open, setOpen] = useState(false);
   const [limit, setLimit] = useState<number | null>(null);
+  // The live ceiling moves on its own; an edit is against what the dialog opened with.
+  const [openedLimit, setOpenedLimit] = useState<number | null>(null);
   // Changes to what was read when the dialog opened; undefined is untouched.
   const [uploadEdit, setUploadEdit] = useState<number | null | undefined>(
     undefined,
@@ -175,6 +177,7 @@ export function useSpeedLimitDialog() {
 
   const openDialog = () => {
     setLimit(ceiling);
+    setOpenedLimit(ceiling);
     setUploadEdit(undefined);
     setSplitEdit(undefined);
     setQuotaEdits({});
@@ -340,6 +343,20 @@ export function useSpeedLimitDialog() {
         ]
       : [];
   const busy = saveState.fetching || savingEgresses;
+  const edited =
+    limit !== openedLimit ||
+    uploadBps !== (saved?.uploadBps ?? null) ||
+    splitEdit !== undefined ||
+    egresses.some((candidate) => {
+      const rate = rateEdits[candidate.id];
+      const quota = quotaEdits[candidate.id];
+      return (
+        (rate !== undefined &&
+          (rate.downloadBps !== candidate.downloadBps ||
+            rate.uploadBps !== candidate.uploadBps)) ||
+        (quota !== undefined && egressQuotaChanged(quota, candidate.quota))
+      );
+    });
 
   const dialog = (
     <Dialog
@@ -347,11 +364,12 @@ export function useSpeedLimitDialog() {
       title={t("next.speedLimit.title")}
       width={580}
       onDismiss={() => setOpen(false)}
+      form={{ edited }}
       footer={
         <>
-          <SecondaryButton onClick={() => setOpen(false)}>
+          <DismissButton onClick={() => setOpen(false)}>
             {t("action.cancel")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton disabled={busy || !saved} onClick={() => void save()}>
             {busy ? t("settings.saving") : t("action.apply")}
           </PrimaryButton>

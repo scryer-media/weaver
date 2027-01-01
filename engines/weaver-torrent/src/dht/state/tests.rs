@@ -2215,3 +2215,41 @@ async fn a_blocked_node_a_peer_names_is_not_pinged() {
     assert_eq!(sent.recv().await.unwrap().addr, open);
     assert!(sent.try_recv().is_err());
 }
+
+// However many peers name nodes, at most ADDED_NODES_WAITING_MAX pings wait
+// to be sent: a node named past them is not pinged, and one named once some
+// went out is.
+#[tokio::test(start_paused = true)]
+async fn the_pings_to_nodes_peers_name_wait_in_a_bounded_line() {
+    const NAMED: usize = super::ADDED_NODES_WAITING_MAX * 3;
+    let node = |n: usize| {
+        let [_, b, c, d] = u32::try_from(n).unwrap().to_be_bytes();
+        SocketAddr::from(([5, b, c, d], 6881))
+    };
+    let (dht, mut sent) = fixture_state();
+    let dht = Arc::new(dht);
+    for n in 0..NAMED {
+        dht.add_node(node(n));
+        assert_eq!(
+            dht.added_nodes_waiting(),
+            (n + 1).min(super::ADDED_NODES_WAITING_MAX)
+        );
+    }
+
+    // Those in line are all sent, and nothing else is.
+    let mut pinged = std::collections::HashSet::new();
+    for _ in 0..super::ADDED_NODES_WAITING_MAX {
+        assert!(pinged.insert(sent.recv().await.unwrap().addr));
+    }
+    assert_eq!(
+        pinged,
+        (0..super::ADDED_NODES_WAITING_MAX).map(node).collect()
+    );
+    assert_eq!(dht.added_nodes_waiting(), 0);
+    assert!(sent.try_recv().is_err());
+
+    // The line has room again.
+    dht.add_node(node(NAMED));
+    assert_eq!(sent.recv().await.unwrap().addr, node(NAMED));
+    assert_eq!(dht.added_nodes_waiting(), 0);
+}

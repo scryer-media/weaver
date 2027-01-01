@@ -2,12 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::harness::{self, JOB, Post};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::{
     build_test_par2_with_recovery, direct_store_job_spec, obfuscate_volumes,
     single_member_rar4_store_set,
 };
 use weaver_graph::{ByteRange, MemberId};
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::{
     engines::{
         recovery_actor::status as job_status_for_assert,

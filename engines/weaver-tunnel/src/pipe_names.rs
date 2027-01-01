@@ -45,8 +45,74 @@ pub enum DnsChoice {
     },
     // Nothing may answer: the route's setting cannot be read or cannot be
     // met. Every lookup fails, saying why.
-    Refused(String),
+    Refused(NamesRefused),
 }
+
+// Why nothing may answer a name.
+#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum NamesRefused {
+    // The dial carries no route's names. Every dial of a route carries its
+    // own, so only a mistake asks here.
+    #[error("no route's DNS profile is in scope for this lookup")]
+    Unscoped,
+    #[error("DNS profile {0} does not exist")]
+    ProfileMissing(u32),
+    // The profile, by its name.
+    #[error("DNS profile {0} names a server list that does not exist")]
+    ListMissing(String),
+    #[error("the stored servers of DNS server list {list} cannot be read ({fault})")]
+    ListUnreadable { list: u32, fault: StoredFault },
+    #[error("egress {0} does not exist")]
+    EgressMissing(u32),
+    // A proxy's own address is asked with a slot nothing has filled.
+    #[error("the proxy's DNS profile is not set")]
+    ProxyProfileUnset,
+    // A pool member on a leg that carries no names.
+    #[error("the pool's leg names by no DNS profile")]
+    PoolLegUnnamed,
+    #[error("the route's DNS servers have no egress to be asked from")]
+    NoEgress,
+    // The proxy answers the route's names, and there is no proxy here to.
+    #[error("the route's DNS is answered by its proxy, and this stage has no proxy")]
+    NoProxy,
+    #[error("the WireGuard proxy carrying this proxy lists no DNS servers")]
+    CarrierListsNone,
+    #[error("the WireGuard proxy lists no DNS servers")]
+    TunnelListsNone,
+    #[error("only a WireGuard proxy's answers can be validated here")]
+    OnlyWireGuardValidates,
+}
+
+// A fault of the store a server list is kept in, in the store's own type.
+// Two are equal when they say the same.
+#[derive(Clone)]
+pub struct StoredFault(Arc<dyn std::error::Error + Send + Sync>);
+
+impl StoredFault {
+    pub fn new(fault: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self(Arc::new(fault))
+    }
+}
+
+impl std::fmt::Display for StoredFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::fmt::Debug for StoredFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Debug::fmt(&self.0, f)
+    }
+}
+
+impl PartialEq for StoredFault {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0.to_string() == other.0.to_string()
+    }
+}
+
+impl Eq for StoredFault {}
 
 // Which way a route's listed servers are reached.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -162,9 +228,7 @@ impl Names {
     }
     fn servers_at_egress(&self, servers: &[DnsServer], trust: Trust) -> Naming {
         let Some(egress) = &self.inner.egress else {
-            return Naming::Refused(
-                "the route's DNS servers have no egress to be asked from".into(),
-            );
+            return Naming::Refused(NamesRefused::NoEgress);
         };
         let held = self.held("egress");
         Naming::Servers {
@@ -255,7 +319,7 @@ enum Pick<'a> {
         via: Via<'a>,
     },
     // No one: every lookup fails, saying why.
-    Refused(String),
+    Refused(NamesRefused),
 }
 
 // A route's DNS choice, read as one table: for each stage a name is dialled
@@ -273,12 +337,9 @@ impl<'a> NamingPolicy<'a> {
             // hop, is resolved by the hop: a proxy is handed the name, a
             // WireGuard tunnel's servers are asked through it, and the host
             // is never asked.
-            (DnsChoice::System, Stage::Hop { path, tunnel }, true) => through_tunnel(
-                path,
-                tunnel,
-                Trust::AsSent,
-                "the WireGuard proxy carrying this proxy lists no DNS servers",
-            ),
+            (DnsChoice::System, Stage::Hop { path, tunnel }, true) => {
+                through_tunnel(path, tunnel, Trust::AsSent, NamesRefused::CarrierListsNone)
+            }
             // Below the proxy, its own endpoint is named by the host.
             (DnsChoice::Proxy { .. }, Stage::Egress, true) => Pick::Host,
             (
@@ -289,15 +350,10 @@ impl<'a> NamingPolicy<'a> {
                 Stage::Egress,
                 false,
             ) => Pick::Host,
-            (DnsChoice::Proxy { .. }, Stage::Egress, false) => Pick::Refused(
-                "the route's DNS is answered by its proxy, and this stage has no proxy".into(),
-            ),
-            (DnsChoice::Proxy { trust, .. }, Stage::Hop { path, tunnel }, _) => through_tunnel(
-                path,
-                tunnel,
-                *trust,
-                "the WireGuard proxy lists no DNS servers",
-            ),
+            (DnsChoice::Proxy { .. }, Stage::Egress, false) => Pick::Refused(NamesRefused::NoProxy),
+            (DnsChoice::Proxy { trust, .. }, Stage::Hop { path, tunnel }, _) => {
+                through_tunnel(path, tunnel, *trust, NamesRefused::TunnelListsNone)
+            }
             (DnsChoice::Weaver { servers, trust, .. }, Stage::Egress, _) => Pick::Listed {
                 servers,
                 trust: *trust,
@@ -341,17 +397,17 @@ fn through_tunnel<'a>(
     path: &'a str,
     tunnel: Option<&'a [DnsServer]>,
     trust: Trust,
-    none_listed: &str,
+    none_listed: NamesRefused,
 ) -> Pick<'a> {
     match tunnel {
-        Some([]) => Pick::Refused(none_listed.into()),
+        Some([]) => Pick::Refused(none_listed),
         Some(servers) => Pick::Listed {
             servers,
             trust,
             via: Via::Hop { path },
         },
         None if trust == Trust::AsSent => Pick::Proxy,
-        None => Pick::Refused("only a WireGuard proxy's answers can be validated here".into()),
+        None => Pick::Refused(NamesRefused::OnlyWireGuardValidates),
     }
 }
 

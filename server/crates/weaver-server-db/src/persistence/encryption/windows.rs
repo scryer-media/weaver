@@ -3,7 +3,8 @@
 
 use std::path::Path;
 
-use super::keystore::KeyStore;
+use super::fault::{CredentialStoreAct, KeyStoreFault};
+use super::keystore::{KeySource, KeyStore};
 use keyring::{Entry, Error};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED_0, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
@@ -15,22 +16,17 @@ const ACCOUNT: &str = "encryption-master-key";
 const LEGACY_CREATE_MUTEX_NAME: &str = "Local\\ScryerMedia.Weaver.EncryptionKey";
 const DESKTOP_SERVICE: &str = "ScryerMedia.Weaver.Desktop.v1";
 const DESKTOP_CREATE_MUTEX_NAME: &str = "Local\\ScryerMedia.Weaver.Desktop.v1.EncryptionKey";
-const LEGACY_STORE_NAME: &str = "Windows Credential Manager (weaver)";
-const DESKTOP_STORE_NAME: &str = "Windows Credential Manager (ScryerMedia.Weaver.Desktop.v1)";
 
 struct CredentialCreateGuard(HANDLE);
 
 impl CredentialCreateGuard {
-    fn acquire(mutex_name: &str) -> Result<Self, String> {
+    fn acquire(mutex_name: &str) -> Result<Self, KeyStoreFault> {
         let name: Vec<u16> = mutex_name.encode_utf16().chain(Some(0)).collect();
         // SAFETY: The security attributes pointer is null, and `name` is a live,
         // nul-terminated UTF-16 buffer for the duration of the call.
         let handle = unsafe { CreateMutexW(std::ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() {
-            return Err(format!(
-                "failed to create Windows encryption-key mutex: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(KeyStoreFault::MutexNotMade(std::io::Error::last_os_error()));
         }
 
         // SAFETY: `handle` was returned by CreateMutexW and remains owned here.
@@ -38,9 +34,7 @@ impl CredentialCreateGuard {
         if wait_result != WAIT_OBJECT_0 && wait_result != WAIT_ABANDONED_0 {
             // SAFETY: The handle is valid and has not been closed yet.
             unsafe { CloseHandle(handle) };
-            return Err(format!(
-                "failed to acquire Windows encryption-key mutex: wait result {wait_result}"
-            ));
+            return Err(KeyStoreFault::MutexNotTaken(wait_result));
         }
 
         Ok(Self(handle))
@@ -61,7 +55,7 @@ pub struct WindowsCredentialManager {
     service: String,
     account: String,
     mutex_name: &'static str,
-    store_name: &'static str,
+    store_name: KeySource,
 }
 
 impl WindowsCredentialManager {
@@ -70,7 +64,7 @@ impl WindowsCredentialManager {
             service: LEGACY_SERVICE.to_string(),
             account: ACCOUNT.to_string(),
             mutex_name: LEGACY_CREATE_MUTEX_NAME,
-            store_name: LEGACY_STORE_NAME,
+            store_name: KeySource::WindowsCredentials,
         }
     }
 
@@ -80,7 +74,7 @@ impl WindowsCredentialManager {
                 service: DESKTOP_SERVICE.to_string(),
                 account: ACCOUNT.to_string(),
                 mutex_name: DESKTOP_CREATE_MUTEX_NAME,
-                store_name: DESKTOP_STORE_NAME,
+                store_name: KeySource::WindowsDesktopCredentials,
             }
         } else {
             Self::new()
@@ -93,18 +87,24 @@ impl WindowsCredentialManager {
             service,
             account,
             mutex_name: LEGACY_CREATE_MUTEX_NAME,
-            store_name: LEGACY_STORE_NAME,
+            store_name: KeySource::WindowsCredentials,
         }
     }
 
-    fn entry(&self) -> Result<Entry, String> {
-        Entry::new(&self.service, &self.account)
-            .map_err(|e| format!("failed to create credential entry: {e}"))
+    fn entry(&self) -> Result<Entry, KeyStoreFault> {
+        Entry::new(&self.service, &self.account).map_err(|e| failed(CredentialStoreAct::Open, e))
+    }
+}
+
+fn failed(act: CredentialStoreAct, error: Error) -> KeyStoreFault {
+    KeyStoreFault::CredentialManager {
+        act,
+        error: Box::new(error),
     }
 }
 
 impl KeyStore for WindowsCredentialManager {
-    fn get_key(&self) -> Result<Option<String>, String> {
+    fn get_key(&self) -> Result<Option<String>, KeyStoreFault> {
         let entry = self.entry()?;
         match entry.get_password() {
             Ok(password) => {
@@ -116,60 +116,56 @@ impl KeyStore for WindowsCredentialManager {
                 }
             }
             Err(Error::NoEntry) => Ok(None),
-            Err(e) => Err(format!("Windows Credential Manager error: {e}")),
+            Err(e) => Err(failed(CredentialStoreAct::Any, e)),
         }
     }
 
-    fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, String> {
+    fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, KeyStoreFault> {
         let _guard = CredentialCreateGuard::acquire(self.mutex_name)?;
         let entry = self.entry()?;
         match entry.get_password() {
             Ok(existing) => {
                 let existing = existing.trim().to_string();
                 if existing.is_empty() {
-                    Err("Windows Credential Manager encryption-key entry is empty".into())
+                    Err(KeyStoreFault::CredentialManagerEmpty)
                 } else {
                     Ok(Some(existing))
                 }
             }
             Err(Error::NoEntry) => {
-                entry.set_password(key).map_err(|e| {
-                    format!("failed to store key in Windows Credential Manager: {e}")
-                })?;
-                self.get_key()?.map(Some).ok_or_else(|| {
-                    "Windows Credential Manager did not retain the encryption key".to_string()
-                })
+                entry
+                    .set_password(key)
+                    .map_err(|e| failed(CredentialStoreAct::Store, e))?;
+                self.get_key()?
+                    .map(Some)
+                    .ok_or(KeyStoreFault::CredentialManagerNotKept)
             }
-            Err(e) => Err(format!("Windows Credential Manager error: {e}")),
+            Err(e) => Err(failed(CredentialStoreAct::Any, e)),
         }
     }
 
-    fn replace_key(&self, key: &str) -> Result<bool, String> {
+    fn replace_key(&self, key: &str) -> Result<bool, KeyStoreFault> {
         let _guard = CredentialCreateGuard::acquire(self.mutex_name)?;
         self.entry()?
             .set_password(key)
             .map(|()| true)
-            .map_err(|error| {
-                format!("failed to replace key in Windows Credential Manager: {error}")
-            })
+            .map_err(|error| failed(CredentialStoreAct::Replace, error))
     }
 
     fn can_replace(&self) -> bool {
         true
     }
 
-    fn delete_key(&self) -> Result<(), String> {
+    fn delete_key(&self) -> Result<(), KeyStoreFault> {
         let entry = self.entry()?;
         match entry.delete_credential() {
             Ok(()) => Ok(()),
             Err(Error::NoEntry) => Ok(()),
-            Err(e) => Err(format!(
-                "failed to delete key from Windows Credential Manager: {e}"
-            )),
+            Err(e) => Err(failed(CredentialStoreAct::Delete, e)),
         }
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> KeySource {
         self.store_name
     }
 }
@@ -202,7 +198,7 @@ mod tests {
     // ERROR_NO_SUCH_LOGON_SESSION.
     fn credential_store_unavailable(store: &WindowsCredentialManager) -> bool {
         match store.get_key() {
-            Err(error) if error.contains("NO_SUCH_LOGON_SESSION") => {
+            Err(error) if error.to_string().contains("NO_SUCH_LOGON_SESSION") => {
                 eprintln!("skipping: {error}");
                 true
             }
@@ -266,7 +262,7 @@ mod tests {
         let replacement = EncryptionKey::generate().to_base64();
         let error = store.create_key_if_absent(&replacement).unwrap_err();
 
-        assert!(error.contains("is empty"));
+        assert!(matches!(error, KeyStoreFault::CredentialManagerEmpty));
         assert_eq!(store.entry().unwrap().get_password().unwrap(), "   ");
     }
 
@@ -278,7 +274,7 @@ mod tests {
 
         assert_eq!(store.service, DESKTOP_SERVICE);
         assert_eq!(store.mutex_name, DESKTOP_CREATE_MUTEX_NAME);
-        assert_eq!(store.name(), DESKTOP_STORE_NAME);
+        assert_eq!(store.name(), KeySource::WindowsDesktopCredentials);
     }
 
     #[test]

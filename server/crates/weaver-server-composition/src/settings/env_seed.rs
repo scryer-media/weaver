@@ -6,7 +6,7 @@
 pub use weaver_server_net_runtime::settings::env_seed::*;
 
 #[cfg(test)]
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 #[cfg(test)]
 use crate::persistence::Database;
 #[cfg(test)]

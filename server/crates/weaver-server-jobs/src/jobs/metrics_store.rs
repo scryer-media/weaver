@@ -344,7 +344,8 @@ fn job_status_index(status: &JobStatus) -> Option<usize> {
         JobStatus::Repairing => "repairing",
         JobStatus::QueuedExtract => "queued_extract",
         JobStatus::Extracting => "extracting",
-        JobStatus::Moving => "moving",
+        // One key for both: the stored array has no room for another.
+        JobStatus::Moving | JobStatus::Sending => "moving",
         JobStatus::QueuedPostProcessing => "queued_post_processing",
         JobStatus::PostProcessing => "post_processing",
         // The history chunks persist a fixed-width status array, so a new

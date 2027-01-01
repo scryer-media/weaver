@@ -210,7 +210,7 @@ async fn a_signed_answer_validates_on_every_wire() {
     {
         let sessions = DnsSessions::of(wires.clone(), trusting(&resolver, NOW));
         let before = counted();
-        let sent = crate::metrics::dnssec_queries();
+        let sent = crate::metrics::dnssec_queries_here();
         let resolution = checked(
             &servers,
             &sessions,
@@ -231,7 +231,7 @@ async fn a_signed_answer_validates_on_every_wire() {
         let answered: usize = servers.answered().iter().sum();
         assert!(answered > 2, "{listed:?}");
         assert_eq!(
-            crate::metrics::dnssec_queries() - sent,
+            crate::metrics::dnssec_queries_here() - sent,
             answered as u64,
             "{listed:?}"
         );
@@ -384,12 +384,12 @@ async fn each_dnssec_query_is_counted_as_it_goes_out() {
         .silent_at("192.0.2.53");
     let wires = Authority::new().wires();
     let sessions = DnsSessions::of(wires.clone(), trusting(&resolver, NOW));
-    let sent = crate::metrics::dnssec_queries();
+    let sent = crate::metrics::dnssec_queries_here();
     let resolution = checked(&silent, &sessions, &[first()], "www.example.com").await;
     assert!(resolution.addresses.is_empty());
     let dials = silent.dials().len();
     assert!(dials >= 2);
-    assert_eq!(crate::metrics::dnssec_queries() - sent, dials as u64);
+    assert_eq!(crate::metrics::dnssec_queries_here() - sent, dials as u64);
 
     // An HTTP/2 server that sends its first connection away at its first
     // stream.
@@ -405,7 +405,7 @@ async fn each_dnssec_query_is_counted_as_it_goes_out() {
     .at("192.0.2.53", authority.server(&["192.0.2.53"], b"h2"));
     let wires = authority.wires();
     let sessions = DnsSessions::of(wires.clone(), trusting(&resolver, NOW));
-    let sent = crate::metrics::dnssec_queries();
+    let sent = crate::metrics::dnssec_queries_here();
     let listed = doh("192.0.2.53:443");
     let resolution = checked(
         &servers,
@@ -418,7 +418,7 @@ async fn each_dnssec_query_is_counted_as_it_goes_out() {
     assert_eq!(resolution.trust, Some(TrustOutcome::Validated));
     let answered: usize = servers.answered().iter().sum();
     assert!(servers.dials().len() > 1);
-    assert!(crate::metrics::dnssec_queries() - sent > answered as u64);
+    assert!(crate::metrics::dnssec_queries_here() - sent > answered as u64);
 }
 
 // DNS over TLS writes a batch at once; a server that closes after every
@@ -438,7 +438,7 @@ async fn dot_validates_through_a_server_that_closes_after_every_reply() {
     let wires = authority.wires();
     let sessions = DnsSessions::of(wires.clone(), trusting(&resolver, NOW));
     let listed = dot("192.0.2.53", None);
-    let sent = crate::metrics::dnssec_queries();
+    let sent = crate::metrics::dnssec_queries_here();
     let resolution = checked(
         &servers,
         &sessions,
@@ -454,7 +454,7 @@ async fn dot_validates_through_a_server_that_closes_after_every_reply() {
     // connection that closed after its last reply, and answered on the next.
     // Seven queries on seven connections, seventeen writes in all.
     assert_eq!(servers.answered(), [1; 7]);
-    assert_eq!(crate::metrics::dnssec_queries() - sent, 17);
+    assert_eq!(crate::metrics::dnssec_queries_here() - sent, 17);
 }
 
 #[tokio::test(start_paused = true)]

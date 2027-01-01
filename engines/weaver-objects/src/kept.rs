@@ -9,26 +9,343 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use weaver_graph::{ByteRange, Coverage, Provenance};
+use weaver_graph::{ByteRange, Coverage, Provenance, Spans};
 
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+// Bytes that arrived side by side, whatever order they came in. Room is left
+// before them once bytes come in front, as a `Vec` leaves it after.
+#[derive(Clone, Debug)]
+struct Stretch {
+    bytes: Vec<u8>,
+    // Where in `bytes` the stretch starts.
+    front: usize,
+}
+
+impl PartialEq for Stretch {
+    fn eq(&self, other: &Self) -> bool {
+        self.bytes() == other.bytes()
+    }
+}
+
+impl Eq for Stretch {}
+
+impl Stretch {
+    fn of(bytes: &[u8]) -> Self {
+        Self {
+            bytes: bytes.to_vec(),
+            front: 0,
+        }
+    }
+
+    fn bytes(&self) -> &[u8] {
+        self.bytes.get(self.front..).unwrap_or(&[])
+    }
+
+    fn len(&self) -> usize {
+        self.bytes().len()
+    }
+
+    fn append(&mut self, bytes: &[u8]) {
+        self.bytes.extend_from_slice(bytes);
+    }
+
+    // Room for as much again is made each time none is left, so bytes that
+    // come last first are moved as rarely as an append moves them.
+    fn prepend(&mut self, bytes: &[u8]) {
+        match self.front.checked_sub(bytes.len()) {
+            Some(front) => self.front = front,
+            None => {
+                let len = bytes.len() + self.len();
+                let mut grown = Vec::with_capacity(2 * len);
+                grown.resize(len + bytes.len(), 0);
+                grown.extend_from_slice(self.bytes());
+                *self = Self {
+                    bytes: grown,
+                    front: len,
+                };
+            }
+        }
+        if let Some(into) = self.bytes.get_mut(self.front..self.front + bytes.len()) {
+            into.copy_from_slice(bytes);
+        }
+    }
+
+    // The two joined, the shorter one moved.
+    fn join(mut self, mut after: Self) -> Self {
+        if self.len() < after.len() {
+            after.prepend(self.bytes());
+            return after;
+        }
+        self.append(after.bytes());
+        self
+    }
+}
+
+// The bytes of a range that arrived, each stretch by its start, no two
+// touching: only what came is held, wherever in the range it landed.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Stretches {
+    by_start: Spans<Stretch>,
+}
+
+impl Stretches {
+    // Every stretch, by its start, in order.
+    fn iter(&self) -> impl Iterator<Item = (u64, &[u8])> {
+        self.by_start
+            .iter()
+            .map(|(start, stretch)| (start, stretch.bytes()))
+    }
+
+    // The bytes in hand inside a range, each run of them by its start.
+    pub(crate) fn within(&self, range: ByteRange) -> impl Iterator<Item = (u64, &[u8])> {
+        self.meeting(range).filter_map(move |(start, stretch)| {
+            let part = ByteRange::at(start, stretch.len() as u64).intersect(range)?;
+            let bytes = stretch
+                .bytes()
+                .get((part.start - start) as usize..(part.end - start) as usize)?;
+            Some((part.start, bytes))
+        })
+    }
+
+    // How many bytes are held, and how many allocated.
+    #[cfg(test)]
+    pub(crate) fn held(&self) -> (usize, usize) {
+        self.by_start
+            .values()
+            .fold((0, 0), |(held, allocated), stretch| {
+                (held + stretch.len(), allocated + stretch.bytes.capacity())
+            })
+    }
+
+    // The bytes of a range that arrived side by side; `None` when some of it
+    // is not in hand.
+    pub(crate) fn slice(&self, range: ByteRange) -> Option<&[u8]> {
+        let (start, stretch) = self.by_start.last_to(range.start)?;
+        let at = usize::try_from(range.start - start).ok()?;
+        stretch
+            .bytes()
+            .get(at..at.checked_add(usize::try_from(range.len()).ok()?)?)
+    }
+
+    // The stretches that overlap or touch a range, in order.
+    fn meeting(&self, range: ByteRange) -> impl Iterator<Item = (u64, &Stretch)> {
+        let first = self
+            .by_start
+            .last_to(range.start)
+            .map_or(range.start, |(start, _)| start);
+        self.by_start
+            .range(first..=range.end)
+            .filter(move |(start, stretch)| start + stretch.len() as u64 >= range.start)
+    }
+
+    // Put bytes that came in their place, over any in hand there, joined to
+    // whatever they touch. Bytes that touch nothing stand apart: nothing is
+    // held for what lies between.
+    pub(crate) fn put(&mut self, at: u64, bytes: &[u8]) {
+        if bytes.is_empty() {
+            return;
+        }
+        let range = ByteRange::at(at, bytes.len() as u64);
+        // Bytes that carry the stretch before them on, and reach no other.
+        let next = self.by_start.range(at + 1..).next().map(|(at, _)| at);
+        if next.is_none_or(|next| next > range.end)
+            && let Some((start, stretch)) = self.by_start.last_to_mut(at)
+            && start + stretch.len() as u64 == at
+        {
+            stretch.append(bytes);
+            return;
+        }
+        let meeting: Vec<u64> = self.meeting(range).map(|(start, _)| start).collect();
+        let mut meeting = meeting.into_iter();
+        let first = meeting
+            .next()
+            .and_then(|start| Some((start, self.by_start.remove(start)?)));
+        let Some((mut start, mut stretch)) = first else {
+            self.by_start.insert(at, Stretch::of(bytes));
+            return;
+        };
+        let mut left = bytes;
+        if at < start {
+            let (before, rest) = left.split_at(((start - at) as usize).min(left.len()));
+            stretch.prepend(before);
+            start = at;
+            left = rest;
+        }
+        // Where in the stretch what is left goes: over what it holds, then
+        // after it.
+        let into = (range.end - start) as usize - left.len();
+        let over = left.len().min(stretch.len() - into);
+        let (over, after) = left.split_at(over);
+        let from = stretch.front + into;
+        stretch.bytes[from..from + over.len()].copy_from_slice(over);
+        stretch.append(after);
+        for next in meeting {
+            let Some(mut beyond) = self.by_start.remove(next) else {
+                continue;
+            };
+            let end = start + stretch.len() as u64;
+            beyond.front += ((end - next) as usize).min(beyond.len());
+            stretch = stretch.join(beyond);
+        }
+        self.by_start.insert(start, stretch);
+    }
+
+    // The bytes in hand from `at` on, side by side, and none of what lies
+    // before them any more: a reader that reached `at` has no more use for it.
+    // `None` when the byte at `at` is not in hand.
+    pub(crate) fn take_from(&mut self, at: u64) -> Option<Vec<u8>> {
+        loop {
+            let first = self.by_start.range(..=at).next().map(|(start, _)| start);
+            let Some((start, stretch)) =
+                first.and_then(|start| Some((start, self.by_start.remove(start)?)))
+            else {
+                break;
+            };
+            let reached = usize::try_from(at - start)
+                .ok()
+                .and_then(|from| stretch.bytes().get(from..))
+                .filter(|bytes| !bytes.is_empty());
+            if let Some(bytes) = reached {
+                return Some(bytes.to_vec());
+            }
+        }
+        None
+    }
+
+    // Everything other stretches, apart from these, hold.
+    fn take_in(&mut self, other: Self) {
+        for (start, stretch) in other.by_start {
+            let before = self
+                .by_start
+                .range(..start)
+                .next_back()
+                .filter(|(at, before)| at + before.len() as u64 == start)
+                .map(|(at, _)| at);
+            let mut joined = (start, stretch);
+            if let Some(at) = before
+                && let Some(before) = self.by_start.remove(at)
+            {
+                joined = (at, before.join(joined.1));
+            }
+            self.by_start.insert(joined.0, joined.1);
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 struct Piece {
     range: ByteRange,
-    // The range's bytes from its start, as far as the last byte that
-    // arrived: a wanted range holds only what reached it, however long it
-    // is declared to be.
-    #[serde(serialize_with = "serialize_bytes")]
-    bytes: Vec<u8>,
+    // The range's bytes that arrived: no more than reached it, however long
+    // it is declared to be.
+    stretches: Stretches,
     coverage: Coverage,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(from = "Stored")]
 pub(crate) struct Kept {
     // Disjoint, keyed by start.
     pieces: BTreeMap<u64, Piece>,
     // Bumped whenever a range is wanted, so a delivery absorbed before its
     // range was wanted is absorbed again.
     generation: u64,
+    // Every part wanted since the last absorb, and whatever lies between
+    // them: what of a delivery already absorbed is worth absorbing again.
+    fresh: Option<ByteRange>,
+    // Restored from pieces no `Kept` writes.
+    torn: bool,
+}
+
+// What is kept, and not what a delivery in hand has still to be held to.
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        self.pieces == other.pieces
+            && self.generation == other.generation
+            && self.torn == other.torn
+    }
+}
+
+impl Eq for Kept {}
+
+// A piece as facts carry it: its range, its bytes from the range's start,
+// and how they arrived. One whose bytes have a hole is written as several
+// touching pieces, each from where bytes start again, and read back as one.
+#[derive(Serialize)]
+struct Written<'a> {
+    range: ByteRange,
+    #[serde(serialize_with = "serialize_bytes")]
+    bytes: &'a [u8],
+    coverage: Coverage,
+}
+
+#[derive(Deserialize)]
+struct Read {
+    range: ByteRange,
+    bytes: Vec<u8>,
+    coverage: Coverage,
+}
+
+#[derive(Deserialize)]
+struct Stored {
+    pieces: BTreeMap<u64, Read>,
+    generation: u64,
+}
+
+impl Serialize for Kept {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        #[derive(Serialize)]
+        struct Kept<'a> {
+            pieces: BTreeMap<u64, Written<'a>>,
+            generation: u64,
+        }
+        Kept {
+            pieces: self.pieces.values().flat_map(Piece::written).collect(),
+            generation: self.generation,
+        }
+        .serialize(serializer)
+    }
+}
+
+impl From<Stored> for Kept {
+    fn from(stored: Stored) -> Self {
+        let mut kept = Self {
+            pieces: BTreeMap::new(),
+            generation: stored.generation,
+            fresh: None,
+            torn: false,
+        };
+        let mut last: Option<Piece> = None;
+        for (start, read) in stored.pieces {
+            let end = last.as_ref().map_or(0, |last| last.range.end);
+            let held = ByteRange::new(
+                read.range.start,
+                read.range.start.saturating_add(read.bytes.len() as u64),
+            );
+            kept.torn |= start != read.range.start
+                || start < end
+                || !read.range.covers(held)
+                || !read.coverage.runs().all(|run| held.covers(run.range));
+            if kept.torn {
+                break;
+            }
+            let mut piece = Piece::of(read);
+            last = match last.take() {
+                Some(mut last) if last.range.end == start => {
+                    last.range.end = piece.range.end;
+                    last.take_in(&mut piece);
+                    Some(last)
+                }
+                Some(last) => {
+                    kept.pieces.insert(last.range.start, last);
+                    Some(piece)
+                }
+                None => Some(piece),
+            };
+        }
+        if let Some(last) = last {
+            kept.pieces.insert(last.range.start, last);
+        }
+        kept
+    }
 }
 
 // MessagePack reads both its byte strings and the earlier integer arrays
@@ -55,10 +372,100 @@ pub(crate) mod collected {
     }
 }
 
+// How many kept bytes this thread held deliveries against, for a test.
+#[cfg(test)]
+pub(crate) mod compared {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COMPARED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add(bytes: u64) {
+        COMPARED.with(|count| count.set(count.get() + bytes));
+    }
+
+    pub(crate) fn count() -> u64 {
+        COMPARED.with(Cell::get)
+    }
+}
+
 impl Piece {
-    // The part of the range its bytes reach.
-    fn held(&self) -> ByteRange {
-        ByteRange::at(self.range.start, self.bytes.len() as u64)
+    fn new(range: ByteRange) -> Self {
+        Self {
+            range,
+            stretches: Stretches::default(),
+            coverage: Coverage::new(),
+        }
+    }
+
+    // A piece read back: of its bytes, those that arrived.
+    fn of(read: Read) -> Self {
+        let mut piece = Self::new(read.range);
+        for run in read.coverage.runs() {
+            let at = (run.range.start - read.range.start) as usize;
+            if let Some(bytes) = read.bytes.get(at..at + run.range.len() as usize) {
+                piece.stretches.put(run.range.start, bytes);
+            }
+        }
+        piece.coverage = read.coverage;
+        piece
+    }
+
+    fn written(&self) -> Vec<(u64, Written<'_>)> {
+        let first = self.range.start;
+        let mut starts: Vec<u64> = vec![first];
+        starts.extend(
+            self.stretches
+                .iter()
+                .map(|(start, _)| start)
+                .filter(|start| *start > first),
+        );
+        let ends = starts.iter().skip(1).copied().chain([self.range.end]);
+        starts
+            .iter()
+            .zip(ends)
+            .map(|(&start, end)| {
+                let range = ByteRange::new(start, end);
+                let mut coverage = Coverage::new();
+                for run in self.coverage.overlapping(range) {
+                    if let Some(part) = run.range.intersect(range) {
+                        coverage.write(part, run.provenance);
+                    }
+                }
+                let bytes = self
+                    .stretches
+                    .by_start
+                    .get(start)
+                    .map_or(&[][..], Stretch::bytes);
+                let written = Written {
+                    range,
+                    bytes,
+                    coverage,
+                };
+                (start, written)
+            })
+            .collect()
+    }
+
+    // The first offset at which bytes in hand differ from ones that came.
+    fn differs(&self, at: u64, came: &[u8]) -> Option<u64> {
+        let range = ByteRange::at(at, came.len() as u64);
+        self.stretches.within(range).find_map(|(start, held)| {
+            let came = came.get((start - at) as usize..)?;
+            held.iter()
+                .zip(came)
+                .position(|(held, came)| held != came)
+                .map(|offset| start + offset as u64)
+        })
+    }
+
+    // Everything another piece, apart from this one, holds.
+    fn take_in(&mut self, other: &mut Piece) {
+        self.stretches.take_in(std::mem::take(&mut other.stretches));
+        for run in other.coverage.runs() {
+            self.coverage.write(run.range, run.provenance);
+        }
     }
 }
 
@@ -82,29 +489,22 @@ fn first_untrusted(coverage: &Coverage, range: ByteRange, provenance: Provenance
     (at < range.end).then_some(at)
 }
 
-// A piece's bytes at `at..at + len`, grown to reach them.
-fn reach(bytes: &mut Vec<u8>, at: usize, len: usize) -> &mut [u8] {
-    if bytes.len() < at + len {
-        bytes.resize(at + len, 0);
-    }
-    &mut bytes[at..at + len]
-}
-
 impl Kept {
     // Whether restored pieces are ones it could have kept: each under its
     // own start, disjoint, no longer than its range, covered only inside
     // the bytes it holds.
     pub(crate) fn sound(&self) -> bool {
         let mut end = 0;
-        self.pieces.iter().all(|(start, piece)| {
-            let held = piece.held();
-            let fits = *start == piece.range.start
-                && piece.range.start >= end
-                && piece.range.covers(held)
-                && piece.coverage.runs().all(|run| held.covers(run.range));
-            end = piece.range.end;
-            fits
-        })
+        !self.torn
+            && self.pieces.iter().all(|(start, piece)| {
+                let fits = *start == piece.range.start
+                    && piece.range.start >= end
+                    && piece.coverage.runs().all(|run| {
+                        piece.range.covers(run.range) && piece.stretches.slice(run.range).is_some()
+                    });
+                end = piece.range.end;
+                fits
+            })
     }
 
     // How many bytes are kept.
@@ -121,9 +521,17 @@ impl Kept {
     pub(crate) fn held(&self) -> (usize, usize) {
         self.pieces
             .values()
-            .fold((0, 0), |(held, allocated), piece| {
-                (held + piece.bytes.len(), allocated + piece.bytes.capacity())
-            })
+            .map(|piece| piece.stretches.held())
+            .fold((0, 0), |all, piece| (all.0 + piece.0, all.1 + piece.1))
+    }
+
+    // How many pieces hold their bytes or how they arrived in a map.
+    #[cfg(test)]
+    pub(crate) fn mapped(&self) -> usize {
+        self.pieces
+            .values()
+            .filter(|piece| piece.stretches.by_start.mapped() || piece.coverage.mapped())
+            .count()
     }
 
     pub(crate) fn want(&mut self, range: ByteRange) {
@@ -142,8 +550,16 @@ impl Kept {
             .collect();
         touching.reverse();
         if let [start] = touching.as_slice()
-            && self.pieces[start].range.covers(range)
+            && let Some(piece) = self.pieces.get_mut(start)
+            && piece.range.start <= range.start
         {
+            let end = piece.range.end;
+            if range.end <= end {
+                return;
+            }
+            // One piece that only reaches further keeps what it holds.
+            piece.range.end = range.end;
+            self.wanted(ByteRange::new(end, range.end));
             return;
         }
         let mut merged = range;
@@ -154,22 +570,26 @@ impl Kept {
                 merged.end.max(piece.range.end),
             );
         }
-        let mut grown = Piece {
-            range: merged,
-            bytes: Vec::new(),
-            coverage: Coverage::new(),
-        };
+        let mut grown = Piece::new(merged);
         for start in touching {
-            if let Some(piece) = self.pieces.remove(&start) {
-                let at = (piece.range.start - merged.start) as usize;
-                reach(&mut grown.bytes, at, piece.bytes.len()).copy_from_slice(&piece.bytes);
-                for run in piece.coverage.runs() {
-                    grown.coverage.write(run.range, run.provenance);
-                }
+            if let Some(mut piece) = self.pieces.remove(&start) {
+                grown.take_in(&mut piece);
             }
         }
         self.pieces.insert(merged.start, grown);
+        self.wanted(range);
+    }
+
+    fn wanted(&mut self, range: ByteRange) {
+        self.fresh = Some(self.fresh.map_or(range, |fresh| {
+            ByteRange::new(fresh.start.min(range.start), fresh.end.max(range.end))
+        }));
         self.generation += 1;
+    }
+
+    // What was wanted since the last absorb, as far as it lies in `range`.
+    pub(crate) fn wanted_in(&self, range: ByteRange) -> Option<ByteRange> {
+        self.fresh?.intersect(range)
     }
 
     // The wanted ranges inside `range`, clipped to it, in order.
@@ -214,9 +634,8 @@ impl Kept {
             };
             let from = &bytes
                 [(overlap.start - range.start) as usize..(overlap.end - range.start) as usize];
-            let at = (overlap.start - piece.range.start) as usize;
             first_untrusted(&piece.coverage, overlap, provenance).is_some()
-                || piece.bytes.get(at..at + from.len()) != Some(from)
+                || piece.stretches.slice(overlap) != Some(from)
         })
     }
 
@@ -229,6 +648,7 @@ impl Kept {
         bytes: &[u8],
         provenance: Provenance,
     ) -> Option<u64> {
+        self.fresh = None;
         let mut changed: Option<u64> = None;
         // The pieces meeting the range: those starting before its end, back
         // to the first that ends at or before its start.
@@ -243,18 +663,16 @@ impl Kept {
             };
             let from = &bytes
                 [(overlap.start - range.start) as usize..(overlap.end - range.start) as usize];
-            let at = (overlap.start - piece.range.start) as usize;
+            #[cfg(test)]
+            compared::add(overlap.len());
+            // Bytes not in hand yet are not trusted either, so the first of
+            // them is never missed.
             let trusted = first_untrusted(&piece.coverage, overlap, provenance);
-            let into = reach(&mut piece.bytes, at, from.len());
-            let differs = into
-                .iter()
-                .zip(from)
-                .position(|(held, came)| held != came)
-                .map(|offset| overlap.start + offset as u64);
+            let differs = piece.differs(overlap.start, from);
             let Some(first) = [trusted, differs].into_iter().flatten().min() else {
                 continue;
             };
-            into.copy_from_slice(from);
+            piece.stretches.put(overlap.start, from);
             piece.coverage.write(overlap, provenance);
             changed = Some(changed.map_or(first, |was| was.min(first)));
         }
@@ -269,8 +687,7 @@ impl Kept {
         if !piece.coverage.covered(range) {
             return None;
         }
-        let at = (range.start - piece.range.start) as usize;
-        Some(&piece.bytes[at..at + range.len() as usize])
+        piece.stretches.slice(range)
     }
 
     pub(crate) fn verified(&self, range: ByteRange) -> bool {
@@ -287,9 +704,10 @@ impl Kept {
                 let Some(part) = run.range.intersect(range) else {
                     continue;
                 };
-                let at = (part.start - piece.range.start) as usize;
-                let bytes = piece.bytes[at..at + part.len() as usize].to_vec();
-                taken.push((part, bytes, run.provenance));
+                let Some(bytes) = piece.stretches.slice(part) else {
+                    continue;
+                };
+                taken.push((part, bytes.to_vec(), run.provenance));
             }
         }
         self.forget(range);
@@ -310,9 +728,10 @@ impl Kept {
         let Some(run) = piece.coverage.overlapping(ByteRange::at(offset, 1)).next() else {
             return &[];
         };
-        let at = (offset - piece.range.start) as usize;
-        let end = (run.range.end - piece.range.start) as usize;
-        &piece.bytes[at..end]
+        piece
+            .stretches
+            .slice(ByteRange::new(offset, run.range.end))
+            .unwrap_or(&[])
     }
 
     // How the run in hand at `offset`, the one `from` reads, arrived.
@@ -346,10 +765,8 @@ impl Kept {
             .next_back()
             .map_or(0, |(start, _)| *start);
         self.pieces.range(first..).flat_map(|(_, piece)| {
-            piece.coverage.runs().map(move |run| {
-                let at = (run.range.start - piece.range.start) as usize;
-                let bytes = &piece.bytes[at..at + run.range.len() as usize];
-                (run.range, bytes, run.provenance)
+            piece.coverage.runs().filter_map(move |run| {
+                Some((run.range, piece.stretches.slice(run.range)?, run.provenance))
             })
         })
     }
@@ -418,7 +835,16 @@ mod tests {
         generation: u64,
     }
 
+    // As that writer kept them: zeros between bytes that came apart.
     fn arrays(kept: &Kept) -> ArrayKept {
+        let filled = |piece: &Piece| {
+            let mut bytes = Vec::new();
+            for (start, stretch) in piece.stretches.iter() {
+                bytes.resize((start - piece.range.start) as usize, 0);
+                bytes.extend_from_slice(stretch);
+            }
+            bytes
+        };
         ArrayKept {
             pieces: kept
                 .pieces
@@ -428,7 +854,7 @@ mod tests {
                         *start,
                         ArrayPiece {
                             range: piece.range,
-                            bytes: piece.bytes.clone(),
+                            bytes: filled(piece),
                             coverage: piece.coverage.clone(),
                         },
                     )
@@ -446,9 +872,10 @@ mod tests {
             (256, vec![0xc5, 1, 0]),
             (65_557, vec![0xc6, 0, 1, 0, 21]),
         ] {
-            let piece = Piece {
+            let bytes: Vec<u8> = (0..length).map(|index| index as u8).collect();
+            let piece = Written {
                 range: ByteRange::at(10, length),
-                bytes: (0..length).map(|index| index as u8).collect(),
+                bytes: &bytes,
                 coverage: Coverage::new(),
             };
             let encoded = rmp_serde::to_vec(&piece).unwrap();
@@ -493,11 +920,15 @@ mod tests {
             assert_eq!(rmp_serde::to_vec(&from_reader).unwrap(), new);
         }
 
-        // The unchanged Vec<u8> reader also accepts MessagePack's binary form.
+        // The unchanged Vec<u8> reader also accepts MessagePack's binary form,
+        // and holds the same bytes: a piece with a hole reaches it as pieces
+        // that touch.
         let older: ArrayKept = rmp_serde::from_slice(&new).unwrap();
-        assert_eq!(rmp_serde::to_vec(&older).unwrap(), old);
-        let older: ArrayKept = rmp_serde::from_read(std::io::Cursor::new(&new)).unwrap();
-        assert_eq!(rmp_serde::to_vec(&older).unwrap(), old);
+        let read: ArrayKept = rmp_serde::from_read(std::io::Cursor::new(&new)).unwrap();
+        for older in [older, read] {
+            let again: Kept = rmp_serde::from_slice(&rmp_serde::to_vec(&older).unwrap()).unwrap();
+            assert_eq!(again, kept);
+        }
     }
 
     #[test]
@@ -623,5 +1054,116 @@ mod tests {
         let mut missing = Vec::new();
         kept.missing(declared, &mut missing);
         assert_eq!(missing, vec![ByteRange::new(64, 1 << 62)]);
+    }
+
+    // Two bytes a gibibyte apart in one wanted range are two bytes kept, and
+    // the hole between them is still missing.
+    #[test]
+    fn bytes_that_land_past_a_hole_are_kept_without_the_hole() {
+        const FAR: u64 = 1 << 30;
+        let mut kept = Kept::default();
+        kept.want(ByteRange::new(0, 2 * FAR));
+        kept.absorb(ByteRange::new(0, 1), &[3], Provenance::Fresh);
+        kept.absorb(ByteRange::at(FAR, 1), &[5], Provenance::Fresh);
+        let (held, allocated) = kept.held();
+        assert_eq!(held, 2);
+        assert!(allocated <= 64, "{allocated}");
+        assert_eq!(kept.read(ByteRange::at(FAR, 1)), Some(&[5][..]));
+        assert_eq!(kept.from(1), &[] as &[u8]);
+        // Wanted wider, it is still two.
+        kept.want(ByteRange::new(0, 4 * FAR));
+        assert_eq!(kept.held().0, 2);
+        let mut missing = Vec::new();
+        kept.missing(ByteRange::new(0, FAR + 1), &mut missing);
+        assert_eq!(missing, vec![ByteRange::new(1, FAR)]);
+    }
+
+    // Bytes that come last first are kept once each, side by side, and moved
+    // no more than an append would move them.
+    #[test]
+    fn bytes_that_come_last_first_are_kept_side_by_side() {
+        const LEN: usize = 200_000;
+        let bytes: Vec<u8> = (0..LEN).map(|at| (at % 251) as u8).collect();
+        let whole = ByteRange::new(0, LEN as u64);
+        let mut kept = Kept::default();
+        kept.want(whole);
+        for start in (0..LEN).step_by(100).rev() {
+            let range = ByteRange::at(start as u64, 100);
+            kept.absorb(range, &bytes[start..start + 100], Provenance::Fresh);
+            let (held, allocated) = kept.held();
+            assert_eq!(held, LEN - start);
+            assert!(allocated <= 2 * held, "{allocated} for {held}");
+        }
+        assert_eq!(kept.read(whole), Some(&bytes[..]));
+    }
+
+    // Wants and deliveries in any order, against a map of single bytes: what
+    // is kept, how it arrived, where the first change was and how much is
+    // held, live and read back from facts.
+    #[test]
+    fn whatever_order_bytes_come_in_exactly_what_came_is_kept() {
+        const SPACE: u64 = 1_200;
+        let kinds = [Provenance::Fresh, Provenance::Damaged, Provenance::Repaired];
+        let mut seed = 0x9e37_79b9_u64;
+        let mut next = move |bound: u64| {
+            seed ^= seed << 13;
+            seed ^= seed >> 7;
+            seed ^= seed << 17;
+            seed % bound
+        };
+        for _ in 0..40 {
+            let mut kept = Kept::default();
+            // Each wanted offset, with its byte once it came.
+            let mut model: BTreeMap<u64, Option<(u8, Provenance)>> = BTreeMap::new();
+            for step in 0..60 {
+                let start = next(SPACE);
+                let range = ByteRange::new(start, start + 1 + next(150));
+                if step % 6 == 0 {
+                    kept.want(range);
+                    for at in range.start..range.end {
+                        model.entry(at).or_default();
+                    }
+                } else {
+                    let bytes: Vec<u8> = (range.start..range.end)
+                        .map(|at| (at % 7 + next(8) / 7) as u8)
+                        .collect();
+                    let kind = kinds[next(kinds.len() as u64) as usize];
+                    let mut first = None;
+                    for (at, held) in model.range_mut(range.start..range.end) {
+                        let came = Some((bytes[(at - range.start) as usize], kind));
+                        if *held != came {
+                            first = first.or(Some(*at));
+                            *held = came;
+                        }
+                    }
+                    assert_eq!(kept.absorbs(range, &bytes, kind), first.is_some());
+                    assert_eq!(kept.absorb(range, &bytes, kind), first);
+                }
+                let restored: Kept =
+                    rmp_serde::from_slice(&rmp_serde::to_vec(&kept).unwrap()).unwrap();
+                assert_eq!(restored, kept);
+                assert!(restored.sound());
+                let ours: Vec<(u64, u8, Provenance)> = kept
+                    .runs()
+                    .into_iter()
+                    .flat_map(|(range, bytes, kind)| {
+                        (range.start..range.end)
+                            .zip(bytes.iter().copied())
+                            .map(move |(at, byte)| (at, byte, kind))
+                    })
+                    .collect();
+                let came: Vec<(u64, u8, Provenance)> = model
+                    .iter()
+                    .filter_map(|(at, held)| held.map(|(byte, kind)| (*at, byte, kind)))
+                    .collect();
+                assert_eq!(ours, came);
+                assert_eq!(kept.held().0, came.len());
+                let probe = ByteRange::at(next(SPACE), 1 + next(60));
+                let expected: Option<Vec<u8>> = (probe.start..probe.end)
+                    .map(|at| model.get(&at).copied().flatten().map(|(byte, _)| byte))
+                    .collect();
+                assert_eq!(kept.read(probe).map(<[u8]>::to_vec), expected);
+            }
+        }
     }
 }

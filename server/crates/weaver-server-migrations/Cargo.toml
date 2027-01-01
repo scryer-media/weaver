@@ -16,12 +16,14 @@ getrandom = { workspace = true, default-features = false }
 hex = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 sqlx = { workspace = true }
 tokio = { workspace = true }
 toml = { workspace = true }
 tracing = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-history = { path = "../weaver-server-history" }
 weaver-server-ingest = { path = "../weaver-server-ingest" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
@@ -37,6 +39,10 @@ tempfile = { workspace = true }
 [build-dependencies]
 blake3 = { workspace = true }
 serde = { workspace = true }
-serde_json = { workspace = true }
+weaver-json = { workspace = true }
 toml = { workspace = true }
 zstd = { workspace = true }
+
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

@@ -4,6 +4,7 @@
 use super::*;
 use crate::pipeline::graph::status::Claim;
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 fn pending() -> (Job, MemberId, Vec<u8>) {
     let mut job = Job::new(PLENTY);
@@ -19,10 +20,10 @@ fn pending() -> (Job, MemberId, Vec<u8>) {
         .crc32 = Some(crc32(&bytes));
     // A recorded backing can be returned from a restored envelope without
     // a runtime fold. Keep its bytes and ownership, just as that transfer does.
-    job.writer
-        .files_mut(NodeId::ROOT)
-        .leaves
-        .insert(member, Leaf::at(job.dir.path(), "payload.bin"));
+    job.writer.files_mut(NodeId::ROOT).leaves.insert(
+        member,
+        Leaf::at(&Location::local(job.dir.path()), "payload.bin"),
+    );
     assert!(
         !job.writer
             .fails_its_checksum(&job.tree, NodeId::ROOT, member)
@@ -48,7 +49,7 @@ fn pend(job: &mut Job, name: &str) -> MemberId {
     job.writer
         .files_mut(NodeId::ROOT)
         .leaves
-        .insert(member, Leaf::at(job.dir.path(), name));
+        .insert(member, Leaf::at(&Location::local(job.dir.path()), name));
     assert!(
         !job.writer
             .fails_its_checksum(&job.tree, NodeId::ROOT, member)
@@ -423,10 +424,10 @@ fn a_member_a_set_rebuilt_whole_is_closed_and_judged_once() {
         assert!(!job.root().get(member).unwrap().closed);
         // A recorded backing with no runtime fold, as a restore returns it:
         // the verdict needs a check that reads the file.
-        job.writer
-            .files_mut(NodeId::ROOT)
-            .leaves
-            .insert(member, Leaf::at(job.dir.path(), "video.mkv"));
+        job.writer.files_mut(NodeId::ROOT).leaves.insert(
+            member,
+            Leaf::at(&Location::local(job.dir.path()), "video.mkv"),
+        );
 
         let set = job.writer.sets(&job.tree)[0].1;
         let mut build = job.build();
@@ -564,7 +565,7 @@ fn a_stale_read_error_cannot_fail_replacement_backing() {
     let check = job.writer.take_verification(&job.tree).unwrap();
     std::fs::remove_file(job.dir.path().join("payload.bin")).unwrap();
     let verified = check.run(&Default::default());
-    let mut replacement = Leaf::at(job.dir.path(), "payload.bin");
+    let mut replacement = Leaf::at(&Location::local(job.dir.path()), "payload.bin");
     replacement
         .write(LoopSite::LeafWrite, 0, &bytes, None, false)
         .unwrap();
@@ -609,7 +610,7 @@ fn restoring_a_pending_check_cannot_assume_the_stated_checksum_passed() {
     let state = job.writer.file_state(NodeId::ROOT, member);
     let mut restored = NamespaceWriter::new(
         1,
-        job.dir.path().to_owned(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_owned()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );

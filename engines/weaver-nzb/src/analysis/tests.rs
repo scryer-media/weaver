@@ -176,7 +176,7 @@ fn no_identifying_text_survives_in_json_or_text() {
         &files,
     );
     let report = report_of(&xml);
-    let json = report.to_json().to_ascii_lowercase();
+    let json = report.to_json().unwrap().to_ascii_lowercase();
     let text = report.to_text().to_ascii_lowercase();
     assert!(!json.contains(sentinel), "json leaks: {json}");
     assert!(!text.contains(sentinel), "text leaks: {text}");
@@ -376,6 +376,68 @@ fn range_named_par2_volumes_declare_the_blocks_between() {
         .collect();
     sets.sort();
     assert_eq!(sets, vec![(6, 58), (7, 105)]);
+}
+
+// Many recovery sets beside many payload files: each finds its own by where
+// their names sort, and answers what reading every name would.
+#[test]
+fn each_recovery_set_finds_the_files_that_bear_its_name() {
+    let mut files = Vec::new();
+    for n in 0..40 {
+        files.push(file(
+            format!("\"Show.{n}.mkv\" yEnc (1/2)"),
+            segments(&format!("m{n}"), "example.invalid", 2, 100 + n),
+        ));
+        files.push(file(
+            format!("\"show.{n}.par2\" yEnc (1/1)"),
+            segments(&format!("p{n}"), "example.invalid", 1, 10),
+        ));
+    }
+    let (nzb, diagnostics) = parse_nzb_with_diagnostics(&nzb_xml(&[], &files)).unwrap();
+    let report = analyze(&nzb, &diagnostics, NOW);
+    let found: Vec<_> = report
+        .layout
+        .par2_sets
+        .iter()
+        .map(|set| (set.protected_files, set.protected_bytes))
+        .collect();
+    let read: Vec<_> = (0..40)
+        .map(|n| {
+            let prefix = format!("show.{n}");
+            (0..40u64)
+                .filter(|other| format!("show.{other}.mkv").starts_with(&prefix))
+                .fold((0, 0), |(files, bytes), other| {
+                    (files + 1, bytes + 2 * (100 + other))
+                })
+        })
+        .collect();
+    assert_eq!(found, read);
+}
+
+#[test]
+fn files_join_the_set_first_named_whatever_the_case() {
+    let post = |name: &str, id: &str| {
+        file(
+            format!("\"{name}\" yEnc (1/1)"),
+            segments(id, "example.invalid", 1, 100),
+        )
+    };
+    let files = [
+        post("b.part1.rar", "b1"),
+        post("a.part1.rar", "a1"),
+        post("B.part2.rar", "b2"),
+        post("A.part2.rar", "a2"),
+        post("b.part3.rar", "b3"),
+    ];
+    let (nzb, diagnostics) = parse_nzb_with_diagnostics(&nzb_xml(&[], &files)).unwrap();
+    let report = analyze(&nzb, &diagnostics, NOW);
+    let volumes: Vec<_> = report
+        .layout
+        .archive_sets
+        .iter()
+        .map(|set| set.volumes)
+        .collect();
+    assert_eq!(volumes, [3, 2]);
 }
 
 #[test]
@@ -591,7 +653,7 @@ fn text_fits_a_fenced_block() {
 #[test]
 fn json_round_trips_through_a_value() {
     let report = report_of(&nzb_xml(&[], &clean_release()));
-    let value: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    let value: weaver_json::Value = weaver_json::from_str(&report.to_json().unwrap()).unwrap();
     assert_eq!(value["identity"]["schema_version"], REPORT_SCHEMA_VERSION);
     assert_eq!(value["layout"]["archive_sets"][0]["token"], "a1");
     assert_eq!(value["layout"]["archive_sets"][0]["scheme"], "partNN.rar");

@@ -10,6 +10,7 @@ use super::*;
 use crate::jobs::handle::RestoreJobRequest;
 use crate::jobs::outline_persistence::JobsOutlinePersistenceInternalQueries;
 use crate::jobs::queries::JobsQueries;
+use crate::jobs::unread::ParkedUnread;
 use crate::pipeline::queue::{Change, JobRow, QueueInner};
 
 // How many jobs the window holds in dispatch order.
@@ -38,14 +39,19 @@ pub(crate) fn waits_its_turn(status: &JobStatus, paused_resume_status: Option<&J
 // and its stored NZB outline, as a restart reads it.
 pub(crate) struct ParkedLoads {
     db: crate::Database,
-    markers: Vec<(JobId, Result<tokio::sync::oneshot::Receiver<()>, String>)>,
+    markers: Vec<(
+        JobId,
+        Result<tokio::sync::oneshot::Receiver<()>, ParkedUnread>,
+    )>,
 }
 
 impl ParkedLoads {
     // Each job read back, in the order named, from its row and outline,
     // spread over the cores. A job with no outline yet reads its stored NZB
     // once for one.
-    pub(crate) async fn read(self) -> Vec<(JobId, Result<Option<RestoreJobRequest>, String>)> {
+    pub(crate) async fn read(
+        self,
+    ) -> Vec<(JobId, Result<Option<RestoreJobRequest>, ParkedUnread>)> {
         let Self { db, markers } = self;
         if markers.is_empty() {
             return Vec::new();
@@ -55,9 +61,7 @@ impl ParkedLoads {
         for (id, marker) in markers {
             ids.push(id);
             let reached = match marker {
-                Ok(marker) => marker
-                    .await
-                    .map_err(|_| "database writer queue closed".to_string()),
+                Ok(marker) => marker.await.map_err(|_| ParkedUnread::WriterClosed),
                 Err(error) => Err(error),
             };
             if let Err(error) = reached {
@@ -76,7 +80,7 @@ impl ParkedLoads {
                 Ok(HashMap::new())
             } else {
                 db.load_job_outlines(Some(&reached))
-                    .map_err(|error| error.to_string())
+                    .map_err(|error| ParkedUnread::Read(error.into()))
             };
             let mut outlines = match outlines {
                 Ok(outlines) => outlines,
@@ -113,16 +117,16 @@ fn load_parked_job(
     db: &crate::Database,
     job_id: JobId,
     outline: Option<crate::ingest::outline::NzbOutline>,
-) -> Result<Option<RestoreJobRequest>, String> {
+) -> Result<Option<RestoreJobRequest>, ParkedUnread> {
     let Some(recovered) = db
         .load_active_job_row(job_id)
-        .map_err(|error| error.to_string())?
+        .map_err(|error| ParkedUnread::Read(error.into()))?
     else {
         return Ok(None);
     };
     let (spec, summaries) = crate::operations::read_stored_files(db, job_id, &recovered, outline)
-        .map_err(|error| error.to_string())?
-        .map_err(|error| error.to_string())?;
+        .map_err(|error| ParkedUnread::Read(error.into()))?
+        .map_err(|error| ParkedUnread::Nzb(error.into()))?;
     Ok(Some(crate::operations::restore_request(
         job_id, recovered, spec, summaries,
     )))
@@ -270,7 +274,7 @@ impl Pipeline {
                 let marker = self
                     .db
                     .queue_job_writes_marker(id)
-                    .map_err(|error| error.to_string());
+                    .map_err(|error| ParkedUnread::Queue(error.into()));
                 (id, marker)
             })
             .collect();
@@ -285,7 +289,7 @@ impl Pipeline {
     pub(crate) fn take_parked_load<T>(
         &mut self,
         id: JobId,
-        loaded: Result<Option<T>, String>,
+        loaded: Result<Option<T>, ParkedUnread>,
     ) -> Option<T> {
         match loaded {
             Ok(Some(request)) => {
@@ -360,7 +364,7 @@ impl Pipeline {
             for id in &evicted_set {
                 if let Some(mut row) = inner.job_mut(*id) {
                     let reason = self.stored_wait_reason(&row, login_refusals);
-                    row.report.job.download_wait_reason = reason.map(std::borrow::Cow::into_owned);
+                    row.report.job.download_wait_reason = reason;
                 }
             }
             Change::changed(())

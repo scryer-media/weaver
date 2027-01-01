@@ -4,8 +4,11 @@
 # plan: name, files, groups, From, servers that may post. `servers` lists
 # server ids to post to, in order, in place of the profile's; leave it out
 # to take the profile's, or give [] for every server that allows posting.
-# The choice is kept with the job. Refused with POSTING_DISABLED while
-# posting is off, POSTING_SERVERS_INVALID for an unknown or repeated id.
+# The choice is kept with the job. `archivePassword` encrypts a SEVEN_Z
+# job's archive; `passwordInNzb` (default true) puts it in the NZB. Refused
+# with POSTING_DISABLED while posting is off, POSTING_SERVERS_INVALID for an
+# unknown or repeated id, POSTING_PASSWORD_INVALID for a password that
+# cannot be used (`reason` says why).
 # Scope: CONTROL.
 # Variables: {"input": {"name": "Holiday photos", "baseDir": "/data/complete/photos",
 #   "inputs": ["2026"], "profile": null, "overrides": {"groups": ["alt.binaries.test"]},

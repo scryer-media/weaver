@@ -1,0 +1,20 @@
+# Read. What a webhook is owed and was sent, latest first, 25 a page.
+# before: nextBefore of the page before; it is null on the last page. cause
+# says why it is waiting or failed; at is in milliseconds since 1970.
+# Scope: ADMIN.
+# Variables: {"webhookId": 1, "before": null}
+query WebhookDeliveries($webhookId: Int!, $before: Int) {
+  webhookDeliveries(webhookId: $webhookId, limit: 25, before: $before) {
+    deliveries {
+      id
+      at
+      event
+      outcome
+      cause
+      httpStatus
+      attempts
+      durationMs
+    }
+    nextBefore
+  }
+}

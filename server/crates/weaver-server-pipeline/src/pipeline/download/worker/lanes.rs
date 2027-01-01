@@ -108,9 +108,11 @@ impl Pipeline {
     // So the ledger is no longer written to. It is *derived*: a segment enters
     // exactly one terminal state on the pending→terminal edge fired here, and
     // `failed_bytes` is the sum of the declared sizes of the segments holding
-    // one. The size is the NZB's declaration, never a served size, because a
-    // segment that fails has no served size worth the name — and because
-    // health has to mean the same thing whatever a hostile server sends.
+    // one, but for an article the feed abandoned: nothing says it is gone, so
+    // its bytes are kept apart. The size is the NZB's declaration, never a
+    // served size, because a segment that fails has no served size worth the
+    // name — and because health has to mean the same thing whatever a hostile
+    // server sends.
     //
     // Every path that retires a segment comes through here, including the ones
     // with no wire outcome at all (see the foreign-layout breaker). Returns
@@ -142,20 +144,20 @@ impl Pipeline {
             }
         }
         let jobs = &self.jobs;
-        self.given_up
-            .entry(job_id)
-            .or_insert_with(|| {
-                jobs.get(&job_id)
-                    .map_or_else(crate::pipeline::post_health::GivenUp::default, |state| {
-                        crate::pipeline::post_health::GivenUp::new(&state.spec)
-                    })
-            })
-            .give_up(seg_id, Some(terminal_state), declared_bytes);
+        let given_up = self.given_up.entry(job_id).or_insert_with(|| {
+            jobs.get(&job_id)
+                .map_or_else(crate::pipeline::post_health::GivenUp::default, |state| {
+                    crate::pipeline::post_health::GivenUp::new(&state.spec)
+                })
+        });
+        let failed_before = given_up.failed_bytes();
+        given_up.give_up(seg_id, Some(terminal_state), declared_bytes);
+        let failed_now = given_up.failed_bytes() - failed_before;
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         crate::pipeline::post_health::note_booked(seg_id, terminal_state);
         self.note_gap_support_fact(seg_id, terminal_state);
         if let Some(state) = self.jobs.get_mut(&job_id) {
-            state.failed_bytes = state.failed_bytes.saturating_add(declared_bytes);
+            state.failed_bytes = state.failed_bytes.saturating_add(failed_now);
         }
         let uu_released = self.skip_failed_uu_segment(seg_id);
         // This ordinal will not be asked for again, which is the last thing
@@ -230,7 +232,7 @@ impl Pipeline {
     pub(in crate::pipeline) fn derived_failed_bytes(&self, job_id: JobId) -> u64 {
         self.given_up
             .get(&job_id)
-            .map_or(0, crate::pipeline::post_health::GivenUp::bytes)
+            .map_or(0, crate::pipeline::post_health::GivenUp::failed_bytes)
     }
 
     // The failed bytes to write into the terminal record, pinned to what the
@@ -618,7 +620,7 @@ impl Pipeline {
                 transfer_ms: explorer
                     .transfer()
                     .map(|transfer| transfer.as_secs_f64() * 1000.0),
-                latency_band: explorer.latency_band().map(|band| band.label().to_string()),
+                latency_band: explorer.latency_band(),
                 pipeline_depth: u32::from(explorer.current_depth()),
                 pinned_sequential: explorer.pin_held(),
             })
@@ -922,10 +924,10 @@ impl Pipeline {
                         1,
                     );
                 }
-                let failure = DownloadFailure::from_lane_acquire_failure(error.nntp_error());
                 // A refusal one server gave is that server's answer for the
                 // articles, so the result names it the way a fetch would.
                 let source_server_idx = error.server().map(|server| server.0);
+                let failure = DownloadFailure::from_lane_acquire_failure(refusal_of(error));
                 let policy_blocked = failure.kind == DownloadFailureKind::ServerQuota;
                 let DownloadBatchLease {
                     lane_id,
@@ -1086,15 +1088,20 @@ impl Pipeline {
     ) {
         // A `&'static str` per kind rather than a formatted name: this is on
         // the failure path of every dispatch pass while a server is refusing.
-        let metric = match error.kind() {
-            "provider_capacity" => "download.owned_lane.acquire_failed.provider_capacity",
-            "route_capacity" => "download.owned_lane.acquire_failed.route_capacity",
-            "local_capacity" => "download.owned_lane.acquire_failed.local_capacity",
-            "server_recovering" => "download.owned_lane.acquire_failed.server_recovering",
-            "credentials_refused" => "download.owned_lane.acquire_failed.credentials_refused",
-            "no_eligible_server" => "download.owned_lane.acquire_failed.no_eligible_server",
-            "selection_contended" => "download.owned_lane.acquire_failed.selection_contended",
-            _ => "download.owned_lane.acquire_failed.other",
+        use weaver_nntp::client::BlockingBodyLaneAcquireError as Refused;
+        let metric = match error {
+            Refused::ProviderCapacity(_) => "download.owned_lane.acquire_failed.provider_capacity",
+            Refused::RouteCapacity(_) => "download.owned_lane.acquire_failed.route_capacity",
+            Refused::LocalCapacity => "download.owned_lane.acquire_failed.local_capacity",
+            Refused::ServerRecovering => "download.owned_lane.acquire_failed.server_recovering",
+            Refused::CredentialsRefused { .. } => {
+                "download.owned_lane.acquire_failed.credentials_refused"
+            }
+            Refused::NoEligibleServer => "download.owned_lane.acquire_failed.no_eligible_server",
+            Refused::SelectionContended => "download.owned_lane.acquire_failed.selection_contended",
+            Refused::GroupsNotCarried { .. } | Refused::Other(_) => {
+                "download.owned_lane.acquire_failed.other"
+            }
         };
         weaver_server_base::runtime::perf_probe::record_value(metric, 1);
         self.last_owned_lane_acquire_failure_at = Some(Instant::now());
@@ -1124,7 +1131,7 @@ impl Pipeline {
             .collect();
         // Losing a selection race to another lane is ordinary and retries at
         // once. Only a window that swallowed more of them is worth a warning.
-        if error.kind() == "selection_contended" && suppressed_since_last == 0 {
+        if matches!(error, Refused::SelectionContended) && suppressed_since_last == 0 {
             debug!(
                 job_id = lease.job_id.0,
                 kind = error.kind(),
@@ -1252,5 +1259,25 @@ impl Pipeline {
         self.publish_active_stage_metrics();
         #[cfg(any(test, feature = "pipeline-test-fixtures"))]
         self.audit_lane_holdings();
+    }
+}
+
+// What the server or its connection answered a lane that did not open.
+// Capacity, selection and an empty candidate list are the lane's own.
+fn refusal_of(
+    error: weaver_nntp::client::BlockingBodyLaneAcquireError,
+) -> Option<weaver_nntp::NntpError> {
+    use weaver_nntp::client::BlockingBodyLaneAcquireError as Refused;
+
+    match error {
+        Refused::ProviderCapacity(error)
+        | Refused::RouteCapacity(error)
+        | Refused::Other(error)
+        | Refused::CredentialsRefused { error, .. }
+        | Refused::GroupsNotCarried { error, .. } => Some(error),
+        Refused::LocalCapacity
+        | Refused::ServerRecovering
+        | Refused::NoEligibleServer
+        | Refused::SelectionContended => None,
     }
 }

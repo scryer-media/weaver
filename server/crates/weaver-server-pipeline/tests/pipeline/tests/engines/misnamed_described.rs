@@ -9,9 +9,9 @@
 
 use super::harness::{Post, Scenario, par2_volumes_sliced, payload, run};
 use super::rar::delivered;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::single_member_rar4_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "imageset.jpg";
 const FRAME: usize = 32 * 1024;

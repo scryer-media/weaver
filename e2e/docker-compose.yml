@@ -99,7 +99,7 @@ services:
       retries: 10
 
   # Fixed RSS/NZB source for the RSS-ingress release-gate flow. It intentionally
-  # exercises feed parsing and NZB retrieval, not an indexer implementation.
+  # exercises feed parsing and NZB retrieval, not a search of anything.
   rss-fixture:
     image: ${E2E_WEAVER_PLAYWRIGHT_IMAGE:-weaver-e2e-playwright:local}
     pull_policy: never
@@ -186,6 +186,7 @@ services:
       - weaver-downloads:/data/complete
       - weaver-e2e-clock:/e2e-clock
       - weaver-watch-folder:/watch-folder
+      - weaver-script-io:/script-io
       - nntp-certs:/certs:ro
       - ./services/weaver/weaver.toml:/config-src/weaver.toml:ro
     environment:
@@ -231,7 +232,7 @@ services:
       WEAVER_HTTP_ALLOWED_HOSTS: "${E2E_WEAVER_ALLOWED_HOSTS:-weaver}"
     entrypoint: ["/bin/sh", "-lc"]
     command:
-      - if [ -n "$${WEAVER_E2E_CLOCK_INITIAL:-}" ] && [ ! -f /e2e-clock/now ]; then (umask 077 && printf '%s\n' "$${WEAVER_E2E_CLOCK_INITIAL}" > /e2e-clock/now) && chown "${PUID:-1000}:${PGID:-1000}" /e2e-clock/now; fi && mkdir -p /config /data /data/complete /watch-folder && chown -R "${PUID:-1000}:${PGID:-1000}" /config /data /watch-folder && cp /config-src/weaver.toml /config/weaver.toml && sed -i -e "s/host = \"nntp\"/host = \"$${WEAVER_NNTP_HOST:-nntp}\"/g" -e "s/host = \"nntp2\"/host = \"$${WEAVER_NNTP_BACKUP_HOST:-nntp2}\"/g" -e "0,/port = 119/s/port = 119/port = $${WEAVER_NNTP_PORT:-119}/" -e "0,/port = 119/s/port = 119/port = $${WEAVER_NNTP_BACKUP_PORT:-119}/" /config/weaver.toml && exec /entrypoint.sh -c /config/weaver.toml serve --port 9090 --base-url "$${WEAVER_BASE_URL:-/}"
+      - if [ -n "$${WEAVER_E2E_CLOCK_INITIAL:-}" ] && [ ! -f /e2e-clock/now ]; then (umask 077 && printf '%s\n' "$${WEAVER_E2E_CLOCK_INITIAL}" > /e2e-clock/now) && chown "${PUID:-1000}:${PGID:-1000}" /e2e-clock/now; fi && mkdir -p /config /data /data/complete /watch-folder /script-io && chown -R "${PUID:-1000}:${PGID:-1000}" /config /data /watch-folder /script-io && cp /config-src/weaver.toml /config/weaver.toml && sed -i -e "s/host = \"nntp\"/host = \"$${WEAVER_NNTP_HOST:-nntp}\"/g" -e "s/host = \"nntp2\"/host = \"$${WEAVER_NNTP_BACKUP_HOST:-nntp2}\"/g" -e "0,/port = 119/s/port = 119/port = $${WEAVER_NNTP_PORT:-119}/" -e "0,/port = 119/s/port = 119/port = $${WEAVER_NNTP_BACKUP_PORT:-119}/" /config/weaver.toml && exec /entrypoint.sh -c /config/weaver.toml serve --port 9090 --base-url "$${WEAVER_BASE_URL:-/}"
     healthcheck:
       test: ["CMD-SHELL", "wget -q --spider \"http://127.0.0.1:9090$${WEAVER_BASE_URL:-/}\""]
       interval: 5s
@@ -350,6 +351,9 @@ services:
       - weaver-downloads:/weaver-downloads:ro
       - weaver-e2e-clock:/e2e-clock
       - weaver-watch-folder:/watch-folder
+      # Where the script fixtures write their records and wait on their
+      # gates: outside Weaver's data folder, so it can be opened to scripts.
+      - weaver-script-io:/script-io
       # Live-mount the spec sources over the image's baked copy so editing a
       # flow takes effect on the next `compose run` without rebuilding the
       # playwright image. node_modules, config, and reporters stay from the
@@ -411,6 +415,8 @@ volumes:
     x-e2e-owner: puid
   weaver-e2e-clock:
   weaver-watch-folder:
+    x-e2e-owner: puid
+  weaver-script-io:
     x-e2e-owner: puid
   weaver-postgres-data:
   nzbget-downloads:

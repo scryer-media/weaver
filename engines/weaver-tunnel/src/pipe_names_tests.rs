@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::pipe::{DialError, Dialed, Dialer, DnsServer, Purpose, Target};
+use std::{sync::Arc, time::Duration};
 
 fn proxy(system_fallback: bool) -> Names {
     Names::new(
@@ -23,7 +25,7 @@ fn a_stage_with_no_proxy_fails_its_lookups_when_the_profile_does_not_fall_back()
     let Naming::Refused(reason) = proxy(false).at_egress(false) else {
         panic!("a proxy-less stage was answered");
     };
-    assert!(reason.contains("has no proxy"), "{reason}");
+    assert_eq!(reason, NamesRefused::NoProxy);
 }
 
 #[test]
@@ -56,7 +58,7 @@ fn a_wireguard_hop_that_lists_no_dns_servers_fails_the_lookup_when_the_proxy_ans
         let Naming::Refused(reason) = proxy(system_fallback).at_hop("hop", Some(&[])) else {
             panic!("a WireGuard hop with no DNS servers was answered");
         };
-        assert_eq!(reason, "the WireGuard proxy lists no DNS servers");
+        assert_eq!(reason, NamesRefused::TunnelListsNone);
     }
 }
 
@@ -114,8 +116,8 @@ fn an_inner_proxys_address_is_asked_below_its_hop_or_of_the_host() {
 enum Named {
     Host,
     Proxy,
-    Refused(String),
-    ProxyOnly(&'static str),
+    Refused(NamesRefused),
+    I2pOnly,
     AtEgress {
         servers: Vec<DnsServer>,
         trust: Trust,
@@ -129,12 +131,62 @@ enum Named {
 }
 
 const PATH: &str = "hop-path";
-const NO_PROXY: &str = "the route's DNS is answered by its proxy, and this stage has no proxy";
-const NO_EGRESS: &str = "the route's DNS servers have no egress to be asked from";
-const CARRIER_LISTS_NONE: &str = "the WireGuard proxy carrying this proxy lists no DNS servers";
-const TUNNEL_LISTS_NONE: &str = "the WireGuard proxy lists no DNS servers";
-const ONLY_WIREGUARD_VALIDATES: &str = "only a WireGuard proxy's answers can be validated here";
-const REFUSED: &str = "the profile cannot be read";
+const REFUSED: NamesRefused = NamesRefused::ProfileMissing(5);
+
+// What a lookup that nothing may answer says for each cause.
+#[test]
+fn each_refusal_says_its_cause() {
+    let said = [
+        (
+            NamesRefused::Unscoped,
+            "no route's DNS profile is in scope for this lookup",
+        ),
+        (REFUSED, "DNS profile 5 does not exist"),
+        (
+            NamesRefused::ListMissing("home".into()),
+            "DNS profile home names a server list that does not exist",
+        ),
+        (
+            NamesRefused::ListUnreadable {
+                list: 3,
+                fault: StoredFault::new(std::io::Error::other("not the stored form")),
+            },
+            "the stored servers of DNS server list 3 cannot be read (not the stored form)",
+        ),
+        (NamesRefused::EgressMissing(9), "egress 9 does not exist"),
+        (
+            NamesRefused::ProxyProfileUnset,
+            "the proxy's DNS profile is not set",
+        ),
+        (
+            NamesRefused::PoolLegUnnamed,
+            "the pool's leg names by no DNS profile",
+        ),
+        (
+            NamesRefused::NoEgress,
+            "the route's DNS servers have no egress to be asked from",
+        ),
+        (
+            NamesRefused::NoProxy,
+            "the route's DNS is answered by its proxy, and this stage has no proxy",
+        ),
+        (
+            NamesRefused::CarrierListsNone,
+            "the WireGuard proxy carrying this proxy lists no DNS servers",
+        ),
+        (
+            NamesRefused::TunnelListsNone,
+            "the WireGuard proxy lists no DNS servers",
+        ),
+        (
+            NamesRefused::OnlyWireGuardValidates,
+            "only a WireGuard proxy's answers can be validated here",
+        ),
+    ];
+    for (refused, words) in said {
+        assert_eq!(refused.to_string(), words);
+    }
+}
 
 // The one held slot whose answers and sessions the naming holds.
 fn slot_of(
@@ -159,7 +211,7 @@ fn seen(names: &Names, naming: Naming) -> Named {
         Naming::Host => Named::Host,
         Naming::Proxy => Named::Proxy,
         Naming::Refused(reason) => Named::Refused(reason),
-        Naming::ProxyOnly { suffix } => Named::ProxyOnly(suffix),
+        Naming::I2pOnly => Named::I2pOnly,
         Naming::Servers {
             servers,
             trust,
@@ -227,7 +279,7 @@ fn tunnel_servers() -> Vec<DnsServer> {
 // `own` the names' own endpoint flag and `has_egress` whether the names
 // have an egress to ask listed servers from.
 fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Named {
-    let refused = |reason: &str| Named::Refused(reason.to_owned());
+    let refused = Named::Refused;
     let at_egress = |servers: Vec<DnsServer>, trust: Trust| {
         if has_egress {
             Named::AtEgress {
@@ -236,7 +288,7 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
                 slot: "egress".to_owned(),
             }
         } else {
-            refused(NO_EGRESS)
+            refused(NamesRefused::NoEgress)
         }
     };
     let through_hop = |servers: Vec<DnsServer>, trust: Trust| Named::ThroughHop {
@@ -245,7 +297,7 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
         slot: PATH.to_owned(),
     };
     match (choice, cell) {
-        (DnsChoice::Refused(reason), _) => refused(reason),
+        (DnsChoice::Refused(reason), _) => refused(reason.clone()),
         // At the egress.
         (DnsChoice::System, Cell::Egress { .. }) => Named::Host,
         (DnsChoice::Proxy { .. }, Cell::Egress { caller }) if caller || own => Named::Host,
@@ -258,7 +310,7 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
             if *system_fallback {
                 Named::Host
             } else {
-                refused(NO_PROXY)
+                refused(NamesRefused::NoProxy)
             }
         }
         (DnsChoice::Weaver { trust, .. }, Cell::Egress { .. }) => at_egress(listed(), *trust),
@@ -266,14 +318,14 @@ fn expected(choice: &DnsChoice, cell: Cell, own: bool, has_egress: bool) -> Name
         (DnsChoice::System, Cell::Hop { .. }) if !own => Named::Host,
         (DnsChoice::System, Cell::Hop { tunnel }) => match tunnel {
             HopKind::Lists => through_hop(tunnel_servers(), Trust::AsSent),
-            HopKind::ListsNone => refused(CARRIER_LISTS_NONE),
+            HopKind::ListsNone => refused(NamesRefused::CarrierListsNone),
             HopKind::NotATunnel => Named::Proxy,
         },
         (DnsChoice::Proxy { trust, .. }, Cell::Hop { tunnel }) => match (tunnel, trust) {
             (HopKind::Lists, trust) => through_hop(tunnel_servers(), *trust),
-            (HopKind::ListsNone, _) => refused(TUNNEL_LISTS_NONE),
+            (HopKind::ListsNone, _) => refused(NamesRefused::TunnelListsNone),
             (HopKind::NotATunnel, Trust::AsSent) => Named::Proxy,
-            (HopKind::NotATunnel, Trust::Validate) => refused(ONLY_WIREGUARD_VALIDATES),
+            (HopKind::NotATunnel, Trust::Validate) => refused(NamesRefused::OnlyWireGuardValidates),
         },
         (DnsChoice::Weaver { trust, .. }, Cell::Hop { .. }) if own => through_hop(listed(), *trust),
         (
@@ -304,7 +356,7 @@ fn the_naming_policy_gives_each_cell_of_its_table() {
         4,
         std::time::Duration::from_secs(30),
     ));
-    let mut choices = vec![DnsChoice::Refused(REFUSED.into()), DnsChoice::System];
+    let mut choices = vec![DnsChoice::Refused(REFUSED), DnsChoice::System];
     for trust in [Trust::AsSent, Trust::Validate] {
         for system_fallback in [false, true] {
             choices.push(DnsChoice::Proxy {
@@ -359,40 +411,124 @@ fn the_naming_policy_gives_each_cell_of_its_table() {
     assert_eq!(checked, 200);
 }
 
-#[test]
-fn a_naming_that_hands_its_proxy_only_its_own_names_refuses_the_rest() {
-    use crate::pipe::{DialError, OutsideNaming, Purpose, Target};
-    use std::{io, net::IpAddr};
-    let naming = Naming::ProxyOnly { suffix: ".i2p" };
-    let target = |host: &str, addresses: Vec<IpAddr>| Target {
+fn asked_of(host: &str, addresses: Vec<std::net::IpAddr>, purpose: Purpose) -> Target {
+    Target {
         host: host.into(),
         port: 80,
-        purpose: Purpose::Probe,
+        purpose,
         addresses,
-    };
-    assert!(naming.admit(&target("site.i2p", Vec::new())).is_ok());
-    assert!(naming.admit(&target("SITE.I2P", Vec::new())).is_ok());
-    for refused in [
-        target("192.0.2.1", Vec::new()),
-        target("2001:db8::1", Vec::new()),
-        target("example.com", Vec::new()),
-        target("i2p", Vec::new()),
-        target("site.i2p", vec!["192.0.2.1".parse().unwrap()]),
-    ] {
-        let Err(DialError::Destination(error)) = naming.admit(&refused) else {
-            panic!("{} was let through", refused.host);
-        };
-        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+    }
+}
+
+// The names the canonical test takes for I2P's: a root dot and a bare `i2p`
+// included.
+const I2P_NAMES: [&str; 4] = ["site.i2p", "SITE.I2P", "site.i2p.", "i2p"];
+
+#[test]
+fn an_i2p_naming_takes_i2p_names_and_refuses_the_rest() {
+    let naming = Naming::I2pOnly;
+    for name in I2P_NAMES {
         assert!(
-            error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<OutsideNaming>())
+            naming
+                .admit(&asked_of(name, Vec::new(), Purpose::Probe))
+                .is_ok(),
+            "{name}"
         );
     }
-    // Every other naming admits what it is handed.
-    assert!(
-        Naming::Proxy
-            .admit(&target("192.0.2.1", Vec::new()))
-            .is_ok()
-    );
+    for refused in [
+        asked_of("192.0.2.1", Vec::new(), Purpose::Probe),
+        asked_of("2001:db8::1", Vec::new(), Purpose::Probe),
+        asked_of("example.com", Vec::new(), Purpose::Probe),
+        asked_of("noti2p", Vec::new(), Purpose::Probe),
+        asked_of(
+            "site.i2p",
+            vec!["192.0.2.1".parse().unwrap()],
+            Purpose::Probe,
+        ),
+    ] {
+        assert!(
+            matches!(naming.admit(&refused), Err(DialError::NotAnI2pName { .. })),
+            "{} was let through",
+            refused.host
+        );
+    }
+}
+
+// A dialer that counts what it is asked to dial and answers none of it.
+#[derive(Default)]
+struct Asked(std::sync::atomic::AtomicUsize);
+#[async_trait::async_trait]
+impl Dialer for Asked {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn crate::i2p::I2pLeg>> {
+        None
+    }
+    async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
+        self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        Err(DialError::SessionBudget)
+    }
+    fn budget(&self) -> Duration {
+        Duration::from_secs(300)
+    }
+    fn describe(&self) -> String {
+        "asked".into()
+    }
+}
+
+// Every naming but I2P's refuses an I2P name, and asks no resolver it holds
+// for it: not its servers, not through the hop, not the host.
+#[tokio::test]
+async fn an_i2p_name_off_i2p_is_refused_before_any_resolver_is_asked() {
+    let asked = Arc::new(Asked::default());
+    let servers = || vec![DnsServer::plain("192.0.2.53".parse().unwrap())];
+    let namings = [
+        Naming::Host,
+        Naming::Proxy,
+        Naming::Refused(NamesRefused::NoProxy),
+        Naming::servers_own(servers(), Trust::AsSent, asked.clone()),
+        Naming::proxy_servers_own(servers(), Trust::AsSent),
+    ];
+    for naming in &namings {
+        for name in I2P_NAMES {
+            let target = asked_of(name, Vec::new(), Purpose::Probe);
+            assert!(matches!(
+                naming.admit(&target),
+                Err(DialError::I2pNameOffI2p { .. })
+            ));
+            let resolved = naming
+                .resolve(asked.as_ref(), 1, name, Duration::from_secs(300))
+                .await;
+            assert!(matches!(resolved, Err(DialError::I2pNameOffI2p { .. })));
+        }
+        for name in ["example.com", "192.0.2.1", "noti2p"] {
+            assert!(
+                naming
+                    .admit(&asked_of(name, Vec::new(), Purpose::Probe))
+                    .is_ok()
+            );
+        }
+    }
+    assert_eq!(asked.0.load(std::sync::atomic::Ordering::SeqCst), 0);
+}
+
+// The bare egress is a leg that does not end at an I2P proxy: it dials no
+// I2P name, looks none up, and one that is a proxy's own address fails the
+// route rather than the destination.
+#[tokio::test]
+async fn an_egress_dials_and_looks_up_no_i2p_name() {
+    let egress = crate::test_support::loopback::egress(0, Duration::from_secs(300));
+    let name = "off-the-egress.i2p";
+    let dialed = egress
+        .dial(&asked_of(name, Vec::new(), Purpose::Probe))
+        .await;
+    assert!(matches!(dialed, Err(DialError::I2pNameOffI2p { .. })));
+    let resolved = egress.resolve(name).await;
+    assert!(matches!(resolved, Err(DialError::I2pNameOffI2p { .. })));
+    assert!(egress.resolve_blocking(name).is_err());
+    let endpoint = Purpose::ProxyEndpoint {
+        proxy: 2,
+        carrying: None,
+    };
+    let dialed = egress.dial(&asked_of(name, Vec::new(), endpoint)).await;
+    assert!(matches!(dialed, Err(DialError::Egress(_))));
+    assert_eq!(crate::resolution::host_asked::count(|host| host == name), 0);
 }

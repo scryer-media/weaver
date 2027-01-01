@@ -21,6 +21,25 @@ const en: LocaleDictionary = {
   "applicationUpgrade.install": "Install v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver cannot update this installation in-app ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "in-app updates are switched off",
+  "applicationUpgrade.eligibility.managed_by_docker": "it runs in Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "it is managed by Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "a Windows supervisor manages it",
+  "applicationUpgrade.eligibility.managed_by_winget": "it is managed by WinGet",
+  "applicationUpgrade.eligibility.eligible": "it can be updated",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "its folder layout is not supported",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "its folder is not writable",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS runs the app from a temporary copy",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "the app is on a read-only volume",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "the app was not started from its menu bar icon",
   "applicationUpgrade.failed": "The update to v{{version}} failed: {{error}}",
   "applicationUpgrade.githubUnavailable":
     "GitHub is temporarily unavailable. Please try upgrading again later.",
@@ -56,6 +75,7 @@ const en: LocaleDictionary = {
   "status.postProcessing": "Post-processing",
   "status.awaitingQueueScripts": "Waiting for queue scripts",
   "status.moving": "Moving",
+  "status.sending": "Sending to share",
   "status.complete": "Complete",
   "status.failed": "Failed",
   "status.paused": "Paused",
@@ -65,6 +85,7 @@ const en: LocaleDictionary = {
   "phase.repairing": "Repairing",
   "phase.extracting": "Extracting",
   "phase.moving": "Moving",
+  "phase.sending": "Sending to share",
 
   // Actions
   "action.pause": "Pause",

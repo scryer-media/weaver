@@ -254,13 +254,13 @@ async fn a_connection_starts_one_pex_sender_however_many_handshakes_name_ut_pex(
     let h = Harness::seeding("pex_sender_once").await;
     let (peer, _rx) = h.peer("203.0.113.2:50002");
     assert!(h.advertised(&peer).ut_pex.is_some());
-    let senders = peer.tx.strong_count();
+    let senders = peer.tx.holders();
     let mut hs = ExtendedHandshake::new();
     hs.m.ut_pex = Some(1);
     for _ in 0..3 {
         (&peer).on_extended_handshake(&hs).unwrap();
     }
-    assert_eq!(peer.tx.strong_count(), senders + 1);
+    assert_eq!(peer.tx.holders(), senders + 1);
 }
 
 // A PEX tick taken late puts the next a full minute after it: a peer held
@@ -317,7 +317,8 @@ async fn a_private_torrent_added_with_every_discovery_on_does_none() {
         h.handle().discovery(),
         crate::session::Discovery {
             dht: false,
-            lsd: false
+            lsd: false,
+            i2p_dht: false,
         }
     );
 }
@@ -353,13 +354,13 @@ async fn a_private_torrent_sends_no_pex_to_a_peer_that_speaks_it() {
     hs.p = Some(6881);
     (&listed).on_extended_handshake(&hs).unwrap();
     let (told, mut told_rx) = h.peer("203.0.113.2:50002");
-    let senders = told.tx.strong_count();
+    let senders = told.tx.holders();
     let mut hs = ExtendedHandshake::new();
     hs.m.ut_pex = Some(1);
     (&told).on_extended_handshake(&hs).unwrap();
     assert!(h.advertised(&told).ut_pex.is_none());
     // No PEX sender holds the connection's queue, so none can ever send.
-    assert_eq!(told.tx.strong_count(), senders);
+    assert_eq!(told.tx.holders(), senders);
 
     tokio::time::advance(Duration::from_secs(120)).await;
     while let Ok(request) = told_rx.try_recv() {
@@ -386,8 +387,8 @@ async fn a_session_without_dht_sets_no_dht_bit_and_sends_no_port() {
 }
 
 // libtorrent `peer_connection::incoming_dht_port` adds the named node on
-// each PORT; here a connection's repeat of the port it named last adds
-// nothing, and another port is a node to add.
+// each PORT; here a connection's repeat of a port it named adds nothing,
+// and another port is a node to add.
 #[tokio::test]
 async fn a_repeated_dht_port_names_no_new_node() {
     let h = Harness::new("dht_port_repeat").await;
@@ -404,7 +405,51 @@ async fn a_repeated_dht_port_names_no_new_node() {
     assert!(!news(6881));
     port(6882).await.unwrap();
     assert!(!news(6882));
-    assert!(news(6881));
+    assert!(!news(6881));
+    assert!(news(6883));
+}
+
+// A peer that names two ports in turn, and new ones between them, has at
+// most DHT_PORTS_PER_PEER nodes pinged for the whole connection.
+#[tokio::test]
+async fn a_peer_naming_ports_in_turn_starts_a_few_pings_at_most() {
+    let udp = Arc::new(HeldUdp::default());
+    let opts = SessionOptions {
+        dht: Some(crate::DhtSessionConfig {
+            bootstrap_addrs: Some(Vec::new()),
+            ..Default::default()
+        }),
+        socket_factory: udp.clone(),
+        ..isolated_session_opts(false)
+    };
+    let h = Harness::build_on(
+        "dht_ports_in_turn",
+        0x00,
+        opts,
+        MemoryStorageFactory::default().clone_box(),
+    )
+    .await;
+    let dht = h._session.get_dht().unwrap().clone();
+    let mut node_side = udp.take(dht.listen_addr());
+    let (peer, _rx) = h.peer("127.0.0.1:6881");
+    for n in 0..10_000u16 {
+        let port = match n % 4 {
+            0 | 2 => 7000,
+            1 => 7001,
+            _ => 10_000 + n,
+        };
+        (&peer)
+            .on_received_message(Message::Port(port))
+            .await
+            .unwrap();
+    }
+    // No ping has had its turn to go out: all there are wait.
+    assert_eq!(dht.added_nodes_waiting(), crate::dht::DHT_PORTS_PER_PEER);
+    let mut pinged = BTreeSet::new();
+    for _ in 0..crate::dht::DHT_PORTS_PER_PEER {
+        pinged.insert(node_side.sent.recv().await.unwrap().1.port());
+    }
+    assert_eq!(pinged, BTreeSet::from([7000, 7001, 10_003, 10_007]));
 }
 
 // libtorrent `bt_peer_connection::write_dht_port` after the handshake to a
@@ -443,7 +488,7 @@ async fn our_dht_port_goes_once_to_a_dht_peer_and_its_port_adds_its_node() {
         .unwrap();
     assert!(matches!(
         bit_rx.try_recv(),
-        Ok(WriterRequest::Message(Message::Port(p))) if p == our_port
+        Ok(WriterRequest::Answer(Answer::Port(p))) if p == our_port
     ));
 
     let (no_bit, mut no_bit_rx) = h.peer("127.0.0.1:6882");
@@ -461,7 +506,7 @@ async fn our_dht_port_goes_once_to_a_dht_peer_and_its_port_adds_its_node() {
         .unwrap();
     assert!(matches!(
         no_bit_rx.try_recv(),
-        Ok(WriterRequest::Message(Message::Port(p))) if p == our_port
+        Ok(WriterRequest::Answer(Answer::Port(p))) if p == our_port
     ));
     (&no_bit)
         .on_received_message(Message::Port(node.port()))
@@ -538,7 +583,7 @@ async fn the_port_message_names_the_udp_port_mapped_for_the_dhts_socket() {
         (&peer)
             .on_handshake(handshake(true), ConnectionKind::Tcp, false)
             .unwrap();
-        let Ok(WriterRequest::Message(Message::Port(port))) = rx.try_recv() else {
+        let Ok(WriterRequest::Answer(Answer::Port(port))) = rx.try_recv() else {
             panic!("no PORT");
         };
         (peer, rx, port)
@@ -624,7 +669,7 @@ async fn the_port_message_ignores_a_mapping_of_a_socket_the_dht_does_not_run_ove
         .unwrap();
     assert!(matches!(
         rx.try_recv(),
-        Ok(WriterRequest::Message(Message::Port(p))) if p == own
+        Ok(WriterRequest::Answer(Answer::Port(p))) if p == own
     ));
 }
 
@@ -645,7 +690,11 @@ impl Harness {
 fn holepunch_sent(rx: &mut PeerRx) -> Vec<UtHolepunch> {
     std::iter::from_fn(|| rx.try_recv().ok())
         .filter_map(|r| match r {
-            WriterRequest::Message(Message::Extended(ExtendedMessage::UtHolepunch(m))) => Some(m),
+            WriterRequest::Message(Message::Extended(ExtendedMessage::UtHolepunch(m)))
+            | WriterRequest::Answer(Answer::Holepunch(m)) => Some(m),
+            WriterRequest::Answer(Answer::Introduction { addr, .. }) => {
+                Some(UtHolepunch::Connect(addr))
+            }
             _ => None,
         })
         .collect()
@@ -945,7 +994,7 @@ async fn our_pex_message_lists_each_connected_peer_where_it_listens_flagged_for_
         peer.on_extended_handshake(&hs).unwrap();
     };
     let utp = |addr: &str| {
-        let (tx, rx) = unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         h.peers
             .add_incoming(
                 crate::peer_handle::PeerHandle::from(sock(addr)),

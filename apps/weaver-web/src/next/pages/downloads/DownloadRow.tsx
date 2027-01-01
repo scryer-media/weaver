@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { memo, useContext, useMemo, useRef } from "react";
+import { memo, useCallback, useContext, useMemo, useRef } from "react";
 import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
 import { seedingGoalProgress, type TorrentSummaryData } from "@/lib/torrents";
-import { isActiveStatus, statusToken } from "@/lib/status-tokens";
+import {
+  isActiveStatus,
+  statusToken,
+  type JobStatus,
+} from "@/lib/status-tokens";
 import { Bar, Square } from "@/next/components/chrome";
+import type { MenuPoint } from "@/next/components/ContextMenu";
 import { CheckBox } from "@/next/components/controls";
 import { PhaseBars, useJobProgress } from "@/next/components/PhaseBars";
 import { RateCounter } from "@/next/components/RateCounter";
@@ -40,6 +45,7 @@ export const DownloadRow = memo(function DownloadRow({
   statusTitle,
   onPause,
   onCancel,
+  onMenu,
   seeding = null,
   seedingColumn = false,
 }: {
@@ -51,7 +57,7 @@ export const DownloadRow = memo(function DownloadRow({
   /** Ticked for a bulk action. */
   picked: boolean;
   onPick: (id: number) => void;
-  statusLabel: (status: string) => string;
+  statusLabel: (status: JobStatus) => string;
   /** What stands in for time left while the download is held; null to show its estimate. */
   held: string | null;
   /** Why the download is held back despite its status, in a word: `ISP cap`. */
@@ -62,6 +68,8 @@ export const DownloadRow = memo(function DownloadRow({
   onPause: (id: number, paused: boolean) => void;
   /** Ask to cancel the download; the page confirms first. */
   onCancel: (id: number) => void;
+  /** Open the row's menu at a point. */
+  onMenu: (id: number, at: MenuPoint) => void;
   /** A seeding or stopped torrent's ratio and upload rate. */
   seeding?: TorrentSummaryData | null;
   /** Whether the queue draws the seeding column, so a row without figures keeps it empty. */
@@ -103,6 +111,10 @@ export const DownloadRow = memo(function DownloadRow({
     ),
     [job.id, name, onPick, picked, t],
   );
+  const openMenu = useCallback(
+    (at: MenuPoint) => onMenu(job.id, at),
+    [job.id, onMenu],
+  );
 
   return (
     <ListRow
@@ -111,6 +123,7 @@ export const DownloadRow = memo(function DownloadRow({
       picked={picked}
       onClick={() => onSelect(job.id)}
       onDoubleClick={() => onOpen(job.id)}
+      onMenu={openMenu}
       title={name}
       testId={torrentIds.queueRow(job.id)}
       lead={lead}
@@ -402,8 +415,11 @@ const RowActions = memo(function RowActions({
  * it had while it stays in the same status, so its speed line stays put. A
  * new status starts from its own rate, never one carried over from the last.
  */
-export function useHeldRate(rate: number, activeStatus: string | null): number {
-  const last = useRef<{ status: string | null; rate: number }>({
+export function useHeldRate(
+  rate: number,
+  activeStatus: JobStatus | null,
+): number {
+  const last = useRef<{ status: JobStatus | null; rate: number }>({
     status: null,
     rate: 0,
   });

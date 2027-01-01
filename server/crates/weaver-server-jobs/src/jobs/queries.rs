@@ -2,32 +2,38 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::assembly::{DetectedArchiveIdentity, DetectedArchiveKind, FileCoverage};
+use super::job_failure::StoredFailureCause;
+use super::model::{DownloadState, PostState, RunState, StoredState, StoredStatus};
 use super::record::{ActiveFileIdentity, FileIdentitySource, RecoveredJob};
+use super::root_phase::RootPhase;
+use super::stored_word::StoredWord;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
+use weaver_server_db::persistence::store_fault::JobStoreFault;
 use weaver_server_db::persistence::{
     StateError,
     connection::Database,
     sql_runtime::{SqlArg, SqlRuntime, max_rows_for_engine},
 };
+use weaver_server_disk::store::Location;
 
 type PersistedNzbRecord = (PathBuf, Option<Vec<u8>>);
 
 // What `Database::load_install_row_facts` reads for one job.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct InstallRowFacts {
-    pub staging_dir: Option<PathBuf>,
+    pub staging_dir: Option<Location>,
     pub server_attribution: Option<String>,
     pub support_facts: Option<String>,
     pub has_checkpoint: bool,
 }
 
 fn md5_from_bytes(bytes: Vec<u8>) -> Result<[u8; 16], StateError> {
-    bytes.try_into().map_err(|value: Vec<u8>| {
-        StateError::Database(format!("invalid MD5 length: {}", value.len()))
-    })
+    bytes
+        .try_into()
+        .map_err(|value: Vec<u8>| StateError::from(JobStoreFault::Md5Length(value.len())))
 }
 
 // The root phase of a graph job, which is its status while it runs its
@@ -35,7 +41,7 @@ fn md5_from_bytes(bytes: Vec<u8>) -> Result<[u8; 16], StateError> {
 pub fn save_active_job_root_phase(
     db: &Database,
     job_id: JobId,
-    phase: &'static str,
+    phase: RootPhase,
 ) -> Result<(), StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
@@ -43,7 +49,7 @@ pub fn save_active_job_root_phase(
             datastore.write_exec(),
             "UPDATE active_jobs SET root_phase = {} WHERE job_id = {}",
             &[
-                SqlArg::Text(phase.to_string()),
+                SqlArg::Text(phase.as_str().to_string()),
                 SqlArg::I64(job_id.0 as i64),
             ],
         )
@@ -55,7 +61,7 @@ pub fn save_active_job_root_phase(
 pub fn load_active_job_root_phase(
     db: &Database,
     job_id: JobId,
-) -> Result<Option<String>, StateError> {
+) -> Result<Option<StoredWord<RootPhase>>, StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(
@@ -67,7 +73,8 @@ pub fn load_active_job_root_phase(
         Ok(row
             .map(|row| row.opt_text("root_phase"))
             .transpose()?
-            .flatten())
+            .flatten()
+            .map(StoredWord::read))
     })
 }
 
@@ -231,7 +238,7 @@ pub fn load_install_row_facts(
                         staging_dir: row
                             .opt_text("staging_dir")?
                             .filter(|dir| !dir.is_empty())
-                            .map(PathBuf::from),
+                            .map(|dir| Location::from_text(&dir)),
                         server_attribution: row.opt_text("server_attribution")?,
                         support_facts: row.opt_text("support_facts")?,
                         has_checkpoint: row.bool("has_checkpoint")?,
@@ -308,12 +315,12 @@ pub trait JobsQueries {
         &self,
         job_id: JobId,
     ) -> Result<HashMap<u32, [u8; 16]>, StateError>;
-    fn save_active_job_root_phase(
+    fn save_active_job_root_phase(&self, job_id: JobId, phase: RootPhase)
+    -> Result<(), StateError>;
+    fn load_active_job_root_phase(
         &self,
         job_id: JobId,
-        phase: &'static str,
-    ) -> Result<(), StateError>;
-    fn load_active_job_root_phase(&self, job_id: JobId) -> Result<Option<String>, StateError>;
+    ) -> Result<Option<StoredWord<RootPhase>>, StateError>;
     fn load_active_jobs(&self) -> Result<HashMap<JobId, RecoveredJob>, StateError>;
     fn load_active_job_rows(&self) -> Result<HashMap<JobId, RecoveredJob>, StateError>;
     fn load_active_job(&self, job_id: JobId) -> Result<Option<RecoveredJob>, StateError>;
@@ -353,12 +360,15 @@ impl JobsQueries for SqlDatabase {
     fn save_active_job_root_phase(
         &self,
         job_id: JobId,
-        phase: &'static str,
+        phase: RootPhase,
     ) -> Result<(), StateError> {
         self::save_active_job_root_phase(self, job_id, phase)
     }
 
-    fn load_active_job_root_phase(&self, job_id: JobId) -> Result<Option<String>, StateError> {
+    fn load_active_job_root_phase(
+        &self,
+        job_id: JobId,
+    ) -> Result<Option<StoredWord<RootPhase>>, StateError> {
         self::load_active_job_root_phase(self, job_id)
     }
 
@@ -575,7 +585,7 @@ impl JobsLocalQueries for SqlDatabase {
                 datastore.read_exec(),
                 &format!(
                     "SELECT job_id, nzb_path, output_dir, status, download_state, post_state, run_state, error,
-                        nzb_hash,
+                        failure_cause, nzb_hash,
                         created_at, queued_repair_at_epoch_ms,
                         queued_extract_at_epoch_ms, paused_resume_status,
                         paused_resume_download_state, paused_resume_post_state,
@@ -591,21 +601,41 @@ impl JobsLocalQueries for SqlDatabase {
                     job_id,
                     nzb_hash: nzb_hash_from_bytes(row.bytes("nzb_hash")?),
                     nzb_path: PathBuf::from(row.text("nzb_path")?),
-                    output_dir: PathBuf::from(row.text("output_dir")?),
+                    output_dir: Location::from_text(&row.text("output_dir")?),
                     detected_archives: HashMap::new(),
                     file_identities: HashMap::new(),
                     complete_files: HashSet::new(),
-                    status: row.text("status")?,
-                    download_state: row.opt_text("download_state")?,
-                    post_state: row.opt_text("post_state")?,
-                    run_state: row.opt_text("run_state")?,
+                    status: StoredStatus::read(row.text("status")?),
+                    download_state: StoredState::read(
+                        row.opt_text("download_state")?.as_deref(),
+                        DownloadState::parse,
+                    ),
+                    post_state: StoredState::read(
+                        row.opt_text("post_state")?.as_deref(),
+                        PostState::parse,
+                    ),
+                    run_state: StoredState::read(
+                        row.opt_text("run_state")?.as_deref(),
+                        RunState::parse,
+                    ),
                     error: row.opt_text("error")?,
+                    failure_cause: row
+                        .opt_text("failure_cause")?
+                        .map(StoredFailureCause::of_stored),
                     created_at: row.i64("created_at")? as u64,
                     queued_repair_at_epoch_ms: row.opt_f64("queued_repair_at_epoch_ms")?,
                     queued_extract_at_epoch_ms: row.opt_f64("queued_extract_at_epoch_ms")?,
-                    paused_resume_status: row.opt_text("paused_resume_status")?,
-                    paused_resume_download_state: row.opt_text("paused_resume_download_state")?,
-                    paused_resume_post_state: row.opt_text("paused_resume_post_state")?,
+                    paused_resume_status: row
+                        .opt_text("paused_resume_status")?
+                        .map(StoredStatus::read),
+                    paused_resume_download_state: StoredState::read(
+                        row.opt_text("paused_resume_download_state")?.as_deref(),
+                        DownloadState::parse,
+                    ),
+                    paused_resume_post_state: StoredState::read(
+                        row.opt_text("paused_resume_post_state")?.as_deref(),
+                        PostState::parse,
+                    ),
                     category: row.opt_text("category")?,
                     metadata: Vec::new(),
                     queue_position: row.opt_i64("queue_position")?,
@@ -752,7 +782,7 @@ pub trait JobsInternalQueries {
         job_ids: &[JobId],
     ) -> Result<HashMap<JobId, InstallRowFacts>, StateError>;
     #[cfg(any(test, feature = "test-support"))]
-    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<PathBuf>, StateError>;
+    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<Location>, StateError>;
 }
 
 impl JobsInternalQueries for SqlDatabase {
@@ -786,7 +816,7 @@ impl JobsInternalQueries for SqlDatabase {
     // Where the job's row says it stages the files it delivers: None when
     // the row names no staging directory, or there is no row.
     #[cfg(any(test, feature = "test-support"))]
-    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<PathBuf>, StateError> {
+    fn load_active_job_staging_dir(&self, job_id: JobId) -> Result<Option<Location>, StateError> {
         let datastore = self.datastore();
         self.run_sql_blocking_read(async move {
             Ok(SqlRuntime::fetch_optional(
@@ -799,7 +829,7 @@ impl JobsInternalQueries for SqlDatabase {
             .transpose()?
             .flatten()
             .filter(|dir| !dir.is_empty())
-            .map(PathBuf::from))
+            .map(|dir| Location::from_text(&dir)))
         })
     }
 }

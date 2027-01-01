@@ -34,8 +34,8 @@ use weaver_server_base::clock::{Clock, SystemClock};
 use weaver_tunnel::pipe::HopWatcher;
 
 use super::{
-    EgressBinding, EgressHealth, EgressInterface, LegPath, ProxyFault, ProxyKind, ProxyPool,
-    ProxyProfile, Route, Rung,
+    EgressBinding, EgressHealth, EgressInterface, LegDown, LegPath, ProxyFault, ProxyKind,
+    ProxyPool, ProxyProfile, Route, Rung,
 };
 
 // How long after a route is told down before another down is told for it.
@@ -54,6 +54,22 @@ pub enum RouteKind {
     Pool,
 }
 impl RouteKind {
+    pub const ALL: [Self; 9] = [
+        Self::Interface,
+        Self::SourceAddress,
+        Self::HttpConnect,
+        Self::Http3Connect,
+        Self::Socks5,
+        Self::Ssh,
+        Self::WireGuard,
+        Self::I2p,
+        Self::Pool,
+    ];
+
+    pub fn parse(value: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|kind| kind.as_str() == value)
+    }
+
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Interface => "interface",
@@ -93,7 +109,7 @@ pub struct RouteEvent {
     pub egress_id: u32,
     pub kind: RouteKind,
     pub name: String,
-    pub reason: String,
+    pub reason: Option<LegDown>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -138,7 +154,7 @@ struct Seen {
 struct Failure {
     // When the hop said it, and what it said.
     at: Instant,
-    said: String,
+    said: ProxyFault,
     // Whether the hop worked right until then.
     worked: bool,
 }
@@ -230,7 +246,13 @@ impl State {
     }
     // Each pool used on `egress` with `proxy` in it, as its members are now:
     // up while any member is up, down once every member is down.
-    fn turn_pools(&mut self, egress: u32, proxy: u32, fault: Option<&str>, now: Instant) -> bool {
+    fn turn_pools(
+        &mut self,
+        egress: u32,
+        proxy: u32,
+        fault: Option<LegDown>,
+        now: Instant,
+    ) -> bool {
         let mut turns = Vec::new();
         for &(on, id) in &self.pooled {
             let Some(pool) = self.pools.get(&id) else {
@@ -258,8 +280,8 @@ impl State {
                 continue;
             };
             let reason = match change {
-                RouteChange::Down => fault.unwrap_or_default().to_string(),
-                RouteChange::Up => String::new(),
+                RouteChange::Down => fault.clone(),
+                RouteChange::Up => None,
             };
             turns.push((
                 RouteKey::Pool { egress, pool: id },
@@ -295,7 +317,13 @@ impl State {
     // Proxy `proxy` on `egress` as its hops now say, and each pool with it
     // in, telling what turned. A down gives `fault` as its reason. Returns
     // true when a down now waits for the quiet period to end.
-    fn turn_proxy(&mut self, egress: u32, proxy: u32, fault: Option<&str>, now: Instant) -> bool {
+    fn turn_proxy(
+        &mut self,
+        egress: u32,
+        proxy: u32,
+        fault: Option<&ProxyFault>,
+        now: Instant,
+    ) -> bool {
         let Some(up) = self.hops_say(egress, proxy) else {
             return false;
         };
@@ -303,7 +331,7 @@ impl State {
             return false;
         };
         let (kind, name) = (RouteKind::of_proxy(profile.kind), profile.name.clone());
-        let fault = fault.unwrap_or_default();
+        let fault = fault.filter(|_| !up);
         let event = RouteEvent {
             change: if up {
                 RouteChange::Up
@@ -313,7 +341,7 @@ impl State {
             egress_id: egress,
             kind,
             name: name.clone(),
-            reason: if up { String::new() } else { fault.to_string() },
+            reason: fault.cloned().map(LegDown::ProxyFailing),
         };
         let key = RouteKey::Proxy { egress, proxy };
         let mut waits = false;
@@ -322,8 +350,11 @@ impl State {
         } else {
             self.seen.entry(key).or_default().up = Some(up);
         }
-        let reason = format!("{name}: {fault}");
-        waits |= self.turn_pools(egress, proxy, (!up).then_some(reason.as_str()), now);
+        let reason = fault.map(|fault| LegDown::PoolFailing {
+            member: name,
+            fault: fault.clone(),
+        });
+        waits |= self.turn_pools(egress, proxy, reason, now);
         waits
     }
 }
@@ -512,8 +543,8 @@ impl RouteHealth {
             EgressBinding::SourceAddress { .. } => RouteKind::SourceAddress,
         };
         let (change, reason) = match health {
-            EgressHealth::Up => (RouteChange::Up, String::new()),
-            EgressHealth::Down(reason) => (RouteChange::Down, reason.clone()),
+            EgressHealth::Up => (RouteChange::Up, None),
+            EgressHealth::Down(reason) => (RouteChange::Down, Some(reason.clone())),
             EgressHealth::Unknown => return,
         };
         let event = RouteEvent {
@@ -585,14 +616,13 @@ impl RouteHealth {
                 hop.clone(),
                 Failure {
                     at: now,
-                    said: fault.to_string(),
+                    said: fault.clone(),
                     worked,
                 },
             ),
             None => state.failed.remove(hop),
         };
-        let reason = fault.map(ToString::to_string);
-        let waits = state.turn_proxy(egress, proxy, reason.as_deref(), now);
+        let waits = state.turn_proxy(egress, proxy, fault, now);
         drop(state);
         if waits {
             self.rearm.notify_one();
@@ -607,7 +637,12 @@ impl RouteHealth {
     // now when its last word is a failure said within `within`; one that
     // said nothing, or whose failure is older, does not. One look at the
     // state for them all, and nothing written.
-    pub fn hops_failing(&self, egress: u32, hops: &[&[u32]], within: Duration) -> Option<String> {
+    pub fn hops_failing(
+        &self,
+        egress: u32,
+        hops: &[&[u32]],
+        within: Duration,
+    ) -> Option<ProxyFault> {
         let now = self.clock.now();
         let state = self.state.lock().expect("route health");
         hops.iter().find_map(|chain| {

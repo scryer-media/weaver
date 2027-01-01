@@ -167,7 +167,9 @@ fn modexp(base: &U768, exp: &[u8]) -> U768 {
 }
 
 pub(crate) fn random_private_key() -> [u8; PRIVATE_KEY_LEN] {
-    rand::random()
+    let mut key = [0; PRIVATE_KEY_LEN];
+    crate::random::fill(&mut key);
+    key
 }
 
 /// 2^x mod p.

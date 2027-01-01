@@ -128,7 +128,7 @@ class WeaverService : Service() {
         stopping = false
         readyAt = 0
         val run = ++generation
-        app.model.update { it.copy(phase = Phase.STARTING, origin = null, setupCode = null, activity = null, restartInMs = null) }
+        app.model.update { it.copy(phase = Phase.STARTING, origin = null, setupCode = null, deviceToken = null, activity = null, restartInMs = null) }
         network.start()
         watchVolumes(true)
         val host = Origins.HOST
@@ -162,7 +162,7 @@ class WeaverService : Service() {
         env["TMPDIR"] = cacheDir.path
         env["WEAVER_HTTP_BIND_ADDRESS"] = host
         env["WEAVER_ACCESS_MODE"] = "authenticated"
-        env["WEAVER_REQUIRE_SETUP_CODE"] = "1"
+        env["WEAVER_DEVICE_SESSION"] = "1"
         env["WEAVER_LOG_FORMAT"] = "json"
         env["WEAVER_LOG_FILE"] = logFile(this).path
         env["WEAVER_INTERMEDIATE_DIR"] = File(media, "incomplete").path
@@ -239,6 +239,9 @@ class WeaverService : Service() {
                 sendStorage()
             }
             is HostMessage.SetupCode -> app.model.update { it.copy(setupCode = message.code) }
+            is HostMessage.DeviceSession -> if (!stopping) app.model.update { it.copy(deviceToken = message.token) }
+            // The server asks for the setup code it sends instead.
+            is HostMessage.DeviceSessionUnavailable -> app.model.update { it.copy(deviceToken = null) }
             HostMessage.SetupComplete -> app.model.update { it.copy(setupCode = null) }
             is HostMessage.Activity -> {
                 app.model.update { it.copy(activity = message) }
@@ -311,7 +314,7 @@ class WeaverService : Service() {
             return
         }
         app.model.update {
-            it.copy(phase = Phase.RESTARTING, origin = null, setupCode = null, activity = null, error = reason, restartInMs = delay)
+            it.copy(phase = Phase.RESTARTING, origin = null, setupCode = null, deviceToken = null, activity = null, error = reason, restartInMs = delay)
         }
         updateNotice()
         main.postDelayed(restart, delay)
@@ -325,13 +328,13 @@ class WeaverService : Service() {
         val running = process
         if (running == null) {
             if (app.model.state.phase == Phase.STARTING) {
-                app.model.update { it.copy(phase = Phase.STOPPING, origin = null, setupCode = null) }
+                app.model.update { it.copy(phase = Phase.STOPPING, origin = null, setupCode = null, deviceToken = null) }
             } else {
                 finishStopped()
             }
             return
         }
-        app.model.update { it.copy(phase = Phase.STOPPING, origin = null, setupCode = null, activity = null) }
+        app.model.update { it.copy(phase = Phase.STOPPING, origin = null, setupCode = null, deviceToken = null, activity = null) }
         updateNotice()
         worker.execute { running.terminate(GRACE_MS) }
     }
@@ -350,7 +353,8 @@ class WeaverService : Service() {
     private fun fail(reason: String) {
         generation++
         val tail = synchronized(logTail) { logTail.toList() }
-        val log = tail.mapNotNull { LogRedaction.redact(it, emptyList()) }.takeLast(LOG_SHOWN)
+        val secrets = listOfNotNull(app.model.state.deviceToken?.value)
+        val log = tail.mapNotNull { LogRedaction.redact(it, secrets) }.takeLast(LOG_SHOWN)
         app.model.update { ServerState(phase = Phase.FAILED, error = reason, recentLog = log) }
         Notifications.stopped(this, reason)
         shutDown()

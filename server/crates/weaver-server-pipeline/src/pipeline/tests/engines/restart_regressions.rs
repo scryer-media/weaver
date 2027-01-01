@@ -3,12 +3,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use weaver_server_db::persistence::WriteLabel;
 
 use super::harness::{JOB, Scenario};
 use super::restart_fixtures;
 use crate::jobs::graph_checkpoint::{GraphCheckpoint, JobsGraphCheckpointInternalQueries};
 use crate::jobs::model::SchedulingMemoryEstimate;
 use crate::jobs::queries::JobsQueries;
+pub use crate::pipeline::diagnostics::CheckpointStanding;
 use crate::pipeline::graph::engine::Heard;
 use crate::{DownloadWork, JobId, JobSpec, JobState, Pipeline, SchedulerError};
 
@@ -118,11 +120,11 @@ pub fn admission_decision(
     id: JobId,
     work: &DownloadWork,
     open: &[DownloadWork],
-) -> &'static str {
+) -> CheckpointStanding {
     pipeline
         .checkpoint_admission(id)
         .decision(&work.view(), open)
-        .as_str()
+        .into()
 }
 
 pub fn holds_every_payload(pipeline: &Pipeline, id: JobId) -> bool {
@@ -224,7 +226,7 @@ pub async fn change_checkpoint(pipeline: &Pipeline, sql: &'static str) {
     let datastore = pipeline.db.datastore();
     crate::persistence::sql_runtime::SqlRuntime::run_in_transaction(
         &datastore,
-        "test_change_checkpoint",
+        WriteLabel::Test,
         |tx| {
             Box::pin(async move {
                 let args: Vec<_> = sql
@@ -249,11 +251,11 @@ pub async fn change_checkpoint(pipeline: &Pipeline, sql: &'static str) {
 pub async fn store_candidates(pipeline: &Pipeline, plain: &str) {
     use crate::persistence::sql_runtime::SqlArg;
     let key = pipeline.db.encryption_key().unwrap();
-    let sealed = crate::persistence::encryption::encrypt_value(key, plain).unwrap();
+    let sealed = crate::persistence::encryption::seal_value(key, plain).unwrap();
     let datastore = pipeline.db.datastore();
     crate::persistence::sql_runtime::SqlRuntime::run_in_transaction(
         &datastore,
-        "test_store_candidates",
+        WriteLabel::Test,
         |tx| {
             let sealed = sealed.clone();
             Box::pin(async move {
@@ -274,7 +276,7 @@ pub async fn remove_checkpoint(pipeline: &Pipeline) {
     let datastore = pipeline.db.datastore();
     crate::persistence::sql_runtime::SqlRuntime::run_in_transaction(
         &datastore,
-        "test_drop_checkpoint",
+        WriteLabel::Test,
         |tx| {
             Box::pin(async move {
                 for table in crate::jobs::graph_checkpoint::TABLES {

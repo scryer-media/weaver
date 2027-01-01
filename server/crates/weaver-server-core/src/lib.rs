@@ -29,8 +29,12 @@ pub use weaver_server_pipeline::{
     pipeline, settings,
 };
 pub mod auth;
+pub use weaver_server_base::UrlScheme;
+pub use weaver_server_script_runtimes as script_runtimes;
+pub use weaver_server_secrets as secrets;
 pub use weaver_server_settings::categories;
 pub mod application_upgrade;
+pub mod i2p_starter;
 pub mod operations;
 pub mod persistence;
 pub mod posting;
@@ -38,7 +42,11 @@ pub mod proxies;
 pub mod support;
 pub use weaver_server_torrent_create as torrent_create;
 pub use weaver_server_torrents::{speed_test, torrents};
+pub use weaver_server_webhooks as webhooks;
+#[cfg(test)]
+mod webhook_engine_tests;
 pub use weaver_torrent::core::torrent_metainfo::MAX_TORRENT_FILE_BYTES;
+pub mod script_runtime_source;
 pub mod update_check;
 pub mod vpn_accounts;
 // Transitional, removed in 0.9.1. See the module docs.

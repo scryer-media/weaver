@@ -8,7 +8,7 @@
 // job Partial: furniture is a type people open.
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 

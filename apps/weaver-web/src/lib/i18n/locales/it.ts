@@ -21,6 +21,25 @@ const it: LocaleDictionary = {
   "applicationUpgrade.install": "Installa la v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver non può aggiornare questa installazione dall’applicazione ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "gli aggiornamenti nell’app sono disattivati",
+  "applicationUpgrade.eligibility.managed_by_docker":
+    "è in esecuzione in Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "è gestita da Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "è gestita da un supervisore Windows",
+  "applicationUpgrade.eligibility.managed_by_winget": "è gestita da WinGet",
+  "applicationUpgrade.eligibility.eligible": "può essere aggiornata",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "la struttura della sua cartella non è supportata",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "la sua cartella non è scrivibile",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS esegue l’app da una copia temporanea",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "l’app si trova su un volume di sola lettura",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "l’app non è stata avviata dalla sua icona nella barra dei menu",
   "applicationUpgrade.failed":
     "L'aggiornamento alla v{{version}} è fallito: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -58,6 +77,7 @@ const it: LocaleDictionary = {
   "status.postProcessing": "Post-elaborazione",
   "status.awaitingQueueScripts": "In attesa degli script di coda",
   "status.moving": "Spostamento in corso",
+  "status.sending": "Invio alla condivisione in corso",
   "status.complete": "Completato",
   "status.failed": "Fallito",
   "status.paused": "In pausa",
@@ -67,6 +87,7 @@ const it: LocaleDictionary = {
   "phase.repairing": "Riparazione in corso",
   "phase.extracting": "Estrazione in corso",
   "phase.moving": "Spostamento in corso",
+  "phase.sending": "Invio alla condivisione in corso",
 
   // Actions
   "action.pause": "Pausa",
@@ -90,7 +111,8 @@ const it: LocaleDictionary = {
   "upload.priorityHigh": "Alta",
   "upload.removeFile": "Rimuovi File",
   "upload.rejected": "Il caricamento è stato rifiutato dal server.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "Il caricamento preparato è scaduto. Aggiungi di nuovo il file.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Quota di uscita",
@@ -98,7 +120,7 @@ const it: LocaleDictionary = {
   "jobs.serverQuotaBadge": "Quota server",
   "jobs.serverQuotaEta": "In attesa della quota server",
   "jobs.speedTestBadge": "Test",
-  "jobs.wifiBadge": "No Wi-Fi",
+  "jobs.wifiBadge": "Senza Wi-Fi",
 
   // Table headers
   "table.name": "Nome",

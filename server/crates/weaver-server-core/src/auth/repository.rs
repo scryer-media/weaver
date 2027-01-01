@@ -18,6 +18,7 @@ mod tests {
             created_at,
             expires_at: created_at + 3_600,
             revoked_at: None,
+            sign_in: SignInMethod::Password,
         }
     }
 

@@ -12,7 +12,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::jobs::model::JobStatus;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_set, payload, run};
 use super::restart::restart_row;

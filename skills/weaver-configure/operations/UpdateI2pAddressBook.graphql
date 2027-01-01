@@ -1,0 +1,8 @@
+# Write. Looks for a newer address book of I2P sites now.
+# Contacts GitHub over the outbound route. `true` means it was asked for:
+# I2pAddressBook tells when it has ended (updating) and how (release,
+# updateFailure). Refused with CONFLICT while browsing is off. Scope: ADMIN.
+# Variables: none.
+mutation UpdateI2pAddressBook {
+  updateI2pAddressBook
+}

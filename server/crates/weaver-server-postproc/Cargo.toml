@@ -14,8 +14,10 @@ blake3 = { workspace = true }
 chrono = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
+rmp-serde = { workspace = true, default-features = false }
 serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 tempfile = { workspace = true }
 thiserror = { workspace = true }
 tokio = { workspace = true }
@@ -23,10 +25,13 @@ tracing = { workspace = true }
 url = { workspace = true }
 zstd = { workspace = true }
 weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-history = { path = "../weaver-server-history" }
 weaver-server-jobs = { path = "../weaver-server-jobs" }
 weaver-server-net = { path = "../weaver-server-net" }
+weaver-server-posting-store = { path = "../weaver-server-posting-store" }
+weaver-server-secrets = { path = "../weaver-server-secrets" }
 weaver-server-settings = { path = "../weaver-server-settings" }
 weaver-server-ingest = { path = "../weaver-server-ingest" }
 weaver-server-rss = { path = "../weaver-server-rss" }
@@ -35,9 +40,17 @@ weaver-server-auth = { path = "../weaver-server-auth" }
 [target.'cfg(unix)'.dependencies]
 libc = { workspace = true }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+landlock = { workspace = true }
+rustix = { workspace = true, features = ["process"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Security", "Win32_System_JobObjects", "Win32_System_Threading"] }
 
 [dev-dependencies]
 tokio = { workspace = true, features = ["test-util"] }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
+
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

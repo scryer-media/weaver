@@ -12,20 +12,19 @@ use std::{
 };
 
 use crate::core::lengths::{ChunkInfo, ValidPieceIndex};
-use crate::peer_protocol::{Message, Request};
+use crate::peer_protocol::Request;
 use parking_lot::MutexGuard;
 use tokio::sync::Notify;
 use tracing::{debug, trace};
 
 use crate::{
     Error,
-    peer_connection::WriterRequest,
     piece_tracker::{AcquireRequest, AcquireResult, Ask, PickOptions},
     session_stats::swarm::{self},
     type_aliases::PeerHandle,
 };
 
-use super::peer::{InflightRequest, RemoveInflightRequestResult};
+use super::peer::RejectedRequest;
 
 use crate::torrent_state::utils::{TimedExistence, timeit};
 
@@ -66,9 +65,8 @@ impl PeerHandler {
                 }
                 let pieces = g.pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
                 // A piece we have is no longer the peer's to offer (libtorrent
-                // `peer_connection::received_piece`, `announce_piece`).
-                live.allowed_fast_from_peer
-                    .retain(|p| !pieces.chunks().is_piece_have(*p));
+                // `peer_connection::received_piece`, `announce_piece`). Those
+                // it lets us fetch left as they passed.
                 live.suggested
                     .retain(|p| !pieces.chunks().is_piece_have(*p));
                 // A queued piece whose every missing block is asked of the
@@ -91,54 +89,78 @@ impl PeerHandler {
                         asked_whole.push(piece);
                     }
                 }
-                let bf = &live.bitfield;
+                let has = |p: ValidPieceIndex| live.pieces.has(p.get_usize());
                 let allowed_fast = &live.allowed_fast_from_peer;
                 let was_end_game = pieces.chunks().every_queued_piece_started();
+                // The refused piece asked of the peer again.
+                let mut retried = None;
                 // A piece a storage that writes block by block has no room
                 // for waits on room_notify, which the storage rings when it
                 // has room again.
-                let result = pieces.acquire_admitted_piece(
-                    AcquireRequest {
-                        peer: self.addr,
-                        peer_avg_time: if live.is_snubbed() {
-                            None
-                        } else {
-                            self.counters.average_piece_download_time()
-                        },
-                        priority_pieces: self.state.streams.iter_next_pieces(&self.state.lengths),
-                        // Only a piece that can be checked once it arrives.
-                        peer_has_piece: |p| {
-                            bf.get(p.get() as usize).map(|v| *v) == Some(true)
-                                && self.state.metadata.can_verify(p)
-                                && (!choked || allowed_fast.contains(&p))
-                                && !asked_whole.contains(&p)
-                        },
-                        availability: |p| self.state.peers.availability.ranked(p),
-                        moved: self.state.peers.availability.take_moved(),
-                        num_peers: self.state.peers.stats().live as usize,
-                        outstanding_requests: live.requested_inflight_count(),
-                        options: PickOptions {
-                            reverse: live.is_snubbed(),
-                            on_parole,
-                            suggested: &live.suggested,
-                            sequential: self
+                let result = loop {
+                    let picked = pieces.acquire_admitted_piece(
+                        AcquireRequest {
+                            peer: self.addr,
+                            peer_avg_time: if live.is_snubbed() {
+                                None
+                            } else {
+                                self.counters.average_piece_download_time()
+                            },
+                            priority_pieces: self
                                 .state
-                                .shared
-                                .options
-                                .sequential
-                                .load(Ordering::Relaxed),
+                                .streams
+                                .iter_next_pieces(&self.state.lengths),
+                            // Only a piece that can be checked once it arrives.
+                            peer_has_piece: |p| {
+                                has(p)
+                                    && self.state.metadata.can_verify(p)
+                                    && (!choked || allowed_fast.contains(p))
+                                    && !asked_whole.contains(&p)
+                                    && (!live.refuses(p) || retried == Some(p))
+                            },
+                            availability: |p| self.state.peers.availability.ranked(p),
+                            moved: self.state.peers.availability.take_moved(),
+                            num_peers: self.state.peers.stats().live as usize,
+                            outstanding_requests: live.requested_inflight_count(),
+                            options: PickOptions {
+                                reverse: live.is_snubbed(),
+                                on_parole,
+                                suggested: &live.suggested,
+                                sequential: self
+                                    .state
+                                    .shared
+                                    .options
+                                    .sequential
+                                    .load(Ordering::Relaxed),
+                            },
+                            // The tracker steals no piece a block of which is
+                            // being written.
+                            can_steal: |_| true,
                         },
-                        // The tracker steals no piece a block of which is
-                        // being written.
-                        can_steal: |_| true,
-                    },
-                    // A storage that holds pieces in memory takes room as
-                    // a piece's first block arrives, not here.
-                    |p| {
-                        self.state.files.writes_to_memory()
-                            || self.state.files.reserve_piece(p, &self.state.room_notify)
-                    },
-                );
+                        // A storage that holds pieces in memory takes room as
+                        // a piece's first block arrives, not here.
+                        |p| {
+                            self.state.files.writes_to_memory()
+                                || self.state.files.reserve_piece(p, &self.state.room_notify)
+                        },
+                    );
+                    if matches!(picked, AcquireResult::NoneAvailable) && retried.is_none() {
+                        // Nothing else can be asked of the peer.
+                        retried = live.refusal_to_retry(|p| {
+                            has(p)
+                                && self.state.metadata.can_verify(p)
+                                && pieces.may_reserve(p, on_parole)
+                        });
+                        if retried.is_some() {
+                            continue;
+                        }
+                    }
+                    break picked;
+                };
+                if let AcquireResult::Reserved(piece) = result {
+                    // Rejected again, it is refused again.
+                    live.announced(piece);
+                }
                 end_game_began = !was_end_game && pieces.chunks().every_queued_piece_started();
 
                 match result {
@@ -208,8 +230,7 @@ impl PeerHandler {
     /// read, and its bitfield sized to the torrent.
     pub(super) async fn wait_for_bitfield(&self) {
         self.wait_for_any_notify(&self.on_bitfield_notify, || {
-            self.live(|live| !live.bitfield.is_empty())
-                .unwrap_or_default()
+            self.live(|live| live.pieces.told()).unwrap_or_default()
         })
         .await;
     }
@@ -254,23 +275,47 @@ impl PeerHandler {
     pub(super) async fn task_peer_chunk_requester(&self) -> crate::Result<()> {
         tokio::select! {
             r = self.request_chunks() => r,
-            r = self.time_out_requests() => r,
             r = self.fetch_layers() => r,
             r = self.time_out_idle() => r,
         }
     }
 
-    /// Returns, ending the connection with no fault of the peer's, once it
-    /// is idle long enough (LivePeerState::timed_out), looked at each second
-    /// from the peer's first message on (libtorrent
-    /// `peer_connection::second_tick`). Connections run short within five of
-    /// the torrent's limit or the session's.
+    /// The connection's second tick (libtorrent
+    /// `peer_connection::second_tick`), from its start:
+    /// - a read or a write that waits past the connection's read and write
+    ///   timeout ends it with [`Error::Timeout`] and the step its timeout
+    ///   had ([`IoStep::Reading`](crate::IoStep::Reading), ...);
+    ///
+    /// and from the peer's first message on:
+    /// - the connection ends, with no fault of the peer's, once it is idle
+    ///   long enough (LivePeerState::timed_out). Connections run short
+    ///   within five of the torrent's limit or the session's;
+    /// - the peer is snubbed when it goes its request timeout
+    ///   (LivePeerState::request_deadline) without delivering a block, and
+    ///   again every [`SNUB_INTERVAL`] while its requests stay overdue;
+    /// - the requester is woken when the peer, not snubbed, is owed a request
+    ///   beyond its full queue (LivePeerState::is_owed_a_request).
+    ///
+    /// Each deadline is looked at on the tick after it, so it is met up to a
+    /// second late, and no timer is set for a read, a write or a request.
     pub(super) async fn time_out_idle(&self) -> crate::Result<()> {
-        self.wait_for_bitfield().await;
+        crate::peer_connection::timer_set();
         let mut tick = tokio::time::interval(Duration::from_secs(1));
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut known = false;
+        let mut next_snub: Option<tokio::time::Instant> = None;
         loop {
             tick.tick().await;
+            let now = tokio::time::Instant::now();
+            if let Some(what) = self.reads.overdue(now).or_else(|| self.writes.overdue(now)) {
+                return Err(Error::Timeout(what.step()));
+            }
+            if !known {
+                known = self.live(|live| live.pieces.told()).unwrap_or_default();
+                if !known {
+                    continue;
+                }
+            }
             let upload_only = self.state.is_finished_and_no_active_streams();
             let full = self.state.peer_semaphore.available_permits() <= 5
                 || self
@@ -279,7 +324,6 @@ impl PeerHandler {
                     .session
                     .upgrade()
                     .is_some_and(|session| session.connection_slots.free() <= 5);
-            let now = tokio::time::Instant::now();
             if self.state.super_seeding() {
                 self.state
                     .peers
@@ -287,43 +331,28 @@ impl PeerHandler {
                         self.state.super_seeding()
                     });
             }
-            let Some(timed_out) = self.live(|live| live.timed_out(now, upload_only, full)) else {
+            let request_window = self.lock_flow_control("time_out_idle").request_window;
+            let Some((timed_out, deadline, owed)) = self.live(|live| {
+                (
+                    live.timed_out(now, upload_only, full),
+                    live.request_deadline(),
+                    live.is_owed_a_request(request_window),
+                )
+            }) else {
                 return Ok(());
             };
             if let Some(why) = timed_out {
                 debug!(?why, "idle, disconnecting peer");
                 return Ok(());
             }
-        }
-    }
-
-    /// Snubs this peer when it goes its request timeout
-    /// (LivePeerState::request_deadline) without delivering a block, and
-    /// again every [`SNUB_INTERVAL`] while its requests stay overdue.
-    pub(super) async fn time_out_requests(&self) -> crate::Result<()> {
-        self.wait_for_bitfield().await;
-        let mut next_snub = None;
-        loop {
-            let Some(notify) = self.request_slots_changed() else {
-                return Ok(());
-            };
-            let changed = notify.notified();
-            let Some(deadline) = self.live(|live| live.request_deadline()) else {
-                return Ok(());
-            };
-            let Some(deadline) = deadline else {
-                changed.await;
-                continue;
-            };
-            let deadline = next_snub.map_or(deadline, |at: tokio::time::Instant| deadline.max(at));
-            tokio::select! {
-                // A block that arrived moved the deadline.
-                biased;
-                _ = changed => {}
-                _ = tokio::time::sleep_until(deadline) => {
-                    self.on_requests_timed_out()?;
-                    next_snub = Some(tokio::time::Instant::now() + SNUB_INTERVAL);
-                }
+            if let Some(deadline) = deadline
+                && now >= next_snub.map_or(deadline, |at| deadline.max(at))
+            {
+                self.on_requests_timed_out()?;
+                next_snub = Some(now + SNUB_INTERVAL);
+            }
+            if owed {
+                self.notify_request_slots_changed();
             }
         }
     }
@@ -397,10 +426,9 @@ impl PeerHandler {
                     self.let_go_in_upload_mode
                         .store(epoch + 1, Ordering::Relaxed);
                 }
-                self.tx
-                    .send(WriterRequest::Disconnect(Ok(())))
-                    .ok()
-                    .ok_or(Error::PeerTaskDead)?;
+                if !self.tx.disconnect(Ok(())) {
+                    return Err(Error::PeerTaskDead);
+                }
                 // The writer sends what was queued before, NotInterested
                 // among it, then closes the connection, which ends this
                 // task.
@@ -561,11 +589,7 @@ impl PeerHandler {
                     None => return Ok(()),
                 };
 
-                if self
-                    .tx
-                    .send(WriterRequest::Message(Message::Request(request)))
-                    .is_err()
-                {
+                if !self.tx.request(request) {
                     return Ok(());
                 }
             }
@@ -588,54 +612,64 @@ impl PeerHandler {
         Ok(())
     }
 
-    /// The peer will not send the block `request` names (BEP 6). The peer
-    /// gives back every piece it owns and every request, as when its
-    /// requests time out: a piece has one owner, which must be able to
-    /// deliver all of it (libtorrent `peer_connection::incoming_reject_request`
-    /// gives back only the block). A Reject for a request we never sent ends
+    /// The peer will not send the block `request` names (BEP 6). It gives
+    /// back the block's piece, with every request for it: a piece has one
+    /// owner, which must be able to deliver all of it (libtorrent
+    /// `peer_connection::incoming_reject_request` gives back only the
+    /// block). Its other pieces stay its own. A Reject for a request we had
+    /// taken back changes nothing, and one for a request we never sent ends
     /// the connection (BEP 6: the peer should close it).
+    ///
+    /// One step under this peer's lock, as [`Self::return_requests`].
     pub(super) fn on_rejected(&self, request: Request) -> anyhow::Result<()> {
         let Some(chunk) = self.requested_chunk(&request) else {
             anyhow::bail!("peer rejected {request:?}, which names no block of the torrent");
         };
-        // A piece the peer rejects is no longer one it lets us fetch while
-        // it chokes us, or, unchoked, one it suggests (libtorrent
-        // `incoming_reject_request`).
-        let choked = self.choked_by_peer();
-        let Some(answer) = self.live_mut("reject_inflight_request", |live| {
-            let offered = if choked {
-                &mut live.allowed_fast_from_peer
-            } else {
-                &mut live.suggested
-            };
-            offered.retain(|p| *p != chunk.piece_index);
-            live.reject_inflight_request(&chunk)
-        }) else {
+        let rejected = self
+            .live_mut("on_rejected", |live| {
+                let rejected = live.request_rejected(&chunk);
+                let released = match rejected {
+                    RejectedRequest::Outstanding { .. } => self
+                        .state
+                        .lock_write("on_rejected")
+                        .get_pieces_mut()?
+                        .release_piece_asked_of(self.addr, chunk.piece_index),
+                    RejectedRequest::Withdrawn | RejectedRequest::NeverSent => false,
+                };
+                Ok::<_, Error>((rejected, released))
+            })
+            .transpose()?;
+        let Some((rejected, released)) = rejected else {
             return Ok(());
         };
-        match answer {
-            RemoveInflightRequestResult::Expected => {
-                self.return_requests()?;
+        if released {
+            self.state.spill_requeued();
+            self.state.new_pieces_notify.notify_waiters();
+        }
+        match rejected {
+            RejectedRequest::Outstanding { taken } => {
+                self.tx.requests_taken_back(taken);
+                Ok(())
             }
-            RemoveInflightRequestResult::LateCanceled => {
+            RejectedRequest::Withdrawn => {
                 trace!(
                     ?request,
                     "peer rejected a request we had stopped waiting for"
                 );
+                Ok(())
             }
-            RemoveInflightRequestResult::Unexpected => {
+            RejectedRequest::NeverSent => {
                 anyhow::bail!("peer rejected {request:?}, which we never asked it for")
             }
         }
-        Ok(())
     }
 
     /// Every request outstanding to this peer stops being in flight, and every
     /// piece it owns goes back to the queue with the chunks it already
-    /// delivered, for any peer to take. One step under this peer's lock, as a
-    /// request is checked and added: the requester either finds the piece gone
-    /// or has its request taken here. Returns the requests taken.
-    fn return_requests(&self) -> crate::Result<Vec<InflightRequest>> {
+    /// delivered, for any peer to take: the peer choked us. One step under this
+    /// peer's lock, as a request is checked and added: the requester either
+    /// finds the piece gone or has its request taken here.
+    fn return_requests(&self) -> crate::Result<()> {
         let returned = self
             .live_mut("return_requests", |live| {
                 let released = self
@@ -647,19 +681,21 @@ impl PeerHandler {
             })
             .transpose()?;
         let Some((released, taken)) = returned else {
-            return Ok(Vec::new());
+            return Ok(());
         };
         if released > 0 {
             self.state.spill_requeued();
             self.state.new_pieces_notify.notify_waiters();
         }
-        Ok(taken)
+        self.tx.requests_taken_back(taken.len());
+        Ok(())
     }
 
     pub(super) fn on_i_am_unchoked(&self) {
         trace!("we are unchoked");
         self.live_mut("unchoked by the peer", |live| {
             live.choked_by_peer = false;
+            live.forget_refusals();
         });
         self.notify_request_slots_changed();
     }
@@ -697,7 +733,7 @@ impl PeerHandler {
             let request_window = self.lock_flow_control("wait_to_request").request_window;
             let slot = self.live(|live| {
                 (
-                    !live.choked_by_peer || live.allowed_fast_from_peer.contains(&piece),
+                    !live.choked_by_peer || live.allowed_fast_from_peer.contains(piece),
                     live.can_hold_another_request(request_window),
                 )
             });
@@ -724,14 +760,16 @@ impl PeerHandler {
     }
 
     /// What a pick reads of the peer's side of the requests: whether it
-    /// chokes us, the pieces it lets us fetch while it does, and whether a
-    /// request to it is outstanding, which keeps the end game from it.
-    fn request_side(&self) -> Option<(bool, usize, bool)> {
+    /// chokes us, the pieces it lets us fetch while it does, whether a
+    /// request to it is outstanding, which keeps the end game from it, and
+    /// the pieces it refuses.
+    fn request_side(&self) -> Option<(bool, u64, bool, (usize, bool))> {
         self.live(|live| {
             (
                 live.choked_by_peer,
-                live.allowed_fast_from_peer.len(),
+                live.allowed_fast_from_peer.changes(),
                 live.requested_inflight_count() == 0,
+                live.refusals(),
             )
         })
     }

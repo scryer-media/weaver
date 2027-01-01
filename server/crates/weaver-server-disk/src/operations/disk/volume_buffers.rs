@@ -1141,6 +1141,18 @@ mod tests {
         sata.uncarry(share - MIB);
     }
 
+    // Android's figure holds every volume's buffers together to one share.
+    #[test]
+    fn the_android_figure_makes_the_pool_one_share() {
+        let android = weaver_server_base::runtime::hardware_profile::AndroidMemory {
+            limit_bytes: 512 << 20,
+            share_bytes: 48 << 20,
+            extraction_slots: 1,
+        };
+        let (figure, ceiling) = android.volume_buffer_figure();
+        assert_eq!(pool_bytes(figure, ceiling), 48 << 20);
+    }
+
     // Across a long sequence of swinging and lasting rates, joins, leaves
     // and held bytes, the limits never add up to more than the pool, and a
     // volume is never cut under what it holds while the pool has room.

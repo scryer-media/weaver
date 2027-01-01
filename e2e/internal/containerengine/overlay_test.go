@@ -419,7 +419,7 @@ func TestHarnessComposeFileMarksVolumesWeaverShares(t *testing.T) {
 		t.Fatal(err)
 	}
 	layout := ParseComposeLayout(content)
-	want := []string{"weaver-data", "weaver-downloads", "weaver-watch-folder"}
+	want := []string{"weaver-data", "weaver-downloads", "weaver-watch-folder", "weaver-script-io"}
 	if !reflect.DeepEqual(layout.PUIDOwnedVolumes, want) {
 		t.Fatalf("PUID-owned volumes = %v, want %v", layout.PUIDOwnedVolumes, want)
 	}

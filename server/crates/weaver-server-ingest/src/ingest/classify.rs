@@ -68,7 +68,7 @@ pub fn classify(bytes: &[u8]) -> Kind {
         return Kind::Magnet(format!("magnet:?xt=urn:{topic}"));
     }
     match url::Url::parse(text) {
-        Ok(url) if matches!(url.scheme(), "http" | "https") => Kind::Url(url),
+        Ok(url) if weaver_model::UrlScheme::of(url.scheme()).is_http() => Kind::Url(url),
         _ => Kind::Nzb,
     }
 }
@@ -121,7 +121,7 @@ mod tests {
                 BASE32.to_ascii_uppercase()
             ))
         );
-        let url = "https://indexer.invalid/get?id=1&apikey=k";
+        let url = "https://files.invalid/get?id=1&apikey=k";
         assert_eq!(
             classify(url.as_bytes()),
             Kind::Url(url::Url::parse(url).unwrap())
@@ -191,7 +191,7 @@ mod tests {
             Kind::Magnet("magnet:?xt=urn:btih:a".into()).protocol(),
             Some(Protocol::Torrent)
         );
-        let url = url::Url::parse("https://indexer.invalid/a").unwrap();
+        let url = url::Url::parse("https://files.invalid/a").unwrap();
         assert_eq!(Kind::Url(url).protocol(), None);
     }
 }

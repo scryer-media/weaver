@@ -13,9 +13,9 @@ import {
 import {
   routeInput,
   routeProblem,
+  isTorrentConsumer,
   type ConsumerKind,
   type NetworkRoute,
-  type TorrentConsumerKind,
 } from "@/lib/networking";
 import { proxyLabel } from "@/lib/proxies";
 import { proxyTestSentence } from "@/lib/proxy-fault";
@@ -33,8 +33,8 @@ import {
   type TestSubject,
 } from "@/lib/test-via";
 import { SectionHeader } from "../../components/chrome";
-import { Dialog } from "../../components/Dialog";
-import { PrimaryButton, SecondaryButton } from "../../components/controls";
+import { Dialog, DismissButton } from "../../components/Dialog";
+import { PrimaryButton } from "../../components/controls";
 import { Icon } from "../../components/icons";
 import { FieldRows } from "../../pages/settings/framework";
 import type { NetworkingData } from "./data";
@@ -164,14 +164,15 @@ const millis = (value: number) =>
  * the proxy or the pool on top; a pool names the member it picked. A proxy
  * cannot carry itself, so the draft is not offered the subject's proxies.
  *
- * A torrent route's test also runs the test torrent over each path that
- * reached its target, the torrent's own host when no host is given.
+ * The draft is offered what a route of `kind` may use. A torrent route's test
+ * also runs the test torrent over each path that reached its target, the
+ * torrent's own host when no host is given.
  */
 export function TestViaDialog({
   subject,
   egressId,
   route: initial,
-  torrent,
+  kind = "OUTBOUND",
   onTested,
   onClose,
 }: {
@@ -181,14 +182,14 @@ export function TestViaDialog({
   egressId?: number;
   /** The route the draft starts as, in place of one on `egressId`. */
   route?: NetworkRoute | null;
-  /** The torrent consumer whose route is tested, running the test torrent too. */
-  torrent?: TorrentConsumerKind;
+  /** What owns the route tested; a torrent's runs the test torrent too. */
+  kind?: ConsumerKind;
   /** Hears each run in one sentence: its refusal, or what its paths came to. */
   onTested?: (summary: string) => void;
   onClose: () => void;
 }) {
   const t = useTranslate();
-  const kind: ConsumerKind = torrent ?? "OUTBOUND";
+  const torrent = isTorrentConsumer(kind);
   const draft = useDraftRoute({ subject, egressId, initial, kind });
   const { data, route, problem } = draft;
   const dnsProfiles = useRouteDnsProfiles();
@@ -256,7 +257,7 @@ export function TestViaDialog({
       route: routeInput(route),
       subject,
       target,
-      torrent: torrent !== undefined,
+      torrent,
     });
     if (result.error) {
       const sentence = refusalMessage(t, result.error);
@@ -281,9 +282,9 @@ export function TestViaDialog({
       onDismiss={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose}>
+          <DismissButton onClick={onClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             icon="test"
             disabled={

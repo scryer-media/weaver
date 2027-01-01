@@ -9,6 +9,7 @@
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::encryption::EncryptionKey;
+use weaver_server_db::persistence::store_fault::StoreFault;
 
 use super::service::sign_hs256;
 
@@ -25,12 +26,12 @@ pub enum SigningKeyError {
     #[error("no encryption master key is set; tokens cannot be signed")]
     MissingMasterKey,
     #[error("signing key derivation failed: {0}")]
-    Derivation(String),
+    Derivation(weaver_server_db::persistence::encryption::SealFault),
 }
 
 impl From<SigningKeyError> for StateError {
     fn from(error: SigningKeyError) -> Self {
-        StateError::Database(error.to_string())
+        StateError::Database(StoreFault::SigningKey(Box::new(error)))
     }
 }
 

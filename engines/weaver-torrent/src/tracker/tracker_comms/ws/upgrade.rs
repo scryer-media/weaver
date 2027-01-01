@@ -5,16 +5,23 @@ use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tracker_comms_http as http;
+use weaver_model::UrlScheme;
 
 pub(super) type Stream = tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
 
 fn http_url(mut url: Url, secure: bool) -> anyhow::Result<Url> {
-    let scheme = match url.scheme() {
-        "wss" | "https" => "https",
-        "ws" | "http" if !secure => "http",
-        _ => anyhow::bail!("tracker upgrade scheme refused"),
+    let scheme = match UrlScheme::of(url.scheme()) {
+        UrlScheme::Wss | UrlScheme::Https => UrlScheme::Https,
+        UrlScheme::Ws | UrlScheme::Http if !secure => UrlScheme::Http,
+        UrlScheme::Ws
+        | UrlScheme::Http
+        | UrlScheme::Ftp
+        | UrlScheme::File
+        | UrlScheme::Magnet
+        | UrlScheme::Udp
+        | UrlScheme::Other => anyhow::bail!("tracker upgrade scheme refused"),
     };
-    url.set_scheme(scheme)
+    url.set_scheme(scheme.as_str())
         .map_err(|_| anyhow::anyhow!("invalid tracker scheme"))?;
     anyhow::ensure!(
         url.fragment().is_none()
@@ -71,7 +78,10 @@ impl Route {
                     .get("location")
                     .context("missing tracker redirect")?
                     .to_str()?;
-                let mut target = http_url(url.join(location)?, url.scheme() == "https")?;
+                let mut target = http_url(
+                    url.join(location)?,
+                    UrlScheme::of(url.scheme()) == UrlScheme::Https,
+                )?;
                 if url.origin() != target.origin() {
                     let _ = target.set_username("");
                     let _ = target.set_password(None);

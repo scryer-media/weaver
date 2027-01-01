@@ -8,6 +8,7 @@ use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
 use crate::tags::TagsQueries;
 use crate::torrents::queries::TorrentsQueries;
+use crate::torrents::service::cause::{AddInvalid, NoNetworkCause};
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
@@ -206,6 +207,37 @@ async fn a_magnet_added_on_a_route_that_is_down_is_held() {
     rig.service.stop().await;
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_fetch_refuses_a_down_route_even_on_an_open_session() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job = rig
+        .service
+        .add_opened(AddRequest {
+            paused: true,
+            ..request(AddSource::Metainfo(plain("open", 7)))
+        })
+        .await
+        .unwrap();
+    let session = session_of(&rig.service, job).await;
+    rig.routes.set_down(Some("tunnel gone"));
+    *rig.routes.last_naming.lock().unwrap() = None;
+    let magnet = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&tr=http%3A%2F%2Ftracker.i2p%2Fannounce";
+    let id = rig
+        .service
+        .add(request(AddSource::Magnet(magnet.into())))
+        .await
+        .unwrap();
+    magnet_held(&rig.service, id).await;
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&id].held,
+        Some(Held::RouteDown(_))
+    ));
+    assert!(rig.routes.last_naming.lock().unwrap().is_none());
+    assert!(Arc::ptr_eq(&session, &session_of(&rig.service, job).await));
+    rig.service.stop().await;
+}
+
 // A magnet's add is answered while its route's session is still opening: it
 // does not wait on the route, and its fetch does.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -313,7 +345,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
         .unwrap();
     retired.wait_for(|retired| *retired > before).await.unwrap();
     let history = rig.db.get_job_history(job_id.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
     assert_eq!(history.error_message.as_deref(), Some(NEEDS_DHT));
 
     // The route's session runs: the add is refused.
@@ -326,7 +358,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_on_a_route_with_no_dht() {
         rig.service
             .add(request(AddSource::Magnet(other.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
     rig.service.stop().await;
 }
@@ -363,7 +395,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
         rig.service
             .add(request(AddSource::Magnet(bare.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
 
     // Reopened without one, the add is still refused.
@@ -374,7 +406,7 @@ async fn a_magnet_with_no_trackers_is_turned_away_with_the_dht_switched_off() {
         rig.service
             .add(request(AddSource::Magnet(other.to_owned())))
             .await,
-        Err(AddError::NoNetwork(NEEDS_DHT.into()))
+        Err(AddError::NoNetwork(NoNetworkCause::NeedsDht))
     );
     rig.service.stop().await;
 }
@@ -471,9 +503,9 @@ fn percent_decoded(value: &str) -> Vec<u8> {
     bytes
 }
 
-// What a gated tracker heard: each announce's info hash and its event, ""
-// for none, in order.
-type Heard = tokio::sync::watch::Receiver<Vec<(Vec<u8>, String)>>;
+// What a gated tracker heard: each announce's info hash and what it told,
+// in order.
+type Heard = tokio::sync::watch::Receiver<Vec<(Vec<u8>, Told)>>;
 
 // A tracker on loopback that answers every announce once its gate holds
 // the compact peers to name: its port, the gate, and what it heard.
@@ -513,7 +545,7 @@ async fn gated_tracker() -> (u16, tokio::sync::watch::Sender<Option<Vec<u8>>>, H
                         .unwrap_or_default()
                 };
                 let hash = percent_decoded(field("info_hash"));
-                let event = field("event").to_owned();
+                let event = Told::of(Some(field("event")));
                 heard.send_modify(|heard| heard.push((hash, event)));
                 let Ok(peers) = opened
                     .wait_for(Option::is_some)
@@ -551,12 +583,12 @@ impl Fetching {
     }
 
     // The events its tracker heard under the 20-byte `hash`, in order.
-    fn events(&self, hash: &[u8]) -> Vec<String> {
+    fn events(&self, hash: &[u8]) -> Vec<Told> {
         self.heard
             .borrow()
             .iter()
             .filter(|(heard, _)| heard == hash)
-            .map(|(_, event)| event.clone())
+            .map(|(_, event)| *event)
             .collect()
     }
 
@@ -606,6 +638,51 @@ async fn started_answered(service: &TorrentService, job_id: JobId) {
             return;
         }
     }
+}
+
+// The first I2P tracker changes an active magnet's network even when the
+// route stays the same. Its old IP tracker hears a stop and no new start.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_moved_to_i2p_releases_its_ip_fetch_before_claiming_the_hash_again() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let hash = [0x78; 20];
+    let xt = format!("urn:btih:{}", hex::encode(hash));
+    let mut add = fetching_by(&rig.service, &xt, None).await;
+    add.open(Vec::new());
+    started_answered(&rig.service, add.job_id).await;
+    let mut published = rig.service.inner.published.subscribe();
+    let hidden = "http://tracker.i2p/announce";
+    rig.service
+        .add_trackers(add.job_id, vec![vec![hidden.into()]])
+        .await
+        .unwrap();
+    add.heard
+        .wait_for(|heard| heard.iter().any(|(_, event)| *event == Told::Stopped))
+        .await
+        .unwrap();
+    let fetch = loop {
+        published.borrow_and_update();
+        if let Some(fetch) = rig.service.inner.live.lock().await[&add.job_id]
+            .fetching
+            .clone()
+        {
+            break fetch;
+        }
+        published.changed().await.unwrap();
+    };
+    // The route has no I2P transport. Its table may keep the unavailable
+    // tracker but must have no IP tracker to fall back to.
+    let table = fetch.trackers.unwrap();
+    assert!(
+        table
+            .announces()
+            .iter()
+            .all(|tracker| tracker.url == hidden)
+    );
+    rig.service.stop().await;
+    assert_eq!(add.events(&hash), [Told::Started, Told::Stopped]);
 }
 
 // A peer on loopback holding the hybrid's metainfo and none of its pieces,
@@ -668,11 +745,8 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_r
     rig.service.fetches_ended(2).await;
 
     let history = rig.db.get_job_history(by_v1.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
+    ended_for_another(&rig, by_v1);
     let stored = rig.db.get_torrent(by_v2).unwrap().unwrap_or_else(|| {
         let ended = rig.db.get_job_history(by_v2.0).unwrap();
         panic!("the v2 add ended: {:?}", ended.map(|row| row.error_message))
@@ -697,10 +771,13 @@ async fn a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(v2_first: bool, two_r
     // `stopped` only if that `started` was answered before the stop.
     let (v1_hash, v2_hash) = (v1.0.to_vec(), v2.0[..20].to_vec());
     for (add, own, other) in [(&v1_add, &v1_hash, &v2_hash), (&v2_add, &v2_hash, &v1_hash)] {
-        assert_eq!(add.events(own), ["started", "stopped"]);
+        assert_eq!(add.events(own), [Told::Started, Told::Stopped]);
         let grown = add.events(other);
         assert!(
-            ["", "started", "started stopped"].contains(&grown.join(" ").as_str()),
+            matches!(
+                grown[..],
+                [] | [Told::Started] | [Told::Started, Told::Stopped]
+            ),
             "{grown:?}"
         );
         assert!(add.hashes().iter().all(|hash| hash == own || hash == other));
@@ -728,6 +805,326 @@ async fn a_hybrid_added_by_each_hash_on_two_routes_goes_on_as_its_v2_add_when_it
 async fn a_hybrid_added_by_each_hash_on_two_routes_goes_on_as_its_v2_add_when_the_v1_metadata_comes_first()
  {
     a_hybrid_added_by_each_hash_goes_on_as_its_v2_add(false, true).await;
+}
+
+// Until the next step at `hold` is there, by the receiver; it goes on once
+// the sender is used or dropped.
+fn held_at_next(
+    hold: &crate::torrents::service::Hold,
+) -> (
+    tokio::sync::oneshot::Receiver<()>,
+    tokio::sync::oneshot::Sender<()>,
+) {
+    let (reaching, reached) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    hold.set(reaching, released);
+    (reached, release)
+}
+
+// The magnets by the v1 and the v2 hash of the hybrid.
+fn hybrid_xts() -> [String; 2] {
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    [
+        format!("urn:btih:{}", hashes.v1.unwrap().as_string()),
+        format!("urn:btmh:1220{}", hashes.v2.unwrap().as_string()),
+    ]
+}
+
+// The add of the hybrid by its v1 hash ended in history as a duplicate, and
+// its add by the v2 hash is the one torrent left, holding both hashes. Once
+// the service has stopped, the v2 add's tracker heard one `started` and one
+// `stopped` under the hash that add named, and under the other, which its
+// announces take on with its metadata, at most the same. The v1 add's heard
+// that hash alone: one `started` and one `stopped`, or nothing of an add that
+// ended before it claimed its hash, `v1_announced` unset.
+async fn left_as_the_v2_add(rig: &Rig, by_v1: &Fetching, by_v2: &Fetching, v1_announced: bool) {
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
+    let history = in_history(rig, by_v1.job_id).await;
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
+    ended_for_another(rig, by_v1.job_id);
+    let stored = rig
+        .db
+        .get_torrent(by_v2.job_id)
+        .unwrap()
+        .unwrap_or_else(|| {
+            let ended = rig.db.get_job_history(by_v2.job_id.0).unwrap();
+            panic!("the v2 add ended: {:?}", ended.map(|row| row.error_message))
+        });
+    assert_eq!(
+        (stored.infohash_v1, stored.infohash_v2),
+        (Some(v1.0), Some(v2.0))
+    );
+    assert!(rig.db.get_torrent(by_v1.job_id).unwrap().is_none());
+    let views = rig.service.torrents(None).await;
+    let left: Vec<JobId> = views.iter().map(|view| view.job_id).collect();
+    assert_eq!(left, [by_v2.job_id]);
+    rig.service.stop().await;
+
+    let (v1_hash, v2_hash) = (v1.0.to_vec(), v2.0[..20].to_vec());
+    assert_eq!(by_v2.events(&v2_hash), [Told::Started, Told::Stopped]);
+    let grown = by_v2.events(&v1_hash);
+    assert!(
+        [Told::Started, Told::Stopped].starts_with(&grown),
+        "{grown:?}"
+    );
+    if v1_announced {
+        assert_eq!(by_v1.events(&v1_hash), [Told::Started, Told::Stopped]);
+        assert_eq!(by_v1.hashes(), [v1_hash]);
+    } else {
+        assert!(by_v1.hashes().is_empty());
+    }
+}
+
+// A hybrid added once by each of its hashes on one session, the metadata of
+// the first add in before the second claims its hash there: the add by the
+// v2 hash goes on, and the other ends as a duplicate.
+async fn a_hybrid_whose_other_add_has_not_claimed_goes_on_as_its_v2_add(v2_first: bool) {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let xts = hybrid_xts();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let first = fetching_by(&rig.service, &xts[usize::from(v2_first)], None).await;
+    let mut heard = first.heard.clone();
+    heard.wait_for(|heard| !heard.is_empty()).await.unwrap();
+    let (claiming, claim) = held_at_next(&rig.service.inner.holds.resolve_claim);
+    let second = fetching_by(&rig.service, &xts[usize::from(!v2_first)], None).await;
+    claiming.await.unwrap();
+
+    first.open(seeder.clone());
+    second.open(seeder);
+    let (by_v1, by_v2) = if v2_first {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    in_history(&rig, by_v1.job_id).await;
+    // Dropped where it waited when it is the one that ended.
+    let _ = claim.send(());
+    rig.service
+        .fetches_ended(if v2_first { 1 } else { 2 })
+        .await;
+    left_as_the_v2_add(&rig, by_v1, by_v2, !v2_first).await;
+    seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_goes_on_when_the_v1_metadata_comes_before_its_claim() {
+    a_hybrid_whose_other_add_has_not_claimed_goes_on_as_its_v2_add(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_goes_on_when_its_metadata_comes_before_the_v1_claim() {
+    a_hybrid_whose_other_add_has_not_claimed_goes_on_as_its_v2_add(true).await;
+}
+
+// The add by the v2 hash stored once the add by the v1 hash has passed its
+// duplicate check and before it writes its metainfo: that write is refused,
+// the v1 add ends as a duplicate, and the v2 add, which waited for its claim,
+// goes on.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_stored_before_the_v1_metainfo_is_written_goes_on() {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let xts = hybrid_xts();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let (writing, write) = held_at_next(&rig.service.inner.holds.claimed);
+    let by_v1 = fetching_by(&rig.service, &xts[0], None).await;
+    by_v1.open(seeder.clone());
+    writing.await.unwrap();
+    let by_v2 = fetching_by(&rig.service, &xts[1], None).await;
+    by_v2.open(seeder);
+    write.send(()).unwrap();
+    rig.service.fetches_ended(2).await;
+    left_as_the_v2_add(&rig, &by_v1, &by_v2, true).await;
+    seeding.stop().await;
+}
+
+// The other order: the add by the v1 hash stored once the add by the v2 hash
+// has passed its duplicate check. Its session ends it, and it is on its way
+// to history as the v2 add's write is refused: the v2 add waits for it to
+// leave, then writes its metainfo.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_goes_on_when_the_v1_add_is_stored_before_its_metainfo_is_written() {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let xts = hybrid_xts();
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let (writing, write) = held_at_next(&rig.service.inner.holds.claimed);
+    let by_v2 = fetching_by(&rig.service, &xts[1], None).await;
+    by_v2.open(seeder);
+    writing.await.unwrap();
+    let (failing, fail) = held_at_next(&rig.service.inner.holds.fail);
+    let by_v1 = fetching_by(&rig.service, &xts[0], None).await;
+    failing.await.unwrap();
+    write.send(()).unwrap();
+    // An edit, which changes nothing, waits for the v2 add's metadata step:
+    // it is taken once the refused write has let that go.
+    rig.service.set_forced(by_v2.job_id, false).await.unwrap();
+    assert!(rig.db.get_torrent(by_v1.job_id).unwrap().is_some());
+    fail.send(()).unwrap();
+    rig.service.fetches_ended(2).await;
+    left_as_the_v2_add(&rig, &by_v1, &by_v2, false).await;
+    seeding.stop().await;
+}
+
+// A magnet of a torrent its session holds and the service does not know
+// fails as a duplicate, not for a metainfo that never came.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_magnet_its_session_already_has_fails_as_a_duplicate() {
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let session = session_of(&rig.service, job_id).await;
+    let bytes = plain("elsewhere", 1);
+    let hash = parse(&bytes).unwrap().hashes.v1.unwrap();
+    session
+        .add_torrent(
+            weaver_torrent::AddTorrent::from_bytes(bytes),
+            Some(weaver_torrent::AddTorrentOptions {
+                paused: true,
+                ..Default::default()
+            }),
+        )
+        .await
+        .unwrap();
+    let magnet = fetching_by(
+        &rig.service,
+        &format!("urn:btih:{}", hash.as_string()),
+        None,
+    )
+    .await;
+    in_history(&rig, magnet.job_id).await;
+    ended_for_another(&rig, magnet.job_id);
+    assert!(magnet.hashes().is_empty());
+    rig.service.stop().await;
+}
+
+// The torrent `job_id` failed because another add of it goes on, whichever of
+// the service and its session found that first.
+fn ended_for_another(rig: &Rig, job_id: JobId) {
+    use weaver_torrent::{AddEnded, AddFault};
+    let failed = locked(&rig.service.inner.holds.seams.failed);
+    let causes: Vec<_> = failed
+        .iter()
+        .filter(|(failed, _)| *failed == job_id)
+        .map(|(_, cause)| cause)
+        .collect();
+    assert!(
+        matches!(
+            causes[..],
+            [FailCause::AddedTwice
+                | FailCause::Refused(AddError::EndedFor(_))
+                | FailCause::Session(AddFault::Ended(AddEnded::Duplicate))]
+        ),
+        "{causes:?}"
+    );
+}
+
+// The finished job `job_id` ended in, once it is in history.
+async fn in_history(rig: &Rig, job_id: JobId) -> crate::history::JobHistoryRow {
+    let mut retired = rig.service.retired();
+    loop {
+        retired.borrow_and_update();
+        if let Some(row) = rig.db.get_job_history(job_id.0).unwrap() {
+            return row;
+        }
+        retired.changed().await.unwrap();
+    }
+}
+
+// A hybrid added once by each of its hashes, each on a route of its own,
+// the session of one still opening as the other's metadata comes in: the
+// add by its v1 hash ends in history with the duplicate error, and the add
+// by its v2 hash is the one torrent left, holding both hashes.
+async fn a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(v2_first: bool) {
+    let seeds = tempfile::tempdir().unwrap();
+    let (seeding, seeder) = hybrid_seeder(seeds.path()).await;
+    let hashes = parse(V2_HYBRID).unwrap().hashes;
+    let (v1, v2) = (hashes.v1.unwrap(), hashes.v2.unwrap());
+    let xts = [
+        format!("urn:btih:{}", v1.as_string()),
+        format!("urn:btmh:1220{}", v2.as_string()),
+    ];
+
+    let rig = rig(set_clock());
+    on_loopback(&rig.routes);
+    rig.routes.route(TorrentScope::Category(1), 2);
+    rig.service.open().await.unwrap();
+    // The first add has its session, and its tracker has its `started`.
+    let first = fetching_by(&rig.service, &xts[usize::from(v2_first)], None).await;
+    let mut heard = first.heard.clone();
+    heard.wait_for(|heard| !heard.is_empty()).await.unwrap();
+    // The route of the second does not answer: its session is opening.
+    rig.routes.unanswered.send_replace(true);
+    let mut asked = rig.routes.asked.subscribe();
+    let before = *asked.borrow_and_update();
+    let second = fetching_by(&rig.service, &xts[usize::from(!v2_first)], Some("tv")).await;
+    asked.wait_for(|asked| *asked > before).await.unwrap();
+
+    first.open(seeder.clone());
+    let (by_v1, by_v2) = if v2_first {
+        (&second, &first)
+    } else {
+        (&first, &second)
+    };
+    let history = in_history(&rig, by_v1.job_id).await;
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
+    ended_for_another(&rig, by_v1.job_id);
+    assert_eq!(
+        rig.db
+            .get_job_history(by_v2.job_id.0)
+            .unwrap()
+            .map(|row| row.error_message),
+        None
+    );
+    // The route answers: only the add by the v2 hash is left to use it.
+    rig.routes.unanswered.send_replace(false);
+    second.open(seeder);
+    rig.service
+        .fetches_ended(if v2_first { 1 } else { 2 })
+        .await;
+    let stored = rig.db.get_torrent(by_v2.job_id).unwrap().unwrap();
+    assert_eq!(
+        (stored.infohash_v1, stored.infohash_v2),
+        (Some(v1.0), Some(v2.0))
+    );
+    assert!(rig.db.get_torrent(by_v1.job_id).unwrap().is_none());
+    let left: Vec<JobId> = rig
+        .service
+        .torrents(None)
+        .await
+        .iter()
+        .map(|view| view.job_id)
+        .collect();
+    assert_eq!(left, [by_v2.job_id]);
+    rig.service.stop().await;
+    // An add dropped before its session opened never told its tracker.
+    if v2_first {
+        assert!(by_v1.hashes().is_empty());
+    }
+    seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v1_add_ends_for_a_v2_add_whose_session_is_still_opening() {
+    a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(false).await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_hybrids_v2_add_ends_a_v1_add_whose_session_is_still_opening() {
+    a_hybrid_whose_other_session_is_opening_goes_on_as_its_v2_add(true).await;
 }
 
 // A paused magnet by the v1 hash `hex`, and those hashes.
@@ -794,21 +1191,23 @@ async fn an_ended_add_whose_removal_is_refused_fails_as_a_duplicate() {
     {
         tokio::task::yield_now().await;
     }
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&ended].failed_removing,
+        Some(FailCause::AddedTwice)
+    ));
     assert!(!waiting.is_finished());
 
-    crate::torrents::persistence::MARK_REFUSED.store(2, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() =
+        Some(crate::torrents::persistence::MarkRefusal::Failed);
     let_mark.send(()).unwrap();
     let removed = removing.await.unwrap();
-    crate::torrents::persistence::MARK_REFUSED.store(0, Ordering::Relaxed);
+    *crate::torrents::persistence::MARK_REFUSED.lock().unwrap() = None;
     assert!(removed.is_err());
     waiting.await.unwrap();
 
     let history = rig.db.get_job_history(ended.0).unwrap().unwrap();
-    assert_eq!(history.status, "failed");
-    assert_eq!(
-        history.error_message,
-        Some(weaver_torrent::AddEnded::Duplicate.to_string())
-    );
+    assert_eq!(history.status, crate::jobs::model::HistoryStatus::Failed);
+    ended_for_another(&rig, ended);
     assert!(rig.db.get_torrent(ended).unwrap().is_none());
     rig.service.stop().await;
 }
@@ -829,7 +1228,7 @@ async fn an_ended_add_whose_failure_is_dropped_on_its_way_is_not_waited_for() {
     rig.service.inner.holds.fail.set(failing, fail_released);
     let failure = tokio::spawn({
         let service = rig.service.clone();
-        async move { service.fail(ended, "cut short".to_owned()).await }
+        async move { service.fail(ended, "cut short".into()).await }
     });
     at_fail.await.unwrap();
     let mut retired = rig.service.retired();
@@ -973,7 +1372,7 @@ async fn started_and_answered(
     updates: &mut updates::TorrentUpdates,
 ) {
     let (stream, event) = heard_event(listener).await;
-    assert_eq!(event.as_deref(), Some("started"));
+    assert_eq!(event, Told::Started);
     while !updates.next().await.torrents[0].trackers[0].updating {}
     answer_no_peers(stream).await;
     loop {
@@ -1004,7 +1403,7 @@ async fn a_magnet_paused_or_removed_while_its_metainfo_is_fetched_stops_at_its_t
 
     rig.service.pause(job_id).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     // The ended fetch's table, given late, is not the paused magnet's.
     assert!(table.is_some());
@@ -1023,7 +1422,7 @@ async fn a_magnet_paused_or_removed_while_its_metainfo_is_fetched_stops_at_its_t
 
     rig.service.remove(job_id, false).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.stop().await;
 }
@@ -1050,7 +1449,7 @@ async fn a_magnet_removed_before_its_metainfo_leaves_no_directory() {
 
     rig.service.pause(job_id).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.remove(job_id, false).await.unwrap();
     assert!(rig.service.torrent(job_id).await.is_none());
@@ -1107,11 +1506,11 @@ async fn webrtc_rule_edit_restarts_only_a_changed_fetch_on_the_same_route() {
         let mut events = Vec::new();
         for _ in 0..2 {
             let (stream, event) = heard_event(&listener).await;
-            events.push(event.unwrap());
+            events.push(event);
             answer_no_peers(stream).await;
         }
         events.sort();
-        assert_eq!(events, ["started", "stopped"]);
+        assert_eq!(events, [Told::Started, Told::Stopped]);
         while !updates.next().await.torrents[0]
             .trackers
             .iter()
@@ -1183,7 +1582,7 @@ async fn an_outdated_session_never_strands_a_fetch_under_an_intent_write() {
     }
 
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.follow_routes().await;
     rig.service.resume(job).await.unwrap();
@@ -1220,11 +1619,11 @@ async fn a_magnet_fetching_when_its_route_changes_fetches_again_on_the_new_route
     let mut events = Vec::new();
     for _ in 0..2 {
         let (stream, event) = heard_event(&listener).await;
-        events.push(event.unwrap());
+        events.push(event);
         answer_no_peers(stream).await;
     }
     events.sort();
-    assert_eq!(events, ["started", "stopped"]);
+    assert_eq!(events, [Told::Started, Told::Stopped]);
     let live = rig.service.inner.live.lock().await;
     assert_eq!(live[&job_id].route.key(), Some(&new));
     assert!(matches!(
@@ -1234,6 +1633,8 @@ async fn a_magnet_fetching_when_its_route_changes_fetches_again_on_the_new_route
     drop(live);
     let running = rig.service.inner.sessions.running().await;
     assert!(running.contains_key(&new), "{:?}", running.keys());
+    // Gone, the tracker refuses the stopped announce at once.
+    drop(listener);
     rig.service.stop().await;
 }
 
@@ -1278,7 +1679,7 @@ async fn a_magnet_added_paused_announces_only_once_resumed() {
     // fetch, one presence.
     rig.service.remove(job_id, false).await.unwrap();
     let (stream, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("stopped"));
+    assert_eq!(event, Told::Stopped);
     answer_no_peers(stream).await;
     rig.service.stop().await;
 }
@@ -1898,7 +2299,9 @@ async fn a_service_with_nowhere_to_make_a_category_refuses_a_new_one() {
         rig.service
             .add_opened(in_category(AddSource::Metainfo(plain("one", 1)), "films"))
             .await,
-        Err(AddError::Invalid("no category films".to_owned()))
+        Err(AddError::Invalid(AddInvalid::NoCategory(
+            "films".to_owned()
+        )))
     );
     assert!(rig.db.list_categories().unwrap().is_empty());
     rig.service.stop().await;

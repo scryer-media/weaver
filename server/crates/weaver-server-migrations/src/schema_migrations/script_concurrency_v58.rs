@@ -57,6 +57,10 @@ pub async fn raise_script_concurrency(conn: &mut SqlConn<'_>) -> Result<(), Stat
 
 // The settings document with the concurrency raised, or `None` when it is
 // already at least 32 or cannot be read.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "a released migration stays as it shipped")
+)]
 fn raised(raw: &str) -> Option<String> {
     let mut document: Value = match serde_json::from_str(raw) {
         Ok(document) => document,

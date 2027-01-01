@@ -25,7 +25,7 @@ use crate::{
         BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket, SocketFactory,
         StreamListener,
     },
-    peer_handle::Network,
+    peer_handle::{Candidate, Network, TrackerPeerId},
     storage::StorageFactory,
     tests::embedder_util::{MemoryStorageFactory, TestTorrent, isolated_session_opts},
     torrent_state::ManagedTorrentHandle,
@@ -71,6 +71,8 @@ struct Wire {
     observation: Option<mpsc::Sender<(SocketAddr, u8)>>,
     block_first_check: std::sync::atomic::AtomicBool,
     fail_next_bind: std::sync::atomic::AtomicBool,
+    // The receive buffer asked for at each address bound with one.
+    buffered: Mutex<HashMap<SocketAddr, usize>>,
     gate_bind: std::sync::atomic::AtomicBool,
     hold_when_open: std::sync::OnceLock<std::sync::Weak<Session>>,
     alerts: Mutex<HashSet<SocketAddr>>,
@@ -78,6 +80,7 @@ struct Wire {
     filtered: Mutex<HashSet<(SocketAddr, SocketAddr)>>,
     tcp_seed: Option<SocketAddr>,
     noise: Option<acceptance::Noise>,
+    echo: Option<acceptance::Echo>,
     // Hold encrypted application data for the first pair of ports until
     // the second answer is issued. ICE and DTLS still run independently.
     hold: std::sync::OnceLock<SocketAddr>,
@@ -176,6 +179,23 @@ impl SocketFactory for Route {
             }) as Arc<dyn DatagramSocket>)
         })
     }
+
+    fn bind_buffered_udp<'a>(
+        &'a self,
+        addr: SocketAddr,
+        receive_buffer: usize,
+    ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
+        Box::pin(async move {
+            let socket = self.bind_udp(addr).await?;
+            let bound = socket.bind_addr();
+            self.wire.buffered.lock().insert(bound, receive_buffer);
+            Ok(socket)
+        })
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+        None
+    }
 }
 
 impl Socket {
@@ -210,6 +230,12 @@ impl Socket {
         if let Some(noise) = &self.wire.noise {
             noise.insert(&peer.tx, self.outside, to, buf);
         }
+        if let Some(echo) = &self.wire.echo
+            && let Some(sender) = ports.get(&self.outside)
+        {
+            echo.answer(&sender.tx, self.outside, to, buf);
+            echo.count(self.outside);
+        }
         // A receiver can already be closed while its peer is stopping.
         if let Err(mpsc::error::TrySendError::Full(_)) =
             peer.tx.try_send((buf.to_vec(), self.outside))
@@ -219,6 +245,17 @@ impl Socket {
             return Err(io::ErrorKind::WouldBlock.into());
         }
         Ok(buf.len())
+    }
+}
+
+impl Socket {
+    // Whether the socket has no room for `buf`: once, for the first check.
+    fn blocks(&self, buf: &[u8]) -> bool {
+        buf.starts_with(&[0, 1])
+            && self
+                .wire
+                .block_first_check
+                .swap(false, std::sync::atomic::Ordering::Relaxed)
     }
 }
 
@@ -262,12 +299,7 @@ impl DatagramSocket for Socket {
     }
 
     fn send_to<'a>(&'a self, buf: &'a [u8], to: SocketAddr) -> BoxFuture<'a, io::Result<usize>> {
-        if buf.starts_with(&[0, 1])
-            && self
-                .wire
-                .block_first_check
-                .swap(false, std::sync::atomic::Ordering::Relaxed)
-        {
+        if self.blocks(buf) {
             return Box::pin(std::future::pending());
         }
         Box::pin(async move { self.send(buf, to) })
@@ -280,6 +312,29 @@ impl DatagramSocket for Socket {
         to: SocketAddr,
     ) -> Poll<io::Result<usize>> {
         Poll::Ready(self.send(buf, to))
+    }
+
+    // A kernel socket takes sixteen datagrams in one call.
+    fn send_many_most(&self) -> usize {
+        if self.wire.echo.is_some() { 16 } else { 1 }
+    }
+
+    fn try_send_many(&self, bytes: &[u8], parts: &[(usize, SocketAddr)]) -> io::Result<usize> {
+        if self.blocks(bytes) {
+            return Err(io::ErrorKind::WouldBlock.into());
+        }
+        if let Some(echo) = &self.wire.echo {
+            echo.withdraw(self.outside, bytes, parts);
+        }
+        let mut rest = bytes;
+        for (sent, &(len, to)) in parts.iter().enumerate() {
+            let (datagram, after) = rest.split_at(len);
+            rest = after;
+            if let Err(error) = self.send(datagram, to) {
+                return if sent == 0 { Err(error) } else { Ok(sent) };
+            }
+        }
+        Ok(parts.len())
     }
 }
 
@@ -378,9 +433,11 @@ struct Transfer {
 
 impl Transfer {
     async fn new(name: &str, from: &Arc<Session>, to: &Arc<Session>) -> Self {
-        let torrent = TestTorrent::new(name, 128 * 1024 + 119, 16 * 1024)
-            .await
-            .unwrap();
+        Self::sized(name, 128 * 1024 + 119, from, to).await
+    }
+
+    async fn sized(name: &str, len: usize, from: &Arc<Session>, to: &Arc<Session>) -> Self {
+        let torrent = TestTorrent::new(name, len, 16 * 1024).await.unwrap();
         let held = MemoryStorageFactory::holding(vec![torrent.content.clone()]);
         let seed = add(from, &torrent, &held).await;
         seed.wait_until_completed().await.unwrap();
@@ -515,6 +572,7 @@ impl Wire {
             observation: None,
             block_first_check: Default::default(),
             fail_next_bind: Default::default(),
+            buffered: Default::default(),
             gate_bind: Default::default(),
             hold_when_open: Default::default(),
             alerts: Default::default(),
@@ -522,6 +580,7 @@ impl Wire {
             filtered: Default::default(),
             tcp_seed: None,
             noise: None,
+            echo: None,
             hold: hold.map(Into::into).unwrap_or_default(),
             held: Notify::new(),
             release: tokio::sync::Semaphore::new(0),
@@ -751,7 +810,7 @@ async fn no_setup_starts_with_a_peer_that_holds_a_channel_under_its_announced_id
         .unwrap();
     wire.held.notified().await;
     // No handshake of the torrent sent this id, and the channel holds it.
-    assert!(b.rtc_permits(hash, Some(announced), None));
+    assert!(b.rtc_permits(hash, Candidate::Rtc(TrackerPeerId(announced))));
     assert!(!endpoint.permits(hash, announced));
     assert!(endpoint.permits(hash, Id20::new([8; 20])));
     a.stop().await;
@@ -1249,6 +1308,45 @@ async fn a_transient_bind_failure_has_one_retry_for_the_route() {
     session.stop().await;
 }
 
+// With no uTP socket to share, WebRTC runs on the DHT's: only then does the
+// DHT's socket hold the peers' receive windows.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_dht_socket_webrtc_shares_is_bound_with_its_receive_buffer() {
+    let local = IpAddr::from([11, 0, 0, 1]);
+    for webrtc in [true, false] {
+        let dir = TempDir::new().unwrap();
+        let wire = Wire::new(None);
+        let session = Session::new_with_opts(
+            dir.path().into(),
+            SessionOptions {
+                webrtc,
+                stun_server: String::new(),
+                socket_factory: Arc::new(Route {
+                    local,
+                    public: local,
+                    mapping: None,
+                    wire: wire.clone(),
+                }),
+                dht: Some(crate::DhtSessionConfig {
+                    bootstrap_addrs: Some(Vec::new()),
+                    port: Some(6900),
+                    persistence: None,
+                }),
+                ipv4_only: true,
+                ..isolated_session_opts(false)
+            },
+        )
+        .await
+        .unwrap();
+        let dht = SocketAddr::new(local, 6900);
+        assert!(wire.ports.lock().contains_key(&dht));
+        let limit = crate::connection_slots::DEFAULT_CONNECTIONS_LIMIT;
+        let asked = webrtc.then_some((dht, limit << 20));
+        assert_eq!(*wire.buffered.lock(), asked.into_iter().collect());
+        session.stop().await;
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
     let (left, right) = (TempDir::new().unwrap(), TempDir::new().unwrap());
@@ -1295,6 +1393,13 @@ async fn sessions_without_utp_transfer_on_their_own_routed_sockets() {
     let after: HashSet<_> = wire.ports.lock().keys().copied().collect();
     let added: HashSet<_> = after.difference(&before).copied().collect();
     assert_eq!(added.len(), 2);
+    // Each asked for room for a full receive window from every connection.
+    let window = 1 << 20;
+    let limit = crate::connection_slots::DEFAULT_CONNECTIONS_LIMIT;
+    assert_eq!(
+        *wire.buffered.lock(),
+        added.iter().map(|addr| (*addr, limit * window)).collect()
+    );
     assert!(added.contains(&reached));
     assert_eq!(reached.ip(), IpAddr::from([11, 0, 0, 2]));
     assert!(

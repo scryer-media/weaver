@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type {
+  PostingErrorCode,
+  PostingFailureReason,
+  PostingStage,
+} from "./codes";
 import {
   useEffect,
   useRef,
@@ -38,8 +43,10 @@ import {
 } from "../../data/use-posting-shown";
 import { useUploadRefresh } from "./use-upload-refresh";
 import { Bar, Eyebrow } from "../../components/chrome";
+import { JobPassword } from "./ArchivePassword";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { DangerButton, SecondaryButton } from "../../components/controls";
+import { knownLabel } from "../../i18n/labels";
 import {
   EM_DASH,
   formatCount,
@@ -85,16 +92,20 @@ interface PostingJobDetailData {
     failedTries: number;
     reposts: number;
     elapsedMs: number;
-    errorCode: string | null;
+    errorCode: PostingErrorCode | null;
     errorText: string | null;
     /** A failed job's stable reason beside its code. */
-    errorReason: string | null;
+    errorReason: PostingFailureReason | null;
     /** The last try of the part a failed job did not deliver. */
     failedTry: FailedTry | null;
     nzbLength: number | null;
     /** A failed job's NZB, of only the articles accepted before it failed. */
     nzbIncomplete: boolean;
     tags: string[];
+    /** Its 7z archive is encrypted with a password. */
+    hasArchivePassword: boolean;
+    /** Its NZB carries the password; null when it has none. */
+    passwordInNzb: boolean | null;
     /** The servers it posts to by the saved settings now; null once it has settled. */
     postingServers: PostingServerRoute[] | null;
     progress: {
@@ -244,8 +255,19 @@ function torrentRows(t: Translate, torrent: UploadTorrent): [string, string][] {
 }
 
 /** Why a running job sends nothing now; read live, never a status. */
+type PostingHoldCode =
+  | "POSTING_HELD_UPLOAD_QUOTA"
+  | "POSTING_HELD_UPLOAD_LIMIT_ZERO"
+  | "POSTING_HELD_ROUTE_DOWN"
+  | "POSTING_HELD_SERVER_UNREACHABLE"
+  | "POSTING_HELD_SERVER_BACKING_OFF"
+  | "POSTING_HELD_CONNECTIONS_BUSY"
+  | "POSTING_HELD_SERVER_BUSY"
+  | "POSTING_HELD_SERVER_REFUSED"
+  | "POSTING_HELD_NOT_PERMITTED";
+
 interface PostingHold {
-  code: string;
+  code: PostingHoldCode;
   egress: string | null;
 }
 
@@ -253,7 +275,7 @@ interface FailedTry {
   server: string | null;
   /** Null, with `sends` and `messageIds`, for a try of no article. */
   messageId: string | null;
-  stage: string;
+  stage: PostingStage;
   replyCode: number | null;
   replyText: string | null;
   sends: number | null;
@@ -261,22 +283,24 @@ interface FailedTry {
 }
 
 /** Job error codes with words of their own; others show the error text alone. */
-const POSTING_ERROR_CODES = new Set([
-  "POSTING_SERVER_REFUSED",
-  "POSTING_NOT_PERMITTED",
-]);
+const POSTING_ERROR_CODES: ReadonlySet<PostingErrorCode> =
+  new Set<PostingErrorCode>([
+    "POSTING_SERVER_REFUSED",
+    "POSTING_NOT_PERMITTED",
+  ]);
 
-const POSTING_FAILURE_REASONS = new Set([
-  "REJECTED",
-  "CHECK_NEVER_FOUND",
-  "RESENDS_EXHAUSTED",
-  "SERVER_ERRORS_EXHAUSTED",
-  "LOST_SENDS_EXHAUSTED",
-  "INPUT_CHANGED",
-  "INPUT_UNREADABLE",
-]);
+const POSTING_FAILURE_REASONS: ReadonlySet<PostingFailureReason> =
+  new Set<PostingFailureReason>([
+    "REJECTED",
+    "CHECK_NEVER_FOUND",
+    "RESENDS_EXHAUSTED",
+    "SERVER_ERRORS_EXHAUSTED",
+    "LOST_SENDS_EXHAUSTED",
+    "INPUT_CHANGED",
+    "INPUT_UNREADABLE",
+  ]);
 
-const POSTING_STAGES = new Set([
+const POSTING_STAGES: ReadonlySet<PostingStage> = new Set<PostingStage>([
   "DIAL",
   "LOGIN",
   "AT_POST",
@@ -286,10 +310,10 @@ const POSTING_STAGES = new Set([
 ]);
 
 /** A code in words when it has them, else the code itself. */
-function codeText(
-  known: Set<string>,
-  code: string,
-  words: (code: string) => string,
+function codeText<Code extends string>(
+  known: ReadonlySet<Code>,
+  code: Code,
+  words: (code: Code) => string,
 ): string {
   return known.has(code) ? words(code) : code;
 }
@@ -347,23 +371,25 @@ function failedTryRows(
   return rows;
 }
 
-const POSTING_HOLD_CODES = new Set([
-  "POSTING_HELD_UPLOAD_QUOTA",
-  "POSTING_HELD_UPLOAD_LIMIT_ZERO",
-  "POSTING_HELD_ROUTE_DOWN",
-  "POSTING_HELD_SERVER_UNREACHABLE",
-  "POSTING_HELD_SERVER_BACKING_OFF",
-  "POSTING_HELD_CONNECTIONS_BUSY",
-  "POSTING_HELD_NOT_PERMITTED",
-  "POSTING_HELD_SERVER_REFUSED",
-  "POSTING_HELD_SERVER_BUSY",
-]);
+const HOLD_LABELS: Record<PostingHoldCode, string> = {
+  POSTING_HELD_UPLOAD_QUOTA: "next.posting.hold.POSTING_HELD_UPLOAD_QUOTA",
+  POSTING_HELD_UPLOAD_LIMIT_ZERO:
+    "next.posting.hold.POSTING_HELD_UPLOAD_LIMIT_ZERO",
+  POSTING_HELD_ROUTE_DOWN: "next.posting.hold.POSTING_HELD_ROUTE_DOWN",
+  POSTING_HELD_SERVER_UNREACHABLE:
+    "next.posting.hold.POSTING_HELD_SERVER_UNREACHABLE",
+  POSTING_HELD_SERVER_BACKING_OFF:
+    "next.posting.hold.POSTING_HELD_SERVER_BACKING_OFF",
+  POSTING_HELD_CONNECTIONS_BUSY:
+    "next.posting.hold.POSTING_HELD_CONNECTIONS_BUSY",
+  POSTING_HELD_SERVER_BUSY: "next.posting.hold.POSTING_HELD_SERVER_BUSY",
+  POSTING_HELD_SERVER_REFUSED: "next.posting.hold.POSTING_HELD_SERVER_REFUSED",
+  POSTING_HELD_NOT_PERMITTED: "next.posting.hold.POSTING_HELD_NOT_PERMITTED",
+};
 
 /** The hold in words, with the egress that holds it when there is one. */
 function holdText(t: Translate, hold: PostingHold): string {
-  const reason = POSTING_HOLD_CODES.has(hold.code)
-    ? t(`next.posting.hold.${hold.code}`)
-    : hold.code;
+  const reason = knownLabel(t, HOLD_LABELS, hold.code);
   return hold.egress ? `${reason} (${hold.egress})` : reason;
 }
 
@@ -479,7 +505,7 @@ export function PostingInspector({
   const [confirming, setConfirming] = useState<"cancel" | "remove" | null>(
     null,
   );
-  const { control } = usePostingAbilities();
+  const { control, admin } = usePostingAbilities();
   const torrentsOn = useUploadAddsOffered().torrent;
   const uploads = uploadsAvailable(useUploadPresence());
   const trackerFile = useRef<HTMLInputElement>(null);
@@ -753,6 +779,22 @@ export function PostingInspector({
           ))}
         </Section>
 
+        {job.hasArchivePassword ? (
+          <Section>
+            <Field
+              label={t("next.posting.archivePassword")}
+              value={<JobPassword id={job.id} admin={admin} />}
+            />
+            <Field
+              label={t("next.posting.passwordInNzbShort")}
+              value={
+                job.passwordInNzb ? t("next.common.yes") : t("next.common.no")
+              }
+              testId={postingIds.jobPasswordPlace}
+            />
+          </Section>
+        ) : null}
+
         {job.failedTry ? (
           <Section title={t("next.posting.lastTry")}>
             {failedTryRows(t, job.failedTry).map(([testId, label, value]) => (
@@ -857,6 +899,7 @@ export function PostingInspector({
         ) : null}
         {control && job.status === "CREATED" && torrent ? (
           <SecondaryButton
+            testId={testIds.tableAction("torrent-download")}
             icon="downloadFile"
             className={full}
             disabled={busy}

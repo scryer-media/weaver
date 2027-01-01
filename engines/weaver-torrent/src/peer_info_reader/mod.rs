@@ -33,17 +33,17 @@ use crate::peer_protocol::{
 };
 use bytes::Bytes;
 use parking_lot::Mutex;
-use tokio::sync::{Notify, mpsc::UnboundedSender};
+use tokio::sync::Notify;
 use tokio::time::Instant;
 use tracing::trace;
 
 use crate::peer_handle::PeerHandle;
 use crate::{
     connection_slots::ConnectionSlot,
-    dht::Dht,
+    dht::{Dht, NamedDhtPorts},
     peer_connection::{
-        DEFAULT_HANDSHAKE_TIMEOUT, HandOver, HandedOver, PeerConnection, PeerConnectionHandler,
-        PeerConnectionOptions, WriterRequest,
+        Answer, AnswerBacklog, DEFAULT_HANDSHAKE_TIMEOUT, HandOver, HandedOver, PeerConnection,
+        PeerConnectionHandler, PeerConnectionOptions, PeerTx,
     },
     session::CheckedIncomingConnection,
     session::FetchPhase,
@@ -313,7 +313,7 @@ async fn read_metainfo_over(
     let (result_tx, mut result_rx) = tokio::sync::oneshot::channel::<
         Result<(TorrentMetaV1Info<ByteBufOwned>, ByteBufOwned), crate::bencode::DeserializeError>,
     >();
-    let (writer_tx, writer_rx) = tokio::sync::mpsc::unbounded_channel::<WriterRequest>();
+    let (writer_tx, writer_rx) = PeerTx::channel();
     let requests = Arc::new(Requests::new(peer_connection_options.as_ref().map_or(
         DEFAULT_HANDSHAKE_TIMEOUT,
         PeerConnectionOptions::handshake_timeout,
@@ -340,7 +340,7 @@ async fn read_metainfo_over(
         result_tx: Mutex::new(Some(result_tx)),
         requests: requests.clone(),
         client_name_and_version,
-        dht_node_named: Mutex::new(None),
+        dht_ports_named: Mutex::default(),
         peer_ut_metadata: AtomicBool::new(false),
         standing: standing.clone(),
         named_size: AtomicBool::new(false),
@@ -477,14 +477,14 @@ async fn read_metainfo_over(
 // keeps `home`, the thread its stream runs on.
 async fn hand_over(
     addr: PeerHandle,
-    request_tx: UnboundedSender<WriterRequest>,
+    request_tx: PeerTx,
     connection_runner: impl Future<Output = crate::Result<HandOver>>,
     mut closing: Closing,
     slot: ConnectionSlot,
     metadata: Option<TorrentAndInfoBytes>,
     home: &std::sync::OnceLock<tokio::runtime::Handle>,
 ) -> anyhow::Result<Fetched> {
-    let _ = request_tx.send(WriterRequest::HandOver);
+    request_tx.hand_over();
     let handed = match connection_runner.await {
         Ok(HandOver::Kept(handed)) => Some(*handed),
         Ok(HandOver::RecordFull) => {
@@ -1313,7 +1313,7 @@ impl Requests {
         } else {
             Instant::now()
         };
-        let wait = 20 + rand::RngExt::random_range(&mut rand::rng(), 0..=50);
+        let wait = 20 + rand::RngExt::random_range(&mut crate::random::system(), 0..=50);
         self.state.lock().limit = from + Duration::from_secs(wait);
         self.changed.notify_one();
     }
@@ -1374,21 +1374,14 @@ impl Requests {
     /// Sends the peer's requests as they may go out, and calls `silent`
     /// once its extended handshake is overdue. Ends when a request times
     /// out or the connection's writer is gone.
-    async fn send(
-        &self,
-        writer_tx: &UnboundedSender<WriterRequest>,
-        silent: &(dyn Fn() + Send + Sync),
-    ) -> anyhow::Error {
+    async fn send(&self, writer_tx: &PeerTx, silent: &(dyn Fn() + Send + Sync)) -> anyhow::Error {
         loop {
             let pieces = match self.next(silent).await {
                 Ok(pieces) => pieces,
                 Err(e) => return e,
             };
             for piece in pieces {
-                let request = WriterRequest::Message(Message::Extended(
-                    ExtendedMessage::UtMetadata(UtMetadata::Request(piece)),
-                ));
-                if writer_tx.send(request).is_err() {
+                if !writer_tx.request_metadata(piece) {
                     return anyhow::anyhow!("the connection's writer is gone");
                 }
             }
@@ -1408,7 +1401,8 @@ struct Handler {
     /// What carries the connection, once its handshake says: a
     /// `swarm::Transport` and one, none before.
     transport: Arc<AtomicU8>,
-    writer_tx: UnboundedSender<WriterRequest>,
+    /// The connection's queue to its writer, and the backlog of its answers.
+    writer_tx: PeerTx,
     result_tx: Mutex<
         Option<
             tokio::sync::oneshot::Sender<
@@ -1420,8 +1414,8 @@ struct Handler {
     /// handshake on.
     requests: Arc<Requests>,
     client_name_and_version: String,
-    /// The DHT port the peer named last (BEP 5 PORT).
-    dht_node_named: Mutex<Option<u16>>,
+    /// The DHT ports the peer named (BEP 5 PORT).
+    dht_ports_named: Mutex<NamedDhtPorts>,
     /// The peer named ut_metadata in its extended handshake, so a Reject
     /// can name it back.
     peer_ut_metadata: AtomicBool,
@@ -1453,7 +1447,7 @@ impl Handler {
         let Some(ip) = self.addr.ip() else {
             return;
         };
-        if self.dht_node_named.lock().replace(port) != Some(port) {
+        if self.dht_ports_named.lock().news(port) {
             dht.add_node(SocketAddr::new(ip, port));
         }
     }
@@ -1580,10 +1574,11 @@ impl PeerConnectionHandler for Handler {
             // answers `dont_have` while `!valid_metadata()`).
             Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))) => {
                 if self.peer_ut_metadata.load(Ordering::Relaxed) {
-                    self.writer_tx
-                        .send(WriterRequest::Message(Message::Extended(
-                            ExtendedMessage::UtMetadata(UtMetadata::Reject(piece)),
-                        )))?;
+                    let reject = Answer::Metadata(UtMetadata::Reject(piece));
+                    anyhow::ensure!(
+                        self.writer_tx.answer(reject),
+                        "the connection's writer is gone"
+                    );
                 }
                 return Ok(());
             }
@@ -1627,6 +1622,10 @@ impl PeerConnectionHandler for Handler {
             .send(info)
             .map_err(|_| anyhow::anyhow!("torrent info deserialized, but consumer closed"))?;
         Ok(())
+    }
+
+    fn answers(&self) -> Option<&AnswerBacklog> {
+        Some(self.writer_tx.answers())
     }
 
     fn on_uploaded_bytes(&self, _bytes: u32) {}

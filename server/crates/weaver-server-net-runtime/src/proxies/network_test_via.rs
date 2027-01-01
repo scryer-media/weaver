@@ -208,7 +208,7 @@ fn may_dial(
     names: &Route,
     profile: &crate::proxies::DnsProfile,
 ) -> Result<(), NetworkRefusal> {
-    let mut routes: Vec<Route> = config.policies.values().map(RoutingPolicy::route).collect();
+    let mut routes: Vec<Route> = config.saved_policies().map(RoutingPolicy::route).collect();
     routes.push(ridden.clone());
     validate_wireguard_paths(&routes, &config.profiles, &config.pools)?;
     crate::proxies::dns_persistence::validate_draft_route_dns(
@@ -291,7 +291,7 @@ impl NetworkRuntime {
                     carriers = ?test.carriers,
                     proxy_id = ?test.proxy_id,
                     failing_proxy = ?test.failing_proxy,
-                    code = fault.code(),
+                    code = fault.code().as_str(),
                     error = %fault,
                     "test through a drafted route failed"
                 );
@@ -342,7 +342,7 @@ impl NetworkRuntime {
         };
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
-        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // A test names no consumer, so the rules of one that may reach I2P apply:
         // a route that reaches I2P reaches nothing else.
         Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
             route,
@@ -430,7 +430,7 @@ impl NetworkRuntime {
         for (leg, egress_id, carriers) in paths {
             let bottom = Self::bottom(&config, egress_id, ROUTE_TEST_WAIT)
                 .map_err(|_| NetworkRefusal::RouteEgressMissing)?;
-            let named = self.names_slot(&config, "test".into(), dns_profile, egress_id);
+            let named = self.names_slot(&config, NamesOwner::RouteTest, dns_profile, egress_id);
             // The leg a torrent route through this path would be, and how its
             // session would ride it.
             let torrent_leg = |rung: Option<Rung>| {
@@ -470,9 +470,16 @@ impl NetworkRuntime {
                         .iter()
                         .flatten()
                         .map(|id| {
-                            self.hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
-                                .map(|hop| (*id, hop))
-                                .map_err(|error| (hop_fault(error), Some(*id)))
+                            self.hop(
+                                &config,
+                                *id,
+                                stage.clone(),
+                                bottom.clone(),
+                                &carriers,
+                                SessionTenant::Torrents,
+                            )
+                            .map(|hop| (*id, hop))
+                            .map_err(|error| (hop_fault(error), Some(*id)))
                         })
                         .collect::<Result<Vec<_>, _>>()?;
                     let top: Arc<dyn Dialer> = PoolStage::new(pool, members, self.handle.clone());
@@ -505,7 +512,14 @@ impl NetworkRuntime {
                 let stages = beneath.clone().and_then(|stage| match subject {
                     None => Ok((stage, None)),
                     Some(id) => self
-                        .hop(&config, *id, stage.clone(), bottom.clone(), &carriers)
+                        .hop(
+                            &config,
+                            *id,
+                            stage.clone(),
+                            bottom.clone(),
+                            &carriers,
+                            SessionTenant::Torrents,
+                        )
                         .map(|top| (stage, Some(top)))
                         .map_err(|error| (hop_fault(error), Some(*id))),
                 });
@@ -554,7 +568,14 @@ impl NetworkRuntime {
                 return Err((ProxyFault::ProxyUnavailable, Some(*id)));
             }
             stage = self
-                .hop(config, *id, stage, bottom.clone(), &carriers[..index])
+                .hop(
+                    config,
+                    *id,
+                    stage,
+                    bottom.clone(),
+                    &carriers[..index],
+                    SessionTenant::Torrents,
+                )
                 .map_err(|error| (hop_fault(error), Some(*id)))?;
         }
         Ok(stage)
@@ -696,7 +717,7 @@ impl NetworkRuntime {
     ) -> Result<Result<Arc<dyn Dialer>, ProxyFault>, NetworkRefusal> {
         let config = self.configuration.read().expect("network configuration");
         route.validate_references(&config.egresses, &config.profiles, &config.pools)?;
-        // A test names no consumer, so only a torrent route's I2P rules apply:
+        // A test names no consumer, so the rules of one that may reach I2P apply:
         // a route that reaches I2P reaches nothing else.
         Consumer::Torrent(TorrentScope::Default).validate_route_proxies(
             route,
@@ -740,7 +761,7 @@ impl NetworkRuntime {
         // The probe dials with the names a route on the draft would: a
         // proxy whose host is a name is looked up as that route's DNS
         // profile says, from names of the test's own.
-        let names = self.names_slot(&config, "dns-server-test".into(), dns_profile, egress_id);
+        let names = self.names_slot(&config, NamesOwner::DnsServerTest, dns_profile, egress_id);
         Ok(Ok(Arc::new(Revocable::named(stage, names))))
     }
 }
@@ -809,14 +830,12 @@ impl Probe {
                                 tokio::time::timeout(stage.budget(), last.reach()),
                             ))
                             .await;
-                        let said = match &reached {
-                            Ok(Err(Stopped::Dial(error) | Stopped::Endpoint(error))) => {
-                                Some(error.to_string())
-                            }
+                        let failed = match &reached {
+                            Ok(Err(Stopped::Dial(error) | Stopped::Endpoint(error))) => Some(error),
                             _ => None,
                         };
                         let (host, port) = last.named();
-                        resolution = recording.finish(host, port, said.as_deref());
+                        resolution = recording.finish(host, port, failed);
                         match reached {
                             Ok(Ok((pass, source, member))) => {
                                 picked = member;

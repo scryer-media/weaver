@@ -122,7 +122,6 @@ const data: NetworkingData = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 1,
     notes: [],
   },
   servers: [],
@@ -337,7 +336,7 @@ const provider = (
   label: host,
   tier: "BACKUP",
   state: "HEALTHY",
-  activity: connectionsActive ? "downloading" : "idle",
+  activity: connectionsActive ? "DOWNLOADING" : "IDLE",
   activityUntilEpochMs: null,
   connectionsOpen: connectionsActive,
   connectionsBusy: connectionsActive,
@@ -362,7 +361,7 @@ const providers = [
   provider("busy-3.example", 3),
   provider("idle-b.example", 0, { connectionsOpen: 2 }),
   provider("busy-12.example", 12),
-  provider("degraded-1.example", 1, { activity: "degraded" }),
+  provider("degraded-1.example", 1, { activity: "DEGRADED" }),
   provider("busy-7.example", 7),
 ];
 

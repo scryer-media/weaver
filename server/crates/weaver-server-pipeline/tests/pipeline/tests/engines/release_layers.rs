@@ -15,10 +15,10 @@ use weaver_graph::Why;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, payload, run};
 use super::restart::{assert_restarted, run_restarting};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::scenarios::encrypted_store_set;
 use crate::pipeline::tests::direct_store::{multi_member_store_set, single_member_store_set};
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const SECRET: &str = "lantern-layer-secret";

@@ -11,11 +11,12 @@
 // in-place re-exec is the one exception: the descriptor is handed across it
 // and the new image adopts it, so the lock is never let go in between.
 
-use std::fs::{File, OpenOptions};
+use std::fs::File;
 use std::io;
 use std::os::fd::{AsRawFd, FromRawFd, RawFd};
-use std::os::unix::fs::MetadataExt;
 use std::path::Path;
+
+use weaver_server_disk::store::{Disk, FileId, Location, OpenMode};
 
 // The lock file, in the data directory beside the database.
 pub(crate) const LOCK_FILE: &str = "weaver-instance.lock";
@@ -32,15 +33,13 @@ pub(crate) fn acquire(
     inherited: Option<RawFd>,
     waiting: impl FnOnce(),
 ) -> io::Result<File> {
-    let path = dir.join(LOCK_FILE);
-    let file = match inherited.and_then(|fd| adopt(fd, &path)) {
+    let at = Location::local(dir).join(LOCK_FILE);
+    let file = match inherited.and_then(|fd| adopt(fd, &at)) {
         Some(file) => file,
-        None => OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(&path)?,
+        // The lock is taken on the descriptor itself.
+        None => Disk::local()
+            .open_blocking(&at, OpenMode::ReadWrite)?
+            .into_local()?,
     };
     if !lock(&file, false)? {
         waiting();
@@ -49,9 +48,9 @@ pub(crate) fn acquire(
     Ok(file)
 }
 
-// The descriptor as a file, if it is open on the lock file at `path`; it is
+// The descriptor as a file, if it is open on the lock file at `at`; it is
 // made close-on-exec again.
-fn adopt(fd: RawFd, path: &Path) -> Option<File> {
+fn adopt(fd: RawFd, at: &Location) -> Option<File> {
     if fd < 0 {
         return None;
     }
@@ -61,10 +60,13 @@ fn adopt(fd: RawFd, path: &Path) -> Option<File> {
     if unsafe { libc::fstat(fd, &mut stat) } != 0 {
         return None;
     }
-    let meta = std::fs::metadata(path).ok()?;
+    let named = Disk::local().stat_blocking(at).ok()?.id?;
     #[allow(clippy::unnecessary_cast)]
-    let same = stat.st_dev as u64 == meta.dev() && stat.st_ino as u64 == meta.ino();
-    if !same {
+    let held = FileId {
+        volume: stat.st_dev as u64,
+        file: stat.st_ino as u64,
+    };
+    if held != named {
         return None;
     }
     // SAFETY: the descriptor is open and names the lock file, and nothing
@@ -121,6 +123,7 @@ pub(crate) fn set_close_on_exec(file: &File, close: bool) -> io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::OpenOptions;
 
     fn close_on_exec(file: &File) -> bool {
         // SAFETY: a valid open descriptor.
@@ -179,7 +182,13 @@ mod tests {
 
         // A descriptor on any other file is not adopted.
         let stray = tempfile::tempfile().unwrap();
-        assert!(adopt(stray.as_raw_fd(), &dir.path().join(LOCK_FILE)).is_none());
-        assert!(adopt(-1, &dir.path().join(LOCK_FILE)).is_none());
+        assert!(
+            adopt(
+                stray.as_raw_fd(),
+                &Location::local(dir.path().join(LOCK_FILE))
+            )
+            .is_none()
+        );
+        assert!(adopt(-1, &Location::local(dir.path().join(LOCK_FILE))).is_none());
     }
 }

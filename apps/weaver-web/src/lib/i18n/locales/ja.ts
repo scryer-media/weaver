@@ -21,6 +21,25 @@ const ja: LocaleDictionary = {
   "applicationUpgrade.install": "v{{version}} をインストール",
   "applicationUpgrade.notEligible":
     "このインストールは Weaver 内から更新できません（{{reason}}）。",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "アプリ内アップデートがオフです",
+  "applicationUpgrade.eligibility.managed_by_docker": "Docker で動作しています",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "Homebrew が管理しています",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "Windows のスーパーバイザーが管理しています",
+  "applicationUpgrade.eligibility.managed_by_winget": "WinGet が管理しています",
+  "applicationUpgrade.eligibility.eligible": "更新できます",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "フォルダー構成がサポートされていません",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "フォルダーに書き込めません",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS がアプリを一時コピーから実行しています",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "アプリが読み取り専用ボリュームにあります",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "メニューバーのアイコンから起動されていません",
   "applicationUpgrade.failed": "v{{version}} への更新に失敗しました: {{error}}",
   "applicationUpgrade.githubUnavailable":
     "GitHub は一時的に利用できません。しばらくしてから更新を再試行してください。",
@@ -56,6 +75,7 @@ const ja: LocaleDictionary = {
   "status.postProcessing": "後処理中",
   "status.awaitingQueueScripts": "キュースクリプト待ち",
   "status.moving": "移動中",
+  "status.sending": "共有へ送信中",
   "status.complete": "完了",
   "status.failed": "失敗",
   "status.paused": "一時停止",
@@ -65,6 +85,7 @@ const ja: LocaleDictionary = {
   "phase.repairing": "修復中",
   "phase.extracting": "展開中",
   "phase.moving": "移動中",
+  "phase.sending": "共有へ送信中",
 
   // Actions
   "action.pause": "一時停止",
@@ -88,7 +109,8 @@ const ja: LocaleDictionary = {
   "upload.priorityHigh": "高",
   "upload.removeFile": "ファイルを除去",
   "upload.rejected": "アップロードはサーバーに拒否されました。",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "準備済みのアップロードの有効期限が切れました。ファイルをもう一度追加してください。",
 
   // Jobs page
   "jobs.egressQuotaBadge": "送信容量",

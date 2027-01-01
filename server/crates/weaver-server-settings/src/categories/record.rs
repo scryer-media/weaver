@@ -2,12 +2,15 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::categories::CategoryConfig;
+use crate::categories::model::{IncompleteFolder, ShareDestination};
+use crate::settings::model::ContentLayout;
 use crate::settings::{Leaf, SeedingPolicy};
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow};
+use weaver_server_db::persistence::store_fault::CategoryStoreFault;
 
-pub const CATEGORY_COLUMNS: &str =
-    "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap";
+pub const CATEGORY_COLUMNS: &str = "id, name, dest_dir, aliases, seeding, torrent_route, unpack, upload_cap, content_layout, \
+     incomplete_dir, incomplete_off, share_id, share_folder";
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct CategoryRecord {
@@ -19,6 +22,10 @@ pub struct CategoryRecord {
     pub torrent_route: bool,
     pub unpack: Option<bool>,
     pub upload_cap: Leaf<u64>,
+    pub content_layout: Option<ContentLayout>,
+    pub incomplete_dir: Option<String>,
+    pub incomplete_off: bool,
+    pub share_dest: Option<ShareDestination>,
 }
 
 impl CategoryRecord {
@@ -32,6 +39,9 @@ impl CategoryRecord {
             torrent_route: self.torrent_route,
             unpack: self.unpack,
             upload_cap: self.upload_cap,
+            content_layout: self.content_layout,
+            incomplete: IncompleteFolder::stored(self.incomplete_dir, self.incomplete_off),
+            share_dest: self.share_dest,
         }
     }
 
@@ -45,17 +55,17 @@ impl CategoryRecord {
             torrent_route: category.torrent_route,
             unpack: category.unpack,
             upload_cap: category.upload_cap,
+            content_layout: category.content_layout,
+            incomplete_dir: category.incomplete.dir().map(str::to_owned),
+            incomplete_off: category.incomplete.is_off(),
+            share_dest: category.share_dest.clone(),
         }
     }
 
     pub fn from_row(row: &SqlRow) -> Result<Self, StateError> {
         let seeding = row
             .opt_text("seeding")?
-            .map(|json| {
-                serde_json::from_str(&json).map_err(|error| {
-                    StateError::Database(format!("category seeding policy is not valid: {error}"))
-                })
-            })
+            .map(|json| weaver_json::from_str(&json).map_err(CategoryStoreFault::Seeding))
             .transpose()?;
         Ok(Self {
             id: row.i32("id")? as u32,
@@ -67,12 +77,26 @@ impl CategoryRecord {
             unpack: row.opt_bool("unpack")?,
             upload_cap: {
                 let text = row.opt_text("upload_cap")?;
-                Leaf::from_text(text.as_deref()).ok_or_else(|| {
-                    StateError::Database(format!(
-                        "category upload cap {} is not valid",
-                        text.unwrap_or_default()
-                    ))
-                })?
+                Leaf::from_text(text.as_deref())
+                    .ok_or_else(|| CategoryStoreFault::UploadCap(text.unwrap_or_default()))?
+            },
+            content_layout: row
+                .opt_text("content_layout")?
+                .map(|text| {
+                    ContentLayout::parse(&text).ok_or(CategoryStoreFault::ContentLayout(text))
+                })
+                .transpose()?,
+            incomplete_dir: row.opt_text("incomplete_dir")?,
+            incomplete_off: row.bool("incomplete_off")?,
+            share_dest: match (row.opt_i64("share_id")?, row.opt_text("share_folder")?) {
+                (Some(share_id), Some(folder)) => Some(ShareDestination {
+                    share_id: u32::try_from(share_id).map_err(|_| CategoryStoreFault::ShareId)?,
+                    folder,
+                }),
+                (None, None) => None,
+                (Some(_), None) | (None, Some(_)) => {
+                    return Err(CategoryStoreFault::ShareHalfNamed.into());
+                }
             },
         })
     }
@@ -80,9 +104,13 @@ impl CategoryRecord {
     // Bind order matches `CATEGORY_COLUMNS`.
     pub fn into_args(self) -> Result<Vec<SqlArg>, StateError> {
         let seeding = SeedingPolicy::kept(self.seeding)
-            .map(|policy| serde_json::to_string(&policy))
+            .map(|policy| weaver_json::to_string(&policy))
             .transpose()
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(error.into()))?;
+        let (share_id, share_folder) = self
+            .share_dest
+            .map(|dest| (i64::from(dest.share_id), dest.folder))
+            .unzip();
         Ok(vec![
             SqlArg::I64(i64::from(self.id)),
             SqlArg::Text(self.name),
@@ -92,6 +120,11 @@ impl CategoryRecord {
             SqlArg::Bool(self.torrent_route),
             SqlArg::OptBool(self.unpack),
             SqlArg::OptText(self.upload_cap.to_text()),
+            SqlArg::OptText(self.content_layout.map(|layout| layout.as_str().to_owned())),
+            SqlArg::OptText(self.incomplete_dir),
+            SqlArg::Bool(self.incomplete_off),
+            SqlArg::OptI64(share_id),
+            SqlArg::OptText(share_folder),
         ])
     }
 }

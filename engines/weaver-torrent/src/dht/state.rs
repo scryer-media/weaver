@@ -164,6 +164,37 @@ const GROWTH_SPACING: Duration = BOOTSTRAP_RETRY_MIN;
 // (node.cpp:664-673, dht_tracker.cpp:268-283, v2.0.15).
 const REFRESH_SPACING: Duration = BOOTSTRAP_RETRY_MIN;
 
+// The most pings to nodes peers named (`add_node`) that wait to be sent at
+// once; a node named past them is not pinged. The limiter sends 250 queries
+// a second by default, so a full line is some four seconds of all it may
+// send: a thousand peers naming nodes within one instant are all pinged, and
+// a line that stays full means the table is offered nodes faster than any
+// ping could go out. A node missed is one hint of many: the searches find
+// nodes on their own.
+const ADDED_NODES_WAITING_MAX: usize = 1024;
+
+// A ping of `DhtState::add_node` counted in `added_nodes_waiting` while it
+// waits to be sent.
+struct AddedNodeWait(Arc<DhtState>);
+
+impl AddedNodeWait {
+    // A place in the line; None when it is full.
+    fn enter(dht: &Arc<DhtState>) -> Option<Self> {
+        dht.added_nodes_waiting
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |waiting| {
+                (waiting < ADDED_NODES_WAITING_MAX).then_some(waiting + 1)
+            })
+            .ok()
+            .map(|_| Self(dht.clone()))
+    }
+}
+
+impl Drop for AddedNodeWait {
+    fn drop(&mut self) {
+        self.0.added_nodes_waiting.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
 // The rest after a failed read on the DHT's socket: doubling from the first,
 // up to the most, back to the first once a datagram arrives.
 const DHT_RECV_RETRY_MAX: Duration = Duration::from_secs(5);
@@ -192,6 +223,8 @@ struct Candidate {
     // None for a bootstrap address, whose id we do not know yet.
     id: Option<Id20>,
     addr: SocketAddr,
+    // An answer named it, so its /24 or /64 is held in `prefixes`.
+    named: bool,
     state: CandidateState,
     // The write token it answered with, if any.
     token: Option<ByteBufOwned>,
@@ -235,7 +268,10 @@ struct Candidates {
     leans_on_routers: bool,
     // The queries the search has sent: each takes the next number.
     queries: usize,
-    // The /24s and /64s of the nodes offered by an answer (see `offer`).
+    // The /24s and /64s of the nodes an answer named that are in the list, or
+    // were asked before they were pushed past its end (see `offer`): at most
+    // one for each place in the list and each query sent, however many nodes
+    // the answers name.
     prefixes: std::collections::HashSet<IpAddr>,
 }
 
@@ -260,7 +296,9 @@ impl Candidates {
     // network, as a node can that wants us to send there, adds one of them
     // (libtorrent `add_entry`, traversal_algorithm.cpp:191-226, v2.0.15,
     // which applies this to every node but the ones a search starts from,
-    // `flag_initial`). Returns the candidate pushed past the end, if any.
+    // `flag_initial`). A node too far to be kept holds no place for its
+    // network, nor does one pushed past the end before it was asked: nothing
+    // was sent there. Returns the candidate pushed past the end, if any.
     fn offer(&mut self, id: Option<Id20>, addr: SocketAddr, initial: bool) -> Option<Candidate> {
         if is_v4_mapped(addr)
             || self
@@ -270,12 +308,12 @@ impl Candidates {
         {
             return None;
         }
-        if !initial && !self.prefixes.insert(search_prefix(addr.ip())) {
-            return None;
-        }
         let rank = self.rank(id);
         let pos = self.list.partition_point(|c| self.rank(c.id) <= rank);
         if pos >= SEARCH_CANDIDATES {
+            return None;
+        }
+        if !initial && !self.prefixes.insert(search_prefix(addr.ip())) {
             return None;
         }
         self.list.insert(
@@ -283,6 +321,7 @@ impl Candidates {
             Candidate {
                 id,
                 addr,
+                named: !initial,
                 state: CandidateState::Fresh,
                 token: None,
                 lined_up: None,
@@ -292,11 +331,14 @@ impl Candidates {
                 late: false,
             },
         );
-        if self.list.len() > SEARCH_CANDIDATES {
-            self.list.pop()
-        } else {
-            None
+        if self.list.len() <= SEARCH_CANDIDATES {
+            return None;
         }
+        let gone = self.list.pop()?;
+        if gone.named && gone.asked.is_none() {
+            self.prefixes.remove(&search_prefix(gone.addr.ip()));
+        }
+        Some(gone)
     }
 
     // Asks, through `ask`, the candidates the search wants in flight at
@@ -1610,6 +1652,9 @@ pub struct DhtState {
     // torrents does not walk for all of them in its first seconds.
     walk_admission: WalkAdmission,
 
+    // How many pings to nodes peers named wait to be sent (see `add_node`).
+    added_nodes_waiting: AtomicUsize,
+
     // The addresses the IP filter blocks, with one (see `blocks`).
     blocked: Option<Blocked>,
 
@@ -1725,6 +1770,7 @@ impl DhtState {
             cancellation_token,
             client_version,
             walk_admission: WalkAdmission::new(),
+            added_nodes_waiting: AtomicUsize::new(0),
             blocked: None,
             counts: DhtCounts::default(),
             #[cfg(test)]
@@ -2278,6 +2324,7 @@ impl DhtState {
 
     // A query to `addr`, once its send window and the rate limiter have
     // room; its RESPONSE_TIMEOUT starts as it is sent (see `request_in`).
+    #[cfg(test)]
     async fn request(
         &self,
         request: Request,
@@ -3116,9 +3163,8 @@ pub struct DhtConfig {
 // - the routing tables rebuilt around the new id when it is first known and
 //   whenever the external IP changes.
 fn random_node_id() -> Id20 {
-    use rand::Rng as _;
     let mut id = [0u8; 20];
-    rand::rng().fill_bytes(&mut id);
+    crate::random::fill(&mut id);
     Id20::new(id)
 }
 
@@ -3140,7 +3186,7 @@ impl DhtState {
                 }
                 (None, None) => {
                     return Err(Error::Bind(std::io::Error::other(
-                        "the DHT was given no socket",
+                        crate::dht::error::NoSocketGiven,
                     )));
                 }
             };
@@ -3309,12 +3355,16 @@ impl DhtState {
     /// Pings a node a peer named (BEP 5 PORT) and, when it answers, adds it
     /// to the routing table under the id it answered with (libtorrent
     /// `node::add_node`: "ping the node, and if we get a reply, it will be
-    /// added to the routing table"). One the IP filter blocks is not pinged.
+    /// added to the routing table"). One the IP filter blocks is not pinged,
+    /// nor is one named while [`ADDED_NODES_WAITING_MAX`] pings wait.
     pub fn add_node(self: &Arc<Self>, addr: SocketAddr) {
         let addr = SocketAddr::new(addr.ip().to_canonical(), addr.port());
         if self.blocks(addr.ip()) || (addr.is_ipv6() && !self.ipv6.runs()) {
             return;
         }
+        let Some(waiting) = AddedNodeWait::enter(self) else {
+            return;
+        };
         let dht = self.clone();
         spawn_with_cancel(
             debug_span!("dht_add_node", %addr),
@@ -3323,7 +3373,11 @@ impl DhtState {
             async move {
                 // A node that does not answer, or answers with an error, is
                 // simply not added: most nodes a peer names are gone.
-                match dht.request(Request::Ping, addr).await {
+                let slot = dht.send_slot(addr.ip()).await;
+                let answer = dht
+                    .request_in(slot, Request::Ping, addr, |_| drop(waiting))
+                    .await;
+                match answer {
                     Ok(ResponseOrError::Response(r)) => {
                         let mut table = dht.get_table_for_addr(addr).write();
                         if !matches!(table.add_node(r.id, addr), InsertResult::Ignored) {
@@ -3336,6 +3390,12 @@ impl DhtState {
                 Ok::<_, Error>(())
             },
         );
+    }
+
+    /// How many pings to nodes peers named wait to be sent.
+    #[cfg(test)]
+    pub(crate) fn added_nodes_waiting(&self) -> usize {
+        self.added_nodes_waiting.load(Ordering::Acquire)
     }
 
     pub fn stats(&self) -> DhtStats {

@@ -9,23 +9,49 @@ use std::sync::{
 };
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 
-use async_graphql::{Request, Response, Variables};
+use graphql_turbo::{Request, Response, Variables};
 use serde_json::Value;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
-use weaver_server_api::auth::{CallerIdentity, CallerScope, LoginAuthCache};
 use weaver_server_api::{
-    RssService, SchemaContext, SystemRuntimeContext, TestDbTaskHookGuard, WeaverSchema,
-    build_schema, install_test_db_task_hook,
+    RssService, SchemaContext, SystemRuntimeContext, WeaverSchema, build_schema,
 };
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_core::observability::{TestDbTaskHookGuard, install_test_db_task_hook};
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::auth::ApiKeyCache;
+use weaver_server_core::auth::{CallerScope, LoginAuthCache};
 use weaver_server_core::jobs::handle::SharedPipelineState;
 use weaver_server_core::operations::metrics::PipelineMetrics;
+use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
+use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::service::SettingsServiceQueries;
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, JobHistoryRow};
+
+// The parts of a build a harness is one with, each there unless left out.
+// Cross-seeding is turned on unless said otherwise.
+#[derive(Clone, Copy)]
+pub struct InBuild {
+    pub cross_seeding: CrossSeeding,
+    pub cross_seed_enabled: bool,
+    pub rss_feeds: RssFeeds,
+    pub search_sources: SearchSources,
+    pub i2p_browsing: I2pBrowsing,
+}
+
+impl Default for InBuild {
+    fn default() -> Self {
+        Self {
+            cross_seeding: CrossSeeding::default(),
+            cross_seed_enabled: true,
+            rss_feeds: RssFeeds::default(),
+            search_sources: SearchSources::default(),
+            i2p_browsing: I2pBrowsing::default(),
+        }
+    }
+}
 
 // Self-contained test harness that provides a fully-wired GraphQL schema
 // backed by an in-memory database and the real idle pipeline.
@@ -57,6 +83,9 @@ pub struct TestHarness {
     // The torrent creation service the schema holds, built beside a posting
     // service with no torrent client, so torrents are off for it.
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // The rules the schema holds, when the harness was built with them.
+    pub rules: Option<weaver_server_rules_jobs::RulesServer>,
+    pub script_runtimes: Option<weaver_server_core::script_runtimes::ScriptRuntimes>,
     _scheduler_task: JoinHandle<()>,
     _tempdir: tempfile::TempDir,
 }
@@ -172,6 +201,140 @@ impl TestHarness {
             None,
             None,
             Some(enabled),
+            false,
+            None,
+            Default::default(),
+            InBuild::default(),
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but as a build without cross-seeding.
+    pub async fn new_without_cross_seeding() -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            Default::default(),
+            InBuild {
+                cross_seeding: CrossSeeding::LeftOut,
+                ..Default::default()
+            },
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but with cross-seeding off, as it is until it
+    // is turned on.
+    pub async fn new_with_cross_seeding_off() -> Self {
+        Self::new_in_build(InBuild {
+            cross_seed_enabled: false,
+            ..Default::default()
+        })
+        .await
+    }
+
+    // Like [`TestHarness::new`] but as a build with the parts `in_build` says.
+    pub async fn new_in_build(in_build: InBuild) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            Default::default(),
+            in_build,
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but over a database told whether scripts are
+    // offered, in place of asking the platform.
+    pub async fn new_offering_scripts(
+        offer: weaver_server_core::post_processing::offer::ScriptOffer,
+    ) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            None,
+            offer,
+            InBuild::default(),
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but with the operator's rules in the schema,
+    // judging this harness's queue.
+    pub async fn new_with_rules() -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            true,
+            None,
+            Default::default(),
+            InBuild::default(),
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new_with_rules`] but with the services that keep
+    // the upload jobs too, posting switched off.
+    pub async fn new_with_rules_and_posting_off() -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            Some(false),
+            true,
+            None,
+            Default::default(),
+            InBuild::default(),
+        )
+        .await
+    }
+
+    // Like [`TestHarness::new`] but with script toolchains in the schema, whose
+    // listings `source` answers in the process. `installed` is the Go version
+    // already in the data folder.
+    pub async fn new_with_script_runtimes(
+        platform: weaver_server_core::script_runtimes::Platform,
+        source: Arc<dyn weaver_server_core::script_runtimes::Source>,
+        installed: Option<&'static str>,
+    ) -> Self {
+        Self::build(
+            true,
+            weaver_server_core::security::RuntimeSecurityConfig::default(),
+            None,
+            None,
+            None,
+            None,
+            false,
+            Some(ScriptRuntimeSetup {
+                platform,
+                source,
+                installed,
+            }),
+            Default::default(),
+            InBuild::default(),
         )
         .await
     }
@@ -190,10 +353,15 @@ impl TestHarness {
             torrent_port_pin,
             vpn_http,
             None,
+            false,
+            None,
+            Default::default(),
+            InBuild::default(),
         )
         .await
     }
 
+    #[allow(clippy::too_many_arguments)]
     async fn build(
         spawn_history_delete_worker: bool,
         security: weaver_server_core::security::RuntimeSecurityConfig,
@@ -201,18 +369,35 @@ impl TestHarness {
         torrent_port_pin: Option<u16>,
         vpn_http: Option<Arc<dyn weaver_server_core::vpn_accounts::ProviderHttp>>,
         posting_enabled: Option<bool>,
+        with_rules: bool,
+        script_runtime_setup: Option<ScriptRuntimeSetup>,
+        script_offer: weaver_server_core::post_processing::offer::ScriptOffer,
+        in_build: InBuild,
     ) -> Self {
         let tempdir = tempfile::TempDir::new().expect("failed to create tempdir");
-        let mut db = Database::open_in_memory().expect("failed to open in-memory DB");
+        let mut db = Database::open_in_memory_offering_scripts(script_offer)
+            .expect("failed to open in-memory DB");
         db.set_encryption_key(
             weaver_server_core::persistence::encryption::EncryptionKey::generate(),
         );
+        db.set_cross_seeding(in_build.cross_seeding);
+        db.set_rss_feeds(in_build.rss_feeds);
+        db.set_search_sources(in_build.search_sources);
+        db.set_i2p_browsing(in_build.i2p_browsing);
+        if in_build.cross_seed_enabled {
+            db.set_setting("torrent.cross_seed_enabled", "true")
+                .expect("turn cross-seeding on");
+        }
         let torrent = match torrent_port_pin {
             Some(pin) => {
                 db.set_torrent_port_pin(Some(pin));
                 db.load_config().expect("load pinned settings").torrent
             }
-            None => Default::default(),
+            None => weaver_server_core::settings::TorrentConfig {
+                cross_seed_enabled: in_build.cross_seed_enabled,
+                ..Default::default()
+            }
+            .under(in_build.cross_seeding, in_build.search_sources),
         };
 
         let config = Config {
@@ -297,6 +482,26 @@ impl TestHarness {
                 Arc::new(NoReload),
             )
         });
+        let script_runtimes = script_runtime_setup.map(|setup| {
+            if let Some(version) = setup.installed {
+                let go = tempdir.path().join("runtimes/go");
+                let bin = go.join(version).join("bin");
+                std::fs::create_dir_all(&bin).expect("a toolchain folder");
+                std::fs::write(bin.join("go"), "").expect("an interpreter");
+                std::fs::write(go.join("current"), version).expect("the version in use");
+            }
+            weaver_server_core::script_runtimes::ScriptRuntimes::open(
+                tempdir.path(),
+                setup.platform,
+                setup.source,
+                Arc::new(weaver_server_db::persistence::connection::Database::clone(
+                    &db,
+                )),
+            )
+            .expect("the script toolchains")
+        });
+        let oidc_sign_in =
+            weaver_server_core::auth::oidc_sign_in::OidcSignIn::routed(proxies.clone());
         let application_upgrade =
             weaver_server_core::application_upgrade::ApplicationUpgradeService::new(
                 db.clone(),
@@ -304,7 +509,7 @@ impl TestHarness {
                 tempdir.path(),
                 weaver_server_core::application_upgrade::collect_installation_assessment(),
                 None,
-                proxies,
+                proxies.clone(),
             );
         let log_buffer =
             weaver_server_core::runtime::log_buffer::LogRingBuffer::with_default_capacity();
@@ -342,6 +547,26 @@ impl TestHarness {
             ),
             None => None,
         };
+        let rules = with_rules.then(|| {
+            weaver_server_rules_jobs::RulesServer::start(
+                db.clone(),
+                handle.clone(),
+                None,
+                posting
+                    .clone()
+                    .map(|posting| weaver_server_rules_jobs::Uploads {
+                        posting,
+                        creator: torrent_create.clone(),
+                    }),
+                Some(rss.clone()),
+                shared_config.clone(),
+            )
+            .expect("rules")
+        });
+        let webhooks = Arc::new(
+            weaver_server_core::webhooks::WebhookService::start(db.clone(), proxies.clone())
+                .unwrap(),
+        );
         let schema = build_schema(SchemaContext {
             handle: handle.clone(),
             pipeline_state: shared_state.clone(),
@@ -378,7 +603,7 @@ impl TestHarness {
                         },
                         disk: weaver_server_core::runtime::system_profile::DiskProfile {
                             storage_class:
-                                weaver_server_core::runtime::system_profile::StorageClass::Unknown,
+                                weaver_server_core::runtime::system_profile::StorageKind::Unknown,
                             filesystem:
                                 weaver_server_core::runtime::system_profile::FilesystemType::Unknown(
                                     String::new(),
@@ -398,9 +623,13 @@ impl TestHarness {
             torrent_availability: weaver_server_core::torrents::TorrentAvailability::AVAILABLE,
             usage_recorder: usage_recorder.clone(),
             vpn_accounts,
+            script_runtimes: script_runtimes.clone(),
             posting: posting.clone(),
             torrent_create: torrent_create.clone(),
-        });
+            rules: rules.as_ref().map(|rules| Arc::clone(rules.rules())),
+            oidc_sign_in: Some(oidc_sign_in),
+            webhooks: Some(webhooks),
+        }).unwrap();
 
         Self {
             schema,
@@ -417,7 +646,9 @@ impl TestHarness {
             log_buffer,
             usage_recorder,
             posting,
+            script_runtimes,
             torrent_create,
+            rules,
             _scheduler_task: scheduler_task,
             _tempdir: tempdir,
         }
@@ -456,14 +687,6 @@ impl TestHarness {
     pub fn insert_history_row(&self, row: &JobHistoryRow) {
         self.db
             .insert_job_history(row)
-            .expect("failed to insert history row");
-    }
-
-    // A history row as a database may already hold it, its status word
-    // stored as given.
-    pub fn insert_stored_history_row(&self, row: &JobHistoryRow) {
-        self.db
-            .insert_stored_job_history(row)
             .expect("failed to insert history row");
     }
 
@@ -506,7 +729,7 @@ impl TestHarness {
 
         let resp = self.execute(&query).await;
         assert_no_errors(&resp);
-        let data = resp.data.into_json().unwrap();
+        let data = serde_json::to_value(&resp.data).unwrap();
         assert!(data["submitNzb"]["accepted"].as_bool().unwrap_or(false));
         data["submitNzb"]["item"]["id"]
             .as_u64()
@@ -533,7 +756,7 @@ pub fn assert_has_errors(response: &Response) {
 
 // Extract the `data` field from a response as JSON.
 pub fn response_data(response: &Response) -> Value {
-    response.data.clone().into_json().unwrap()
+    serde_json::to_value(&response.data).unwrap()
 }
 
 pub fn local_request(query: impl Into<String>) -> Request {
@@ -674,6 +897,12 @@ impl Drop for TestHarness {
     }
 }
 
+struct ScriptRuntimeSetup {
+    platform: weaver_server_core::script_runtimes::Platform,
+    source: Arc<dyn weaver_server_core::script_runtimes::Source>,
+    installed: Option<&'static str>,
+}
+
 // Saved proxies are not dialled here, so nothing reloads their routes.
 struct NoReload;
 
@@ -681,7 +910,14 @@ impl weaver_server_core::vpn_accounts::ProxiesChanged for NoReload {
     fn proxies_changed(
         &self,
         _ids: Vec<u32>,
-    ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> std::pin::Pin<
+        Box<
+            dyn std::future::Future<
+                    Output = Result<(), weaver_server_core::vpn_accounts::RoutesNotReloaded>,
+                > + Send
+                + '_,
+        >,
+    > {
         Box::pin(async { Ok(()) })
     }
 }

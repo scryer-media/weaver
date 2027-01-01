@@ -5,14 +5,15 @@ use crate::proxies::ProxiesPersistenceQueries;
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{LazyLock, Mutex};
 
+use tokio::io::{AsyncRead, AsyncWrite};
 use weaver_torrent::StreamListener;
 use weaver_torrent::network::{BoxAsyncReadVectored, BoxAsyncWrite, BoxFuture, DatagramSocket};
 
 use super::*;
-use crate::proxies::{EgressBinding, LegPath, SYSTEM_EGRESS_ID};
+use crate::proxies::{EgressBinding, LegDown, LegPath, SYSTEM_EGRESS_ID};
 use crate::proxies::{RouteLeg, Rung, TorrentScope};
 use crate::torrents::net::NoDatagrams;
 
@@ -20,6 +21,10 @@ use crate::torrents::net::NoDatagrams;
 pub struct Nowhere;
 
 impl SocketFactory for Nowhere {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -65,6 +70,7 @@ pub fn pool_ladder(pool: u32) -> LegPath {
 pub struct FakeRoutes {
     pub webrtc_ports: std::sync::atomic::AtomicBool,
     pub proxies: Mutex<BTreeMap<String, u32>>,
+    pub last_naming: Mutex<Option<TorrentScope>>,
     // The scopes routed through a pool: the pool, and its members in order.
     pub pools: Mutex<BTreeMap<String, (u32, Vec<u32>)>>,
     // The scopes routed through a ladder of several exits, in order.
@@ -73,10 +79,10 @@ pub struct FakeRoutes {
     pub keys_down: Mutex<BTreeSet<RouteKey>>,
     // The pool members that are down.
     pub members_down: Mutex<BTreeSet<u32>>,
-    pub down: Mutex<Option<String>>,
+    pub down: Mutex<Option<LegDown>>,
     // The routes whose legs are out of quota.
     pub spent: Mutex<BTreeSet<RouteKey>>,
-    pub refuse: Mutex<Option<String>>,
+    pub refuse: Mutex<Option<LegDown>>,
     // While true, the route has not answered: a leg asked to open waits.
     pub unanswered: tokio::sync::watch::Sender<bool>,
     // The legs asked to open, answered or not.
@@ -88,6 +94,8 @@ pub struct FakeRoutes {
     // The blocklist a fetch hands back, and the fetches made.
     pub blocklist: Mutex<Option<String>>,
     pub fetched: tokio::sync::watch::Sender<usize>,
+    // Where the last was made.
+    pub fetched_from: Mutex<Option<reqwest::Url>>,
     pub blocklist_unanswered: tokio::sync::watch::Sender<bool>,
     // The network whose route gives each leg opened, when one is set: the
     // leg is its route's, and is revoked as the route changes.
@@ -227,14 +235,14 @@ impl FakeRoutes {
     // Why pool member `member` of `pool`, on `key`, carries nothing, when it
     // does not: set down here, or down in the network's pool when a network
     // is set.
-    pub fn member_down(&self, pool: u32, member: u32, key: &RouteKey) -> Option<String> {
+    pub fn member_down(&self, pool: u32, member: u32, key: &RouteKey) -> Option<LegDown> {
         self.key_down(key)
             .or_else(|| {
                 self.members_down
                     .lock()
                     .unwrap()
                     .contains(&member)
-                    .then(|| format!("proxy {member} failed"))
+                    .then(|| LegDown::said(format!("proxy {member} failed")))
             })
             .or_else(|| {
                 let network = self.network.lock().unwrap().clone()?;
@@ -245,7 +253,7 @@ impl FakeRoutes {
     }
 
     pub fn set_down(&self, reason: Option<&str>) {
-        *self.down.lock().unwrap() = reason.map(str::to_owned);
+        *self.down.lock().unwrap() = reason.map(LegDown::said);
     }
 
     // The leg through `proxy` is out of quota.
@@ -254,7 +262,7 @@ impl FakeRoutes {
     }
 
     // Why the leg of `key` may carry nothing, when it may not.
-    pub fn key_down(&self, key: &RouteKey) -> Option<String> {
+    pub fn key_down(&self, key: &RouteKey) -> Option<LegDown> {
         self.down
             .lock()
             .unwrap()
@@ -264,19 +272,19 @@ impl FakeRoutes {
                     .lock()
                     .unwrap()
                     .contains(key)
-                    .then(|| "quota reached".to_owned())
+                    .then(|| LegDown::QuotaReached)
             })
             .or_else(|| {
                 self.keys_down
                     .lock()
                     .unwrap()
                     .contains(key)
-                    .then(|| "the exit's proxy failed".to_owned())
+                    .then(|| LegDown::said("the exit's proxy failed"))
             })
     }
 
     pub fn set_refused(&self, error: Option<&str>) {
-        *self.refuse.lock().unwrap() = error.map(str::to_owned);
+        *self.refuse.lock().unwrap() = error.map(LegDown::said);
     }
 
     // `scope`'s route runs on egress `egress_id`.
@@ -326,7 +334,7 @@ impl Routes for FakeRoutes {
             members
                 .iter()
                 .all(|member| member.down.is_some())
-                .then(|| "every member is down".to_owned())
+                .then(|| LegDown::said("every member is down"))
         };
         let kind = self
             .leg
@@ -373,10 +381,9 @@ impl Routes for FakeRoutes {
                                 &EgressBinding::System,
                                 &pool_ladder(pool),
                             ),
-                            down: members
-                                .iter()
-                                .all(|member| member.down.is_some())
-                                .then(|| RouteFailure::leg_down("every member is down".into())),
+                            down: members.iter().all(|member| member.down.is_some()).then(|| {
+                                RouteFailure::leg_down(LegDown::said("every member is down"))
+                            }),
                             names: None,
                             members,
                         }
@@ -412,7 +419,7 @@ impl Routes for FakeRoutes {
         .map(RouteFailure::leg_down)
     }
 
-    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, String> {
+    async fn open(&self, plan: &RoutePlan, peers: usize) -> Result<OpenLeg, LegFault> {
         if let Some(on_open) = self.on_open.lock().unwrap().as_ref() {
             on_open();
         }
@@ -422,7 +429,7 @@ impl Routes for FakeRoutes {
         self.opened.fetch_add(1, Ordering::SeqCst);
         self.peers.lock().unwrap().push(peers);
         if let Some(error) = self.refuse.lock().unwrap().clone() {
-            return Err(error);
+            return Err(LegFault::Route(error.into()));
         }
         let factory = self.leg.lock().unwrap().as_ref().map_or_else(
             || Arc::new(Nowhere) as Arc<dyn SocketFactory>,
@@ -440,12 +447,15 @@ impl Routes for FakeRoutes {
                 ),
                 None => network.torrent_leg(plan.scope, plan.exit, 8, Duration::from_secs(30)),
             })
-            .transpose()?;
+            .transpose()
+            .map_err(LegFault::Route)?;
         if self.through_legs.load(Ordering::SeqCst)
             && let Some(leg) = leg
         {
             let bridge = match plan.kind {
-                LegKind::Ladder => Some(leg.bridge()?),
+                LegKind::Ladder if leg.i2p().is_none() => {
+                    Some(leg.bridge().map_err(LegFault::Route)?)
+                }
                 _ => None,
             };
             return OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg));
@@ -472,11 +482,13 @@ impl Routes for FakeRoutes {
             http,
             leg,
             tunnels: None,
+            sends: Arc::default(),
         })
     }
 
     // Through the legs, each scope's torrents name by its route's profile.
     fn scope_names(&self, plan: &RoutePlan) -> Option<Arc<NamesSlot>> {
+        *self.last_naming.lock().unwrap() = Some(plan.scope);
         if !self.through_legs.load(Ordering::SeqCst) {
             return None;
         }
@@ -523,7 +535,8 @@ impl Routes for FakeRoutes {
         Some(self.reloads.subscribe())
     }
 
-    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, String> {
+    async fn fetch_blocklist(&self, url: &reqwest::Url) -> Result<IpRanges, BlocklistFetchFault> {
+        *self.fetched_from.lock().unwrap() = Some(url.clone());
         let mut unanswered = self.blocklist_unanswered.subscribe();
         self.fetched.send_modify(|fetched| *fetched += 1);
         let _ = unanswered.wait_for(|unanswered| !unanswered).await;
@@ -532,10 +545,12 @@ impl Routes for FakeRoutes {
             .lock()
             .unwrap()
             .clone()
-            .ok_or_else(|| format!("{url} is unreachable"))?;
+            .ok_or(BlocklistFetchFault::Status(
+                reqwest::StatusCode::SERVICE_UNAVAILABLE,
+            ))?;
         IpRanges::create_from_stream(&mut std::io::Cursor::new(list))
             .await
-            .map_err(|error| error.to_string())
+            .map_err(|error| BlocklistFetchFault::List(error.into()))
     }
 }
 
@@ -636,6 +651,10 @@ impl StreamListener for Quiet {
 pub struct Unbound;
 
 impl SocketFactory for Unbound {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         _: SocketAddr,
@@ -664,6 +683,33 @@ pub fn unbound_leg(routes: &FakeRoutes) {
         LegKind::SourceAddress("127.0.0.1".parse().unwrap()),
         Arc::new(Unbound),
     );
+}
+
+// Routes on the host's loopback: its sessions listen there, and dial out
+// on the host's own sockets.
+pub fn listening_on_loopback(routes: &FakeRoutes) {
+    let kind = LegKind::SourceAddress(std::net::IpAddr::from([127, 0, 0, 1]));
+    let sockets =
+        crate::torrents::net::LegSockets::new(crate::torrents::net::system_dialer(), &kind);
+    routes.set_leg(kind, Arc::new(sockets));
+}
+
+// What test peers dial through. A leg that goes takes its connections with it.
+static PEERS_LEG: LazyLock<Arc<dyn weaver_tunnel::pipe::Dialer>> =
+    LazyLock::new(crate::torrents::net::system_dialer);
+
+// A connection from the host's own sockets to its loopback `port`: a test
+// peer's to the session that listens there.
+pub async fn dialed(port: u16) -> impl AsyncRead + AsyncWrite + Unpin + Send + use<> {
+    let to = std::net::IpAddr::from([127, 0, 0, 1]);
+    let target = weaver_tunnel::pipe::Target {
+        host: to.to_string(),
+        port,
+        purpose: weaver_tunnel::pipe::Purpose::Torrent,
+        addresses: vec![to],
+    };
+    let dialed = PEERS_LEG.dial(&target).await;
+    dialed.unwrap().into_observed_stream()
 }
 
 // A leg's naming that names every torrent as the session does.

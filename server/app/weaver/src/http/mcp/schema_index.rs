@@ -9,8 +9,8 @@
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
 
-use async_graphql::parser::parse_schema;
-use async_graphql::parser::types::{BaseType, Type, TypeKind, TypeSystemDefinition};
+use graphql_turbo::parser::parse_schema;
+use graphql_turbo::parser::types::{BaseType, Type, TypeKind, TypeSystemDefinition};
 use weaver_server_api::WeaverSchema;
 
 pub(crate) struct InputField {
@@ -66,7 +66,7 @@ pub(crate) fn base_name(ty: &Type) -> &str {
     }
 }
 
-fn described(description: Option<&async_graphql::Positioned<String>>) -> Option<String> {
+fn described(description: Option<&graphql_turbo::Positioned<String>>) -> Option<String> {
     description
         .map(|text| text.node.split_whitespace().collect::<Vec<_>>().join(" "))
         .filter(|text| !text.is_empty())
@@ -215,12 +215,13 @@ enum FixtureKind { \"First.\" ALPHA\n  BETA }\n\
 
     #[test]
     fn the_served_schema_indexes_its_root_fields() {
-        let schema = async_graphql::Schema::build(
+        let schema = graphql_turbo::Schema::build(
             weaver_server_api::QueryRoot::default(),
             weaver_server_api::MutationRoot::default(),
             weaver_server_api::SubscriptionRoot::default(),
         )
-        .finish();
+        .finish()
+        .unwrap();
         let index = SchemaIndex::from_sdl(&schema.sdl()).expect("index");
         assert!(index.root_field(true, "pauseJob").is_some());
         assert!(index.root_field(false, "apiKeys").is_some());

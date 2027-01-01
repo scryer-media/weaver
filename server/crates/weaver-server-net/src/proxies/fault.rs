@@ -6,17 +6,17 @@
 // English here is for logs and for a web build with no sentence for it.
 use std::fmt;
 
-pub use weaver_tunnel::fault::{Param, ProxyFault};
+pub use weaver_tunnel::fault::{Param, ProxyFault, ProxyFaultCode};
 
 // The values a fault's sentence may name, as the API sends them.
-pub fn fault_params(fault: &ProxyFault) -> serde_json::Map<String, serde_json::Value> {
+pub fn fault_params(fault: &ProxyFault) -> weaver_json::Map {
     fault
         .params()
         .into_iter()
         .map(|(name, value)| {
             let value = match value {
-                Param::Text(text) => serde_json::Value::String(text),
-                Param::Number(number) => serde_json::Value::from(number),
+                Param::Text(text) => weaver_json::Value::String(text),
+                Param::Number(number) => weaver_json::Value::from(number),
             };
             (name.to_owned(), value)
         })
@@ -32,16 +32,6 @@ pub enum ProxyTestPass {
     Forwarded,
     // The proxy's endpoint answered; nothing was asked of it.
     Reachable,
-}
-
-impl ProxyTestPass {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Connected => "CONNECTED",
-            Self::Forwarded => "FORWARDED",
-            Self::Reachable => "REACHABLE",
-        }
-    }
 }
 
 impl fmt::Display for ProxyTestPass {
@@ -65,8 +55,8 @@ mod tests {
             public_key: "KEY".into(),
         };
         assert_eq!(
-            serde_json::Value::Object(fault_params(&fault)),
-            serde_json::json!({ "seconds": 12, "publicKey": "KEY" })
+            weaver_json::Value::Object(fault_params(&fault)),
+            weaver_json::json!({ "seconds": 12, "publicKey": "KEY" })
         );
         assert!(fault_params(&ProxyFault::AuthRequired).is_empty());
     }
@@ -141,7 +131,7 @@ mod tests {
         ];
         for refusal in &refusals {
             texts.push(format!("{refusal} {refusal:?}"));
-            texts.push(serde_json::Value::Object(refusal.params()).to_string());
+            texts.push(weaver_json::Value::Object(refusal.params()).to_string());
         }
         let key_errors = [
             weaver_tunnel::validate_wireguard_keys(&format!("{private}x"), &own_key, None),
@@ -154,25 +144,22 @@ mod tests {
         ];
         // The engine's own words for a handshake that never came, and a fault
         // for every way a WireGuard bring-up can fail.
-        let no_handshake = format!(
-            "the peer did not complete a handshake within 30s. WireGuard answers nothing it \
-             cannot authenticate, so this is what a wrong private key, a wrong peer public key, \
-             a wrong or missing preshared key and an unreachable endpoint all look like. Check \
-             that the server's `[Peer]` section lists this tunnel's public key ({own_key})."
-        );
         let mut errors: Vec<TunnelError> = key_errors
             .into_iter()
             .map(|result| result.expect_err("refused"))
             .collect();
         errors.extend(
             [
-                no_handshake.as_str(),
-                "the tunnel's network stack stopped before the handshake completed",
+                weaver_tunnel::WireGuardCause::NoHandshake {
+                    seconds: 30,
+                    public_key: own_key.clone(),
+                },
+                weaver_tunnel::WireGuardCause::StackStopped,
             ]
-            .map(|detail| TunnelError::WireGuardConnect {
+            .map(|cause| TunnelError::WireGuardConnect {
                 host: spec.endpoint_host.clone(),
                 port: spec.endpoint_port,
-                detail: detail.to_string(),
+                cause,
             }),
         );
         let mut handshake = None;
@@ -180,7 +167,7 @@ mod tests {
             let fault = weaver_tunnel::fault::classify(error, Duration::from_secs(30));
             texts.push(format!("{error} {error:?}"));
             texts.push(format!("{fault} {fault:?} {}", fault.code()));
-            texts.push(serde_json::Value::Object(fault_params(&fault)).to_string());
+            texts.push(weaver_json::Value::Object(fault_params(&fault)).to_string());
             if matches!(fault, ProxyFault::WireGuardNoHandshake { .. }) {
                 handshake = Some(fault.to_string());
             }

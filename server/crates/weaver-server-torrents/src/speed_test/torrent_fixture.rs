@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::watch;
+use weaver_server_disk::store::{Disk, Location};
 use weaver_torrent::spawn_utils::BlockingSpawner;
 use weaver_torrent::{
     AddTorrent, AddTorrentOptions, CreateTorrentOptions, ListenerMode, ListenerOptions, Session,
@@ -28,10 +29,33 @@ pub const PIECE_LEN: u32 = 16 * 1024;
 // Three pieces, the last one short.
 pub const CONTENT_LEN: usize = 2 * PIECE_LEN as usize + 7000;
 
+// The event an announce names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnounceEvent {
+    Started,
+    Stopped,
+    Completed,
+    Paused,
+    // One no tracker knows.
+    Unknown,
+}
+
+impl AnnounceEvent {
+    fn of(word: &str) -> Self {
+        match word {
+            "started" => Self::Started,
+            "stopped" => Self::Stopped,
+            "completed" => Self::Completed,
+            "paused" => Self::Paused,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 // One announce the tracker was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announce {
-    pub event: Option<String>,
+    pub event: Option<AnnounceEvent>,
     pub port: u16,
 }
 
@@ -101,7 +125,9 @@ impl TorrentFixture {
 
         let dir = tempfile::tempdir().unwrap();
         let content = dir.path().join("content");
-        std::fs::create_dir(&content).unwrap();
+        let disk = Disk::local();
+        disk.create_dir_blocking(&Location::local(&content))
+            .unwrap();
         let file = content.join("netinst.iso");
         // The content opens with the listing's port, which no other live
         // fixture on this host holds, so every fixture's torrent has an info
@@ -110,7 +136,8 @@ impl TorrentFixture {
             .map(|i| (i * 7 % 251) as u8)
             .collect::<Vec<_>>();
         bytes[..2].copy_from_slice(&addr.port().to_be_bytes());
-        std::fs::write(&file, bytes).unwrap();
+        disk.write_blocking(&Location::local(&file), &bytes)
+            .unwrap();
         let created = create_torrent(
             weaver_torrent::SourceReads::InOrder,
             &file,
@@ -328,13 +355,15 @@ async fn announce(query: &str, shared: &Shared) -> Vec<u8> {
             .map(|(_, value)| value.to_owned())
     };
     let announce = Announce {
-        event: field("event").filter(|event| !event.is_empty()),
+        event: field("event")
+            .filter(|event| !event.is_empty())
+            .map(|event| AnnounceEvent::of(&event)),
         port: field("port")
             .and_then(|port| port.parse().ok())
             .unwrap_or(0),
     };
     let answer = shared.answer.lock().unwrap().clone();
-    if answer.connect_in && announce.event.as_deref() == Some("started") {
+    if answer.connect_in && announce.event == Some(AnnounceEvent::Started) {
         let info_hash = *shared.info_hash.lock().unwrap();
         let _ = trade_handshakes(shared.direct.as_ref(), announce.port, info_hash).await;
     }

@@ -366,6 +366,8 @@ fn direct() -> Arc<dyn HttpClients> {
 struct Wired {
     at: SocketAddr,
     built: Mutex<Vec<IpAddr>>,
+    // The route's I2P, whose every stream opens at `at`.
+    leg: Arc<weaver_tunnel::i2p::http::hosted::Hosted>,
 }
 
 impl Wired {
@@ -373,6 +375,7 @@ impl Wired {
         Arc::new(Self {
             at,
             built: Mutex::default(),
+            leg: Arc::new(weaver_tunnel::i2p::http::hosted::Hosted::at(at)),
         })
     }
 
@@ -393,6 +396,10 @@ impl HttpClients for Wired {
             HttpTarget { addrs: &at, ..t }
         });
         crate::test_support::client(builder(), target, shape)
+    }
+
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Some(Arc::clone(&self.leg) as Arc<dyn weaver_tunnel::i2p::I2pLeg>)
     }
 }
 
@@ -1038,6 +1045,25 @@ async fn a_request_follows_at_most_five_redirects() {
     }
 }
 
+// A connection keeps the clients of the addresses it asked last, however
+// many hosts a server moves its requests to.
+#[test]
+fn a_connection_keeps_a_bounded_number_of_clients() {
+    let to = |n: usize| (format!("h{n}.test"), 80, Some(ip("127.0.0.1")));
+    let client = direct().client(None, &ClientShape::FETCH).unwrap();
+    let mut pinned = PinnedClients::default();
+    for n in 0..PINNED_CLIENTS {
+        pinned.insert(to(n), client.clone());
+    }
+    assert!(pinned.get(&to(0)).is_some());
+    for n in PINNED_CLIENTS..2 * PINNED_CLIENTS - 1 {
+        pinned.insert(to(n), client.clone());
+    }
+    assert_eq!(pinned.keys().count(), PINNED_CLIENTS);
+    assert!(pinned.get(&to(0)).is_some());
+    assert!(pinned.get(&to(1)).is_none());
+}
+
 // The session's IP filter holds for the address a seed's name resolves
 // to: a blocked address is not asked, and the seed is tried again later.
 #[tokio::test(start_paused = true)]
@@ -1151,6 +1177,51 @@ async fn a_local_name_resolved_at_the_exit_is_asked_only_when_the_operator_named
         assert!(fetched.is_ok(), "{host}: {fetched:?}");
         assert_eq!(seen, 1, "{host}");
         assert!(!disabled, "{host}");
+    }
+}
+
+// A seed the operator named, its name resolved where the network exits, may
+// not move the torrent to a local name or a private address: nobody here knows
+// where it was, so what it names is held as the torrent's own.
+#[tokio::test(start_paused = true)]
+async fn a_seed_resolved_at_the_exit_moves_to_no_local_host() {
+    struct AtExit;
+    impl Resolver for AtExit {
+        fn resolve<'a>(
+            &'a self,
+            _: &'a str,
+            _: u16,
+        ) -> crate::core::net::BoxFuture<'a, std::io::Result<Resolved>> {
+            Box::pin(async { Ok(Resolved::AtExit) })
+        }
+    }
+    for (to, followed) in [
+        ("nas.lan", false),
+        ("localhost", false),
+        ("127.0.0.1", false),
+        ("mirror.example.org", true),
+    ] {
+        let f = content(100, 10);
+        let moved = Server::start(move |head| Reply::ranged(&f, head));
+        let port = moved.addr.port();
+        let server = Server::start(move |_| {
+            Reply::status(302).header("Location", format!("http://{to}:{port}/moved"))
+        });
+        let url = format!("http://files.example.org:{}/f", server.addr.port());
+        let layout = layout(&[("f", 100, false)]);
+        let (_seeds, link) = seed_named(url, WebSeedKind::Url, NamedBy::Operator);
+        let conn = WebSeedConnection::new(
+            Wired::new(server.addr),
+            Arc::new(AtExit),
+            ALL,
+            &layout,
+            &link,
+            UA,
+        );
+        let fetched = drive(&conn, &Fake::default(), &blocks(&layout, 0..1), 1).await;
+        assert_eq!(fetched.is_ok(), followed, "{to}: {fetched:?}");
+        assert_eq!(server.seen().len(), 1, "{to}");
+        assert_eq!(moved.seen().len(), usize::from(followed), "{to}");
     }
 }
 
@@ -1806,8 +1877,9 @@ fn on_i2p() -> Hosts {
     Hosts::I2p
 }
 
-// A torrent on I2P asks its seed on I2P by name: no resolver is asked, and
-// its client is handed the name with no address.
+// A torrent on I2P asks its seed on I2P by name: no resolver is asked, no
+// client is built, and the route's I2P is handed the name and the URL's
+// port.
 #[tokio::test(start_paused = true)]
 async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
     let f = content(100, 21);
@@ -1825,8 +1897,11 @@ async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
     assert_eq!(server.seen().len(), 1);
     assert!(asked.0.lock().is_empty());
     assert!(clients.built().is_empty(), "{:?}", clients.built());
-    let pinned: Vec<_> = conn.pinned.lock().keys().cloned().collect();
-    assert_eq!(pinned, [("seed.i2p".to_owned(), server.addr.port(), None)]);
+    assert_eq!(conn.pinned.lock().keys().count(), 0);
+    assert_eq!(
+        *clients.leg.asked.lock(),
+        [("seed.i2p".to_owned(), server.addr.port())]
+    );
 }
 
 // A seed on I2P that moves a file off I2P loses the file: the new host is
@@ -2091,7 +2166,11 @@ impl MagnetWithSeed {
         )
         .await?
         .into_handle()
-        .context("expected a handle")?;
+        .context("expected a handle")?
+        // It turns a connection away until its torrent runs, and a magnet
+        // asks each peer once.
+        .wait_until_initialized()
+        .await?;
         let peer_addr = peer.listen_addr().context("the peer is not listening")?;
 
         let seed = WebSeed {
@@ -2827,19 +2906,27 @@ impl Seeded {
     }
 
     // Once the run's `started` announce is answered, so none is in flight
-    // as time moves.
+    // as time moves. The clock stands still until then: the run asks its web
+    // seeds at once, and their answers cross real sockets. A row a run follows on from carries the last run's
+    // answer: after an unpause, wait first for the tracker to hear the new
+    // `started`.
     async fn announced(&self) -> anyhow::Result<()> {
-        self.handle.wait_until_initialized().await?;
-        loop {
-            if let Some(status) = self.handle.tracker_status() {
-                status
-                    .subscribe()
-                    .wait_for(|rows| rows.iter().all(|row| !row.in_flight && row.last.is_some()))
-                    .await?;
-                return Ok(());
+        clock_held(async {
+            self.handle.wait_until_initialized().await?;
+            loop {
+                if let Some(status) = self.handle.tracker_status() {
+                    status
+                        .subscribe()
+                        .wait_for(|rows| {
+                            rows.iter().all(|row| !row.in_flight && row.last.is_some())
+                        })
+                        .await?;
+                    return Ok(());
+                }
+                tokio::task::yield_now().await;
             }
-            tokio::task::yield_now().await;
-        }
+        })
+        .await
     }
 
     // Once `n` connections to a seed failed: each kept what it part read
@@ -2865,6 +2952,20 @@ fn url_seed(server: &Server, path: &str) -> WebSeed {
         url: server.url(path),
         kind: WebSeedKind::Url,
         named_by: NamedBy::Operator,
+    }
+}
+
+// What `wait` resolves to, the paused clock held where it is meanwhile. The
+// runtime moves a paused clock to the next timer whenever no task can run,
+// a read of a real socket waiting or not; here one always can.
+async fn clock_held<T>(wait: impl Future<Output = T>) -> T {
+    let mut wait = std::pin::pin!(wait);
+    loop {
+        tokio::select! {
+            biased;
+            done = &mut wait => return done,
+            () = tokio::task::yield_now() => {}
+        }
     }
 }
 
@@ -3052,8 +3153,9 @@ async fn a_pause_drops_a_kept_block() -> anyhow::Result<()> {
         }
     );
     s.session.unpause(&s.handle).await?;
-    // The table shows the last run's answer until this run's `started` is
-    // answered: it is heard first, so the wait is for its answer.
+    // The new run's `started`, heard and then answered: until it goes out,
+    // the run's row shows the last run's answer, and the block finished
+    // first would owe `completed` to the next regular announce.
     heard_event(&mut s.heard, "started").await;
     s.announced().await?;
     tokio::time::advance(URLSEED_WAIT_RETRY).await;

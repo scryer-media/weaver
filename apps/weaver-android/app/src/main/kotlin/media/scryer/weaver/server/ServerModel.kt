@@ -4,9 +4,11 @@
 package media.scryer.weaver.server
 
 import android.os.Looper
+import media.scryer.weaver.core.DeviceToken
 import media.scryer.weaver.core.HostMessage
 import media.scryer.weaver.core.OpenItem
 import media.scryer.weaver.core.Palette
+import media.scryer.weaver.core.PendingOpens
 
 enum class Phase { STOPPED, STARTING, RUNNING, STOPPING, RESTARTING, FAILED }
 
@@ -17,6 +19,8 @@ data class ServerState(
     val origin: String? = null,
     /** Present while first-run setup is open. Never logged, never put in an intent. */
     val setupCode: String? = null,
+    /** Signs the app's own web view in while this run of the server is up. */
+    val deviceToken: DeviceToken? = null,
     val activity: HostMessage.Activity? = null,
     /** Why the last run ended, when it ended on its own. */
     val error: String? = null,
@@ -58,7 +62,7 @@ class ServerModel {
     private val paletteListeners = LinkedHashSet<(Palette) -> Unit>()
 
     /** Files and links handed to the app, waiting for the web to say hello. */
-    private val pending = ArrayList<OpenItem>()
+    private val pending = PendingOpens()
 
     fun update(transform: (ServerState) -> ServerState) {
         checkMain()
@@ -93,19 +97,18 @@ class ServerModel {
         paletteListeners -= listener
     }
 
-    fun queueOpen(items: List<OpenItem>) {
+    /** False, and nothing of [items] is kept, when too much is waiting already. */
+    fun queueOpen(items: List<OpenItem>): Boolean {
         checkMain()
-        pending += items
+        return pending.add(items)
     }
 
     fun takePending(): List<OpenItem> {
         checkMain()
-        val items = pending.toList()
-        pending.clear()
-        return items
+        return pending.takeAll()
     }
 
-    val hasPending: Boolean get() = pending.isNotEmpty()
+    val hasPending: Boolean get() = !pending.isEmpty
 
     private fun checkMain() {
         check(Looper.myLooper() == Looper.getMainLooper()) { "ServerModel is main-thread only" }

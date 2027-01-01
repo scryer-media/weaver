@@ -5,7 +5,9 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::sync::atomic::AtomicU64;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+use crate::torrent_state::stats::TorrentTotals;
 
 #[derive(Default, Debug)]
 pub struct AtomicStats {
@@ -31,4 +33,39 @@ pub struct AtomicStats {
     /// Blocks of a piece a peer was handed that were asked of it already,
     /// and so were not asked again.
     pub(crate) asked_already: AtomicU64,
+}
+
+impl AtomicStats {
+    /// `more` was moved by the run.
+    pub(crate) fn add(&self, more: TorrentTotals) {
+        let TorrentTotals {
+            uploaded_bytes,
+            downloaded_bytes,
+            fetched_bytes,
+            fetched_protocol_bytes,
+            uploaded_protocol_bytes,
+            failed_bytes,
+            redundant_bytes,
+            cut_short_bytes,
+        } = more;
+        if uploaded_bytes > 0 {
+            // Sequentially consistent for the upload watches, and after the
+            // write's stamp (`on_payload_written`).
+            self.uploaded_bytes
+                .fetch_add(uploaded_bytes, Ordering::SeqCst);
+        }
+        for (counter, more) in [
+            (&self.downloaded_and_checked_bytes, downloaded_bytes),
+            (&self.fetched_bytes, fetched_bytes),
+            (&self.fetched_protocol_bytes, fetched_protocol_bytes),
+            (&self.uploaded_protocol_bytes, uploaded_protocol_bytes),
+            (&self.failed_bytes, failed_bytes),
+            (&self.redundant_bytes, redundant_bytes),
+            (&self.cut_short_bytes, cut_short_bytes),
+        ] {
+            if more > 0 {
+                counter.fetch_add(more, Ordering::Relaxed);
+            }
+        }
+    }
 }

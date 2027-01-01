@@ -10,12 +10,13 @@ use crate::proxies::{
 };
 use crate::servers::persistence::ServersPersistenceQueries;
 use crate::settings::repository::SettingsRepositoryQueries;
+use weaver_server_db::persistence::WriteLabel;
 
 // The code of the refusal a write was turned away with. A storage fault has
 // none, so a refusal that degrades into one fails here.
 fn refused<T: std::fmt::Debug>(result: Result<T, StateError>) -> &'static str {
     match result.unwrap_err() {
-        StateError::Refused(refusal) => refusal.code,
+        StateError::Refused(refusal) => refusal.code.as_str(),
         other => panic!("not a refusal: {other}"),
     }
 }
@@ -78,16 +79,20 @@ fn insert_route(db: &Database, route: Route) {
 }
 
 fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
+    insert_route_under(db, consumer.key(), route);
+}
+
+fn insert_route_under(db: &Database, key: String, route: Route) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "route_fixture", |tx| {
-            let route = route.clone();
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
+            let (key, route) = (key.clone(), route.clone());
             Box::pin(async move {
                 tx.execute(
                     "INSERT INTO proxy_routes (consumer, policy) VALUES ({}, {})",
                     &[
-                        SqlArg::Text(consumer.key()),
-                        SqlArg::Text(serde_json::to_string(&route).unwrap()),
+                        SqlArg::Text(key),
+                        SqlArg::Text(weaver_json::to_string(&route).unwrap()),
                     ],
                 )
                 .await?;
@@ -97,6 +102,27 @@ fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
         .await
     })
     .unwrap();
+}
+
+// A route saved under a key that names no consumer, or names one in other
+// words than its own, belongs to none; its policy is read all the same.
+#[test]
+fn a_route_whose_key_names_no_consumer_is_read_without_an_owner() {
+    let db = Database::open_in_memory().unwrap();
+    let route = RoutingPolicy::default().route();
+    insert_route(&db, route.clone());
+    insert_route_under(&db, "gone:1".into(), route.clone());
+    insert_route_under(&db, "server:01".into(), route);
+    let saved = db.list_proxy_routes().unwrap();
+    assert_eq!(
+        saved
+            .routes
+            .iter()
+            .map(|(consumer, _)| *consumer)
+            .collect::<Vec<_>>(),
+        [Consumer::Server(1)]
+    );
+    assert_eq!(saved.ownerless.len(), 2);
 }
 
 #[test]
@@ -318,6 +344,9 @@ fn a_refused_delete_names_what_holds_the_item() {
         (Consumer::Server(7), "server 7"),
         (Consumer::Rss(8), "RSS feed 8"),
         (Consumer::Outbound, "the default outbound route"),
+        (Consumer::SignIn, "the sign-in provider route"),
+        (Consumer::Share(9), "SMB share 9"),
+        (Consumer::ShareDiscovery, "the SMB server search route"),
         (
             Consumer::Torrent(TorrentScope::Default),
             "the default torrent route",
@@ -460,10 +489,10 @@ fn a_refused_proxy_delete_names_every_pool_and_route() {
     let StateError::Refused(refusal) = db.delete_proxy_profile(1).unwrap_err() else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "PROXY_IN_POOL");
+    assert_eq!(refusal.code.as_str(), "PROXY_IN_POOL");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({
             "poolId": pool.id,
             "pools": [pool.id],
             "routes": ["outbound", "rss:1", "torrent:default"],
@@ -526,8 +555,8 @@ fn a_replacement_that_cannot_take_the_place_changes_nothing() {
     other_kind.kind = ProxyKind::HttpConnect;
     db.save_proxy_profile(&other_kind).unwrap();
     let routes = || {
-        let mut routes = db.list_proxy_routes().unwrap();
-        routes.sort_by(|a, b| a.0.cmp(&b.0));
+        let mut routes = db.list_proxy_routes().unwrap().routes;
+        routes.sort_by_key(|(consumer, _)| consumer.key());
         routes
     };
     let before = routes();
@@ -559,10 +588,10 @@ fn a_proxy_is_taken_out_only_where_another_stays() {
     else {
         panic!("not a refusal");
     };
-    assert_eq!(refusal.code, "PROXY_LAST_ON_ROUTE");
+    assert_eq!(refusal.code.as_str(), "PROXY_LAST_ON_ROUTE");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "routes": ["outbound", "rss:2"] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "routes": ["outbound", "rss:2"] })
     );
     assert_eq!(proxy_ids(&db), [1, 2, 3, 4, 5]);
     assert_eq!(stored_legs(&db, TORRENTS).len(), 1);
@@ -674,7 +703,7 @@ async fn restored_missing_egress_stays_down_until_explicitly_repaired() {
         {
             let legs = route.legs.read().unwrap();
             assert_eq!(legs[0].definition.egress_id, 91);
-            assert!(legs[0].warning.as_ref().unwrap().contains("91"));
+            assert!(legs[0].warning.as_ref().unwrap().to_string().contains("91"));
             assert_eq!(route.weighted.allocations()[0].target, 0);
             assert!(matches!(
                 route.weighted.allocations()[0].health,
@@ -736,7 +765,7 @@ fn logical_backup_before_egress_catalog_restores_system_defaults() {
 fn delete_row_behind_the_store(db: &Database, sql: &'static str, id: u32) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "row_fixture", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(sql, &[SqlArg::I64(i64::from(id))]).await?;
                 Ok(())
@@ -905,10 +934,10 @@ fn a_wireguard_proxy_is_saved_on_only_one_path_per_egress() {
         "{error}"
     );
     let refusal = error.refusal().expect("a refusal").clone();
-    assert_eq!(refusal.code, "WIREGUARD_PROXY_PATH_CONFLICT");
+    assert_eq!(refusal.code.as_str(), "WIREGUARD_PROXY_PATH_CONFLICT");
     assert_eq!(
-        serde_json::Value::Object(refusal.params),
-        serde_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "proxyId": 3, "egressId": 0, "paths": [[2, 3], [3]] })
     );
 }
 
@@ -1141,6 +1170,31 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     assert_eq!((stored.host.as_str(), stored.port), ("127.0.0.1", 7656));
 
     let archive = source.export_logical_backup().unwrap();
+    for name in [
+        "i2p_router_settings",
+        "i2p_first_enable",
+        "i2p_bootstrap_source",
+        "i2p_bootstrap_file",
+        "i2p_bootstrap_signer",
+        "i2p_name",
+        "i2p_list_settings",
+        "i2p_browsing_settings",
+        "i2p_site_favorites",
+        "i2p_site_scripts",
+    ] {
+        assert!(archive.tables.contains_key(name), "{name}");
+    }
+    for name in [
+        "i2p_router",
+        "i2p_router_info",
+        "i2p_router_history",
+        "i2p_signed_list",
+        "i2p_address_book",
+        "i2p_address_book_release",
+        "i2p_site_icons",
+    ] {
+        assert!(!archive.tables.contains_key(name), "{name}");
+    }
     let mut target = Database::open_in_memory().unwrap();
     target.set_encryption_key(source.encryption_key().unwrap().clone());
     target
@@ -1155,11 +1209,85 @@ fn an_i2p_proxy_round_trips_through_storage_and_backup() {
     assert_eq!(restored.i2p, saved.i2p);
 }
 
-// A save of a route that reaches an I2P proxy is refused for every consumer
-// but a torrent one, and so is a pool edit that brings one into such a
-// route; an I2P proxy above another hop ends the chain.
+// A backup keeps whose each I2P name is, so a list accepted after a restore
+// still leaves the operator's edits and removals alone.
 #[test]
-fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
+fn a_backup_keeps_which_i2p_names_are_the_operators() {
+    use weaver_server_db::persistence::i2p::{Bootstrap, Name, NameOrigin, SqlRouterStore};
+    let named = |name: &str, first: u8| {
+        let mut address = vec![first; 391];
+        address[384..].copy_from_slice(&[5, 0, 4, 0, 7, 0, 0]);
+        Name {
+            name: name.into(),
+            address,
+        }
+    };
+    let list = Bootstrap::default();
+    let entries = [
+        named("listed.i2p", 1),
+        named("edited.i2p", 1),
+        named("removed.i2p", 1),
+    ];
+    let run = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let source = Database::open_in_memory().unwrap();
+    let store =
+        |db: &Database| SqlRouterStore::new(db.datastore(), db.encryption_key().unwrap()).unwrap();
+    run.block_on(async {
+        let s = store(&source);
+        let listed = entries.iter().map(|e| e.clone().check().unwrap());
+        s.replace_own_list(&list, listed.collect(), None)
+            .await
+            .unwrap();
+        s.set_name(named("edited.i2p", 2).check().unwrap())
+            .await
+            .unwrap();
+        s.remove_name("removed.i2p", None).await.unwrap();
+        s.set_name(named("mine.i2p", 2).check().unwrap())
+            .await
+            .unwrap();
+    });
+
+    let archive = source.export_logical_backup().unwrap();
+    let mut target = Database::open_in_memory().unwrap();
+    target.set_encryption_key(source.encryption_key().unwrap().clone());
+    target
+        .import_logical_backup(
+            &archive.staging.path().join("tables"),
+            &archive.tables,
+            archive.schema_version,
+        )
+        .unwrap();
+    run.block_on(async {
+        let s = store(&target);
+        let targets = s.name_targets(None, 8).await.unwrap().rows;
+        let origins: Vec<_> = targets
+            .iter()
+            .map(|(target, origin)| (target.name.as_str(), *origin))
+            .collect();
+        assert_eq!(
+            origins,
+            [
+                ("edited.i2p", NameOrigin::Edited),
+                ("listed.i2p", NameOrigin::Listed),
+                ("mine.i2p", NameOrigin::Operator),
+                ("removed.i2p", NameOrigin::Removed),
+            ]
+        );
+        let names: Vec<_> = s.names(None, 8).await.unwrap().rows;
+        let shown: Vec<_> = names.iter().map(|n| n.name.as_str()).collect();
+        assert_eq!(shown, ["edited.i2p", "listed.i2p", "mine.i2p"]);
+        assert_eq!(names[0].address, named("edited.i2p", 2).address);
+    });
+}
+
+// A save of a route that reaches an I2P proxy is refused for every consumer
+// but a torrent, a feed and the search one, and so is a pool edit that brings
+// one into such a route; an I2P proxy above another hop ends the chain.
+#[test]
+fn only_a_torrent_feed_or_search_route_is_saved_over_an_i2p_proxy() {
     let db = Database::open_in_memory().unwrap();
     db.save_proxy_profile(&profile(1)).unwrap();
     db.save_proxy_profile(&i2p_profile(2)).unwrap();
@@ -1175,7 +1303,7 @@ fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
         ..Default::default()
     };
     let torrent = Consumer::Torrent(TorrentScope::Default);
-    for consumer in [Consumer::Server(1), Consumer::Rss(3), Consumer::Outbound] {
+    for consumer in [Consumer::Server(1), Consumer::Outbound, Consumer::SignIn] {
         for rung in [Rung::Proxy { id: 2 }, Rung::Chain { ids: vec![1, 2] }] {
             assert_eq!(
                 refused(db.save_proxy_routing_policy(consumer, &policy(rung.clone()))),
@@ -1196,14 +1324,25 @@ fn only_a_torrent_route_is_saved_over_an_i2p_proxy() {
             "ROUTE_I2P_TORRENT_ONLY"
         );
     }
-    db.save_proxy_routing_policy(torrent, &policy(Rung::Proxy { id: 2 }))
-        .unwrap();
-    db.save_proxy_routing_policy(torrent, &policy(Rung::Chain { ids: vec![1, 2] }))
-        .unwrap();
-    assert_eq!(
-        refused(db.save_proxy_routing_policy(torrent, &policy(Rung::Chain { ids: vec![2, 1] }))),
-        "ROUTE_I2P_LAST_HOP"
-    );
+    for consumer in [torrent, Consumer::Rss(3), Consumer::CrossSeedSearch] {
+        for rung in [Rung::Proxy { id: 2 }, Rung::Chain { ids: vec![1, 2] }] {
+            db.save_proxy_routing_policy(consumer, &policy(rung))
+                .unwrap();
+        }
+        assert_eq!(
+            refused(
+                db.save_proxy_routing_policy(consumer, &policy(Rung::Chain { ids: vec![2, 1] }))
+            ),
+            "ROUTE_I2P_LAST_HOP",
+            "{consumer:?}"
+        );
+        let mixed = ladder_policy(vec![Rung::Proxy { id: 2 }, Rung::Proxy { id: 1 }], false);
+        assert_eq!(
+            refused(db.save_proxy_routing_policy(consumer, &mixed)),
+            "ROUTE_I2P_NOT_MIXED",
+            "{consumer:?}"
+        );
+    }
 
     // A SOCKS5 pool a server routes over cannot become an I2P pool.
     let mut pool = db

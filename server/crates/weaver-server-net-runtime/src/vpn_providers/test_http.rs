@@ -28,8 +28,8 @@ impl Seen {
             .find(|(key, _)| key == name)
             .map(|(_, value)| value.as_str())
     }
-    pub fn json(&self) -> serde_json::Value {
-        serde_json::from_slice(&self.body).unwrap_or_default()
+    pub fn json(&self) -> weaver_json::Value {
+        weaver_json::from_slice(&self.body).unwrap_or_default()
     }
 }
 

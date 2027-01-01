@@ -140,7 +140,7 @@ async fn a_sign_in_keeps_tokens_and_not_the_password() {
     let seen = http.seen();
     assert_eq!(
         seen[0].json(),
-        serde_json::json!({ "username": "p0000000", "password": "pass word&" })
+        weaver_json::json!({ "username": "p0000000", "password": "pass word&" })
     );
     assert_eq!(seen[1].header("authorization"), Some("Token api-new"));
     assert!(seen[1].post);
@@ -212,7 +212,7 @@ async fn a_renewal_that_fails_keeps_what_still_serves() {
         Err(VpnProviderRefusal::SessionRejected)
     );
     let other = SessionBlob {
-        format: "another-v1".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({}),
     };
     assert_eq!(

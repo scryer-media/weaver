@@ -55,6 +55,12 @@ impl Meter {
     pub fn sent(&self) -> u64 {
         self.sent.load(Ordering::Relaxed)
     }
+
+    /// Counts `n` bytes sent on the connection before it was metered: what
+    /// its transport sent with the open.
+    pub fn count_sent(&self, n: usize) {
+        self.sent.fetch_add(n as u64, Ordering::Relaxed);
+    }
 }
 
 struct Metered<T> {
@@ -92,6 +98,10 @@ impl AsyncReadVectored for Metered<BoxAsyncReadVectored> {
         let n = std::task::ready!(Pin::new(&mut this.inner).poll_read_vectored(cx, vec))?;
         this.add(n);
         Poll::Ready(Ok(n))
+    }
+
+    fn set_read_mark(&mut self, bytes: usize) {
+        self.inner.set_read_mark(bytes);
     }
 }
 

@@ -576,16 +576,9 @@ function LogList({ level, query }: { level: LogLevelFilter; query: string }) {
       className="flex min-h-0 flex-1 flex-col overflow-y-auto bg-wv-list"
     >
       {lines.length === 0 && loading ? (
-        <EmptyState
-          loading
-          title={t("next.common.loading")}
-          body={t("next.logs.loadingBody")}
-        />
+        <EmptyState loading title={t("next.common.loading")} />
       ) : lines.length === 0 ? (
-        <EmptyState
-          title={t("next.logs.noMatch")}
-          body={t("next.logs.noMatchBody")}
-        />
+        <EmptyState title={t("next.logs.noMatch")} />
       ) : (
         <div
           className="relative w-full flex-none"

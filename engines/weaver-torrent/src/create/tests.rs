@@ -197,7 +197,7 @@ fn a_file_and_a_folder_of_one_name_clash() {
         ],
     );
     let err = plan(&l, TorrentFormat::Hybrid, Some(0x4000)).unwrap_err();
-    assert_eq!(err.code(), "NAME_CLASH");
+    assert_eq!(err.code().as_str(), "NAME_CLASH");
 }
 
 #[test]
@@ -251,7 +251,7 @@ fn too_many_pieces_names_the_smallest_size_that_fits() {
     // 0x200001 pieces of 16 KiB: one too many.
     let l = listing("big", true, &[("big", 0x20_0001 * 0x4000)]);
     let err = plan(&l, TorrentFormat::V1, Some(0x4000)).unwrap_err();
-    assert_eq!(err.code(), "TOO_MANY_PIECES");
+    assert_eq!(err.code().as_str(), "TOO_MANY_PIECES");
     assert_eq!(err.fits(), Some(0x8000));
 }
 
@@ -259,12 +259,18 @@ fn too_many_pieces_names_the_smallest_size_that_fits() {
 fn empty_sources_are_refused() {
     let l = listing("e", false, &[("a", 0), ("b", 0)]);
     assert_eq!(
-        plan(&l, TorrentFormat::Hybrid, None).unwrap_err().code(),
+        plan(&l, TorrentFormat::Hybrid, None)
+            .unwrap_err()
+            .code()
+            .as_str(),
         "ZERO_SIZE"
     );
     let l = listing("e", false, &[]);
     assert_eq!(
-        plan(&l, TorrentFormat::Hybrid, None).unwrap_err().code(),
+        plan(&l, TorrentFormat::Hybrid, None)
+            .unwrap_err()
+            .code()
+            .as_str(),
         "NO_FILES"
     );
 }
@@ -449,7 +455,7 @@ fn dotfiles_are_left_out_when_asked() {
     std::fs::write(root.join(".dot"), b"x").unwrap();
     assert_eq!(list_source(&root, false).unwrap().files.len(), 2);
     assert_eq!(
-        list_source(&root, true).unwrap_err().code(),
+        list_source(&root, true).unwrap_err().code().as_str(),
         "ALL_FILES_FILTERED"
     );
     std::fs::write(root.join("seen"), b"x").unwrap();
@@ -472,13 +478,16 @@ fn links_must_stay_inside_the_source() {
     std::fs::write(dir.path().join("outside"), b"secret").unwrap();
     std::os::unix::fs::symlink(dir.path().join("outside"), root.join("leak")).unwrap();
     assert_eq!(
-        list_source(&root, false).unwrap_err().code(),
+        list_source(&root, false).unwrap_err().code().as_str(),
         "LINK_OUTSIDE_SOURCE"
     );
     std::fs::remove_file(root.join("leak")).unwrap();
 
     std::os::unix::fs::symlink(&root, root.join("in/loop")).unwrap();
-    assert_eq!(list_source(&root, false).unwrap_err().code(), "LINK_LOOP");
+    assert_eq!(
+        list_source(&root, false).unwrap_err().code().as_str(),
+        "LINK_LOOP"
+    );
 }
 
 /// The turns of a volume that does not read whole pieces, where threads
@@ -514,7 +523,7 @@ fn a_file_that_shrinks_is_refused() {
                 hints: &NoHints,
             };
             let err = hash(&listing, &plan, &run).unwrap_err();
-            assert_eq!(err.code(), "SOURCE_CHANGED", "{threads} threads");
+            assert_eq!(err.code().as_str(), "SOURCE_CHANGED", "{threads} threads");
         }
     }
 }
@@ -541,7 +550,7 @@ fn a_source_rewritten_at_its_length_changed() {
         .set_modified(std::time::UNIX_EPOCH + listed + std::time::Duration::from_secs(2))
         .unwrap();
     let err = run_with(2, |run| hash(&listing, &plan, run)).unwrap_err();
-    assert_eq!(err.code(), "SOURCE_CHANGED");
+    assert_eq!(err.code().as_str(), "SOURCE_CHANGED");
 }
 
 #[test]
@@ -564,7 +573,10 @@ fn a_stop_ends_the_hashing() {
             stop: &stop,
             hints: &NoHints,
         };
-        assert_eq!(hash(&listing, &plan, &run).unwrap_err().code(), "STOPPED");
+        assert_eq!(
+            hash(&listing, &plan, &run).unwrap_err().code().as_str(),
+            "STOPPED"
+        );
     }
 }
 
@@ -592,7 +604,7 @@ fn a_stop_mid_span_ends_the_workers() {
                 hints: &NoHints,
             };
             let err = hash::by_workers(&listing, &plan, &run, &|| stop.stop()).unwrap_err();
-            assert_eq!(err.code(), "STOPPED");
+            assert_eq!(err.code().as_str(), "STOPPED");
             let slice = crate::file_ops::CHECK_MEMORY.slice as u64;
             let hashed = progress.load(Ordering::Relaxed);
             assert!(hashed <= slice * threads as u64, "{hashed}");
@@ -643,7 +655,7 @@ fn a_stop_ends_the_wait_for_a_turn() {
         })
         .unwrap_err();
         let case = format!("{reads:?}, whole pieces {whole_pieces}");
-        assert_eq!(err.code(), "STOPPED", "{case}");
+        assert_eq!(err.code().as_str(), "STOPPED", "{case}");
         let counted = if whole_pieces { 16 * 1024 } else { 0 };
         assert_eq!(progress.load(Ordering::Relaxed), counted, "{case}");
     }
@@ -1243,7 +1255,7 @@ fn a_dotted_single_file_is_all_filtered() {
     let at = dir.path().join(".hidden.bin");
     std::fs::write(&at, b"data").unwrap();
     assert_eq!(
-        list_source(&at, true).unwrap_err().code(),
+        list_source(&at, true).unwrap_err().code().as_str(),
         "ALL_FILES_FILTERED"
     );
     assert_eq!(list_source(&at, false).unwrap().files.len(), 1);

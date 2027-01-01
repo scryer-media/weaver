@@ -21,6 +21,26 @@ const tr: LocaleDictionary = {
   "applicationUpgrade.install": "v{{version}} sürümünü yükle",
   "applicationUpgrade.notEligible":
     "Weaver bu kurulumu uygulama içinden güncelleyemiyor ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "uygulama içi güncellemeler kapalı",
+  "applicationUpgrade.eligibility.managed_by_docker": "Docker’da çalışıyor",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "Homebrew tarafından yönetiliyor",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "bir Windows denetleyicisi tarafından yönetiliyor",
+  "applicationUpgrade.eligibility.managed_by_winget":
+    "WinGet tarafından yönetiliyor",
+  "applicationUpgrade.eligibility.eligible": "güncellenebilir",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "klasör düzeni desteklenmiyor",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "klasörüne yazılamıyor",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS uygulamayı geçici bir kopyadan çalıştırıyor",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "uygulama salt okunur bir birimde",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "uygulama menü çubuğu simgesinden başlatılmadı",
   "applicationUpgrade.failed":
     "v{{version}} güncellemesi başarısız oldu: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -56,6 +76,7 @@ const tr: LocaleDictionary = {
   "status.postProcessing": "Son işlem",
   "status.awaitingQueueScripts": "Kuyruk betikleri bekleniyor",
   "status.moving": "Taşınıyor",
+  "status.sending": "Paylaşıma gönderiliyor",
   "status.complete": "Tamamlandı",
   "status.failed": "Başarısız",
   "status.paused": "Duraklatıldı",
@@ -65,6 +86,7 @@ const tr: LocaleDictionary = {
   "phase.repairing": "Onarılıyor",
   "phase.extracting": "Çıkarılıyor",
   "phase.moving": "Taşınıyor",
+  "phase.sending": "Paylaşıma gönderiliyor",
 
   // Actions
   "action.pause": "Duraklat",

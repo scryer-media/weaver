@@ -30,7 +30,7 @@ pub async fn run_queue_intents(pipeline: &mut Pipeline) {
 }
 pub fn set_storage_classification(
     pipeline: &Pipeline,
-    storage: StorageClass,
+    storage: StorageKind,
     filesystem: FilesystemType,
 ) {
     pipeline.shared_state.queue.write_intent(|inner| {
@@ -392,7 +392,7 @@ pub async fn submit_streamed_failure(pipeline: &mut Pipeline, segment_id: Segmen
             segment_id,
             data: Err(DownloadError::Decode {
                 raw_size: 19,
-                error: "missing =ybegin header".to_string(),
+                error: Arc::new(weaver_yenc::YencError::MissingHeader),
             }),
             attempts: Vec::new(),
             lane_observation: None,

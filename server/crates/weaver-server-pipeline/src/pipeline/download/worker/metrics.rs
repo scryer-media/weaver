@@ -2,6 +2,17 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use weaver_server_base::closed_words::closed_words;
+
+closed_words! {
+    // What the watchdog does about a dispatch stall it believes.
+    StallRecovery {
+        // Dispatch is run again.
+        Kick => "kick",
+        // The bytes held for the job are given up.
+        Release => "release",
+    }
+}
 
 // Record checkpoint geometry after an article has finished decoding. This is
 // intentionally a completion-side probe: disabled profiling does one cached
@@ -394,7 +405,7 @@ impl Pipeline {
             })
             .collect::<HashMap<_, _>>();
         self.log_download_dispatch_stall_recovery(
-            "kick",
+            StallRecovery::Kick,
             &stalled,
             stalled_for,
             requeued_retries,
@@ -450,7 +461,7 @@ impl Pipeline {
             .download_dispatch_stall_releases
             .fetch_add(1, Ordering::Relaxed);
         self.log_download_dispatch_stall_recovery(
-            "release",
+            StallRecovery::Release,
             &released,
             stalled_for,
             0,
@@ -507,7 +518,7 @@ impl Pipeline {
     #[allow(clippy::too_many_arguments)]
     fn log_download_dispatch_stall_recovery(
         &self,
-        recovery: &'static str,
+        recovery: StallRecovery,
         jobs: &[JobId],
         stalled_for: Duration,
         requeued_retries: usize,
@@ -523,9 +534,9 @@ impl Pipeline {
                 continue;
             };
             let backlog = self.download_pipeline_backlog_for_job(*job_id);
-            if recovery == "release" {
-                error!(
-                    recovery,
+            match recovery {
+                StallRecovery::Release => error!(
+                    recovery = recovery.as_str(),
                     job_id = job_id.0,
                     status = ?state.status,
                     download_queue_len = state.articles.queued_download_len(),
@@ -544,10 +555,9 @@ impl Pipeline {
                     pending_decodes_by_job = backlog.pending_decodes,
                     "download dispatch stall: no bytes moved after the kick; booking the job's \
                      queued articles missing so its completion check can run"
-                );
-            } else {
-                warn!(
-                    recovery,
+                ),
+                StallRecovery::Kick => warn!(
+                    recovery = recovery.as_str(),
                     job_id = job_id.0,
                     status = ?state.status,
                     download_queue_len = state.articles.queued_download_len(),
@@ -568,7 +578,7 @@ impl Pipeline {
                     pending_decodes_by_job = backlog.pending_decodes,
                     "download dispatch stall: nothing explains it; clearing dispatch holds and \
                      dispatching again"
-                );
+                ),
             }
         }
     }
@@ -1173,7 +1183,7 @@ impl Pipeline {
             Err(weaver_nntp::client::DecodedBodyError::Decode { raw_size, error }) => {
                 Err(DownloadError::Decode {
                     raw_size: raw_size as u64,
-                    error: error.to_string(),
+                    error: Arc::new(error),
                 })
             }
         };

@@ -19,6 +19,7 @@ mod buffer_cap;
 mod group_discovery;
 mod idle;
 mod login_refusal;
+mod small_replies;
 mod socket_use;
 
 enum TestArticle {
@@ -1681,7 +1682,7 @@ fn blocking_rustls_delayed_initial_consumes_active_budget() {
 
     assert!(matches!(
         error,
-        FusedYencError::Nntp(NntpError::SoftTimeout(_))
+        FusedYencError::Nntp(NntpError::SoftTimeout { .. })
     ));
     assert!(conn.poisoned);
     drop(conn);
@@ -1806,7 +1807,7 @@ fn blocking_s2n_delayed_initial_consumes_active_budget() {
 
     assert!(matches!(
         error,
-        FusedYencError::Nntp(NntpError::SoftTimeout(_))
+        FusedYencError::Nntp(NntpError::SoftTimeout { .. })
     ));
     assert!(conn.poisoned);
     drop(conn);
@@ -1871,7 +1872,7 @@ fn blocking_s2n_partial_tls_record_respects_active_budget() {
     let error = result.expect_err("an incomplete TLS record must not produce an article");
     assert!(matches!(
         error,
-        FusedYencError::Nntp(NntpError::SoftTimeout(_))
+        FusedYencError::Nntp(NntpError::SoftTimeout { .. })
     ));
 }
 
@@ -2966,4 +2967,18 @@ fn a_lane_whose_route_went_away_reports_a_lost_route() {
         lane.park();
         handle.join().unwrap();
     }
+}
+
+// An error handed to every request it fails keeps its kind, its words and
+// the OS error it holds.
+#[test]
+fn a_cloned_io_error_is_the_one_that_was_met() {
+    let met = NntpError::from(std::io::Error::from_raw_os_error(2));
+    let told = clone_nntp_error(&met);
+    assert_eq!(told.to_string(), met.to_string());
+    let (NntpError::Io(met), NntpError::Io(told)) = (met, told) else {
+        panic!("both are transport errors");
+    };
+    assert!(Arc::ptr_eq(&met, &told));
+    assert_eq!(told.raw_os_error(), Some(2));
 }

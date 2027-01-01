@@ -19,6 +19,7 @@ use crate::marks::Marked;
 use crate::object::{Clean, Kind, ObjectId};
 use crate::recovery::Recovery;
 use crate::sniff::{Sniff, signed, sniff_among};
+use crate::spans::Spans;
 use crate::volume::ByteRange;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -137,7 +138,7 @@ pub struct Run {
 // overlapped, which is what a repair does and what a replay must do.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Coverage {
-    runs: BTreeMap<u64, Run>,
+    runs: Spans<Run>,
 }
 
 impl Coverage {
@@ -241,12 +242,11 @@ impl Coverage {
     // The runs that start before `range` ends, from the one at or before its
     // start: runs are disjoint and in offset order, so no earlier run can
     // reach it, and a probe reads only the runs it spans.
-    fn from(&self, range: ByteRange) -> std::collections::btree_map::Range<'_, u64, Run> {
+    fn from(&self, range: ByteRange) -> impl Iterator<Item = (u64, &Run)> {
         let from = self
             .runs
-            .range(..=range.start)
-            .next_back()
-            .map_or(range.start, |(start, _)| *start);
+            .last_to(range.start)
+            .map_or(range.start, |(start, _)| start);
         self.runs.range(from..range.end.max(from))
     }
 
@@ -259,17 +259,18 @@ impl Coverage {
         self.cut(range);
         let mut run = Run { range, provenance };
         // Merge with a same-provenance neighbour on either side.
-        if let Some((&start, &before)) = self.runs.range(..run.range.start).next_back()
+        let before = self.runs.range(..range.start).next_back();
+        if let Some((start, before)) = before.map(|(start, run)| (start, *run))
             && before.range.end == run.range.start
             && before.provenance == provenance
         {
-            self.runs.remove(&start);
+            self.runs.remove(start);
             run.range.start = before.range.start;
         }
-        if let Some(&after) = self.runs.get(&run.range.end)
+        if let Some(&after) = self.runs.get(run.range.end)
             && after.provenance == provenance
         {
-            self.runs.remove(&after.range.start);
+            self.runs.remove(after.range.start);
             run.range.end = after.range.end;
         }
         self.runs.insert(run.range.start, run);
@@ -284,6 +285,12 @@ impl Coverage {
         self.runs.clear();
     }
 
+    // Whether its runs stand in a map, which one run alone never needs.
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn mapped(&self) -> bool {
+        self.runs.mapped()
+    }
+
     // Remove `range` from every run it overlaps, keeping the parts outside it.
     fn cut(&mut self, range: ByteRange) {
         let touched: Vec<Run> = self
@@ -292,7 +299,7 @@ impl Coverage {
             .filter(|run| run.range.end > range.start)
             .collect();
         for run in touched {
-            self.runs.remove(&run.range.start);
+            self.runs.remove(run.range.start);
             if run.range.start < range.start {
                 let left = Run {
                     range: ByteRange::new(run.range.start, range.start),
@@ -1269,7 +1276,8 @@ impl Namespace {
 
     // The bytes the namespace keeps in memory for the record `member`: the
     // record with its names and the runs of what arrived, and its front with
-    // the runs of where that arrived. Zero for a record it does not hold.
+    // the runs of where that arrived. A run alone is part of its record. Zero
+    // for a record it does not hold.
     pub fn resident(&self, member: MemberId) -> u64 {
         let Some(record) = self.members.get(&member) else {
             return 0;
@@ -1278,10 +1286,10 @@ impl Namespace {
         let mut bytes = std::mem::size_of::<Member>()
             + record.name.len()
             + record.output_name.len()
-            + record.coverage.runs.len() * run;
+            + record.coverage.runs.apart() * run;
         if let Some(front) = self.first_bytes.get(&member) {
             bytes +=
-                std::mem::size_of::<Front>() + front.bytes.len() + front.arrived.runs.len() * run;
+                std::mem::size_of::<Front>() + front.bytes.len() + front.arrived.runs.apart() * run;
         }
         bytes as u64
     }
@@ -2070,8 +2078,15 @@ mod tests {
             .coverage
             .write(ByteRange::new(0, bytes.len() as u64), Provenance::Fresh);
         namespace.keep_first_bytes(member, 0, &bytes, Provenance::Fresh);
-        let front = std::mem::size_of::<Front>() as u64 + FIRST_BYTES as u64 + run;
-        assert_eq!(namespace.resident(member), record + run + front);
+        // One run is part of its record; a second makes both stand apart.
+        let front = std::mem::size_of::<Front>() as u64 + FIRST_BYTES as u64;
+        assert_eq!(namespace.resident(member), record + front);
+        namespace
+            .get_mut(member)
+            .unwrap()
+            .coverage
+            .write(ByteRange::new(0, 1), Provenance::Repaired);
+        assert_eq!(namespace.resident(member), record + 2 * run + front);
         namespace.retract(member);
         assert_eq!(namespace.resident(member), record);
         namespace.remove(member);

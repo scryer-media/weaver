@@ -31,6 +31,9 @@ struct FixtureDialer {
 }
 #[async_trait::async_trait]
 impl Dialer for FixtureDialer {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         let mode = {
             let mut modes = self.modes.lock().unwrap();
@@ -52,6 +55,7 @@ impl Dialer for FixtureDialer {
             peer: None,
             source: None,
             setup: None,
+            read_mark: None,
         })
     }
     fn budget(&self) -> Duration {

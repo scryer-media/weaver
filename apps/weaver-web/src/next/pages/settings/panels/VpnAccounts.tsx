@@ -15,7 +15,7 @@ import {
   VPN_SERVER_COUNTRIES_QUERY,
   VPN_SERVER_VALUES_QUERY,
 } from "@/graphql/vpn-accounts";
-import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { useTranslate } from "@/lib/context/translate-context";
 import {
   EMPTY_PICKER_FILTER,
   FLAG_FILTERS,
@@ -31,6 +31,7 @@ import {
   toggleServer,
   tunnelInputFromConfig,
   type VpnAccount,
+  type VpnVerificationOption,
   type VpnFlagFilter,
   type VpnPickerFilter,
   type VpnProvider,
@@ -56,6 +57,7 @@ import {
   TextField,
 } from "../../../components/controls";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv-frame";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";
@@ -83,12 +85,6 @@ const FLAG_LABELS: Record<VpnFlagFilter, string> = {
   OWNED: "next.vpn.flagOwned",
   DEDICATED: "next.vpn.flagDedicated",
 };
-
-/** Where to find the configuration to paste, in each provider's own terms. */
-const providerHelp = (t: Translate, provider: VpnProvider["id"]) =>
-  t(`next.vpn.providerHelp.${provider}`, {
-    start: t("next.vpn.fromAccount"),
-  });
 
 function useProviders(): VpnProvider[] {
   const [{ data }] = useQuery<{ vpnProviders: VpnProvider[] }>({
@@ -158,8 +154,7 @@ export function useProviderAccountsBlock({
     id: PROVIDER_ACCOUNTS_BLOCK,
     title: t("next.vpn.accounts"),
     touchCards: true,
-    noteIsHelp: true,
-    note: t("next.vpn.accountsNote"),
+    wide: true,
     columns: "minmax(0, 1fr) 160px 170px 330px",
     headers: [
       t("next.vpn.account"),
@@ -242,11 +237,6 @@ export function useProviderAccountsBlock({
                 ? "text-wv-secondary"
                 : "text-wv-error-text"
             }
-            title={
-              account.state === "NEEDS_SIGN_IN"
-                ? t("next.vpn.needsSignInHelp")
-                : undefined
-            }
           >
             {account.state === "LINKED"
               ? t("next.vpn.linked")
@@ -301,7 +291,6 @@ export function useProviderAccountsBlock({
     <>
       {linking === null ? null : (
         <LinkAccountDialog
-          providers={providers}
           account={linking === "new" ? null : linking}
           onClose={() => setLinking(null)}
           onDone={() => {
@@ -347,13 +336,11 @@ export function useProviderAccountsBlock({
  * asks for one. One whose servers are given their keys takes no configuration.
  * What is typed to sign in is sent once and kept nowhere.
  */
-function LinkAccountDialog({
-  providers,
+export function LinkAccountDialog({
   account,
   onClose,
   onDone,
 }: {
-  providers: VpnProvider[];
   /** The account to sign in again, or null to link a new one. */
   account: VpnAccount | null;
   onClose: () => void;
@@ -361,6 +348,7 @@ function LinkAccountDialog({
 }) {
   const t = useTranslate();
   const namedRefusal = useNamedRefusal();
+  const providers = useProviders();
   const [, link] = useMutation(LINK_VPN_ACCOUNT_MUTATION);
   const [, signInAgain] = useMutation(SIGN_IN_VPN_ACCOUNT_MUTATION);
   const [providerId, setProviderId] = useState<VpnProvider["id"] | "">(
@@ -375,8 +363,8 @@ function LinkAccountDialog({
   const [verification, setVerification] = useState<{
     url: string;
     token: string;
-    kind: string;
-    methods: string[];
+    method: string;
+    options: VpnVerificationOption[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -435,8 +423,8 @@ function LinkAccountDialog({
     setVerification({
       url: result.verificationUrl ?? "",
       token: result.verificationToken ?? "",
-      kind: result.verificationMethods[0] ?? "",
-      methods: result.verificationMethods,
+      method: result.verificationOptions[0]?.method ?? "",
+      options: result.verificationOptions,
     });
     setError(t("next.vpn.verificationNeeded"));
   };
@@ -466,7 +454,7 @@ function LinkAccountDialog({
           password,
           totp: totp.trim() || null,
           verificationToken: verification?.token || null,
-          verificationKind: verification ? verification.kind || null : null,
+          verificationKind: verification?.method || null,
         }
       : null;
     setBusy(true);
@@ -515,7 +503,6 @@ function LinkAccountDialog({
       ? {
           id: "vpnProvider",
           label: t("next.vpn.provider"),
-          help: provider ? providerHelp(t, provider.id) : undefined,
           control: {
             kind: "select",
             value: providerId,
@@ -546,7 +533,6 @@ function LinkAccountDialog({
           {
             id: "vpnLabel",
             label: t("next.vpn.label"),
-            help: t("next.vpn.labelHelp"),
             control: {
               kind: "text" as const,
               mono: false,
@@ -562,12 +548,11 @@ function LinkAccountDialog({
           {
             id: "vpnConfig",
             label: t("next.vpn.config"),
-            help: t("next.vpn.configHelp"),
             stacked: true,
             control: {
               kind: "custom" as const,
               control: (
-                <div className="flex flex-col items-start gap-2">
+                <div className="flex w-full flex-col items-start gap-2">
                   <TextArea
                     label={t("next.vpn.config")}
                     secret
@@ -580,27 +565,31 @@ function LinkAccountDialog({
                     onChange={setConfig}
                     testId={testIds.field("vpnConfig")}
                   />
-                  <input
-                    ref={fileRef}
-                    type="file"
-                    accept=".conf,.txt,text/plain"
-                    aria-label={t("next.vpn.chooseConfig")}
-                    className="hidden"
-                    onChange={(event) => {
-                      const file = event.target.files?.[0];
-                      // Cleared so the same file, corrected, can be chosen again.
-                      event.target.value = "";
-                      if (file) {
-                        void readConfigFile(file);
-                      }
-                    }}
-                  />
-                  <SecondaryButton
-                    icon="chooseFile"
-                    onClick={() => fileRef.current?.click()}
-                  >
-                    {t("next.vpn.chooseConfig")}
-                  </SecondaryButton>
+                  {onTv() ? null : (
+                    <>
+                      <input
+                        ref={fileRef}
+                        type="file"
+                        accept=".conf,.txt,text/plain"
+                        aria-label={t("next.vpn.chooseConfig")}
+                        className="hidden"
+                        onChange={(event) => {
+                          const file = event.target.files?.[0];
+                          // Cleared so the same file, corrected, can be chosen again.
+                          event.target.value = "";
+                          if (file) {
+                            void readConfigFile(file);
+                          }
+                        }}
+                      />
+                      <SecondaryButton
+                        icon="chooseFile"
+                        onClick={() => fileRef.current?.click()}
+                      >
+                        {t("next.vpn.chooseConfig")}
+                      </SecondaryButton>
+                    </>
+                  )}
                 </div>
               ),
             },
@@ -688,14 +677,14 @@ function LinkAccountDialog({
                 label: t("next.vpn.verificationKind"),
                 control: {
                   kind: "select" as const,
-                  value: verification.kind,
-                  options: verification.methods.map((method) => ({
+                  value: verification.method,
+                  options: verification.options.map(({ method }) => ({
                     value: method,
                     label: method,
                   })),
                   onChange: (next: string) =>
                     setVerification((current) =>
-                      current ? { ...current, kind: next } : current,
+                      current ? { ...current, method: next } : current,
                     ),
                 },
               },
@@ -726,7 +715,6 @@ function LinkAccountDialog({
           {
             id: "vpnSignIn",
             title: t("next.vpn.signIn"),
-            note: t("next.vpn.signInNote"),
             fields: signInFields,
           },
         ]
@@ -762,8 +750,8 @@ export function VpnServerPicker({
   onCreated,
 }: {
   accounts: readonly Pick<VpnAccount, "id" | "label" | "provider">[];
-  /** The proxies were made. */
-  onCreated: () => void;
+  /** The proxies were made, with these ids. */
+  onCreated: (ids: number[]) => void;
 }) {
   const t = useTranslate();
   const namedRefusal = useNamedRefusal();
@@ -776,9 +764,9 @@ export function VpnServerPicker({
   const [offset, setOffset] = useState(0);
   const [selected, setSelected] = useState<string[]>([]);
   const [error, setError] = useState<string | null>(null);
-  const [{ fetching: creating }, create] = useMutation(
-    CREATE_PROXIES_FROM_VPN_SERVERS_MUTATION,
-  );
+  const [{ fetching: creating }, create] = useMutation<{
+    createProxiesFromVpnServers: { id: number }[];
+  }>(CREATE_PROXIES_FROM_VPN_SERVERS_MUTATION);
 
   const account = accounts.find((entry) => entry.id === accountId) ?? null;
   const provider = providers.find((entry) => entry.id === account?.provider);
@@ -827,7 +815,9 @@ export function VpnServerPicker({
       setError(await namedRefusal(result.error));
       return;
     }
-    onCreated();
+    onCreated(
+      (result.data?.createProxiesFromVpnServers ?? []).map(({ id }) => id),
+    );
   };
 
   return (

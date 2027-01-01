@@ -5,7 +5,6 @@ package weaver
 
 import (
 	"fmt"
-	"io"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -150,17 +149,9 @@ func runHeldPartRestart(ctx *restartCaseContext, slug string) (restartCaseResult
 	// article. The existing buffered-write gauge therefore observes the park,
 	// rather than merely a BODY request which could still be in flight.
 	if err := ctx.pollJob("decoded UU part waiting for the held prefix", dbPath, jobID, func() (bool, error) {
-		response, err := weaverHTTPClient(ctx.weaverURL, ctx.Timeout).Get(adversarialMetricsURL(ctx.weaverURL))
+		body, err := scrapeWeaverMetrics(ctx.weaverURL, ctx.Timeout)
 		if err != nil {
 			return false, err
-		}
-		defer response.Body.Close()
-		body, err := io.ReadAll(response.Body)
-		if err != nil {
-			return false, err
-		}
-		if response.StatusCode != 200 {
-			return false, fmt.Errorf("metrics returned %d", response.StatusCode)
 		}
 		return prometheusSamplesByLabel(body, "weaver_pipeline_write_buffered_segments", "")[""] > 0, nil
 	}); err != nil {

@@ -1,0 +1,13 @@
+# Write. Switches the dry run of cross-seeds on or off.
+# On, each cross-seed is matched and proven as usual, and then only told of:
+# nothing is placed on the disk, added or announced. A feed's item or a search
+# result decided so is not looked at again once it is off.
+# Needs the operator's yes. Scope: ADMIN.
+# Variables: {"enabled": true}
+mutation SetCrossSeedDryRun($enabled: Boolean!) {
+  updateSettings(input: { torrent: { crossSeedDryRun: $enabled } }) {
+    torrent {
+      crossSeedDryRun
+    }
+  }
+}

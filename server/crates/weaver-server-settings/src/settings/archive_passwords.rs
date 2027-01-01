@@ -1,11 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::io::Read;
-
-use weaver_server_db::persistence::encryption::{decrypt_value, encrypt_value, is_encrypted};
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::encryption::{decrypt_value, is_encrypted, seal_value};
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
-use weaver_server_db::persistence::{StateError, connection::Database, error::LoadError};
+use weaver_server_db::persistence::{
+    StateError,
+    connection::Database,
+    error::LoadError,
+    store_fault::{ConflictFault, SealedSecret},
+};
+use weaver_server_disk::store::{Disk, Location, OpenMode};
 use weaver_server_jobs::jobs::model::{ArchivePasswordCandidate, ArchivePasswordSource};
 
 pub const PASSWORDS: &str = "archive_passwords";
@@ -51,30 +56,26 @@ impl SettingsArchivePasswordsQueries for Database {
         password_file: Option<Option<String>>,
     ) -> Result<(), StateError> {
         let sealed = passwords
-            .map(|passwords| {
+            .map(|passwords| -> Result<_, StateError> {
                 let passwords = ordered_passwords(passwords);
                 if passwords.len() > MAX_ARCHIVE_PASSWORDS {
-                    return Err(StateError::Conflict(format!(
-                        "archive password list holds more than {MAX_ARCHIVE_PASSWORDS} entries"
-                    )));
+                    return Err(
+                        ConflictFault::TooManyArchivePasswords(MAX_ARCHIVE_PASSWORDS).into(),
+                    );
                 }
-                let value = serde_json::to_string(&passwords)
-                    .map_err(|_| StateError::Conflict("invalid archive passwords".into()))?;
+                let value = weaver_json::to_string(&passwords)
+                    .map_err(|_| ConflictFault::ArchivePasswords)?;
                 if value.len() > MAX_PASSWORD_BYTES {
-                    return Err(StateError::Conflict(
-                        "archive password list is too large".into(),
-                    ));
+                    return Err(ConflictFault::ArchivePasswordsTooLarge.into());
                 }
-                let key = self
-                    .encryption_key()
-                    .ok_or_else(|| StateError::Conflict("encryption key required".into()))?;
-                encrypt_value(key, &value)
-                    .map_err(|_| StateError::Conflict("could not encrypt archive passwords".into()))
+                let key = self.encryption_key().ok_or(ConflictFault::NoKey)?;
+                seal_value(key, &value)
+                    .map_err(|_| ConflictFault::NotSealed(SealedSecret::ArchivePasswords).into())
             })
             .transpose()?;
         let datastore = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_archive_password_settings", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveArchivePasswordSettings, |tx| {
                 let sealed = sealed.clone();
                 let password_file = password_file.clone();
                 Box::pin(async move {
@@ -122,19 +123,20 @@ impl SettingsArchivePasswordsLocalQueries for Database {
         let passwords = match sealed {
             None => Vec::new(),
             Some(sealed) => {
-                let unreadable =
-                    |message: &str| LoadError::Read(StateError::Conflict(message.into()));
+                let unreadable = |fault: ConflictFault| LoadError::Read(fault.into());
                 let key = self
                     .encryption_key()
-                    .ok_or_else(|| unreadable("encryption key required"))?;
+                    .ok_or_else(|| unreadable(ConflictFault::NoKey))?;
                 if !is_encrypted(&sealed) {
-                    return Err(unreadable("archive passwords are not encrypted"));
+                    return Err(unreadable(ConflictFault::PasswordsPlain(
+                        SealedSecret::ArchivePasswords,
+                    )));
                 }
-                let value = decrypt_value(key, &sealed)
-                    .map_err(|_| unreadable("could not decrypt archive passwords"))?;
-                serde_json::from_str(&value).map_err(|_| {
-                    LoadError::Rows(StateError::Conflict("invalid archive passwords".into()))
-                })?
+                let value = decrypt_value(key, &sealed).map_err(|_| {
+                    unreadable(ConflictFault::NotOpened(SealedSecret::ArchivePasswords))
+                })?;
+                weaver_json::from_str(&value)
+                    .map_err(|_| LoadError::Rows(ConflictFault::ArchivePasswords.into()))?
             }
         };
         Ok((passwords, file.filter(|file| !file.is_empty())))
@@ -168,7 +170,7 @@ impl SettingsArchivePasswordsInternalQueries for Database {
             .collect();
         if let Some(file) = file {
             match read_password_file(&file) {
-                Ok(passwords) => {
+                Some(passwords) => {
                     for password in passwords {
                         if candidates.len() >= keep {
                             break;
@@ -184,7 +186,7 @@ impl SettingsArchivePasswordsInternalQueries for Database {
                         }
                     }
                 }
-                Err(_) => tracing::warn!("could not read archive password file"),
+                None => tracing::warn!("could not read archive password file"),
             }
         }
         Ok(candidates)
@@ -202,27 +204,21 @@ fn ordered_passwords(passwords: Vec<String>) -> Vec<String> {
     result
 }
 
-fn read_password_file(path: &str) -> std::io::Result<Vec<String>> {
-    let mut options = std::fs::OpenOptions::new();
-    options.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NONBLOCK);
+// The passwords in the file at `path`, one to a line; none when it cannot be
+// read, is not a regular file, is past `MAX_FILE_BYTES` or is not text.
+fn read_password_file(path: &str) -> Option<Vec<String>> {
+    let file = Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::ReadNoWait)
+        .ok()?;
+    if !file.stat().ok()?.is_plain_file() {
+        return None;
     }
-    let file = options.open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other(
-            "password file must be a regular file",
-        ));
-    }
-    let mut contents = String::new();
-    file.take(MAX_FILE_BYTES + 1)
-        .read_to_string(&mut contents)?;
+    let contents = file.read_up_to(MAX_FILE_BYTES + 1).ok()?;
     if contents.len() as u64 > MAX_FILE_BYTES {
-        return Err(std::io::Error::other("password file is too large"));
+        return None;
     }
-    Ok(ordered_passwords(
+    let contents = String::from_utf8(contents).ok()?;
+    Some(ordered_passwords(
         contents.lines().map(str::to_owned).collect(),
     ))
 }

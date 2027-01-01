@@ -21,6 +21,26 @@ const nb: LocaleDictionary = {
   "applicationUpgrade.install": "Installer v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver kan ikke oppdatere denne installasjonen fra programmet ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "oppdateringer i appen er slått av",
+  "applicationUpgrade.eligibility.managed_by_docker": "den kjører i Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "den administreres av Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "en Windows-supervisor administrerer den",
+  "applicationUpgrade.eligibility.managed_by_winget":
+    "den administreres av WinGet",
+  "applicationUpgrade.eligibility.eligible": "den kan oppdateres",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "mappestrukturen støttes ikke",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "mappen er skrivebeskyttet",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS kjører appen fra en midlertidig kopi",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "appen ligger på et skrivebeskyttet volum",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "appen ble ikke startet fra menylinjeikonet sitt",
   "applicationUpgrade.failed":
     "Oppdateringen til v{{version}} mislyktes: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -56,6 +76,7 @@ const nb: LocaleDictionary = {
   "status.postProcessing": "Etterbehandling",
   "status.awaitingQueueScripts": "Venter på køskript",
   "status.moving": "Flytter",
+  "status.sending": "Sender til deling",
   "status.complete": "Ferdig",
   "status.failed": "Mislyktes",
   "status.paused": "Pauset",
@@ -65,6 +86,7 @@ const nb: LocaleDictionary = {
   "phase.repairing": "Reparerer",
   "phase.extracting": "Pakker ut",
   "phase.moving": "Flytter",
+  "phase.sending": "Sender til deling",
 
   // Actions
   "action.pause": "Pause",

@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Aktywny"
+  },
+  "addPaused": {
+    "message": "Dodaj wstrzymane"
+  },
+  "added": {
+    "message": "Dodano"
+  },
+  "address": {
+    "message": "Adres Weavera"
+  },
+  "addressMismatch": {
+    "message": "Weaver używa innego adresu"
+  },
+  "alreadyAdded": {
+    "message": "Już dodano"
+  },
+  "ask": {
+    "message": "Zapytaj…"
+  },
+  "askFirst": {
+    "message": "Pytaj przed wysłaniem"
+  },
+  "back": {
+    "message": "Wstecz"
+  },
+  "browsing": {
+    "message": "Przeglądanie I2P"
+  },
+  "browsingOff": {
+    "message": "Wyłączone w Weaverze"
+  },
+  "cancel": {
+    "message": "Anuluj"
+  },
+  "cancelled": {
+    "message": "Anulowany"
+  },
+  "catchClicks": {
+    "message": "Wysyłaj kliknięcia na stronach .i2p do Weavera"
+  },
+  "catching": {
+    "message": "Przechwytywanie kliknięć"
+  },
+  "catchingNotLinked": {
+    "message": "Nie połączono"
+  },
+  "catchingSwitchedOff": {
+    "message": "Wyłączono"
+  },
+  "category": {
+    "message": "Kategoria"
+  },
+  "controlledElsewhere": {
+    "message": "Serwer proxy jest kontrolowany gdzie indziej"
+  },
+  "duplicateBlocked": {
+    "message": "Duplikat zablokowany"
+  },
+  "edit": {
+    "message": "Edytuj"
+  },
+  "extDescription": {
+    "message": "Strony I2P i pobieranie przez Twojego Weavera"
+  },
+  "failed": {
+    "message": "Niepowodzenie"
+  },
+  "fetchFailed": {
+    "message": "Nie udało się pobrać"
+  },
+  "fetching": {
+    "message": "Pobieranie"
+  },
+  "finished": {
+    "message": "Zakończono"
+  },
+  "forbidden": {
+    "message": "Weaver na to nie pozwala"
+  },
+  "host": {
+    "message": "Host"
+  },
+  "interrupted": {
+    "message": "Przerwano"
+  },
+  "invalid": {
+    "message": "Nieprawidłowe"
+  },
+  "limit": {
+    "message": "Limit"
+  },
+  "link": {
+    "message": "Połącz"
+  },
+  "linkEnded": {
+    "message": "Weaver zakończył połączenie"
+  },
+  "linked": {
+    "message": "Połączono"
+  },
+  "linksOnPage": {
+    "message": "Linki na tej stronie"
+  },
+  "loading": {
+    "message": "Wczytywanie"
+  },
+  "loginRefused": {
+    "message": "Logowanie odrzucone"
+  },
+  "newPassword": {
+    "message": "Nowe hasło"
+  },
+  "newPasswordConfirm": {
+    "message": "Obecne hasło przestanie działać."
+  },
+  "noAnswer": {
+    "message": "Nieosiągalna"
+  },
+  "noLimit": {
+    "message": "Bez limitu"
+  },
+  "noLinks": {
+    "message": "Brak linków"
+  },
+  "noRecent": {
+    "message": "Nic nie wysłano"
+  },
+  "none": {
+    "message": "Brak"
+  },
+  "notADownload": {
+    "message": "To nie torrent ani NZB"
+  },
+  "notALink": {
+    "message": "To nie jest link do pobrania"
+  },
+  "notConfigured": {
+    "message": "Nie skonfigurowano"
+  },
+  "notLinked": {
+    "message": "Brak połączenia z Weaverem"
+  },
+  "notListening": {
+    "message": "Nie nasłuchuje"
+  },
+  "notPausable": {
+    "message": "Pliku NZB nie można dodać wstrzymanego"
+  },
+  "notWeaver": {
+    "message": "Pod tym adresem nie ma Weavera"
+  },
+  "notifyEnds": {
+    "message": "Powiadom, gdy pobieranie się zakończy lub nie powiedzie"
+  },
+  "off": {
+    "message": "Wył."
+  },
+  "on": {
+    "message": "Wł."
+  },
+  "options": {
+    "message": "Ustawienia"
+  },
+  "otherDevicesOff": {
+    "message": "Inne urządzenia są wyłączone w Weaverze"
+  },
+  "pageUnreadable": {
+    "message": "Nie można odczytać tej strony"
+  },
+  "password": {
+    "message": "Hasło"
+  },
+  "pauseAll": {
+    "message": "Wstrzymaj Weavera"
+  },
+  "pauseFor": {
+    "message": "Wstrzymaj na"
+  },
+  "paused": {
+    "message": "Wstrzymano"
+  },
+  "permissionDenied": {
+    "message": "Brak zgody na dostęp do strony"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "W kolejce"
+  },
+  "recent": {
+    "message": "Ostatnie"
+  },
+  "redirectedAway": {
+    "message": "Przekierowano na inną stronę"
+  },
+  "refused": {
+    "message": "Odmowa"
+  },
+  "required": {
+    "message": "Wymagane"
+  },
+  "resumeAll": {
+    "message": "Wznów wszystko"
+  },
+  "resumesAt": {
+    "message": "Wznowienie"
+  },
+  "save": {
+    "message": "Zapisz"
+  },
+  "saved": {
+    "message": "Zapisano"
+  },
+  "send": {
+    "message": "Wyślij"
+  },
+  "sendAll": {
+    "message": "Wyślij wszystkie"
+  },
+  "sendPaused": {
+    "message": "Wyślij wstrzymane"
+  },
+  "sendTab": {
+    "message": "Wyślij tę kartę"
+  },
+  "sendToWeaver": {
+    "message": "Wyślij do Weavera"
+  },
+  "sending": {
+    "message": "Wysyłanie"
+  },
+  "siteRefused": {
+    "message": "Odrzucone przez stronę"
+  },
+  "speed": {
+    "message": "Prędkość"
+  },
+  "timedOut": {
+    "message": "Przekroczono limit czasu"
+  },
+  "tooLarge": {
+    "message": "Za duże"
+  },
+  "tooMany": {
+    "message": "Zbyt wiele naraz"
+  },
+  "torrentsOff": {
+    "message": "Torrenty są wyłączone w Weaverze"
+  },
+  "unlink": {
+    "message": "Rozłącz"
+  },
+  "unlinkedHereOnly": {
+    "message": "Odłączono tylko tutaj"
+  },
+  "username": {
+    "message": "Nazwa użytkownika"
+  }
+}

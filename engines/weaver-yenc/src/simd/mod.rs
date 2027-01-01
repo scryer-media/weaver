@@ -859,6 +859,8 @@ mod tests;
 #[cfg(weaver_yenc_bench)]
 #[doc(hidden)]
 pub mod bench;
+#[cfg(all(test, any(target_arch = "aarch64", target_arch = "x86_64")))]
+mod dense_tests;
 
 // Forced-tier entry points for the fuzz targets (`--cfg fuzzing`) and the
 // crate's own unit tests; absent from every other build.

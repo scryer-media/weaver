@@ -17,7 +17,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::{
     WithStatus, WithStatusError,
-    api_error::ApiError,
+    api_error::{ApiError, ApiErrorKind},
     piece_priority::FilePriority,
     session::{
         AddTorrent, AddTorrentOptions, AddTorrentResponse, ListOnlyResponse, Session, TorrentId,
@@ -290,6 +290,7 @@ impl Api {
         self.session()
             .pause(&handle)
             .await
+            .map_err(anyhow::Error::from)
             .with_status(StatusCode::BAD_REQUEST)?;
         Ok(Default::default())
     }
@@ -302,6 +303,7 @@ impl Api {
         self.session
             .unpause(&handle)
             .await
+            .map_err(anyhow::Error::from)
             .with_status(StatusCode::BAD_REQUEST)?;
         Ok(Default::default())
     }
@@ -364,12 +366,16 @@ impl Api {
     }
 
     pub fn api_set_rust_log(&self, new_value: String) -> Result<EmptyJsonResponse> {
-        let tx = self
-            .rust_log_reload_tx
-            .as_ref()
-            .context("rust_log_reload_tx was not set")?;
-        tx.send(new_value)
-            .context("noone is listening to RUST_LOG changes")?;
+        let tx = self.rust_log_reload_tx.as_ref().with_status_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiErrorKind::LogReloadUnset,
+        )?;
+        tx.send(new_value).map_err(|error| {
+            ApiError::from((
+                StatusCode::INTERNAL_SERVER_ERROR,
+                ApiErrorKind::LogReloadUnheard(error),
+            ))
+        })?;
         Ok(Default::default())
     }
 
@@ -495,7 +501,10 @@ impl Api {
 
     pub fn api_stats_v0(&self, idx: TorrentIdOrHash) -> Result<LiveStats> {
         let mgr = self.mgr_handle(idx)?;
-        let live = mgr.live().context("torrent not live")?;
+        let live = mgr.live().with_status_error(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            ApiErrorKind::StatsNotLive,
+        )?;
         Ok(LiveStats::from(&*live))
     }
 
@@ -649,6 +658,6 @@ fn torrent_file_mime_type(
         })
         .ok_or((
             StatusCode::INTERNAL_SERVER_ERROR,
-            "cannot determine mime type for file",
+            ApiErrorKind::UnknownMimeType,
         ))?)
 }

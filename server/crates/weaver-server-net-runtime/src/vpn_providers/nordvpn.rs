@@ -5,16 +5,17 @@
 // and IPv6 entry addresses kept, and the server's name kept as listed.
 
 use super::{
-    CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind, SessionBlob,
-    SignInKind, TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server,
-    bounded, decode_json, fetch_list, finish_list, is_wireguard_key, parse_off_runtime,
+    BuiltinProvider, CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer,
+    ServerFilterKind, SessionBlob, SignInKind, TunnelSource, VpnProvider, VpnProviderRefusal,
+    WireGuardDefaults, base_server, bounded, decode_json, fetch_list, finish_list,
+    is_wireguard_key, parse_off_runtime,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "nordvpn",
+    id: BuiltinProvider::NordVpn,
     name: "NordVPN",
     sign_in: SignInKind::None,
     tunnel: TunnelSource::Configuration,
@@ -70,6 +71,13 @@ struct List {
     technologies: Vec<Technology>,
 }
 
+super::provider_words! { ServerStatus { Online => "online", } }
+super::provider_words! { IpKind { Entry => "entry", } }
+super::provider_words! { GroupKind { Region => "regions", } }
+super::provider_words! { ServiceKind { Vpn => "vpn", } }
+super::provider_words! { TechnologyKind { WireGuardUdp => "wireguard_udp", } }
+super::provider_words! { MetadataName { PublicKey => "public_key", } }
+
 #[derive(Deserialize)]
 struct Server {
     #[serde(default)]
@@ -77,7 +85,7 @@ struct Server {
     #[serde(default)]
     hostname: String,
     #[serde(default)]
-    status: String,
+    status: ServerStatus,
     #[serde(default)]
     location_ids: Vec<u32>,
     #[serde(default)]
@@ -94,7 +102,7 @@ struct Server {
 struct ServerTechnology {
     id: u32,
     #[serde(default)]
-    status: String,
+    status: ServerStatus,
     #[serde(default)]
     metadata: Vec<Metadata>,
 }
@@ -102,7 +110,7 @@ struct ServerTechnology {
 #[derive(Deserialize)]
 struct Metadata {
     #[serde(default)]
-    name: String,
+    name: MetadataName,
     #[serde(default)]
     value: String,
 }
@@ -110,7 +118,7 @@ struct Metadata {
 #[derive(Deserialize)]
 struct ServerIp {
     #[serde(default, rename = "type")]
-    kind: String,
+    kind: IpKind,
     ip: IpHolder,
 }
 
@@ -133,14 +141,14 @@ struct Group {
 #[derive(Deserialize, Default)]
 struct GroupType {
     #[serde(default)]
-    identifier: String,
+    identifier: GroupKind,
 }
 
 #[derive(Deserialize)]
 struct Service {
     id: u32,
     #[serde(default)]
-    identifier: String,
+    identifier: ServiceKind,
 }
 
 #[derive(Deserialize)]
@@ -168,10 +176,8 @@ struct LocationCity {
 struct Technology {
     id: u32,
     #[serde(default)]
-    identifier: String,
+    identifier: TechnologyKind,
 }
-
-const REGIONS: &str = "regions";
 
 impl Server {
     fn groups<'a>(&'a self, groups: &'a HashMap<u32, Group>) -> impl Iterator<Item = &'a Group> {
@@ -179,17 +185,19 @@ impl Server {
     }
     fn region<'a>(&'a self, groups: &'a HashMap<u32, Group>) -> Option<&'a str> {
         self.groups(groups)
-            .find(|group| group.kind.identifier == REGIONS)
+            .find(|group| group.kind.identifier == GroupKind::Region)
             .map(|group| group.title.as_str())
     }
     // The key of its WireGuard technology, when that technology is online.
-    fn wireguard_key(&self, technologies: &HashMap<u32, &str>) -> Option<&str> {
+    fn wireguard_key(&self, technologies: &HashMap<u32, TechnologyKind>) -> Option<&str> {
         self.technologies
             .iter()
-            .filter(|technology| technology.status == "online")
-            .filter(|technology| technologies.get(&technology.id) == Some(&"wireguard_udp"))
+            .filter(|technology| technology.status == ServerStatus::Online)
+            .filter(|technology| {
+                technologies.get(&technology.id) == Some(&TechnologyKind::WireGuardUdp)
+            })
             .flat_map(|technology| &technology.metadata)
-            .find(|metadata| metadata.name == "public_key")
+            .find(|metadata| metadata.name == MetadataName::PublicKey)
             .map(|metadata| metadata.value.as_str())
             .filter(|key| is_wireguard_key(key))
     }
@@ -201,7 +209,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         .groups
         .into_iter()
         .map(|mut group| {
-            if group.kind.identifier == REGIONS {
+            if group.kind.identifier == GroupKind::Region {
                 group.title = group.title.replace(',', "");
             }
             (group.id, group)
@@ -210,7 +218,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
     let vpn_services: std::collections::HashSet<u32> = list
         .services
         .iter()
-        .filter(|service| service.identifier == "vpn")
+        .filter(|service| service.identifier == ServiceKind::Vpn)
         .map(|service| service.id)
         .collect();
     let locations: HashMap<u32, &Location> = list
@@ -218,10 +226,10 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         .iter()
         .map(|location| (location.id, location))
         .collect();
-    let technologies: HashMap<u32, &str> = list
+    let technologies: HashMap<u32, TechnologyKind> = list
         .technologies
         .iter()
-        .map(|technology| (technology.id, technology.identifier.as_str()))
+        .map(|technology| (technology.id, technology.identifier))
         .collect();
     let location_of = |server: &Server| {
         server
@@ -252,7 +260,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
     let codes = CountryCodes::new();
     let mut servers = Vec::new();
     for server in &list.servers {
-        if server.status != "online"
+        if server.status != ServerStatus::Online
             || server.ips.is_empty()
             || !server
                 .service_ids
@@ -270,7 +278,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         let entries: Vec<IpAddr> = server
             .ips
             .iter()
-            .filter(|ip| ip.kind == "entry")
+            .filter(|ip| ip.kind == IpKind::Entry)
             .filter_map(|ip| ip.ip.ip.parse().ok())
             .collect();
         let mut row = base_server(&server.hostname, key);
@@ -294,7 +302,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
         );
         row.categories = server
             .groups(&groups)
-            .filter(|group| group.kind.identifier != REGIONS)
+            .filter(|group| group.kind.identifier != GroupKind::Region)
             .map(|group| bounded(&group.title))
             .filter(|title| !title.is_empty())
             .collect();
@@ -314,7 +322,7 @@ mod tests {
     const KEY: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 
     fn list() -> String {
-        serde_json::json!({
+        weaver_json::json!({
             "groups": [
                 {"id": 11, "identifier": "legacy_standard", "title": "Standard VPN servers",
                  "type": {"identifier": "legacy_group_category"}},

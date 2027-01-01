@@ -21,6 +21,24 @@ const sr: LocaleDictionary = {
   "applicationUpgrade.install": "Инсталирај v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver не може да ажурира ову инсталацију из апликације ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "ажурирања у апликацији су искључена",
+  "applicationUpgrade.eligibility.managed_by_docker": "ради у Docker-у",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "њом управља Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "њом управља Windows надзорник",
+  "applicationUpgrade.eligibility.managed_by_winget": "њом управља WinGet",
+  "applicationUpgrade.eligibility.eligible": "може да се ажурира",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "распоред њене фасцикле није подржан",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "у њену фасциклу не може да се уписује",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS покреће апликацију из привремене копије",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "апликација је на волумену само за читање",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "апликација није покренута преко иконе у траци менија",
   "applicationUpgrade.failed":
     "Ажурирање на v{{version}} није успело: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -58,6 +76,7 @@ const sr: LocaleDictionary = {
   "status.postProcessing": "Накнадна обрада",
   "status.awaitingQueueScripts": "Чекање на скрипте реда",
   "status.moving": "Премештање",
+  "status.sending": "Слање на дељени ресурс",
   "status.complete": "Завршено",
   "status.failed": "Неуспешно",
   "status.paused": "Паузирано",
@@ -67,6 +86,7 @@ const sr: LocaleDictionary = {
   "phase.repairing": "Поправка",
   "phase.extracting": "Распакивање",
   "phase.moving": "Премештање",
+  "phase.sending": "Слање на дељени ресурс",
 
   // Actions
   "action.pause": "Паузирај",

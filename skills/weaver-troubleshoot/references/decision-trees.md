@@ -81,6 +81,8 @@ its own. Report it and stop.
    - `FAILED` and `failedForMemory` true → a decode window was over the
      memory profile's ceiling. The operator may reprocess it without the
      memory limit (a `CONTROL` action; not in this skill).
+   - `FAILED` and `JobDetail` answers a `failure` → it was downloaded and
+     could not be sent to its SMB share; `codes.md`, Failed sends.
    - `FAILED` otherwise → step 3.
 3. `JobDetail` and `JobEvents` (as above), then:
    - `post.missingArticles` > 0 and recovery `outcome` `impossible` or no
@@ -88,11 +90,13 @@ its own. Report it and stop.
      Cause outside Weaver (retention, takedown). Check **Server
      unreachable** only if `ServerHealth` shows a server down.
    - A node `givenUp` with `passwordNeeded` → needs a password.
-   - `givenUp` with `reason` `encrypted` or `compressed` → Weaver cannot read
+   - `givenUp` with `reason` `ENCRYPTED` or `COMPRESSED` → Weaver cannot read
      that archive.
    - `SFV_MISMATCH` events → a note, never the cause of a failure.
    - `EXTRACTION_FAILED` / `EXTRACTION_MEMBER_FAILED` events → unpack
      failed; quote the event message.
+   - `MOVE_TO_COMPLETE_FAILED` event → the final move failed part way; quote
+     its message, which says where the files that did not move stay.
    - `SCRIPT_ERROR` events → a post-processing script failed.
 4. A job marked Partial that delivered only volumes, split parts, PAR2/PAR3,
    `.rev` or SFV files, or a Failed job that delivered a whole usable file,
@@ -111,11 +115,11 @@ its own. Report it and stop.
    ```
 
 2. Branch:
-   - `activity` `over_limit` or `capacityPenaltyUntilEpochMs` set → the
+   - `activity` `OVER_LIMIT` or `capacityPenaltyUntilEpochMs` set → the
      provider limits connections. Not down. Suggest the operator lowers
      that server's connection count.
    - `state` `disabled` → switched off. Report.
-   - `down` true or `cooling_down` → faulting. Step 3.
+   - `down` true or `COOLING_DOWN` → faulting. Step 3.
    - High `consecutiveFailures` with zero `successCount` → it never
      connected. Step 3.
    - `prematureDeaths` rising → connections die young (network, proxy, or
@@ -162,7 +166,7 @@ its own. Report it and stop.
    - Torrent `stateReason` `DISK_FULL` → a write found no room; it keeps
      seeding.
 3. Slow disk: `jq '.data.systemInfo.volumes[]' disk.json`. `storageKind`
-   `platter` or `network` with `bufferedBytes` near `bufferLimitBytes` → the
+   `PLATTER` or `NETWORK` with `bufferedBytes` near `bufferLimitBytes` → the
    disk limits speed. Report; no setting fixes the hardware.
 
 Never delete files to make room. Describe what could go; the operator
@@ -192,7 +196,7 @@ decides.
      .connectedPeers, (.swarmSeeds // "-"), .name[0:50]] | @tsv' torrents.json
    jq -n --argjson id 42 '{id: $id}' > vars.json
    sh "$G" "$O"/TorrentDetail.graphql vars.json > torrent.json
-   jq -r '.data.torrent.trackers[] | [.tier, .status, .fails, (.message // "")[0:120]] | @tsv' torrent.json
+   jq -r '.data.torrent.trackers[] | [.tier, .status, .fails, (.i2pCause // "-"), (.message // "")[0:120]] | @tsv' torrent.json
    ```
 
 3. Branch:
@@ -203,11 +207,13 @@ decides.
      mounted).
    - `FETCHING_METADATA` with `stateReason` `FETCH_WAITING` → no peer named that
      may serve the metadata.
-   - Every tracker `NOT_WORKING`, `UNREACHABLE` or `TRACKER_ERROR` → quote
-     the tracker `message`. A private torrent has no other peer source.
+   - Every tracker `NOT_WORKING`, `UNREACHABLE` or `TRACKER_ERROR` → a
+     tracker with `i2pCause` set: that cause (`codes.md`) says what to do;
+     otherwise quote the tracker `message`. A private torrent has no other
+     peer source.
    - No tracker and `exposure.dht` false on its route → a public torrent has
      no peer source from the DHT; the operator checks the **DHT** switch in
-     Settings → Torrents and the route.
+     Settings → Torrents → General and the route.
    - Trackers `WORKING` but `swarmSeeds` 0 → no seeder exists. Not a Weaver
      fault.
    - Trackers `WORKING`, seeders exist, `connectedPeers` 0, route `exposure.inbound`

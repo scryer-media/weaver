@@ -687,9 +687,33 @@ func runEarlyGapRestartPreservesBytesAndRefusal(ctx *restartCaseContext) (restar
 	return classifyRestartResult(ctx.Profile, pass, "restart preserved healthy durable bytes and the missing-article refusal: "+detail, false, "", failure), nil
 }
 
-// R2. The operator stops Weaver while a job is verifying. Every article was
-// already on disk, so the restart verifies again from the files and fetches
-// nothing.
+// laneHeldArticlesMetric is how many of a job's articles Weaver's download
+// lanes hold, by job_id. Weaver writes a job's series only while a lane holds
+// one of its articles.
+const laneHeldArticlesMetric = "weaver_job_download_lane_held_articles"
+
+// laneHeldArticles is how many articles download lanes hold for a job, read
+// from a metrics exposition. A job without a sample holds none, as long as the
+// exposition describes the job at all; known is false when it does not, since
+// the count then says nothing of the job.
+func laneHeldArticles(exposition []byte, jobID int) (held float64, known bool) {
+	job := strconv.Itoa(jobID)
+	if held, ok := prometheusSamplesByLabel(exposition, laneHeldArticlesMetric, "job_id")[job]; ok {
+		return held, true
+	}
+	_, known = prometheusSamplesByLabel(exposition, "weaver_job_info", "job_id")[job]
+	return 0, known
+}
+
+// R2. The operator stops Weaver while a job is verifying. The restart verifies
+// again from the files and fetches nothing Weaver already had.
+//
+// The hook holds the pipeline, but not the download lanes: one may still be
+// fetching a recovery article when the job starts to verify. A stop cuts that
+// download short, and the restart rightly asks for the article again. So the
+// case first waits until the lanes hold none of the job's articles. Each one
+// asked for by then has its result on the way to the pipeline, which takes it
+// in as it stops, and any article fetched twice is one Weaver had.
 func runInterruptDuringVerifyingRefetchesNothing(ctx *restartCaseContext) (restartCaseResult, error) {
 	const slug = "par2-small-repair"
 	const hook = "status.enter_verifying"
@@ -704,6 +728,16 @@ func runInterruptDuringVerifyingRefetchesNothing(ctx *restartCaseContext) (resta
 	if _, err := waitForDelayHookRestartPoint(ctx, []int{jobID}, hook, ctx.Timeout); err != nil {
 		_, _, _, _ = ctx.captureEvidence("pre_timeout", "")
 		return classifyRestartResult(ctx.Profile, false, "", false, "", err.Error()), nil
+	}
+	if err := ctx.pollJob("no article of the verifying job on a download lane", caseDBPath(ctx), jobID, func() (bool, error) {
+		exposition, err := scrapeWeaverMetrics(ctx.weaverURL, ctx.Timeout)
+		if err != nil {
+			return false, err
+		}
+		held, known := laneHeldArticles(exposition, jobID)
+		return known && held == 0, nil
+	}); err != nil {
+		return restartCaseResult{}, err
 	}
 	if err := ctx.interruptWeaverAndWaitForExit(); err != nil {
 		return restartCaseResult{}, err

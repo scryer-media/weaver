@@ -13,9 +13,8 @@ use std::{
 
 use crate::buffers::ByteBuf;
 use crate::peer_protocol::{
-    Message, Request,
+    Request,
     extended::{
-        ExtendedMessage,
         ut_holepunch::{self, UtHolepunch},
         ut_metadata::UtMetadataData,
         ut_pex::{MAX_PEX_MESSAGE_LEN, UtPex},
@@ -24,7 +23,7 @@ use crate::peer_protocol::{
 use tracing::{debug, trace, warn};
 
 use crate::{
-    peer_connection::{Answer, WriterRequest},
+    peer_connection::Answer,
     session_stats::{
         network::HolepunchEvent,
         swarm::{self, Direction},
@@ -33,7 +32,7 @@ use crate::{
 
 use super::{
     choker::CHOKED_REQUEST_GRACE,
-    peer::{Close, PeerState, PeerTx, Refused, UploadLedger, empty_bitfield, ingest_bitfield},
+    peer::{Close, PeerState, Refused, UploadLedger, ingest_bitfield},
     peers::holepunch::is_local,
 };
 
@@ -65,13 +64,6 @@ impl PeerHandler {
     // The peer's send buffer, once the connection is live.
     pub(super) fn upload_ledger(&self) -> Option<&Arc<UploadLedger>> {
         self.upload.get()
-    }
-
-    /// Queues `answer` for the writer, counted until it is written. False
-    /// once the writer is gone.
-    pub(super) fn answer(&self, answer: Answer) -> bool {
-        self.answers.queued(&answer);
-        self.tx.send(WriterRequest::Answer(answer)).is_ok()
     }
 
     /// The DHT a peer of this torrent hears of: none for a private torrent,
@@ -114,7 +106,7 @@ impl PeerHandler {
             return;
         };
         if !self.sent_dht_port.swap(true, Ordering::Relaxed) {
-            let _ = self.tx.send(WriterRequest::Message(Message::Port(port)));
+            self.tx.answer(Answer::Port(port));
         }
     }
 
@@ -192,11 +184,6 @@ impl PeerHandler {
     /// `bt_peer_connection::on_holepunch`, `rendezvous`). A private torrent
     /// introduces no one: the peer is told "no support".
     fn on_rendezvous(&self, me: SocketAddr, target: SocketAddr, private: bool) {
-        let send = |tx: &PeerTx, msg: UtHolepunch| {
-            let _ = tx.send(WriterRequest::Message(Message::Extended(
-                ExtendedMessage::UtHolepunch(msg),
-            )));
-        };
         let found = self.state.peers.with_live(target.into(), |live| {
             (live.supports_holepunch, live.tx.clone())
         });
@@ -209,7 +196,8 @@ impl PeerHandler {
         };
         if let Some(code) = refused {
             self.count_holepunch(HolepunchEvent::Refused);
-            send(&self.tx, UtHolepunch::Error(target, code));
+            self.tx
+                .answer(Answer::Holepunch(UtHolepunch::Error(target, code)));
             return;
         }
         if is_local(target.ip()) != is_local(me.ip()) {
@@ -219,8 +207,10 @@ impl PeerHandler {
         }
         if let Some((_, target_tx)) = found {
             self.count_holepunch(HolepunchEvent::Introduced);
-            send(&self.tx, UtHolepunch::Connect(target));
-            send(&target_tx, UtHolepunch::Connect(me));
+            self.tx
+                .answer(Answer::Holepunch(UtHolepunch::Connect(target)));
+            // Counted against the peer that asked, not the one told.
+            target_tx.answer(self.tx.introduction(me));
         }
     }
     pub(super) fn on_peer_died(self, error: Option<crate::Error>) -> crate::Result<()> {
@@ -251,7 +241,7 @@ impl PeerHandler {
         // that follows to wait behind. A connection to ourselves did not
         // either; it is banned below instead. A close the run's end made is
         // the end's, however it settles against the end ([`Close::of`]).
-        let close = Close::of(self.state.ended(), error.as_ref());
+        let close = Close::of(self.state.ended(), error.as_ref(), handle);
         let failed = close.failed();
         // A connect to a peer that speaks the holepunch extension failed,
         // and no holepunch asked for it: a peer that can introduce us is
@@ -384,9 +374,7 @@ impl PeerHandler {
             && let Some(introducer) = peers.introducer(at)
         {
             self.count_holepunch(HolepunchEvent::Asked);
-            let _ = introducer.send(WriterRequest::Message(Message::Extended(
-                ExtendedMessage::UtHolepunch(UtHolepunch::Rendezvous(at)),
-            )));
+            introducer.request_introduction(at);
         }
         if let Some(held_slot) = held_slot
             && let Some(session) = self.state.shared.session.upgrade()
@@ -474,7 +462,7 @@ impl PeerHandler {
         let peer_chokes_us = self.choked_by_peer();
         let keep = self.live_mut("invalid_request", |live| {
             live.invalid_request(request, peer_chokes_us, |request| {
-                self.answer(Answer::Reject(request));
+                self.tx.answer(Answer::Reject(request));
             })
         });
         if keep == Some(false) {
@@ -543,20 +531,28 @@ impl PeerHandler {
             trace!(index, "allowed fast names no piece of the torrent");
             return Ok(());
         };
-        if self
-            .state
-            .lock_read("on_allowed_fast")
-            .get_chunks()?
-            .is_piece_have(piece)
-        {
-            return Ok(());
+        // Read under the peer's entry, which the piece leaves once we have
+        // it: it is had before and not named, or named before and taken out.
+        let asks = self
+            .live_mut("on_allowed_fast", |live| {
+                let had = self
+                    .state
+                    .lock_read("on_allowed_fast")
+                    .get_chunks()?
+                    .is_piece_have(piece);
+                // Only a piece the peer has, while it chokes us, is one more
+                // to ask it for; the first one opens the peer to requests.
+                let first = live.allowed_fast_from_peer.is_empty();
+                crate::Result::Ok(
+                    !had && live.allowed_fast_from_peer.insert(piece)
+                        && live.choked_by_peer
+                        && (first || live.pieces.has(piece.get_usize())),
+                )
+            })
+            .transpose()?;
+        if asks == Some(true) {
+            self.notify_request_slots_changed();
         }
-        self.live_mut("on_allowed_fast", |live| {
-            if !live.allowed_fast_from_peer.contains(&piece) {
-                live.allowed_fast_from_peer.push(piece);
-            }
-        });
-        self.notify_request_slots_changed();
         Ok(())
     }
 
@@ -603,7 +599,7 @@ impl PeerHandler {
         let changed = match have {
             None | Some(peers::Have::Known) => false,
             Some(peers::Have::Completed) => true,
-            Some(peers::Have::Gained) => !self
+            Some(peers::Have::Gained | peers::Have::Reoffered) => !self
                 .state
                 .lock_read("on_have")
                 .get_chunks()
@@ -637,11 +633,12 @@ impl PeerHandler {
 
     /// Have All and Have None stand for a bitfield of every bit set or none
     /// (libtorrent `peer_connection::incoming_have_all`,
-    /// `incoming_have_none`), and replace any the peer sent before.
-    pub(super) fn on_have_all_or_none(&self, byte: u8) -> anyhow::Result<()> {
-        let total_pieces = self.state.lengths.total_pieces();
-        let len = empty_bitfield(total_pieces).as_raw_slice().len();
-        self.on_bitfield(&vec![byte; len])
+    /// `incoming_have_none`), and replace any the peer sent before. None is
+    /// built: the message is five bytes, whatever the torrent holds.
+    pub(super) fn on_have_all_or_none(&self, all: bool) -> anyhow::Result<()> {
+        self.state.peers.has_all_or_none(self.addr, all);
+        self.on_bitfield_notify.notify_waiters();
+        Ok(())
     }
 
     /// Whether the connection speaks the fast extension.
@@ -665,7 +662,7 @@ impl PeerHandler {
         };
         let data = UtMetadataData::piece_of(info, piece_id)?;
         anyhow::ensure!(
-            self.answer(Answer::metadata(data)),
+            self.tx.answer(Answer::metadata(data)),
             "error sending UtMetadata: channel closed"
         );
         Ok(())

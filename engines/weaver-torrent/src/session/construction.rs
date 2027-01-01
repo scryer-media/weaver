@@ -268,9 +268,21 @@ impl Session {
                         } else {
                             dht_config.port
                         };
-                        let bound = datagram_sockets
-                            .bind_udp(dht_listen_addr(port, None, opts.ipv4_only))
-                            .await;
+                        // Shared, the socket carries WebRTC's receive
+                        // windows as well as the DHT.
+                        let bind = |addr| {
+                            if share {
+                                datagram_sockets.bind_buffered_udp(
+                                    addr,
+                                    crate::udp_options::receive_buffer_for(
+                                        connection_slots.limit(),
+                                    ),
+                                )
+                            } else {
+                                datagram_sockets.bind_udp(addr)
+                            }
+                        };
+                        let bound = bind(dht_listen_addr(port, None, opts.ipv4_only)).await;
                         // A listener port no one asked for is the one the
                         // system gave TCP: the same number may be held, or
                         // reserved, for UDP. The DHT then binds the port it
@@ -281,13 +293,7 @@ impl Session {
                                     "the DHT could not bind the listener's port for UDP ({error}); \
                                      it binds its own"
                                 );
-                                datagram_sockets
-                                    .bind_udp(dht_listen_addr(
-                                        dht_config.port,
-                                        None,
-                                        opts.ipv4_only,
-                                    ))
-                                    .await
+                                bind(dht_listen_addr(dht_config.port, None, opts.ipv4_only)).await
                             }
                             bound => bound,
                         }
@@ -406,6 +412,13 @@ impl Session {
                 Arc::new(crate::i2p::I2pTransport::new(
                     endpoint,
                     Arc::clone(&peer_book),
+                    opts.i2p_dht_nodes
+                        .take()
+                        .map(|store| crate::i2p::dht::lookups::KeepOn {
+                            store,
+                            swarm: swarm.clone(),
+                            tasks: swarm_tasks.clone(),
+                        }),
                 ))
             });
             let stream_connector = Arc::new(

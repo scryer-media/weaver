@@ -235,6 +235,12 @@ pub enum Why {
         needed: u64,
         memory: u64,
     },
+    // It lists more entries than its owner lets one archive hold: `entries`,
+    // as far as they were counted, against the owner's `limit`.
+    TooMany {
+        entries: u64,
+        limit: u64,
+    },
 }
 
 impl Why {
@@ -252,7 +258,8 @@ impl Why {
             | Why::InvalidArchive
             | Why::Scattered
             | Why::TooLarge { .. }
-            | Why::OverMachine { .. } => true,
+            | Why::OverMachine { .. }
+            | Why::TooMany { .. } => true,
             Why::TailUnreachable
             | Why::UnboundedEntry
             | Why::NotAFile
@@ -301,7 +308,8 @@ impl Why {
             | Why::InvalidArchive
             | Why::Scattered
             | Why::TooLarge { .. }
-            | Why::OverMachine { .. } => false,
+            | Why::OverMachine { .. }
+            | Why::TooMany { .. } => false,
         }
     }
 }
@@ -311,6 +319,11 @@ impl Why {
 pub enum Emit {
     // The bytes are not something this object can act on yet; nothing to say.
     Pending,
+    // "I decoded this many more bytes that belong to no member": they are
+    // written nowhere, and the owner counts them as output all the same.
+    Passed {
+        bytes: u64,
+    },
     // "I found a member", with its length when the header says it.
     Member {
         member: MemberId,
@@ -451,6 +464,10 @@ mod tests {
             Why::OverMachine {
                 needed: 64 << 30,
                 memory: 32 << 30,
+            },
+            Why::TooMany {
+                entries: 11,
+                limit: 10,
             },
         ];
         let delivered = [

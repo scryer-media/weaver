@@ -31,17 +31,31 @@ val workspaceVersion: String = run {
 }
 
 // A build handed out before the release: -PweaverBeta=<n> names it
-// <version>-beta.<n>. Its version code stays the release's, so a later beta
-// and the release itself install over it.
-val betaNumber: String? = providers.gradleProperty("weaverBeta").orNull
+// <version>-beta.<n>, with n from 1 to 98.
+val betaNumber: Int? = providers.gradleProperty("weaverBeta").orNull?.let { raw ->
+    val n = raw.toIntOrNull()
+    require(n != null && n in 1..98) { "weaverBeta must be a number from 1 to 98, not $raw" }
+    n
+}
 
-// major.minor.patch, each part below 1000, then one decimal digit for the ABI.
+// Version code, in decimal digits:
+//   ((major * 1000 + minor) * 100 + patch) * 1000 + build * 10 + abi
+// build is the beta number, or 99 for the release, so each beta of a version
+// gets its own code, later betas install over earlier ones, and the release
+// installs over every beta of its version. abi is 0 for the universal APK and
+// the bundle, 1 for armeabi-v7a and 2 for arm64-v8a. With major at most 20
+// the largest code stays under Google Play's limit of 2,100,000,000.
+// Examples: 0.18.2 for arm64-v8a is 1802992; 0.18.2-beta.3 universal is
+// 1802030.
 val baseVersionCode: Int = run {
     val core = Regex("""^(\d+)\.(\d+)\.(\d+)""").find(workspaceVersion)
         ?: error("Workspace version $workspaceVersion is not major.minor.patch")
-    val (major, minor, patch) = core.destructured
-    require(minor.toInt() < 1000 && patch.toInt() < 1000) { "Version part too large: $workspaceVersion" }
-    (major.toInt() * 1_000_000 + minor.toInt() * 1_000 + patch.toInt()) * 10
+    val (major, minor, patch) = core.destructured.toList().map { it.toInt() }
+    require(major <= 20) { "Major version above 20 does not fit a version code: $workspaceVersion" }
+    require(minor < 1000) { "Minor version 1000 or above does not fit a version code: $workspaceVersion" }
+    require(patch < 100) { "Patch version 100 or above does not fit a version code: $workspaceVersion" }
+    val build = betaNumber ?: 99
+    ((major * 1000 + minor) * 100 + patch) * 1000 + build * 10
 }
 
 val abis = listOf("armeabi-v7a", "arm64-v8a")
@@ -58,6 +72,13 @@ if (weaverNativeDir != null) {
     val unknown = dir.listFiles().orEmpty().filter { it.isDirectory && it.name !in abis }
     require(unknown.isEmpty()) { "weaverNativeDir holds unsupported ABIs: ${unknown.map { it.name }}" }
 }
+
+// The certificates Scryer may be signed with to link itself to this app:
+// -Pweaver.linkCallerDigests=<sha256>[,<sha256>...], in hex. Empty recognises nobody.
+val linkCallerDigests: String = providers.gradleProperty("weaver.linkCallerDigests").orNull.orEmpty()
+    .split(',').map { it.trim().lowercase() }.filter { it.isNotEmpty() }
+    .onEach { require(Regex("[0-9a-f]{64}").matches(it)) { "weaver.linkCallerDigests holds $it, not a SHA-256 digest in hex" } }
+    .joinToString(",")
 
 android {
     namespace = "media.scryer.weaver"
@@ -97,8 +118,12 @@ android {
     }
 
     buildTypes {
+        debug {
+            buildConfigField("String", "LINK_CALLER_DIGESTS", "\"$linkCallerDigests\"")
+        }
         release {
             isMinifyEnabled = false
+            buildConfigField("String", "LINK_CALLER_DIGESTS", "\"$linkCallerDigests\"")
         }
     }
 

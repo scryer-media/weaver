@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useCallback, useRef, useState } from "react";
-import { useClient, useMutation, useQuery } from "urql";
+import { useCallback, useRef, useState, type ReactNode } from "react";
+import { useClient, useMutation, useQuery, type CombinedError } from "urql";
 import type { DocumentNode } from "graphql";
 import {
   DELETE_DNS_PROFILE,
@@ -28,10 +28,11 @@ import {
   profileInput,
   profileProblem,
   profileSummary,
+  refusedRow,
+  refusedServer,
   capabilityTable,
   routeCaption,
   serverRowsKey,
-  testRefusalRow,
   trustChoices,
   whoChoices,
   withWho,
@@ -49,10 +50,11 @@ import {
   type DnsWho,
 } from "@/lib/dns";
 import { routeInput, type NetworkRoute } from "@/lib/networking";
+import type { FailedRequest } from "@/lib/refusal";
 import { networkIds, testIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
-import { Dialog } from "../../components/Dialog";
+import { Dialog, DismissButton } from "../../components/Dialog";
 import { RecordEditor } from "../../components/RecordEditor";
 import {
   PrimaryButton,
@@ -64,6 +66,7 @@ import { countLabel } from "../../i18n/labels";
 import {
   DnsCapabilityResults,
   dnsServerFields,
+  type RefusedServer,
 } from "../../pages/settings/dns-fields";
 import {
   SettingsBlocks,
@@ -71,7 +74,9 @@ import {
   useSearchReport,
   type SettingsBlock,
 } from "../../pages/settings/framework";
-import { Hint } from "./presentation";
+import { usePasswordCheck, type CheckedOutcome } from "../PasswordCheckDialog";
+import { secretTextProblem, secretTextRefusal } from "../secrets/refusal";
+import { useSecretChoices } from "../secrets/useSecretChoices";
 import { useNamedRefusal } from "./refusal-names";
 import { DraftRouteEditor, useDraftRoute } from "./TestViaDialog";
 import { useNextData } from "../../data/next-data";
@@ -102,12 +107,47 @@ type DnsData = {
   routeProfiles: DnsRouteProfileRow[];
 };
 
-/** Runs one change; resolves to its refusal's sentence, or null once it landed and the page was read again. */
+/** Why a change did not land; `error` is null where the daemon did not answer it. */
+interface DnsRefused {
+  sentence: string;
+  error: FailedRequest | null;
+}
+
+/** Runs one change; resolves to why it did not land, or null once it did and the page was read again. */
 type DnsAction = (
   document: DocumentNode,
   variables: Record<string, unknown>,
   onData?: (data: unknown) => void,
-) => Promise<string | null>;
+) => Promise<DnsRefused | null>;
+
+/** One kind of saved DNS setting, with what its rows and its "Add" open. */
+export interface DnsSection {
+  id: "dnsLists" | "dnsNameProfiles" | "dnsProfiles";
+  title: string;
+  add: { label: string; onClick: () => void };
+  rows: {
+    id: string;
+    name: string;
+    /** What the table shows of it first after its name. */
+    detail: string;
+    /** Opens its editor; null for the built-in profile, which is shown and never edited. */
+    open: (() => void) | null;
+  }[];
+  /** The section as the settings page's table. */
+  table: () => SettingsBlock;
+}
+
+/** The saved DNS settings, for whichever screen lays them out. */
+export interface DnsView {
+  /** Null until they are read, and again while a read has failed. */
+  sections: DnsSection[] | null;
+  readError: CombinedError | undefined;
+  fetching: boolean;
+  reread: () => void;
+  /** What the last change came to. */
+  message: string | null;
+  failed: boolean;
+}
 
 /**
  * Networking -> DNS: saved server lists, and the profiles routes pick from.
@@ -115,6 +155,48 @@ type DnsAction = (
  * effect on the next lookup.
  */
 export function DnsPage() {
+  return <DnsSettings>{(view) => <DnsTables view={view} />}</DnsSettings>;
+}
+
+/** The saved DNS settings as the settings page's tables. */
+function DnsTables({ view }: { view: DnsView }) {
+  const t = useTranslate();
+  const { sections, readError, fetching, reread, message, failed } = view;
+  usePanelStatus(message, failed);
+  useSearchReport(0, sections === null && fetching);
+
+  if (sections !== null) {
+    return <SettingsBlocks blocks={sections.map(({ table }) => table())} />;
+  }
+  return readError ? (
+    <EmptyState
+      title={t("next.networking.loadFailed")}
+      body={readError.message}
+      action={
+        <SecondaryButton icon="refresh" onClick={reread}>
+          {t("next.networking.retry")}
+        </SecondaryButton>
+      }
+    />
+  ) : (
+    <EmptyState
+      loading
+      title={t("next.common.loading")}
+      body={t("next.networking.loading")}
+    />
+  );
+}
+
+/**
+ * Reads the DNS settings, saves changes to them and opens their editors;
+ * `children` lays out what it is handed. The settings page and the first-run
+ * setup are each a layout of this.
+ */
+export function DnsSettings({
+  children,
+}: {
+  children: (view: DnsView) => ReactNode;
+}) {
   const t = useTranslate();
   const client = useClient();
   const [{ data, error, fetching }, refresh] = useQuery<DnsData>({
@@ -131,8 +213,6 @@ export function DnsPage() {
   const [editingProfile, setEditingProfile] = useState<
     DnsProfileEdited | { kind: DnsProfileKind } | null
   >(null);
-  usePanelStatus(message, failed);
-  useSearchReport(0, !data && fetching);
 
   const refusal = useNamedRefusal();
 
@@ -142,14 +222,14 @@ export function DnsPage() {
       setMessage(null);
       try {
         const result = await client.mutation(document, variables).toPromise();
-        const failure = result.error ? await refusal(result.error) : null;
-        setFailed(failure !== null);
-        setMessage(failure ?? t("next.networking.saved"));
-        if (failure === null) {
-          onData?.(result.data);
-          refresh({ requestPolicy: "network-only" });
-        }
-        return failure;
+        const { error } = result;
+        const sentence = error ? await refusal(error) : null;
+        setFailed(sentence !== null);
+        setMessage(sentence ?? t("next.networking.saved"));
+        if (error && sentence !== null) return { sentence, error };
+        onData?.(result.data);
+        refresh({ requestPolicy: "network-only" });
+        return null;
       } catch (caught) {
         const failure =
           caught instanceof Error
@@ -157,7 +237,7 @@ export function DnsPage() {
             : t("next.networking.requestFailed");
         setFailed(true);
         setMessage(failure);
-        return failure;
+        return { sentence: failure, error: null };
       } finally {
         setBusy(false);
       }
@@ -165,35 +245,25 @@ export function DnsPage() {
     [client, refresh, refusal, t],
   );
 
-  if (error && !data) {
-    return (
-      <EmptyState
-        title={t("next.networking.loadFailed")}
-        body={error.message}
-        action={
-          <SecondaryButton
-            icon="refresh"
-            onClick={() => refresh({ requestPolicy: "network-only" })}
-          >
-            {t("next.networking.retry")}
-          </SecondaryButton>
-        }
-      />
-    );
-  }
-  if (!data) {
-    return (
-      <EmptyState
-        loading
-        title={t("next.common.loading")}
-        body={t("next.networking.loading")}
-      />
-    );
-  }
+  // One shape whether or not there is data, so the layout stays mounted across reads.
+  const drawn = (sections: DnsSection[] | null, editors: ReactNode) => (
+    <>
+      {children({
+        sections,
+        readError: error,
+        fetching,
+        reread: () => refresh({ requestPolicy: "network-only" }),
+        message,
+        failed,
+      })}
+      {editors}
+    </>
+  );
+  if (!data) return drawn(null, null);
 
   const lists = data.dnsServerLists;
-  // One table per kind, System first in each; the same editor serves both.
-  const profileBlock = (kind: DnsProfileKind): SettingsBlock => {
+  // One section per kind, System first in each; the same editor serves both.
+  const profileSection = (kind: DnsProfileKind): DnsSection => {
     // Each with its kind, and counted by what uses that kind.
     const shown: (DnsProfileEdited & { builtIn: boolean; used: number })[] =
       kind === "PROXY_NAME"
@@ -208,10 +278,22 @@ export function DnsPage() {
             used: profile.usedByRoutes,
           }));
     const words = KIND_WORDS[kind];
-    return {
-      kind: "table",
+    const section: Omit<DnsSection, "table"> = {
       id: kind === "PROXY_NAME" ? "dnsNameProfiles" : "dnsProfiles",
       title: t(words.title),
+      add: { label: t(words.add), onClick: () => setEditingProfile({ kind }) },
+      rows: shown.map((profile) => ({
+        id: String(profile.id),
+        name: dnsProfileName(t, profile, kind),
+        detail: t(dnsWhoKey(profile.who, kind)),
+        // The built-in profile is shown, never edited.
+        open: profile.builtIn ? null : () => setEditingProfile(profile),
+      })),
+    };
+    const table = (): SettingsBlock => ({
+      kind: "table",
+      id: section.id,
+      title: section.title,
       touchCards: true,
       note: countLabel(t, "next.dns.profiles.count", shown.length),
       columns: "minmax(0, 1fr) 112px minmax(0, 2fr) 96px",
@@ -222,12 +304,8 @@ export function DnsPage() {
         t(words.used),
       ],
       empty: t("next.dns.profiles.empty"),
-      add: { label: t(words.add), onClick: () => setEditingProfile({ kind }) },
-      onRowClick: (id) => {
-        const profile = shown.find((candidate) => String(candidate.id) === id);
-        // The built-in profile is shown, never edited.
-        if (profile && !profile.builtIn) setEditingProfile(profile);
-      },
+      add: section.add,
+      onRowClick: (id) => section.rows.find((row) => row.id === id)?.open?.(),
       rows: shown.map((profile) => {
         const summary = profileSummary(t, profile, lists);
         const name = dnsProfileName(t, profile, kind);
@@ -272,78 +350,77 @@ export function DnsPage() {
           ],
         };
       }),
-    };
+    });
+    return { ...section, table };
   };
-  const blocks: SettingsBlock[] = [
-    {
-      kind: "table",
-      id: "dnsLists",
-      title: t("next.dns.lists.title"),
-      touchCards: true,
-      note: countLabel(t, "next.dns.lists.count", lists.length),
-      columns: "minmax(0, 1fr) 96px minmax(0, 1.4fr)",
-      headers: [
-        t("next.dns.lists.name"),
-        t("next.dns.lists.servers"),
-        t("next.dns.lists.usedBy"),
-      ],
-      empty: t("next.dns.lists.empty"),
-      add: {
-        label: t("next.dns.lists.add"),
-        onClick: () => setEditingList("new"),
-      },
-      onRowClick: (id) => {
-        const list = lists.find((candidate) => String(candidate.id) === id);
-        if (list) setEditingList(list);
-      },
-      rows: lists.map((list) => {
-        const usedBy = list.usedByProfiles.join(", ");
-        return {
-          id: String(list.id),
-          searchText: `${list.name} ${list.servers.map((server) => server.url ?? server.address).join(" ")} ${usedBy}`,
-          touch: {
-            name: list.name,
-            status: list.servers
-              .map((server) => server.url ?? server.address)
-              .join(", "),
-            lines: [
-              [
-                countLabel(
-                  t,
-                  "next.dns.lists.serverCount",
-                  list.servers.length,
-                ),
-                ...(usedBy ? [usedBy] : []),
-              ].join(" · "),
-            ],
-          },
-          cells: [
-            <Cell key="name" title={list.name}>
-              {list.name}
-            </Cell>,
-            <Cell key="servers" mono>
-              {countLabel(t, "next.dns.lists.serverCount", list.servers.length)}
-            </Cell>,
-            <Cell
-              key="usedBy"
-              mono
-              className="text-wv-secondary"
-              title={usedBy}
-            >
-              {usedBy || "—"}
-            </Cell>,
-          ],
-        };
-      }),
+  const listSection: Omit<DnsSection, "table"> = {
+    id: "dnsLists",
+    title: t("next.dns.lists.title"),
+    add: {
+      label: t("next.dns.lists.add"),
+      onClick: () => setEditingList("new"),
     },
-    profileBlock("PROXY_NAME"),
-    profileBlock("ROUTE"),
-  ];
+    rows: lists.map((list) => ({
+      id: String(list.id),
+      name: list.name,
+      detail: countLabel(t, "next.dns.lists.serverCount", list.servers.length),
+      open: () => setEditingList(list),
+    })),
+  };
+  const listTable = (): SettingsBlock => ({
+    kind: "table",
+    id: listSection.id,
+    title: listSection.title,
+    touchCards: true,
+    note: countLabel(t, "next.dns.lists.count", lists.length),
+    columns: "minmax(0, 1fr) 96px minmax(0, 1.4fr)",
+    headers: [
+      t("next.dns.lists.name"),
+      t("next.dns.lists.servers"),
+      t("next.dns.lists.usedBy"),
+    ],
+    empty: t("next.dns.lists.empty"),
+    add: listSection.add,
+    onRowClick: (id) => listSection.rows.find((row) => row.id === id)?.open?.(),
+    rows: lists.map((list) => {
+      const usedBy = list.usedByProfiles.join(", ");
+      return {
+        id: String(list.id),
+        searchText: `${list.name} ${list.servers.map((server) => server.url ?? server.address).join(" ")} ${usedBy}`,
+        touch: {
+          name: list.name,
+          status: list.servers
+            .map((server) => server.url ?? server.address)
+            .join(", "),
+          lines: [
+            [
+              countLabel(t, "next.dns.lists.serverCount", list.servers.length),
+              ...(usedBy ? [usedBy] : []),
+            ].join(" · "),
+          ],
+        },
+        cells: [
+          <Cell key="name" title={list.name}>
+            {list.name}
+          </Cell>,
+          <Cell key="servers" mono>
+            {countLabel(t, "next.dns.lists.serverCount", list.servers.length)}
+          </Cell>,
+          <Cell key="usedBy" mono className="text-wv-secondary" title={usedBy}>
+            {usedBy || "—"}
+          </Cell>,
+        ],
+      };
+    }),
+  });
 
-  return (
+  return drawn(
+    [
+      { ...listSection, table: listTable },
+      profileSection("PROXY_NAME"),
+      profileSection("ROUTE"),
+    ],
     <>
-      <Hint>{t("next.dns.note")}</Hint>
-      <SettingsBlocks blocks={blocks} />
       {editingProfile ? (
         <DnsProfileEditor
           key={
@@ -368,7 +445,7 @@ export function DnsPage() {
           onClose={() => setEditingList(null)}
         />
       ) : null}
-    </>
+    </>,
   );
 }
 
@@ -400,16 +477,19 @@ export function DnsFlowEditor({
       setBusy(true);
       try {
         const result = await client.mutation(document, variables).toPromise();
-        const failure = result.error ? await refusal(result.error) : null;
-        if (failure === null) {
-          onData?.(result.data);
-          onChanged?.();
-        }
-        return failure;
+        const { error } = result;
+        if (error) return { sentence: await refusal(error), error };
+        onData?.(result.data);
+        onChanged?.();
+        return null;
       } catch (caught) {
-        return caught instanceof Error
-          ? caught.message
-          : t("next.networking.requestFailed");
+        return {
+          sentence:
+            caught instanceof Error
+              ? caught.message
+              : t("next.networking.requestFailed"),
+          error: null,
+        };
       } finally {
         setBusy(false);
       }
@@ -467,11 +547,14 @@ function DnsListEditor({
   const [deleting, setDeleting] = useState(false);
   const [picking, setPicking] = useState(false);
   const [run, setRun] = useState<DnsTestRun | null>(null);
-  // A refused test: the sentence, and the form row it names when it names one.
-  const [testRefusal, setTestRefusal] = useState<{
-    sentence: string;
-    row: number | null;
-  } | null>(null);
+  // A refused test or save of one server, at its form row.
+  const [refused, setRefused] = useState<RefusedServer | null>(null);
+  // A refused test of anything else.
+  const [testRefusal, setTestRefusal] = useState<string | null>(null);
+  const passwordCheck = usePasswordCheck();
+  const { secrets } = useSecretChoices(
+    !form.servers.some(({ wire }) => wire === "HTTPS"),
+  );
   // The latest run's number: an answer to any earlier run is dropped.
   const latestRun = useRef(0);
   // The rows as they stand now, read when an answer lands.
@@ -482,6 +565,7 @@ function DnsListEditor({
   }>(TEST_DNS_SERVERS);
   const refusal = useNamedRefusal();
   const setServers = (change: (current: DnsServerRow[]) => DnsServerRow[]) => {
+    setRefused(null);
     setTestRefusal(null);
     setForm((current) => ({ ...current, servers: change(current.servers) }));
   };
@@ -490,9 +574,22 @@ function DnsListEditor({
   const testing = table?.pending ?? false;
   const hasServer = form.servers.some((row) => row.address.trim() !== "");
 
+  const atRow = (row: number, sentence: string, error: FailedRequest) => {
+    const url = secretTextRefusal(error);
+    setRefused({
+      row,
+      sentence,
+      url: url === null ? null : secretTextProblem(t, url),
+    });
+  };
+
   // The results stay in this editor alone: never saved, and gone with it.
-  const test = async (route: NetworkRoute, caption: string) => {
+  const test = async (
+    route: NetworkRoute,
+    caption: string,
+  ): Promise<CheckedOutcome> => {
     setPicking(false);
+    setRefused(null);
     setTestRefusal(null);
     const key = serverRowsKey(form.servers);
     const request = probeRequest(form.servers);
@@ -502,23 +599,21 @@ function DnsListEditor({
       route: routeInput(route),
       servers: request.servers,
     });
-    if (token !== latestRun.current) return;
-    if (result.error) {
+    if (token !== latestRun.current) return "done";
+    const { error: failed } = result;
+    if (failed) {
       setRun(null);
-      // A refusal of one server names it by its place among the servers sent.
-      const at = (
-        result.error.graphQLErrors[0]?.extensions?.params as
-          { index?: unknown } | undefined
-      )?.index;
-      const sentence = await refusal(result.error);
-      const landing = testRefusalRow(
+      if (passwordCheck.needed(failed)) return "password";
+      const sentence = await refusal(failed);
+      const landing = refusedRow(
         { key, rows: request.rows },
-        at,
+        refusedServer(failed),
         rowsNow.current,
       );
-      if (token !== latestRun.current || landing === null) return;
-      setTestRefusal({ sentence, row: landing.row });
-      return;
+      if (token !== latestRun.current || landing === null) return "done";
+      if (landing.row === null) setTestRefusal(sentence);
+      else atRow(landing.row, sentence, failed);
+      return "done";
     }
     // A run whose rows were edited meanwhile no longer matches, and stays hidden.
     setRun((current) =>
@@ -526,15 +621,20 @@ function DnsListEditor({
         ? { ...current, results: result.data?.testDnsServers ?? [] }
         : current,
     );
+    return "done";
   };
 
-  const save = async () => {
+  const save = async (): Promise<CheckedOutcome> => {
     const problem = listProblem(form);
     setErrorCode(problem ? problemCode(problem) : null);
     if (problem) {
       setError(t(problem.key, problem.values));
-      return;
+      return "done";
     }
+    setError(null);
+    setRefused(null);
+    const key = serverRowsKey(form.servers);
+    const { rows } = probeRequest(form.servers);
     let saved = form.id;
     const failure = await action(
       SAVE_DNS_SERVER_LIST,
@@ -546,11 +646,20 @@ function DnsListEditor({
       },
     );
     if (failure) {
-      setError(failure);
-      return;
+      const { sentence, error: failed } = failure;
+      if (failed !== null && passwordCheck.needed(failed)) return "password";
+      const row =
+        failed === null
+          ? null
+          : (refusedRow({ key, rows }, refusedServer(failed), rowsNow.current)
+              ?.row ?? null);
+      if (failed === null || row === null) setError(sentence);
+      else atRow(row, sentence, failed);
+      return "done";
     }
     if (saved !== null) onSaved?.(saved);
     onClose();
+    return "done";
   };
 
   const remove = async () => {
@@ -558,7 +667,7 @@ function DnsListEditor({
     const failure = await action(DELETE_DNS_SERVER_LIST, { id: form.id });
     setDeleting(false);
     if (failure) {
-      setError(failure);
+      setError(failure.sentence);
     } else {
       onClose();
     }
@@ -574,7 +683,7 @@ function DnsListEditor({
         errorCode={errorCode}
         busy={busy}
         saveLabel={t("next.dns.lists.save")}
-        onSave={() => void save()}
+        onSave={() => void passwordCheck.run(save)}
         onDismiss={onClose}
         onDelete={list ? () => setDeleting(true) : undefined}
         deleteLabel={t("next.dns.lists.delete")}
@@ -604,24 +713,17 @@ function DnsListEditor({
                     setForm((current) => ({ ...current, name })),
                 },
               },
-              ...dnsServerFields(
-                t,
-                form.servers,
-                setServers,
-                testRefusal?.row == null
-                  ? undefined
-                  : { row: testRefusal.row, sentence: testRefusal.sentence },
-              ),
+              ...dnsServerFields(t, form.servers, setServers, secrets, refused),
             ],
             body: (
               <>
                 {table ? <DnsCapabilityResults t={t} table={table} /> : null}
-                {testRefusal === null || testRefusal.row !== null ? null : (
+                {testRefusal === null ? null : (
                   <p
                     role="alert"
                     className="flex-none px-4 py-3 text-[12.5px] leading-[1.5] text-wv-error-text sm:px-6"
                   >
-                    {testRefusal.sentence}
+                    {testRefusal}
                   </p>
                 )}
               </>
@@ -642,10 +744,13 @@ function DnsListEditor({
       />
       {picking ? (
         <DnsCapabilityDialog
-          onRun={(route, caption) => void test(route, caption)}
+          onRun={(route, caption) =>
+            void passwordCheck.run(() => test(route, caption))
+          }
           onClose={() => setPicking(false)}
         />
       ) : null}
+      {passwordCheck.dialog}
     </>
   );
 }
@@ -687,9 +792,9 @@ function DnsCapabilityDialog({
       onDismiss={onClose}
       footer={
         <>
-          <SecondaryButton onClick={onClose}>
+          <DismissButton onClick={onClose}>
             {t("next.networking.close")}
-          </SecondaryButton>
+          </DismissButton>
           <PrimaryButton
             icon="test"
             disabled={!draft.route || draft.problem !== null}
@@ -749,7 +854,7 @@ function DnsProfileEditor({
     });
     refreshDnsProfiles();
     if (failure) {
-      setError(failure);
+      setError(failure.sentence);
     } else {
       onClose();
     }
@@ -761,7 +866,7 @@ function DnsProfileEditor({
     refreshDnsProfiles();
     setDeleting(false);
     if (failure) {
-      setError(failure);
+      setError(failure.sentence);
     } else {
       onClose();
     }
@@ -807,11 +912,6 @@ function DnsProfileEditor({
               {
                 id: "dnsWho",
                 label: t("next.dns.who"),
-                help: t(
-                  proxyName
-                    ? `next.dns.nameWhoHelp.${form.who}`
-                    : `next.dns.whoHelp.${form.who}`,
-                ),
                 control: {
                   kind: "segmented",
                   value: form.who,
@@ -867,7 +967,6 @@ function DnsProfileEditor({
                           {
                             id: "dnsTransit",
                             label: t("next.dns.transit"),
-                            help: t("next.dns.transitHelp"),
                             control: {
                               kind: "segmented" as const,
                               value: form.transit,
@@ -887,7 +986,6 @@ function DnsProfileEditor({
                     {
                       id: "dnsSystemFallback",
                       label: t("next.dns.systemFallback"),
-                      help: t("next.dns.systemFallbackHelp"),
                       control: {
                         kind: "toggle" as const,
                         value: form.systemFallback,

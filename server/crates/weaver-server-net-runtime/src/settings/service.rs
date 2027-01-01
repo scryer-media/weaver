@@ -1,21 +1,29 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
+
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::servers::queries::ServersQueries;
 use crate::servers::service_queries::ServersServiceInternalQueries;
 use weaver_server_base::runtime::hardware_profile::HardwareProfile;
-use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use weaver_server_db::persistence::error::Refusal;
+use weaver_server_db::persistence::refusal_code::RefusalCode;
+use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_tx};
+use weaver_server_db::persistence::{RefusalReason, SettingStoreFault, StateError};
 use weaver_server_ingest::watch_folder::{WatchFolderConfig, WatchFolderMode};
 use weaver_server_jobs::jobs::duplicate::{DuplicateAction, DuplicatePolicy};
+use weaver_server_secrets::SecretId;
+use weaver_server_secrets::store::secrets_exist_tx;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 use weaver_server_settings::categories::service::CategoriesServiceInternalQueries;
 use weaver_server_settings::settings::model::{
-    Config, DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
-    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SeedTimeCounting, SeedingAction,
-    SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
+    BlocklistSource, Config, ContentLayout, CrossSeedMatch, CrossSeedingState,
+    DeliveryNamingOverrides, DirectStoreOverrides, Leaf, MetricsConfig, PeerTransport,
+    PeerTransports, PerJobSeries, PostingConfig, RetryOverrides, SearchSources, SeedTimeCounting,
+    SeedingAction, SeedingGoalMode, SeedingPolicy, TorrentConfig, TorrentEncryption,
 };
 use weaver_server_settings::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_settings::settings::queries::SettingsInternalQueries;
@@ -24,6 +32,10 @@ use weaver_server_settings::settings::record::SettingRecord;
 /// Serialize settings edits from their initial snapshot through publication.
 /// Readers keep using the last committed configuration during database I/O.
 pub static SETTINGS_MUTATION_GUARD: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+// The key the IP filter's address or path is stored under. An address may link
+// named secrets, each with a row of its own beside it.
+pub const BLOCKLIST_KEY: &str = "torrent.blocklist";
 
 // The key the chosen hardware profile is stored under. Absent until an
 // operator picks one.
@@ -44,6 +56,10 @@ pub const RETIRED_SETTING_KEYS: &[&str] = &[
 // The torrent listen port. Absent until the first load draws one.
 const BASE_PORT_KEY: &str = "torrent.base_port";
 
+// What cross-seeding keeps stored as it was while it is off.
+const CROSS_SEED_SEARCH_KEY: &str = "torrent.cross_seed_search";
+const CROSS_SEED_USENET_JOBS_KEY: &str = "torrent.cross_seed_usenet_jobs";
+
 // Whether usenet posting is on. Absent is off.
 pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
 
@@ -53,17 +69,34 @@ pub const POSTING_ENABLED_KEY: &str = "posting.enabled";
 /// for it.
 pub const TORRENT_PORT_ENV: &str = "WEAVER_TORRENT_PORT";
 
+/// A value of [`TORRENT_PORT_ENV`] that names no port.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TorrentPortInvalid {
+    pub value: String,
+}
+
+impl std::fmt::Display for TorrentPortInvalid {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "{TORRENT_PORT_ENV} must be a port from 0 to 65535, not {:?}",
+            self.value
+        )
+    }
+}
+
+impl std::error::Error for TorrentPortInvalid {}
+
 /// The torrent listen port `value`, the value of [`TORRENT_PORT_ENV`], pins:
 /// none when it is unset or blank, else the port it names, valid as the
 /// stored port is. Anything else is refused.
-pub fn torrent_port_pin(value: Option<&str>) -> Result<Option<u16>, String> {
+pub fn torrent_port_pin(value: Option<&str>) -> Result<Option<u16>, TorrentPortInvalid> {
     let Some(value) = value.map(str::trim).filter(|value| !value.is_empty()) else {
         return Ok(None);
     };
-    value
-        .parse()
-        .map(Some)
-        .map_err(|_| format!("{TORRENT_PORT_ENV} must be a port from 0 to 65535, not {value:?}"))
+    value.parse().map(Some).map_err(|_| TorrentPortInvalid {
+        value: value.to_owned(),
+    })
 }
 
 pub trait SettingsServiceInternalQueries {
@@ -77,9 +110,13 @@ impl SettingsServiceInternalQueries for SqlDatabase {
         use crate::torrents::sessions::{LISTEN_PORTS, random_port};
         let drawn = random_port(LISTEN_PORTS)?;
         let stored = self.setting_or_insert(BASE_PORT_KEY, &drawn.to_string())?;
-        stored
-            .parse()
-            .map_err(|_| StateError::Database(format!("{BASE_PORT_KEY} is not a port: {stored}")))
+        stored.parse().map_err(|_| {
+            SettingStoreFault::NotAPort {
+                key: BASE_PORT_KEY,
+                stored: stored.clone(),
+            }
+            .into()
+        })
     }
 }
 
@@ -172,6 +209,10 @@ impl SettingsEdit {
                 torrent.connection_speed.to_string(),
             ),
             (
+                "torrent.tcp_send_buffer_bytes",
+                torrent.tcp_send_buffer_bytes.to_string(),
+            ),
+            (
                 "torrent.stop_tracker_timeout_secs",
                 torrent.stop_tracker_timeout_secs.to_string(),
             ),
@@ -190,6 +231,38 @@ impl SettingsEdit {
             ("torrent.dht", torrent.dht.to_string()),
             ("torrent.lsd", torrent.lsd.to_string()),
             ("torrent.pex", torrent.pex.to_string()),
+            (
+                "torrent.dont_count_slow_torrents",
+                torrent.dont_count_slow_torrents.to_string(),
+            ),
+            (
+                "torrent.slow_download_rate_kib",
+                torrent.slow_download_rate_kib.to_string(),
+            ),
+            (
+                "torrent.slow_inactive_secs",
+                torrent.slow_inactive_secs.to_string(),
+            ),
+            (
+                "torrent.cross_seed_match",
+                torrent.cross_seed_match.as_str().to_owned(),
+            ),
+            (
+                "torrent.cross_seed_full_check",
+                torrent.cross_seed_full_check.to_string(),
+            ),
+            (
+                "torrent.cross_seed_partial_max_missing_percent",
+                torrent.cross_seed_partial_max_missing_percent.to_string(),
+            ),
+            (
+                "torrent.cross_seed_partial_max_missing_bytes",
+                torrent.cross_seed_partial_max_missing_bytes.to_string(),
+            ),
+            (
+                "torrent.cross_seed_dry_run",
+                torrent.cross_seed_dry_run.to_string(),
+            ),
             ("torrent.webrtc", torrent.webrtc.to_string()),
             ("torrent.stun_server", torrent.stun_server.clone()),
             (
@@ -218,6 +291,24 @@ impl SettingsEdit {
         if !torrent.base_port_pinned {
             self.set(BASE_PORT_KEY, torrent.base_port);
         }
+        // Off in a build without cross-seeding, or without search sources for
+        // the search of them, whatever is stored: what is stored is kept. So
+        // it is with cross-seeding off, for when it is turned on again.
+        if torrent.cross_seeding.in_build() {
+            self.set("torrent.cross_seed_enabled", torrent.cross_seed_enabled);
+        }
+        match torrent.cross_seeding {
+            CrossSeedingState::On => {
+                match torrent.search_sources {
+                    SearchSources::Built => {
+                        self.set(CROSS_SEED_SEARCH_KEY, torrent.cross_seed_search);
+                    }
+                    SearchSources::LeftOut => {}
+                }
+                self.set(CROSS_SEED_USENET_JOBS_KEY, torrent.cross_seed_usenet_jobs);
+            }
+            CrossSeedingState::Off | CrossSeedingState::LeftOut => {}
+        }
         for (key, value) in [
             (
                 "torrent.announce_port",
@@ -235,10 +326,23 @@ impl SettingsEdit {
                 "torrent.ssl_port",
                 torrent.ssl_port.map(|port| port.to_string()),
             ),
-            ("torrent.blocklist", torrent.blocklist.clone()),
+            (BLOCKLIST_KEY, torrent.blocklist.clone()),
             (
                 "torrent.banned_ips",
                 (!torrent.banned_ips.is_empty()).then(|| torrent.banned_ips.join("\n")),
+            ),
+            (
+                "torrent.content_layout",
+                torrent
+                    .content_layout
+                    .map(|layout| layout.as_str().to_owned()),
+            ),
+            (
+                "torrent.incomplete_dir",
+                torrent
+                    .incomplete_dir
+                    .as_deref()
+                    .map(|dir| dir.to_string_lossy().into_owned()),
             ),
         ] {
             self.optional(key, value);
@@ -258,7 +362,13 @@ impl SettingsEdit {
         }
         let mut values = Vec::new();
         let mut remove = Vec::new();
+        // The secrets the IP filter's address links, when this saves one. Its
+        // rows go with a setting that is removed.
+        let mut linked = None;
         for (key, value) in self.settings {
+            if key == BLOCKLIST_KEY {
+                linked = value.as_deref().map(BlocklistSource::secrets);
+            }
             let key = SqlArg::Text(key.to_owned());
             match value {
                 Some(value) => values.extend([key, SqlArg::Text(value)]),
@@ -267,9 +377,10 @@ impl SettingsEdit {
         }
         let datastore = db.datastore();
         db.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "save_settings_edit", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SaveSettingsEdit, |tx| {
                 let values = values.clone();
                 let remove = remove.clone();
+                let linked = linked.clone();
                 Box::pin(async move {
                     if let Some(limits) = bandwidth {
                         crate::proxies::network_persistence::write_bandwidth(tx, limits).await?;
@@ -280,6 +391,9 @@ impl SettingsEdit {
                             &format!("INSERT INTO settings (key, value) VALUES {rows} ON CONFLICT(key) DO UPDATE SET value = excluded.value"),
                             &values,
                         ).await?;
+                    }
+                    if let Some(linked) = &linked {
+                        set_links_tx(tx, BLOCKLIST_KEY, linked).await?;
                     }
                     if !remove.is_empty() {
                         let keys = vec!["{}"; remove.len()].join(", ");
@@ -292,6 +406,49 @@ impl SettingsEdit {
     }
 }
 
+// Has `key`, a setting saved in `tx`, link `secrets` and no other.
+async fn set_links_tx(
+    tx: &mut SqlTx<'_>,
+    key: &'static str,
+    secrets: &[SecretId],
+) -> Result<(), StateError> {
+    let secrets: Vec<String> = secrets
+        .iter()
+        .cloned()
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(SecretId::into_string)
+        .collect();
+    // One deleted since its name was read.
+    if !secrets_exist_tx(tx, &secrets).await? {
+        return Err(StateError::Refused(Refusal {
+            code: RefusalCode::InvalidInput,
+            reason: Some(RefusalReason::SecretUnknown),
+            message: "there is no such secret to link".into(),
+            params: Default::default(),
+        }));
+    }
+    let key = SqlArg::Text(key.to_owned());
+    tx.execute(
+        "DELETE FROM setting_secrets WHERE setting_key = {}",
+        std::slice::from_ref(&key),
+    )
+    .await?;
+    for chunk in secrets.chunks(max_rows_for_tx(tx, 2)) {
+        let rows = vec!["({}, {})"; chunk.len()].join(", ");
+        let args: Vec<_> = chunk
+            .iter()
+            .flat_map(|secret| [key.clone(), SqlArg::Text(secret.clone())])
+            .collect();
+        tx.execute(
+            &format!("INSERT INTO setting_secrets (setting_key, secret_id) VALUES {rows}"),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
 pub trait SettingsServiceQueries {
     fn torrent_peer_limit(&self) -> Result<usize, StateError>;
     fn load_config(&self) -> Result<Config, StateError>;
@@ -300,9 +457,40 @@ pub trait SettingsServiceQueries {
     fn save_torrent_config(&self, torrent: &TorrentConfig) -> Result<(), StateError>;
     fn save_posting_config(&self, posting: PostingConfig) -> Result<(), StateError>;
     fn save_config(&self, config: &Config) -> Result<(), StateError>;
+
+    // `torrent` with cross-seeding turned on or off, as it is run with then.
+    // Turned on, what was stored of it when it was turned off is back.
+    fn switch_cross_seeding(
+        &self,
+        torrent: TorrentConfig,
+        enabled: bool,
+    ) -> Result<TorrentConfig, StateError>;
 }
 
 impl SettingsServiceQueries for SqlDatabase {
+    fn switch_cross_seeding(
+        &self,
+        mut torrent: TorrentConfig,
+        enabled: bool,
+    ) -> Result<TorrentConfig, StateError> {
+        match torrent.cross_seeding {
+            // Off, neither is what is stored: see `TorrentConfig::under`.
+            CrossSeedingState::Off => {
+                let stored = self.get_settings(vec![
+                    CROSS_SEED_SEARCH_KEY.to_owned(),
+                    CROSS_SEED_USENET_JOBS_KEY.to_owned(),
+                ])?;
+                torrent.cross_seed_search =
+                    parsed_setting(&stored, CROSS_SEED_SEARCH_KEY).unwrap_or_default();
+                torrent.cross_seed_usenet_jobs =
+                    parsed_setting(&stored, CROSS_SEED_USENET_JOBS_KEY).unwrap_or_default();
+            }
+            CrossSeedingState::On | CrossSeedingState::LeftOut => {}
+        }
+        torrent.cross_seed_enabled = enabled;
+        Ok(torrent.under(self.cross_seeding(), self.search_sources()))
+    }
+
     // The most peers a torrent session connects to, as the saved torrent
     // settings set it.
     fn torrent_peer_limit(&self) -> Result<usize, StateError> {
@@ -494,6 +682,9 @@ impl SettingsServiceQueries for SqlDatabase {
         } else if !settings.contains_key(BASE_PORT_KEY) {
             torrent.base_port = self.chosen_base_port()?;
         }
+        // What is stored on stays stored; with cross-seeding off, or in a
+        // build without it or search sources, it is not run by.
+        let torrent = torrent.under(self.cross_seeding(), self.search_sources());
 
         Ok(Config {
             data_dir,
@@ -768,6 +959,8 @@ fn torrent_config_from_settings(
         enabled: parsed_setting(settings, "torrent.enabled").unwrap_or(defaults.enabled),
         base_port: parsed_setting(settings, BASE_PORT_KEY).unwrap_or(defaults.base_port),
         base_port_pinned: false,
+        cross_seeding: defaults.cross_seeding,
+        search_sources: defaults.search_sources,
         announce_port: parsed_setting(settings, "torrent.announce_port"),
         upnp: parsed_setting(settings, "torrent.upnp").unwrap_or(defaults.upnp),
         encryption: settings
@@ -788,6 +981,8 @@ fn torrent_config_from_settings(
             .unwrap_or(defaults.unchoke_slots_limit),
         connection_speed: parsed_setting(settings, "torrent.connection_speed")
             .unwrap_or(defaults.connection_speed),
+        tcp_send_buffer_bytes: parsed_setting(settings, "torrent.tcp_send_buffer_bytes")
+            .unwrap_or(defaults.tcp_send_buffer_bytes),
         allow_multiple_connections_per_ip: parsed_setting(
             settings,
             "torrent.allow_multiple_connections_per_ip",
@@ -820,7 +1015,7 @@ fn torrent_config_from_settings(
         pex: parsed_setting(settings, "torrent.pex").unwrap_or(defaults.pex),
         blocklist_enabled: parsed_setting(settings, "torrent.blocklist_enabled")
             .unwrap_or(defaults.blocklist_enabled),
-        blocklist: settings.get("torrent.blocklist").cloned(),
+        blocklist: settings.get(BLOCKLIST_KEY).cloned(),
         stop_tracker_timeout_secs: parsed_setting(settings, "torrent.stop_tracker_timeout_secs")
             .unwrap_or(defaults.stop_tracker_timeout_secs),
         banned_ips: settings
@@ -834,6 +1029,42 @@ fn torrent_config_from_settings(
         ssl_enabled: parsed_setting(settings, "torrent.ssl_enabled")
             .unwrap_or(defaults.ssl_enabled),
         ssl_port: parsed_setting(settings, "torrent.ssl_port"),
+        content_layout: settings
+            .get("torrent.content_layout")
+            .and_then(|v| ContentLayout::parse(v)),
+        incomplete_dir: settings
+            .get("torrent.incomplete_dir")
+            .map(std::path::PathBuf::from),
+        dont_count_slow_torrents: parsed_setting(settings, "torrent.dont_count_slow_torrents")
+            .unwrap_or(defaults.dont_count_slow_torrents),
+        slow_download_rate_kib: parsed_setting(settings, "torrent.slow_download_rate_kib")
+            .unwrap_or(defaults.slow_download_rate_kib),
+        slow_inactive_secs: parsed_setting(settings, "torrent.slow_inactive_secs")
+            .unwrap_or(defaults.slow_inactive_secs),
+        cross_seed_enabled: parsed_setting(settings, "torrent.cross_seed_enabled")
+            .unwrap_or(defaults.cross_seed_enabled),
+        cross_seed_match: settings
+            .get("torrent.cross_seed_match")
+            .and_then(|v| CrossSeedMatch::parse(v))
+            .unwrap_or(defaults.cross_seed_match),
+        cross_seed_search: parsed_setting(settings, CROSS_SEED_SEARCH_KEY)
+            .unwrap_or(defaults.cross_seed_search),
+        cross_seed_full_check: parsed_setting(settings, "torrent.cross_seed_full_check")
+            .unwrap_or(defaults.cross_seed_full_check),
+        cross_seed_usenet_jobs: parsed_setting(settings, CROSS_SEED_USENET_JOBS_KEY)
+            .unwrap_or(defaults.cross_seed_usenet_jobs),
+        cross_seed_partial_max_missing_percent: parsed_setting(
+            settings,
+            "torrent.cross_seed_partial_max_missing_percent",
+        )
+        .unwrap_or(defaults.cross_seed_partial_max_missing_percent),
+        cross_seed_partial_max_missing_bytes: parsed_setting(
+            settings,
+            "torrent.cross_seed_partial_max_missing_bytes",
+        )
+        .unwrap_or(defaults.cross_seed_partial_max_missing_bytes),
+        cross_seed_dry_run: parsed_setting(settings, "torrent.cross_seed_dry_run")
+            .unwrap_or(defaults.cross_seed_dry_run),
     }
 }
 
@@ -865,14 +1096,12 @@ mod tests {
         assert_eq!(torrent_port_pin(Some("65535")), Ok(Some(65_535)));
     }
 
-    // A stored `torrent.encryption` row reads by its text; `prefer`, stored
-    // before `preferred` existed, reads as allowed, and an unknown text as
-    // the default.
+    // A stored `torrent.encryption` row reads by its text, and an unknown text
+    // as the default.
     #[test]
     fn a_stored_encryption_reads_by_its_text() {
         use super::TorrentEncryption;
         for (stored, read) in [
-            ("prefer", TorrentEncryption::Allowed),
             ("allowed", TorrentEncryption::Allowed),
             ("preferred", TorrentEncryption::Preferred),
             ("require", TorrentEncryption::Require),
@@ -895,7 +1124,6 @@ mod tests {
             TorrentEncryption::Require,
             TorrentEncryption::Disabled,
         ] {
-            assert_ne!(written.as_str(), "prefer");
             assert_eq!(TorrentEncryption::parse(written.as_str()), Some(written));
         }
     }
@@ -904,9 +1132,9 @@ mod tests {
     fn a_torrent_port_that_is_not_a_port_is_refused() {
         for value in ["65536", "-1", "port", "6881a", "1.5"] {
             let error = torrent_port_pin(Some(value)).unwrap_err();
-            assert!(
-                error.starts_with("WEAVER_TORRENT_PORT must be a port"),
-                "{error}"
+            assert_eq!(
+                error.to_string(),
+                format!("WEAVER_TORRENT_PORT must be a port from 0 to 65535, not {value:?}")
             );
         }
     }

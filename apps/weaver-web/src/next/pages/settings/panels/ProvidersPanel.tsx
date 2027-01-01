@@ -19,6 +19,7 @@ import {
   serverPostingQueries,
 } from "@/graphql/posting";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { intoView } from "@/lib/into-view";
 import { LoadingMark } from "@/lib/loading-mark";
 import {
   routeInput,
@@ -33,7 +34,7 @@ import {
   type RoutingPolicy,
   type RoutingStatus,
 } from "@/lib/proxies";
-import { refusalMessage } from "@/lib/refusal";
+import { refusalCodeOf, refusalMessage } from "@/lib/refusal";
 import { Square } from "../../../components/chrome";
 import { RecordStatus } from "../../../components/cards";
 import { countLabel } from "../../../i18n/labels";
@@ -44,7 +45,7 @@ import {
   type EditorSection,
 } from "../../../components/RecordEditor";
 import { speedPage } from "../../../features/networking/data";
-import { PostingRouteEditor } from "../../../features/posting/PostingRouteEditor";
+import { LoadedRouteEditor } from "../../../features/networking/LoadedRouteEditor";
 import { connectionTestKey } from "../../../features/posting/data";
 import { usePostingShown } from "../../../data/use-posting-shown";
 import { SecondaryButton, Toggle } from "../../../components/controls";
@@ -175,13 +176,6 @@ function postingInput(posting: PostingForm | null) {
       }
     : {};
 }
-
-/**
- * The code a save answers with when the provider's certificate names another
- * host. The editor recognises it and runs a test, whose result carries the
- * certificate to trust.
- */
-const TLS_NAME_MISMATCH = "TLS_NAME_MISMATCH";
 
 const NEW_SERVER: ServerForm = {
   host: "",
@@ -511,13 +505,13 @@ export function ProvidersPanel() {
     }
     setBusy(false);
     if (result.error) {
-      const code = result.error.graphQLErrors[0]?.extensions?.code;
       if (
         values.tls &&
         !values.certificateDerBase64 &&
-        code === TLS_NAME_MISMATCH
+        refusalCodeOf(result.error) === "TLS_NAME_MISMATCH"
       ) {
-        // Show the certificate the way a test does, so it can be trusted here.
+        // The certificate names another host: show it the way a test does, so
+        // it can be trusted here.
         await runTest();
         return;
       }
@@ -625,8 +619,7 @@ export function ProvidersPanel() {
       kind: "table",
       id: "servers",
       title: t("next.providers.servers"),
-      noteIsHelp: true,
-      note: t("next.settings.panel.serversNote"),
+      wide: true,
       columns:
         "minmax(0, 1.2fr) 132px minmax(0, 1fr) minmax(0, 0.8fr) 92px 208px",
       centered: [4],
@@ -810,10 +803,6 @@ export function ProvidersPanel() {
             {
               id: "password",
               label: t("next.providers.password"),
-              help:
-                editingId === "new"
-                  ? undefined
-                  : t("next.providers.passwordKeep"),
               control: {
                 kind: "text",
                 type: "password",
@@ -852,7 +841,6 @@ export function ProvidersPanel() {
             {
               id: "priority",
               label: t("next.providers.priority"),
-              help: t("next.providers.priorityHelp"),
               control: {
                 kind: "number",
                 value: values.priority,
@@ -864,7 +852,6 @@ export function ProvidersPanel() {
             {
               id: "backfill",
               label: t("next.providers.backfillServer"),
-              help: t("next.providers.backfillServerHelp"),
               control: {
                 kind: "toggle",
                 value: values.backfill,
@@ -902,14 +889,13 @@ export function ProvidersPanel() {
               : [
                   {
                     id: "speedMib",
-                    label: t("next.providers.speedCeiling"),
+                    label: `${t("next.providers.speedCeiling")} (MiB/s)`,
                     control: {
                       kind: "text" as const,
                       value: values.speedMib,
                       onChange: (next: string) => patch({ speedMib: next }),
                       className: "w-[110px]",
                     },
-                    help: t("next.schedules.speedLimitHelp"),
                   },
                 ]),
             ...quotaFields(t, values.quota, (quota) => patch({ quota }), {
@@ -927,8 +913,7 @@ export function ProvidersPanel() {
                 fields: [
                   {
                     id: "killSwitch",
-                    label: t("next.networking.killSwitch"),
-                    help: t("next.providers.killSwitchHelp"),
+                    label: t("next.networking.killSwitchNew"),
                     control: {
                       kind: "toggle" as const,
                       value: values.killSwitch,
@@ -949,7 +934,6 @@ export function ProvidersPanel() {
                   {
                     id: "postingAllowed",
                     label: t("next.providers.postingAllowed"),
-                    help: t("next.providers.postingAllowedHelp"),
                     control: {
                       kind: "toggle" as const,
                       value: postingForm.allowed,
@@ -964,7 +948,6 @@ export function ProvidersPanel() {
                     {
                       id: "postingDownloadRoute",
                       label: t("next.providers.postingDownloadRoute"),
-                      help: t("next.providers.postingDownloadRouteHelp"),
                       control: {
                         kind: "toggle" as const,
                         value: postingForm.route === null,
@@ -981,7 +964,8 @@ export function ProvidersPanel() {
                 body:
                   postingForm.allowed && postingForm.route ? (
                     <div className="px-4 py-4 sm:px-6">
-                      <PostingRouteEditor
+                      <LoadedRouteEditor
+                        kind="SERVER"
                         value={postingForm.route}
                         onChange={(route) =>
                           setPosting({ ...postingForm, route })
@@ -1075,7 +1059,10 @@ export function ProvidersPanel() {
           </div>
         ) : null}
         {testResult ? (
-          <div className="flex flex-none flex-col gap-1.5 border-t border-wv-hairline px-4 sm:px-6 py-4">
+          <div
+            ref={intoView}
+            className="flex flex-none flex-col gap-1.5 border-t border-wv-hairline px-4 sm:px-6 py-4"
+          >
             <div
               role="status"
               className={`flex items-center gap-3 px-[12px] py-[11px] ${

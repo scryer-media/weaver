@@ -30,9 +30,12 @@ fn a_checking_torrent_has_the_bytes_of_the_pieces_it_counts() {
         .unwrap(),
     );
     let dir = tempfile::tempdir().unwrap();
-    let files =
-        crate::torrents::files::Files::new(&layout, &Default::default(), dir.path().to_path_buf())
-            .unwrap();
+    let files = crate::torrents::files::Files::new(
+        &layout,
+        &Default::default(),
+        Location::local(dir.path().to_path_buf()),
+    )
+    .unwrap();
     let every = crate::torrents::store::Kept {
         bits: vec![0b1110_0000],
         checking: false,
@@ -174,11 +177,11 @@ async fn the_clock_alone_moves_only_one_torrents_follower() {
     let completed = seeded
         .answered
         .clone()
-        .wait_for(|answers| answers.iter().any(|(event, _)| event == "completed"))
+        .wait_for(|answers| answers.iter().any(|(event, _)| *event == Told::Completed))
         .await
         .unwrap()
         .iter()
-        .find(|(event, _)| event == "completed")
+        .find(|(event, _)| *event == Told::Completed)
         .unwrap()
         .1;
     let mut follow = seeded.rig.service.updates(seeded.job_id);
@@ -418,7 +421,7 @@ async fn a_fetching_magnets_phase_is_published_as_it_moves() {
     let job_id = fetching_from(&rig.service, &"fd".repeat(20), port).await;
 
     let (started, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("started"));
+    assert_eq!(event, Told::Started);
     let fetching = published_once(&rig.service, job_id, |torrent| torrent.fetch.is_some()).await;
     assert_eq!(fetching.state, TorrentState::FetchingMetadata);
     assert_eq!(fetching.fetch, Some(weaver_torrent::FetchPhase::Trackers));
@@ -467,7 +470,7 @@ async fn a_trackers_answer_is_published_as_it_lands() {
     rig.service.resume(job_id).await.unwrap();
 
     let (mut started, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("started"));
+    assert_eq!(event, Told::Started);
     let body = b"d8:completei3e10:incompletei5e8:intervali1800e5:peers0:e";
     let head = format!(
         "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
@@ -520,7 +523,7 @@ async fn a_magnets_metainfo_is_published_as_it_arrives() {
     rig.service.open().await.unwrap();
     let job_id = fetching_from(&rig.service, &hash, port).await;
     let (mut started, event) = heard_event(&listener).await;
-    assert_eq!(event.as_deref(), Some("started"));
+    assert_eq!(event, Told::Started);
     let mut body = b"d8:intervali1800e5:peers6:".to_vec();
     body.extend_from_slice(&peer.ip().octets());
     body.extend_from_slice(&peer.port().to_be_bytes());

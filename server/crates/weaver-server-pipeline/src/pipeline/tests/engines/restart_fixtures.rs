@@ -542,9 +542,12 @@ impl CheckpointView<'_> {
         Some((row.buried, row.owner.is_none(), format!("{row:?}")))
     }
 
-    pub fn feed_verdict(&self) -> Option<(&str, &BTreeSet<u32>)> {
+    pub fn feed_verdict(&self) -> Option<(String, BTreeSet<u32>)> {
         let verdict = self.0.feed_verdict.as_ref()?;
-        Some((verdict.reason.as_str(), &verdict.abandoned_files))
+        Some((
+            verdict.stop.to_string(),
+            verdict.abandoned_files().collect(),
+        ))
     }
 
     pub fn member_provenance(&self, name: &str) -> Option<Vec<&str>> {

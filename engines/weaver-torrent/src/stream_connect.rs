@@ -317,6 +317,49 @@ impl Failed for std::io::Error {
     }
 }
 
+// An I2P open: the far side's silence is a timeout, a destination no one
+// can reach is unreachable, and the leg's own failures are errors.
+impl Failed for weaver_tunnel::pipe::DialError {
+    fn failure(&self) -> Failure {
+        use weaver_tunnel::i2p::session::{Fault, Unreached};
+        use weaver_tunnel::pipe::DialError;
+        match self {
+            Self::I2p(fault) => match fault {
+                Fault::Unreached(Unreached::NoReply | Unreached::Unanswered) => Failure::TimedOut,
+                Fault::Unreached(
+                    Unreached::NotFound
+                    | Unreached::Refused(_)
+                    | Unreached::Session
+                    | Unreached::Recently(_),
+                )
+                | Fault::Name(_) => Failure::Unreachable,
+                Fault::Unreached(Unreached::NoTunnels)
+                | Fault::NotReady
+                | Fault::NoSession(_)
+                | Fault::Lost(_)
+                | Fault::Busy(_)
+                | Fault::Settings
+                | Fault::Random
+                | Fault::Unsupported(_)
+                | Fault::DatagramTooLarge { .. }
+                | Fault::Router(_) => Failure::Other,
+            },
+            DialError::Refused(_) => Failure::Refused,
+            DialError::Timeout { .. } => Failure::TimedOut,
+            DialError::Destination(_)
+            | DialError::I2pNameOffI2p { .. }
+            | DialError::NotAnI2pName { .. } => Failure::Unreachable,
+            DialError::Skipped(_)
+            | DialError::AtCapacity(_)
+            | DialError::SessionBudget
+            | DialError::Bind(_)
+            | DialError::Egress(_)
+            | DialError::Hop { .. }
+            | DialError::Fatal(_) => Failure::Other,
+        }
+    }
+}
+
 impl Failed for weaver_utp::Error {
     fn failure(&self) -> Failure {
         match self {
@@ -324,12 +367,45 @@ impl Failed for weaver_utp::Error {
             weaver_utp::Error::StResetReceived => Failure::Refused,
             weaver_utp::Error::ConnectTimedOut | weaver_utp::Error::TimedOut => Failure::TimedOut,
             // The SYN found no route out.
-            weaver_utp::Error::ErrorSendingSyn(error) | weaver_utp::Error::Send(error)
-                if is_unreachable(error) =>
-            {
-                Failure::Unreachable
+            weaver_utp::Error::ErrorSendingSyn(error) | weaver_utp::Error::Send(error) => {
+                if is_unreachable(error) {
+                    Failure::Unreachable
+                } else {
+                    Failure::Other
+                }
             }
-            _ => Failure::Other,
+            weaver_utp::Error::ConnectionIdsExhausted
+            | weaver_utp::Error::TaskCancelled
+            | weaver_utp::Error::Recv(_)
+            | weaver_utp::Error::RemoteInactiveForTooLong
+            | weaver_utp::Error::BugTooSmallBuffer { .. }
+            | weaver_utp::Error::BugInBufferComputations { .. }
+            | weaver_utp::Error::BugTruncateFront { .. }
+            | weaver_utp::Error::BugAssemblerMissingSlot(_)
+            | weaver_utp::Error::BugCantEnqueue
+            | weaver_utp::Error::BugRecvInClosed
+            | weaver_utp::Error::BugUnexpectedPacketInSynReceived
+            | weaver_utp::Error::BugUnreachable
+            | weaver_utp::Error::BugInvalidMessageExpectedStDataOrFin
+            | weaver_utp::Error::BugOffsetBeyondBufferBounds
+            | weaver_utp::Error::BugRequestedLengthExceedsBufferBounds
+            | weaver_utp::Error::ZeroPayloadStData
+            | weaver_utp::Error::SerializeTooSmallBuffer
+            | weaver_utp::Error::ValidateLinkMtuExceedsU16
+            | weaver_utp::Error::ValidateMtuTooLow { .. }
+            | weaver_utp::Error::MaxRetransmissionsReached
+            | weaver_utp::Error::MaxSynAckRetransmissionsReached
+            | weaver_utp::Error::FinUnacknowledged
+            | weaver_utp::Error::ConnectRefused
+            | weaver_utp::Error::DispatcherDead
+            | weaver_utp::Error::SocketClosed
+            | weaver_utp::Error::SocketDied
+            | weaver_utp::Error::WriteAfterShutdown
+            | weaver_utp::Error::WriterDropped
+            | weaver_utp::Error::BugEmptyPayload
+            | weaver_utp::Error::ShutdownWithoutRuntime
+            | weaver_utp::Error::ShutdownOwnerGone
+            | weaver_utp::Error::Register(_) => Failure::Other,
         }
     }
 }
@@ -533,6 +609,7 @@ impl StreamConnector {
         wants: Option<&TcpWants>,
         seen: &UtpSeen,
         order: Option<DialOrder>,
+        caller: weaver_tunnel::i2p::session::Caller,
     ) -> Result<(Link<mse::Outbound>, Meter, Encryption)> {
         // The attempts still running when the time runs out end as timed
         // out: the flag is set before the dial, and with it its attempts, is
@@ -540,6 +617,16 @@ impl StreamConnector {
         let expired = AtomicBool::new(false);
         let started = tokio::sync::Notify::new();
         let connect_timeout = dialled(to).capabilities().connect_timeout(connect_timeout);
+        // An I2P stream carries the plain handshake in its first packet: an
+        // I2P peer reads the handshake before it answers, and the stream is
+        // already encrypted, so it takes no MSE. Under TLS the handshake
+        // follows the TLS handshake.
+        let first = match guard {
+            Guard::Mse(_) if dialled(to) == ConnectionKind::I2p => {
+                weaver_tunnel::i2p::session::FirstBytes::new(handshake)
+            }
+            _ => None,
+        };
         let Link {
             kind,
             peer,
@@ -549,7 +636,17 @@ impl StreamConnector {
             caps,
             rtc,
         } = {
-            let dial = self.dial_noting(to, transports, &expired, wants, seen, &started, order);
+            let dial = self.dial_noting(
+                to,
+                transports,
+                &expired,
+                wants,
+                seen,
+                &started,
+                order,
+                caller,
+                first.unwrap_or_default(),
+            );
             tokio::pin!(dial);
             let deadline = tokio::time::sleep(connect_timeout);
             tokio::pin!(deadline);
@@ -562,7 +659,7 @@ impl StreamConnector {
                         .reset(tokio::time::Instant::now() + connect_timeout),
                     () = &mut deadline => {
                         expired.store(true, Ordering::Relaxed);
-                        return Err(Error::ConnectTimeout("connecting"));
+                        return Err(Error::ConnectTimeout(crate::ConnectStep::Connecting));
                     }
                 }
             }
@@ -572,6 +669,10 @@ impl StreamConnector {
         }
         let rw_timeout = caps.handshake_timeout(handshake_timeout);
         let (meter, r, mut w) = Meter::wrap(r, w);
+        let sent_first = first.is_some() && kind == ConnectionKind::I2p;
+        if sent_first {
+            meter.count_sent(handshake.len());
+        }
         let link = |read, write| Link {
             kind,
             peer,
@@ -589,11 +690,11 @@ impl StreamConnector {
                 // `ssl_stream::async_connect`).
                 let (r, mut w) = tokio::time::timeout(rw_timeout, ssl.connect(r, w))
                     .await
-                    .map_err(|_| Error::ConnectTimeout("TLS handshake"))
+                    .map_err(|_| Error::ConnectTimeout(crate::ConnectStep::TlsHandshake))
                     .and_then(|tls| tls.map_err(Error::TlsConnect))
                     .inspect_err(|e| debug!(?to, "TLS handshake failed: {e:#}"))?;
                 with_timeout(
-                    "writing",
+                    crate::IoStep::Writing,
                     rw_timeout,
                     w.write_all(handshake).map_err(Error::WriteHandshake),
                 )
@@ -603,9 +704,11 @@ impl StreamConnector {
         };
 
         let stats = &self.stats.encryption;
-        // A link its transport already encrypts takes no MSE over it (plan
-        // 185, 9.4.3); no kind does yet.
+        // A link its transport already encrypts (a WebRTC data channel, an
+        // I2P stream) takes no MSE over it, nor one whose open carried the
+        // plain handshake.
         let encrypted = !caps.encrypted
+            && !sent_first
             && match policy {
                 EncryptionPolicy::Disabled => false,
                 EncryptionPolicy::Allow => encrypt(false, caps.plain_first),
@@ -614,8 +717,11 @@ impl StreamConnector {
             };
         if !encrypted {
             stats.plaintext(1);
+            if sent_first {
+                return Ok((link(r, w.into()), meter, Encryption::None));
+            }
             with_timeout(
-                "writing",
+                crate::IoStep::Writing,
                 rw_timeout,
                 w.write_all(handshake).map_err(Error::WriteHandshake),
             )
@@ -626,7 +732,7 @@ impl StreamConnector {
         stats.attempts(1);
         let mut unended = Unended(Some(stats));
         let offer = mse::outgoing_offer(policy);
-        let established = with_timeout("encryption handshake", rw_timeout, async {
+        let established = with_timeout(crate::IoStep::EncryptionHandshake, rw_timeout, async {
             Ok(mse::initiate(r, w, info_hash, offer, policy.prefers_rc4(), handshake).await?)
         })
         .await;
@@ -683,13 +789,16 @@ impl StreamConnector {
             &UtpSeen::default(),
             &started,
             None,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         )
         .await
     }
 
-    // `dial`, in `order` or else the session's dial order, with a failed
-    // uTP attempt noted in `seen`, and `started` told as TCP starts behind a
-    // failed uTP attempt.
+    // `dial`, in `order` or else the session's dial order, for `caller`,
+    // with a failed uTP attempt noted in `seen`, and `started` told as TCP
+    // starts behind a failed uTP attempt. A peer with no address is opened
+    // sending `first`.
     #[allow(clippy::too_many_arguments)]
     async fn dial_noting(
         &self,
@@ -700,9 +809,13 @@ impl StreamConnector {
         seen: &UtpSeen,
         started: &tokio::sync::Notify,
         order: Option<DialOrder>,
+        caller: weaver_tunnel::i2p::session::Caller,
+        first: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Link> {
         let Some(addr) = to.dial_addr() else {
-            return self.dial_hostless(to, transports, expired).await;
+            return self
+                .dial_hostless(to, transports, expired, caller, first)
+                .await;
         };
         let addr = crate::network::canonical_socket_addr(addr);
         if addr.port() == 0 {
@@ -724,6 +837,8 @@ impl StreamConnector {
         let tally = |kind| Tally {
             stat: self.get_stat(kind, is_v6),
             expired,
+            caller,
+            first: weaver_tunnel::i2p::session::FirstBytes::NONE,
         };
         let utp = Noting {
             inner: &self.utp,
@@ -767,6 +882,8 @@ impl StreamConnector {
         to: PeerHandle,
         transports: Transports,
         expired: &AtomicBool,
+        caller: weaver_tunnel::i2p::session::Caller,
+        first: weaver_tunnel::i2p::session::FirstBytes<'_>,
     ) -> Result<Link> {
         let uncounted = SingleStatAtomic::default();
         dial::race(
@@ -775,6 +892,8 @@ impl StreamConnector {
             |_| Tally {
                 stat: &uncounted,
                 expired,
+                caller,
+                first,
             },
             to,
             transports,
@@ -904,6 +1023,7 @@ mod tests {
                 None,
                 &UtpSeen::default(),
                 None,
+                weaver_tunnel::i2p::session::Caller::SHARED,
             )
             .await
             .map(|(link, meter, encryption)| (link.kind, link.read, link.write, meter, encryption))
@@ -967,6 +1087,10 @@ mod tests {
     }
 
     impl SocketFactory for Room {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+            self.sockets.i2p()
+        }
+
         fn tcp_room(&self) -> crate::network::TcpRoom {
             if self.tcp {
                 crate::network::TcpRoom::Free
@@ -1059,6 +1183,10 @@ mod tests {
     }
 
     impl SocketFactory for FirstBindFails {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+            self.sockets.i2p()
+        }
+
         fn datagram_room(&self) -> bool {
             self.room.load(Ordering::Relaxed)
         }
@@ -1188,6 +1316,10 @@ mod tests {
     struct RefusesTcp(Arc<dyn SocketFactory>);
 
     impl SocketFactory for RefusesTcp {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+            self.0.i2p()
+        }
+
         fn connect_tcp<'a>(
             &'a self,
             _: SocketAddr,
@@ -1349,6 +1481,10 @@ mod tests {
     }
 
     impl SocketFactory for Watched {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+            self.sockets.i2p()
+        }
+
         fn connect_tcp<'a>(
             &'a self,
             addr: SocketAddr,
@@ -1485,7 +1621,9 @@ mod tests {
                 None,
                 &seen,
                 &started,
-                None
+                None,
+                weaver_tunnel::i2p::session::Caller::SHARED,
+                weaver_tunnel::i2p::session::FirstBytes::NONE,
             )
         );
         assert_eq!(seen.get(), None);
@@ -1525,6 +1663,8 @@ mod tests {
             &seen,
             &started,
             None,
+            weaver_tunnel::i2p::session::Caller::SHARED,
+            weaver_tunnel::i2p::session::FirstBytes::NONE,
         );
         tokio::pin!(dial);
         let dialed = tokio::select! {
@@ -1595,6 +1735,8 @@ mod tests {
                     &seen,
                     &started,
                     Some(DialOrder::UtpOnly),
+                    weaver_tunnel::i2p::session::Caller::SHARED,
+                    weaver_tunnel::i2p::session::FirstBytes::NONE,
                 )
                 .await
                 .err()
@@ -1677,6 +1819,8 @@ mod tests {
                 &seen,
                 &started,
                 Some(DialOrder::TcpFirst),
+                weaver_tunnel::i2p::session::Caller::SHARED,
+                weaver_tunnel::i2p::session::FirstBytes::NONE,
             )
         );
         accepted.unwrap();
@@ -1771,6 +1915,8 @@ mod tests {
                 let tally = Tally {
                     stat: connector.get_stat(ConnectionKind::Tcp, false),
                     expired: &expired,
+                    caller: weaver_tunnel::i2p::session::Caller::SHARED,
+                    first: weaver_tunnel::i2p::session::FirstBytes::NONE,
                 };
                 assert!(transport.dial(peer, tally).await.unwrap().is_none());
             }
@@ -1941,7 +2087,7 @@ mod tests {
         let (silent, _held) = tokio::join!(handshake(Duration::from_secs(10)), dialed.recv());
         let silent = silent.err().unwrap();
         assert!(
-            matches!(silent, Error::Timeout("encryption handshake")),
+            matches!(silent, Error::Timeout(crate::IoStep::EncryptionHandshake)),
             "{silent:?}"
         );
         assert!(!silent.is_failure());
@@ -2051,6 +2197,10 @@ mod tests {
     }
 
     impl SocketFactory for Answering {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+            self.sockets.i2p()
+        }
+
         // An IPv4 connect ends as `answer` says; this route has no IPv6
         // route, so an IPv6 connect finds none, as the kernel's does.
         fn connect_tcp<'a>(
@@ -2197,15 +2347,21 @@ mod tests {
     fn a_utp_syn_with_no_route_out_is_unreachable() {
         let no_route = || std::io::Error::from_raw_os_error(no_route_os_error());
         assert!(matches!(
-            weaver_utp::Error::ErrorSendingSyn(no_route()).failure(),
+            weaver_utp::Error::ErrorSendingSyn(no_route().into()).failure(),
             Failure::Unreachable
         ));
         assert!(matches!(
-            weaver_utp::Error::Send(std::io::ErrorKind::HostUnreachable.into()).failure(),
+            weaver_utp::Error::Send(
+                std::io::Error::from(std::io::ErrorKind::HostUnreachable).into()
+            )
+            .failure(),
             Failure::Unreachable
         ));
         assert!(matches!(
-            weaver_utp::Error::ErrorSendingSyn(std::io::ErrorKind::BrokenPipe.into()).failure(),
+            weaver_utp::Error::ErrorSendingSyn(
+                std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()
+            )
+            .failure(),
             Failure::Other
         ));
     }
@@ -2243,7 +2399,7 @@ mod tests {
         encryption.cancelled(1);
         encryption.plaintext(2);
         assert_eq!(
-            serde_json::to_string(&connector.stats().snapshot()).unwrap(),
+            weaver_json::to_string(&connector.stats().snapshot()).unwrap(),
             concat!(
                 r#"{"tcp":{"v4":{"attempts":32,"successes":23,"refused":17,"timeouts":28,"unreachable":0,"errors":54},"#,
                 r#""v6":{"attempts":39,"successes":38,"refused":23,"timeouts":29,"unreachable":0,"errors":49}},"#,

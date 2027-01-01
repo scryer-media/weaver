@@ -280,12 +280,17 @@ impl RoutePress {
     }
 }
 
+// The counters of the job `lease` was cut for, as its works carry them.
+fn lease_counters(lease: &DownloadBatchLease) -> Option<&Arc<crate::pipeline::queue::JobCounters>> {
+    lease.works.iter().find_map(|work| work.counters.as_ref())
+}
+
 // Take the next of the job's lane refusal reports, for the refusal about to
 // be sent for `lease`.
 fn next_refusal_report(
     lease: &DownloadBatchLease,
 ) -> Option<(Arc<crate::pipeline::queue::JobCounters>, u64)> {
-    let counters = lease.works.iter().find_map(|work| work.counters.as_ref())?;
+    let counters = lease_counters(lease)?;
     let report = counters
         .lane_refusals_sent
         .fetch_add(1, std::sync::atomic::Ordering::Relaxed)
@@ -1432,6 +1437,8 @@ pub struct LaneLeaseContext {
     pub hashing: Option<crate::pipeline::HashingSnapshot>,
     // The job's repeated-article cache, when its files share articles.
     repeated: Option<Arc<super::repeated::RepeatedArticles>>,
+    // The job's counters, which count what its lanes hold.
+    counters: Option<Arc<crate::pipeline::queue::JobCounters>>,
 }
 
 impl LaneLeaseContext {
@@ -1459,11 +1466,83 @@ impl LaneLeaseContext {
             checkpoint_plans: std::mem::take(&mut lease.checkpoint_plans),
             hashing: lease.hashing.take(),
             repeated: lease.repeated.take(),
+            counters: lease_counters(lease).cloned(),
         }
     }
 
     pub fn depth(&self) -> usize {
         self.mode.max_depth().max(1)
+    }
+}
+
+// A lease's articles, counted as held by a lane from the moment the lane has
+// the lease until each is an article of its own (`into_articles`). A lease
+// that never gets that far (obsolete, or its dial refused) is counted until
+// the hold is dropped, after the lease was sent back.
+struct LeaseHold {
+    counters: Option<Arc<crate::pipeline::queue::JobCounters>>,
+    articles: u64,
+}
+
+impl LeaseHold {
+    fn take(lease: &DownloadBatchLease) -> Self {
+        let counters = lease_counters(lease).cloned();
+        let articles = lease.works.len() as u64;
+        if let Some(counters) = &counters {
+            counters.record_lane_took(articles);
+        }
+        Self { counters, articles }
+    }
+
+    // Cut the lease's context and queue its works on `pending`, each with its
+    // own share of this hold.
+    fn into_articles(
+        mut self,
+        mut lease: DownloadBatchLease,
+        server_idx: usize,
+        supports_pipelining: bool,
+        pending: &mut VecDeque<(DownloadWork, HeldArticle)>,
+    ) -> Arc<LaneLeaseContext> {
+        let context = Arc::new(LaneLeaseContext::from_lease(
+            &mut lease,
+            server_idx,
+            supports_pipelining,
+        ));
+        pending.extend(lease.works.into_iter().map(|work| {
+            self.articles = self.articles.saturating_sub(1);
+            (work, HeldArticle(Arc::clone(&context)))
+        }));
+        context
+    }
+}
+
+impl Drop for LeaseHold {
+    fn drop(&mut self) {
+        if let Some(counters) = &self.counters {
+            counters.record_lane_gave_up(self.articles);
+        }
+    }
+}
+
+// One article a lane holds, with the context of the lease it came from.
+// Dropping it is what stops counting the article, so no way out of a lane,
+// a panic among them, leaves one counted. Every send that settles an article
+// takes this with it and drops it once the event is on the channel.
+struct HeldArticle(Arc<LaneLeaseContext>);
+
+impl std::ops::Deref for HeldArticle {
+    type Target = LaneLeaseContext;
+
+    fn deref(&self) -> &LaneLeaseContext {
+        &self.0
+    }
+}
+
+impl Drop for HeldArticle {
+    fn drop(&mut self) {
+        if let Some(counters) = &self.0.counters {
+            counters.record_lane_gave_up(1);
+        }
     }
 }
 
@@ -1585,6 +1664,7 @@ fn stream_owned_result(
     lane: &weaver_nntp::blocking::BlockingBodyLane,
     stats_mark: &mut weaver_nntp::blocking::BlockingLaneStats,
     result: DownloadResult,
+    held: HeldArticle,
 ) -> Result<(), ()> {
     let now = lane.stats();
     let stats = stats_delta(now, *stats_mark);
@@ -1594,6 +1674,7 @@ fn stream_owned_result(
         result.lane_id,
         vec![result],
         Vec::new(),
+        held,
         stats,
         false,
     )
@@ -1790,7 +1871,10 @@ pub fn run_owned_lane(
         parked_tx,
         initial_lease,
     } = run;
-    let mut lease = initial_lease;
+    let lease = initial_lease;
+    // Counted before anything is asked of the lease. The returns below send
+    // the lease back first and drop the hold after.
+    let hold = LeaseHold::take(&lease);
 
     if !lease_is_current(&state, &nntp, &lease, None) {
         let _ = event_tx.blocking_send(OwnedDownloadLaneEvent::LeaseObsolete { lease });
@@ -1951,30 +2035,19 @@ pub fn run_owned_lane(
     // actual one. Reporting the mode the lane is *running* instead would
     // decrement a gauge it was never counted in.
     let mut booked_mode = lease.lane_mode;
-    let mut context = Arc::new(LaneLeaseContext::from_lease(
-        &mut lease,
-        server_idx,
-        supports_pipelining,
-    ));
+    let mut pending: VecDeque<(DownloadWork, HeldArticle)> = VecDeque::new();
+    let mut context = hold.into_articles(lease, server_idx, supports_pipelining, &mut pending);
     let mut park_context = Arc::clone(&context);
-    let mut pending: VecDeque<(DownloadWork, Arc<LaneLeaseContext>)> = lease
-        .works
-        .into_iter()
-        .map(|work| (work, Arc::clone(&context)))
-        .collect();
     if recovery_probe && pending.len() > 1 {
         // Release every other article's actor reservation before issuing the
         // probe. A slow recovery must not hold a normal multi-article lease.
-        let returned = pending
-            .split_off(1)
-            .into_iter()
-            .map(|(work, _)| work)
-            .collect();
+        let (returned, held): (Vec<_>, Vec<_>) = pending.split_off(1).into_iter().unzip();
         if send_owned_batch(
             &event_tx,
             context.lane_id,
             Vec::new(),
             returned,
+            held,
             weaver_nntp::blocking::BlockingLaneStats::default(),
             true,
         )
@@ -1984,7 +2057,7 @@ pub fn run_owned_lane(
             return;
         }
     }
-    let mut inflight: VecDeque<(DownloadWork, Arc<LaneLeaseContext>)> = VecDeque::new();
+    let mut inflight: VecDeque<(DownloadWork, HeldArticle)> = VecDeque::new();
     let mut pending_refill: Option<oneshot::Receiver<DownloadLaneRefillResponse>> = None;
     let mut refill_denied = false;
     // When the idle hold a mid-flight denial ended began, if it ended one.
@@ -2010,25 +2083,21 @@ pub fn run_owned_lane(
                 Ok(response) => {
                     pending_refill = None;
                     match response.lease {
-                        Some(mut next_lease) if !next_lease.works.is_empty() => {
+                        Some(next_lease) if !next_lease.works.is_empty() => {
+                            let hold = LeaseHold::take(&next_lease);
                             booked_mode = Pipeline::actual_download_lane_mode(
                                 next_lease.lane_mode,
                                 &next_lease.server_modes,
                                 server_idx,
                                 supports_pipelining,
                             );
-                            context = Arc::new(LaneLeaseContext::from_lease(
-                                &mut next_lease,
+                            context = hold.into_articles(
+                                next_lease,
                                 server_idx,
                                 supports_pipelining,
-                            ));
-                            park_context = Arc::clone(&context);
-                            pending.extend(
-                                next_lease
-                                    .works
-                                    .into_iter()
-                                    .map(|work| (work, Arc::clone(&context))),
+                                &mut pending,
                             );
+                            park_context = Arc::clone(&context);
                         }
                         // Denied mid-flight. The decision was taken while this
                         // lane's results were still landing, so it gets one
@@ -2115,6 +2184,7 @@ pub fn run_owned_lane(
                             result.lane_id,
                             vec![result],
                             Vec::new(),
+                            work_context,
                             weaver_nntp::blocking::BlockingLaneStats::default(),
                             false,
                         )
@@ -2194,7 +2264,8 @@ pub fn run_owned_lane(
             if matches!(stop, Some(LaneStop::PolicyBlocked)) && egress_quota_refused(&result.data) {
                 stop = Some(LaneStop::EgressQuota);
             }
-            if stream_owned_result(&event_tx, lane, &mut stats_mark, result).is_err() {
+            if stream_owned_result(&event_tx, lane, &mut stats_mark, result, work_context).is_err()
+            {
                 stop = Some(LaneStop::Error);
             }
         }
@@ -2275,25 +2346,21 @@ pub fn run_owned_lane(
             }
             let response = answer.expect("refill answer present after the drain-point retry");
             match response.lease {
-                Some(mut next_lease) if !next_lease.works.is_empty() => {
+                Some(next_lease) if !next_lease.works.is_empty() => {
+                    let hold = LeaseHold::take(&next_lease);
                     booked_mode = Pipeline::actual_download_lane_mode(
                         next_lease.lane_mode,
                         &next_lease.server_modes,
                         server_idx,
                         supports_pipelining,
                     );
-                    context = Arc::new(LaneLeaseContext::from_lease(
-                        &mut next_lease,
+                    context = hold.into_articles(
+                        next_lease,
                         server_idx,
                         supports_pipelining,
-                    ));
-                    park_context = Arc::clone(&context);
-                    pending.extend(
-                        next_lease
-                            .works
-                            .into_iter()
-                            .map(|work| (work, Arc::clone(&context))),
+                        &mut pending,
                     );
+                    park_context = Arc::clone(&context);
                     refill_denied = false;
                     denied_idle_since = None;
                     continue;
@@ -2391,7 +2458,7 @@ pub fn run_owned_lane(
         // Settled after the connection's verdict is read: a body the cache
         // cannot keep fails locally, which says nothing of the socket.
         settle_shared_claim(&mut shared_claim, &mut result);
-        if stream_owned_result(&event_tx, lane, &mut stats_mark, result).is_err() {
+        if stream_owned_result(&event_tx, lane, &mut stats_mark, result, work_context).is_err() {
             stop = Some(LaneStop::Error);
         }
         if !keeps_connection || meta.connection_discarded || lane.ring_is_closed() {
@@ -2420,9 +2487,11 @@ pub fn run_owned_lane(
                     unresolved_count,
                     meta.answered_pipelined,
                     work_context.retention_excludes,
-                    "lane pipeline faulted before this article's response",
+                    FetchFault::LaneFaulted,
                 );
-                if stream_owned_result(&event_tx, lane, &mut stats_mark, result).is_err() {
+                if stream_owned_result(&event_tx, lane, &mut stats_mark, result, work_context)
+                    .is_err()
+                {
                     stop = Some(LaneStop::Error);
                     break;
                 }
@@ -2432,21 +2501,23 @@ pub fn run_owned_lane(
     // A claim whose response never came is given up before anything below
     // waits: the article's next reference fetches it.
     drop(shared_claim);
+    // Nothing reads the ring after this, so a request still on it is no
+    // longer held: the barrier below waits on the pipeline, and must not
+    // wait with an article counted.
+    drop(inflight);
 
     // Return what this lane still holds before waiting on its refill. A
     // refill from a saturated lane is held in the actor until the lane has
     // fetched down below its share, and a lane parking here with a full
     // pending tail never will: its holdings only fall once these articles are
     // back in the queue. Returning them first is what lets the actor answer.
-    let unrequested_works = pending
-        .into_iter()
-        .map(|(work, _)| work)
-        .collect::<Vec<_>>();
+    let (unrequested_works, held): (Vec<_>, Vec<_>) = pending.into_iter().unzip();
     let _ = send_owned_batch(
         &event_tx,
         park_context.lane_id,
         Vec::new(),
         unrequested_works,
+        held,
         weaver_nntp::blocking::BlockingLaneStats::default(),
         false,
     );
@@ -2470,6 +2541,7 @@ pub fn run_owned_lane(
         park_context.lane_id,
         Vec::new(),
         Vec::new(),
+        (),
         stats,
         true,
     );
@@ -2519,12 +2591,14 @@ fn drain_pending_refill(
         && let Some(mut lease) = response.lease
         && !lease.works.is_empty()
     {
+        let hold = LeaseHold::take(&lease);
         let context = LaneLeaseContext::from_lease(&mut lease, server_idx, supports_pipelining);
         let _ = send_owned_batch(
             event_tx,
             lease.lane_id,
             Vec::new(),
             lease.works,
+            hold,
             weaver_nntp::blocking::BlockingLaneStats::default(),
             true,
         );
@@ -2585,6 +2659,10 @@ fn stats_delta(
 // per article would put a thread hop on the hot path — but the lane's last
 // event does: it has to be seen before the park message that follows it on a
 // different channel.
+//
+// `held` is the lane's hold on every article in the event, dropped as soon as
+// the event is on the channel: ahead of the acknowledgement, which comes only
+// when the pipeline takes its next turn.
 #[cfg_attr(
     feature = "pipeline-test-fixtures",
     expect(
@@ -2597,6 +2675,7 @@ pub fn send_owned_batch(
     lane_id: u64,
     results: Vec<DownloadResult>,
     unrequested_works: Vec<DownloadWork>,
+    held: impl Sized,
     stats: weaver_nntp::blocking::BlockingLaneStats,
     acknowledge: bool,
 ) -> Result<(), ()> {
@@ -2618,6 +2697,7 @@ pub fn send_owned_batch(
             ack,
         })
         .map_err(|_| ())?;
+    drop(held);
     if let Some(ack_rx) = ack_rx {
         ack_rx.recv().map_err(|_| ())?;
     }
@@ -2797,7 +2877,7 @@ pub fn unresolved_result(
     unresolved_count: u64,
     answered_pipelined: bool,
     retention_excludes: weaver_nntp::ServerSet,
-    message: &'static str,
+    fault: FetchFault,
 ) -> DownloadResult {
     let is_recovery = work.is_recovery;
     let completion_critical = work.completion_critical;
@@ -2809,7 +2889,7 @@ pub fn unresolved_result(
         runtime_generation,
         data: Err(DownloadError::Fetch(DownloadFailure::new(
             DownloadFailureKind::Unanswered,
-            message,
+            fault,
         ))),
         attempts: Vec::new(),
         lane_observation: Some(DownloadLaneObservation {

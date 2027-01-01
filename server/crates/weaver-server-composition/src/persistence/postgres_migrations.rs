@@ -13,11 +13,12 @@ use crate::schema_migrations::{
     history_release_name_v87, history_retention_v89, history_search_key_v88, job_attributes_v157,
     networking_bandwidth_v94, nzb_tables_v85, proxy_dns_v125, proxy_resolver_v64,
     rss_attributes_v158, script_concurrency_v58, script_instances_v55, server_limit_v92,
-    torrent_metainfo_outputs_v140, torrent_private_v126, torrent_saved_peers_v156,
-    tracker_hosts_v105, unwanted_extensions_v56,
+    stored_forms_v200, torrent_metainfo_outputs_v140, torrent_private_v126,
+    torrent_saved_peers_v156, tracker_hosts_v105, unwanted_extensions_v56,
 };
 pub(crate) use runner::max_recorded_migration_version;
 use sqlx::{AssertSqlSafe, PgPool};
+use weaver_server_db::persistence::store_fault::MigrationFault;
 use weaver_server_migrations::postgres_migrations as runner;
 use weaver_server_migrations::schema_migrations::db_err;
 
@@ -60,7 +61,8 @@ async fn run_postgres_rust_hook(
     _version: i64,
     _install_kind: MigrationInstallKind,
 ) -> Result<(), StateError> {
-    crate::migration_hook_ids::validate_migration_hook_id(hook_id).map_err(StateError::Database)?;
+    crate::migration_hook_ids::validate_migration_hook_id(hook_id)
+        .map_err(|error| StateError::from(MigrationFault::UnknownHook(error.0)))?;
     match hook_id {
         "restart_active_jobs_drop_active_segments_v28" => {
             restart_active_jobs_drop_active_segments_v28(tx).await
@@ -128,8 +130,15 @@ async fn run_postgres_rust_hook(
         candidate_attributes_v160::HOOK_ID => {
             candidate_attributes_v160::move_candidate_attributes(&mut SqlConn::Postgres(tx)).await
         }
-        other => Err(StateError::Database(format!(
-            "PostgreSQL migration hook '{other}' is not implemented"
+        stored_forms_v200::HOOK_ID => {
+            stored_forms_v200::store_one_form(
+                &mut SqlConn::Postgres(tx),
+                chrono::Utc::now().timestamp(),
+            )
+            .await
+        }
+        other => Err(StateError::from(MigrationFault::PostgresHookMissing(
+            other.to_owned(),
         ))),
     }
 }
@@ -158,6 +167,7 @@ fn implemented_postgres_rust_hooks() -> &'static [&'static str] {
         rss_attributes_v158::HOOK_ID,
         history_attributes_v159::HOOK_ID,
         candidate_attributes_v160::HOOK_ID,
+        stored_forms_v200::HOOK_ID,
     ]
 }
 
@@ -505,6 +515,434 @@ mod tests {
         .await;
     }
 
+    // 0200: a key's scope and the setup mark take the form Weaver writes, a
+    // value already in it is kept, and a key stored without a scope is a
+    // control key.
+    #[tokio::test]
+    async fn postgres_0200_stores_one_form_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(
+                    "INSERT INTO api_keys (id, name, key_hash, scope, created_at) VALUES
+                        (1, 'old', '\\x01', 'integration', 1),
+                        (2, 'read', '\\x02', 'read', 1);
+                     INSERT INTO settings (key, value)
+                        VALUES ('auth.setup_completed_v1', 'configured'),
+                               ('mcp_enabled', ' False'), ('access_mode', 'no_login ')
+                        ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            sqlx::query(
+                "INSERT INTO api_keys (id, name, key_hash, created_at) VALUES (3, 'none', $1, 1)",
+            )
+            .bind(vec![3_u8])
+            .execute(&pool)
+            .await
+            .unwrap();
+            let scopes: Vec<String> = sqlx::query_scalar("SELECT scope FROM api_keys ORDER BY id")
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+            assert_eq!(scopes, ["control", "read", "control"]);
+            let mark: String = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key = 'auth.setup_completed_v1'",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert!(mark.parse::<i64>().unwrap() > 0);
+            let forms: Vec<String> = sqlx::query_scalar(
+                "SELECT value FROM settings WHERE key IN ('access_mode', 'mcp_enabled') ORDER BY key",
+            )
+            .fetch_all(&pool)
+            .await
+            .unwrap();
+            assert_eq!(forms, ["no_login", "false"]);
+        })
+        .await;
+    }
+
+    // 0201: a source that is a path on the server leaves.
+    #[tokio::test]
+    async fn postgres_0201_drops_a_server_path_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_source_kinds_v201::{a_path, a_path_is_gone};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 200, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(a_path()))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            a_path_is_gone(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0201: an uploaded file keeps its source and its bytes.
+    #[tokio::test]
+    async fn postgres_0201_keeps_an_upload_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_source_kinds_v201::{an_upload, an_upload_is_kept};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 200, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(an_upload("'\\x010203'::bytea")))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            an_upload_is_kept(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0203: a list accepted before is the operator's own, and the release
+    // it was fetched as leaves the settings.
+    #[tokio::test]
+    async fn postgres_0203_keeps_an_accepted_list_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_starter_list_v203::{
+            an_accepted_list, it_is_the_own_list,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 202, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(an_accepted_list(
+                    "decode(repeat('01', 512), 'hex')",
+                )))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            it_is_the_own_list(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0204: a router already enabled is not asked to confirm, and System is a
+    // DNS profile the router may have.
+    #[tokio::test]
+    async fn postgres_0204_counts_an_enabled_router_as_confirmed_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_first_enable_v204::{an_i2p_proxy, confirmed};
+
+        for (mode, enabled, expected) in [("BuiltIn", true, true), ("BuiltIn", false, false)] {
+            in_scoped_schema(|pool| async move {
+                upgrade_from(&pool, 203, |pool| async move {
+                    sqlx::raw_sql(sqlx::AssertSqlSafe(an_i2p_proxy(mode, enabled)))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                let system = sqlx::query_scalar::<_, String>(
+                    "SELECT pg_get_constraintdef(oid) FROM pg_constraint
+                      WHERE conrelid = 'i2p_router_settings'::regclass
+                        AND conname = 'i2p_router_settings_dns_profile_id_check'",
+                )
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+                assert!(system.contains(">= 0"), "{system}");
+                assert_eq!(
+                    confirmed(&StoreDatastore::Postgres { pool }).await,
+                    expected
+                );
+            })
+            .await;
+        }
+    }
+
+    // 0205: what a release check found moves to a row of its own.
+    #[tokio::test]
+    async fn postgres_0205_moves_a_release_check_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_first_enable_v204::{
+            A_RELEASE_CHECK, the_check_has_its_row,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 204, |pool| async move {
+                sqlx::raw_sql(A_RELEASE_CHECK).execute(&pool).await.unwrap();
+            })
+            .await;
+            the_check_has_its_row(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0206: a link holds its secret, and leaves with its owner.
+    #[tokio::test]
+    async fn postgres_0206_links_hold_their_secret_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::secret_links_v206::{
+            OWNERS, links_hold_their_secret_and_leave_with_their_owner,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 205, |pool| async move {
+                sqlx::raw_sql(OWNERS).execute(&pool).await.unwrap();
+            })
+            .await;
+            links_hold_their_secret_and_leave_with_their_owner(&StoreDatastore::Postgres { pool })
+                .await;
+        })
+        .await;
+    }
+
+    // 0207: a feed that had failed keeps its text.
+    #[tokio::test]
+    async fn postgres_0207_a_failed_feed_keeps_its_text_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rss_feed_faults_v207::{
+            A_FAILED_FEED, the_feed_keeps_its_text,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 206, |pool| async move {
+                sqlx::raw_sql(A_FAILED_FEED).execute(&pool).await.unwrap();
+            })
+            .await;
+            the_feed_keeps_its_text(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0208: browsing I2P sites starts off, and is held from there.
+    #[tokio::test]
+    async fn postgres_0208_browsing_starts_off_and_is_held_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_browsing_v208::browsing_starts_off_and_is_held;
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 207, |_| async {}).await;
+            browsing_starts_off_and_is_held(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0209: I2P sites marked as favourites come first, and are bounded.
+    #[tokio::test]
+    async fn postgres_0209_favorites_come_first_and_are_bounded_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_site_favorites_v209::{
+            favorites_are_bounded, favorites_come_first_and_outlast_the_book,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 208, |_| async {}).await;
+            favorites_come_first_and_outlast_the_book(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 208, |_| async {}).await;
+            favorites_are_bounded(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0211: what was chosen for each I2P site's scripts is held, those off
+    // before it with it, and the oldest goes first.
+    #[tokio::test]
+    async fn postgres_0211_holds_what_was_chosen_for_a_sites_scripts_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_site_scripts_v211::{
+            OFF_BEFORE, scripts_are_as_last_chosen, scripts_off_before_stay_off,
+            the_site_set_longest_ago_goes_first,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 210, |pool| async move {
+                sqlx::query(OFF_BEFORE).execute(&pool).await.unwrap();
+            })
+            .await;
+            scripts_off_before_stay_off(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 210, |_| async {}).await;
+            scripts_are_as_last_chosen(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 210, |_| async {}).await;
+            the_site_set_longest_ago_goes_first(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0214: a failed poll stored without its cause takes the code of one not
+    // known.
+    #[tokio::test]
+    async fn postgres_0214_a_failure_without_a_cause_takes_one_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rss_feed_fault_backfill_v214::{
+            FEEDS, only_a_failure_without_a_cause_takes_one,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 213, |pool| async move {
+                sqlx::raw_sql(FEEDS).execute(&pool).await.unwrap();
+            })
+            .await;
+            only_a_failure_without_a_cause_takes_one(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0212: the icon of a site shown is held as last saved, and the oldest goes
+    // first.
+    #[tokio::test]
+    async fn postgres_0212_holds_the_icons_of_sites_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::i2p_site_icons_v212::{
+            an_own_site_takes_its_icon_with_it, icons_are_as_last_saved,
+            the_icon_saved_longest_ago_goes_first,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 211, |_| async {}).await;
+            icons_are_as_last_saved(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 211, |_| async {}).await;
+            the_icon_saved_longest_ago_goes_first(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 211, |_| async {}).await;
+            an_own_site_takes_its_icon_with_it(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0213: a failed upgrade run stored without its cause takes the one its
+    // text says.
+    #[tokio::test]
+    async fn postgres_0213_a_failed_upgrade_takes_its_cause_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::upgrade_run_failure_v213::{
+            RUNS, held, the_run_has_the_cause,
+        };
+
+        for (status, error, cause) in RUNS {
+            in_scoped_schema(|pool| async move {
+                upgrade_from(&pool, 212, |pool| async move {
+                    sqlx::raw_sql(AssertSqlSafe(held(status, error)))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                the_run_has_the_cause(&StoreDatastore::Postgres { pool }, cause).await;
+            })
+            .await;
+        }
+    }
+
+    // 0200: a tracker rule's client is one a torrent may go as.
+    #[tokio::test]
+    async fn postgres_0200_rewrites_a_rules_client_when_configured() {
+        use crate::schema_migrations::stored_forms_v200::tests::{PRESENT_CLIENTS, RULE_CLIENTS};
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(RULE_CLIENTS).execute(&pool).await.unwrap();
+            })
+            .await;
+            let clients: Vec<Option<String>> =
+                sqlx::query_scalar("SELECT client FROM tracker_rules ORDER BY id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            let clients: Vec<_> = clients.iter().map(Option::as_deref).collect();
+            assert_eq!(clients, PRESENT_CLIENTS);
+        })
+        .await;
+    }
+
+    // 0200: each failed job is given the code of its cause.
+    #[tokio::test]
+    async fn postgres_0200_codes_each_failure_when_configured() {
+        use crate::schema_migrations::stored_forms_v200::tests::{
+            HISTORY_CAUSES, OLDER_FAILURES, QUEUE_CAUSES, assert_coded_facts,
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    OLDER_FAILURES.replace("X'00'", "'\\x00'::bytea"),
+                ))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            for (table, expected) in [
+                ("job_history", HISTORY_CAUSES.as_slice()),
+                ("active_jobs", QUEUE_CAUSES.as_slice()),
+            ] {
+                let stored: Vec<(i64, Option<String>)> = sqlx::query_as(sqlx::AssertSqlSafe(
+                    format!("SELECT job_id, failure_cause FROM {table} ORDER BY job_id"),
+                ))
+                .fetch_all(&pool)
+                .await
+                .unwrap();
+                assert_eq!(
+                    stored
+                        .iter()
+                        .map(|(id, code)| (*id, code.as_deref()))
+                        .collect::<Vec<_>>(),
+                    expected,
+                    "{table}"
+                );
+            }
+            let facts: String = sqlx::query_scalar(
+                "SELECT post_processing_outcome FROM active_jobs WHERE job_id = 104",
+            )
+            .fetch_one(&pool)
+            .await
+            .unwrap();
+            assert_coded_facts(&facts);
+        })
+        .await;
+    }
+
+    // 0200: why the feed gave a post up is kept as its kind and figures.
+    #[tokio::test]
+    async fn postgres_0200_rewrites_each_feed_verdict_when_configured() {
+        use crate::schema_migrations::stored_forms_v200::tests::{
+            OLDER_VERDICTS, assert_present_verdicts,
+        };
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 199, |pool| async move {
+                sqlx::raw_sql(sqlx::AssertSqlSafe(
+                    OLDER_VERDICTS.replace("X'00'", "'\\x00'::bytea"),
+                ))
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let stored: Vec<(i64, Option<String>)> =
+                sqlx::query_as("SELECT job_id, feed_verdict FROM active_jobs ORDER BY job_id")
+                    .fetch_all(&pool)
+                    .await
+                    .unwrap();
+            assert_present_verdicts(&stored);
+        })
+        .await;
+    }
+
     // 0121: a torrent row carries its removal, NULL unless one is under
     // way, and the torrents being removed are found by a partial index.
     #[tokio::test]
@@ -610,6 +1048,69 @@ mod tests {
                 partial.contains("WHERE (decision = 'waiting'::text)"),
                 "{partial}"
             );
+        })
+        .await;
+    }
+
+    // 0185: history's files are no longer looked up by path; what each entry
+    // lists stays.
+    #[tokio::test]
+    async fn postgres_0185_drops_the_lookup_of_history_files_by_path_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 184, |pool| async move {
+                let indexes = indexes_of(&pool, "job_history_files").await;
+                assert!(indexes.contains_key("idx_job_history_files_path"));
+                sqlx::query("INSERT INTO job_history_files (job_id, path) VALUES (1, '/files/a')")
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            let indexes = indexes_of(&pool, "job_history_files").await;
+            assert!(!indexes.contains_key("idx_job_history_files_path"));
+            let kept: i64 = sqlx::query_scalar("SELECT COUNT(*) FROM job_history_files")
+                .fetch_one(&pool)
+                .await
+                .unwrap();
+            assert_eq!(kept, 1);
+        })
+        .await;
+    }
+
+    // 0186: sessions kept before the sign-in provider were signed in with the
+    // password, and there is at most one provider.
+    #[tokio::test]
+    async fn postgres_0186_keeps_password_sessions_when_configured() {
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 185, |pool| async move {
+                sqlx::query(
+                    "INSERT INTO browser_sessions
+                        (token_hash, csrf_verifier, origin, remembered, created_at, expires_at)
+                     VALUES ('session', 'verifier', 'http://localhost', TRUE, 1, 4102444800)",
+                )
+                .execute(&pool)
+                .await
+                .unwrap();
+            })
+            .await;
+            let kept: (String, Option<String>) =
+                sqlx::query_as("SELECT sign_in, sign_in_subject FROM browser_sessions")
+                    .fetch_one(&pool)
+                    .await
+                    .unwrap();
+            assert_eq!(kept, ("password".to_owned(), None));
+            for (id, kept) in [(1_i64, true), (1, false), (2, false)] {
+                let saved = sqlx::query(
+                    "INSERT INTO oidc_provider
+                        (id, display_name, issuer, client_id, client_secret, extra_scopes,
+                         groups_claim, enabled, password_login_disabled)
+                     VALUES ($1, 'n', 'i', 'c', 's', '', 'groups', FALSE, FALSE)",
+                )
+                .bind(id)
+                .execute(&pool)
+                .await;
+                assert_eq!(saved.is_ok(), kept, "id {id}");
+            }
         })
         .await;
     }
@@ -1313,7 +1814,7 @@ mod tests {
 
         // Row 1: well-formed metadata array with a public attribute plus the two
         // diagnostic-only keys that 0027 excludes and 0030 strips.
-        let good_metadata = serde_json::to_string(&vec![
+        let good_metadata = weaver_json::to_string(&vec![
             ("*scryer_title_id".to_string(), "title-a".to_string()),
             (
                 "__weaver_diagnostic_source_job_id".to_string(),

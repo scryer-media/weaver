@@ -55,6 +55,14 @@ pub(crate) const RECOVERY: [(&[u8; 8], RecoveryKind); 2] = [
     (b"PAR3\0PKT", RecoveryKind::Par3),
 ];
 
+// Where a span of `len` bytes from `at` ends, when a position can say so. A
+// span is told from its own start by a signed shift, so the start must fit
+// one, and the end must fit a position.
+pub(crate) fn span_end(at: u64, len: u64) -> Option<u64> {
+    i64::try_from(at).ok()?;
+    at.checked_add(len)
+}
+
 // The object for a kind this crate has, or `None` for one it has not. An
 // object that decodes as it places, as a 7z store parses its header, holds
 // to what `budget` grants it.
@@ -69,7 +77,7 @@ pub fn build(kind: Kind, id: ObjectId, budget: Budget) -> Option<Box<dyn Object>
         Kind::Sfv => Some(Box::new(sfv::Sfv::new(id))),
         Kind::RarRecovery => Some(Box::new(rar_recovery::RarRecovery::new(id))),
         Kind::RarRecord => Some(Box::new(rar_record::RarRecord::new())),
-        Kind::Tar => Some(Box::new(tar::Tar::new())),
+        Kind::Tar => Some(Box::new(tar::Tar::new().within(budget))),
         Kind::Xz => Some(Box::new(stream::XzStream::new().within(budget))),
         Kind::Gzip => Some(Box::new(stream::GzipStream::new().within(budget))),
         Kind::Bzip2 => Some(Box::new(stream::Bzip2Stream::new().within(budget))),
@@ -77,7 +85,7 @@ pub fn build(kind: Kind, id: ObjectId, budget: Budget) -> Option<Box<dyn Object>
         Kind::Brotli => Some(Box::new(stream::BrotliStream::new().within(budget))),
         Kind::Deflate => Some(Box::new(stream::DeflateStream::new().within(budget))),
         Kind::Split => Some(Box::new(split_store::SplitStore::new())),
-        Kind::Zip => Some(Box::new(zip::Zip::new())),
+        Kind::Zip => Some(Box::new(zip::Zip::new().within(budget))),
         Kind::ZipEngine => Some(Box::new(zip_engine::ZipEngine::new())),
     }
 }
@@ -108,7 +116,7 @@ pub fn restore(facts: &Facts, budget: Budget) -> Result<Box<dyn Object>, Restore
         Kind::Sfv => back::<sfv::Sfv>(facts),
         Kind::RarRecovery => back::<rar_recovery::RarRecovery>(facts),
         Kind::RarRecord => back::<rar_record::RarRecord>(facts),
-        Kind::Tar => back::<tar::Tar>(facts),
+        Kind::Tar => Ok(Box::new(facts.read::<tar::Tar>(facts.kind)?.within(budget))),
         Kind::Xz => streamed::<stream::Xz>(facts, budget),
         Kind::Gzip => streamed::<stream::Gzip>(facts, budget),
         Kind::Bzip2 => streamed::<stream::Bzip2>(facts, budget),
@@ -116,7 +124,7 @@ pub fn restore(facts: &Facts, budget: Budget) -> Result<Box<dyn Object>, Restore
         Kind::Brotli => streamed::<stream::Brotli>(facts, budget),
         Kind::Deflate => streamed::<stream::Deflate>(facts, budget),
         Kind::Split => back::<split_store::SplitStore>(facts),
-        Kind::Zip => back::<zip::Zip>(facts),
+        Kind::Zip => Ok(Box::new(facts.read::<zip::Zip>(facts.kind)?.within(budget))),
         Kind::ZipEngine => back::<zip_engine::ZipEngine>(facts),
     }
 }

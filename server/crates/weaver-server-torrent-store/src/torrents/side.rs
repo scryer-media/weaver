@@ -20,12 +20,10 @@
 // one, a piece or two for each such file's ends, so the file stays small.
 
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
 use std::io;
-use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use super::files::{read_exact_at, write_all_at};
+use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
 
 const MAGIC: u32 = 0x5744_5353;
 const HEAD_MAGIC: u32 = 0x5744_5348;
@@ -33,7 +31,7 @@ const TAG: u64 = 8;
 
 pub struct Side {
     // None: no side store, and no file is set aside.
-    path: Option<PathBuf>,
+    path: Option<Location>,
     slot_len: u64,
     // Where the first slot starts, after the head.
     base: u64,
@@ -97,24 +95,22 @@ fn untag(tag: [u8; TAG as usize]) -> Option<u32> {
     (magic == MAGIC && piece > 0).then(|| piece - 1)
 }
 
-fn open_for_write(path: &Path) -> io::Result<File> {
-    let open = || {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(path)
-    };
-    match open() {
-        Err(error) if error.kind() == io::ErrorKind::NotFound => {
-            if let Some(parent) = path.parent() {
-                std::fs::create_dir_all(parent)?;
+fn open_for_write(at: &Location) -> io::Result<DiskFile> {
+    let disk = Disk::local();
+    match disk.open_blocking(at, OpenMode::ReadWrite) {
+        Err(error) if error.cause() == Cause::NotFound => {
+            if let Some(parent) = at.above() {
+                disk.create_dir_all_blocking(parent)?;
             }
-            open()
+            Ok(disk.open_blocking(at, OpenMode::ReadWrite)?)
         }
-        opened => opened,
+        opened => Ok(opened?),
     }
+}
+
+// The store's file, which is there: never made.
+fn open_existing(at: &Location) -> io::Result<DiskFile> {
+    Ok(Disk::local().open_blocking(at, OpenMode::Existing)?)
 }
 
 impl Side {
@@ -155,9 +151,9 @@ impl Side {
     // (libtorrent takes such a part file as empty and writes over it,
     // `part_file::part_file`, part_file.cpp:87-118 at v2.0.15). A file
     // that cannot be opened or read is an error.
-    pub fn open(path: PathBuf, piece_length: u64, files: usize) -> io::Result<Self> {
+    pub fn open(path: Location, piece_length: u64, files: usize) -> io::Result<Self> {
         let mut side = Self::empty(piece_length, files);
-        match File::open(&path) {
+        match Disk::local().open_blocking(&path, OpenMode::Read) {
             Ok(file) => {
                 if let Some(reason) = side.load(&file)? {
                     drop(file);
@@ -166,8 +162,8 @@ impl Side {
                     side.reset = Some(reason);
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(error),
+            Err(error) if error.cause() == Cause::NotFound => {}
+            Err(error) => return Err(error.into()),
         }
         side.path = Some(path);
         Ok(side)
@@ -175,15 +171,15 @@ impl Side {
 
     // The head and slots of `file`, or why it is not this torrent's side
     // store; nothing is taken from it then.
-    fn load(&mut self, file: &File) -> io::Result<Option<&'static str>> {
-        let len = file.metadata()?.len();
+    fn load(&mut self, file: &DiskFile) -> io::Result<Option<&'static str>> {
+        let len = file.len()?;
         let mut found = vec![0; self.base as usize];
-        match read_exact_at(file, 0, &mut found) {
+        match file.read_exact_at(0, &mut found) {
             Ok(()) => {}
-            Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+            Err(error) if error.cause() == Cause::Other(io::ErrorKind::UnexpectedEof) => {
                 return Ok(Some("its head is short"));
             }
-            Err(error) => return Err(error),
+            Err(error) => return Err(error.into()),
         }
         let magic = u32::from_le_bytes(found[..4].try_into().unwrap_or_default());
         let count = u32::from_le_bytes(found[4..8].try_into().unwrap_or_default());
@@ -201,10 +197,10 @@ impl Side {
         for slot in 0..slots {
             let mut found = [0; TAG as usize];
             let at = self.base + u64::from(slot) * self.slot_len;
-            let piece = match read_exact_at(file, at, &mut found) {
+            let piece = match file.read_exact_at(at, &mut found) {
                 Ok(()) => untag(found),
-                Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => None,
-                Err(error) => return Err(error),
+                Err(error) if error.cause() == Cause::Other(io::ErrorKind::UnexpectedEof) => None,
+                Err(error) => return Err(error.into()),
             };
             match piece {
                 Some(piece) if !self.slots.contains_key(&piece) => {
@@ -222,8 +218,8 @@ impl Side {
         self.reset
     }
 
-    pub fn path(&self) -> Option<&Path> {
-        self.path.as_deref()
+    pub fn path(&self) -> Option<&Location> {
+        self.path.as_ref()
     }
 
     // Whether the piece's bytes of the files set aside are here: kept, or
@@ -243,8 +239,8 @@ impl Side {
         pieces
     }
 
-    fn file_path(&self) -> io::Result<&Path> {
-        self.path.as_deref().ok_or_else(|| {
+    fn file_path(&self) -> io::Result<&Location> {
+        self.path.as_ref().ok_or_else(|| {
             io::Error::new(io::ErrorKind::Unsupported, "the torrent has no side store")
         })
     }
@@ -262,8 +258,8 @@ impl Side {
             return Ok(());
         }
         if self.made {
-            let file = OpenOptions::new().write(true).open(self.file_path()?)?;
-            write_all_at(&file, 0, &head(aside))?;
+            let file = open_existing(self.file_path()?)?;
+            file.write_all_at(0, &head(aside))?;
         }
         self.recorded = aside.to_vec();
         self.covered = None;
@@ -277,8 +273,8 @@ impl Side {
     pub fn keep(&mut self, piece: u32, held: &[u8], aside: &Arc<Vec<bool>>) -> io::Result<()> {
         let (file, slot) = self.open_slot(piece, aside)?;
         let at = self.at(slot);
-        write_all_at(&file, at + TAG, held)?;
-        write_all_at(&file, at, &tag(Some(piece)))?;
+        file.write_all_at(at + TAG, held)?;
+        file.write_all_at(at, &tag(Some(piece)))?;
         let arriving = self.pending.remove(&piece).is_some();
         if self.slots.insert(piece, slot).is_none() && !arriving {
             self.taken(slot);
@@ -301,13 +297,13 @@ impl Side {
         let start = self.at(slot);
         if let std::collections::hash_map::Entry::Vacant(pending) = self.pending.entry(piece) {
             // A free slot may still carry the tag of a piece it held.
-            write_all_at(&file, start, &tag(None))?;
+            file.write_all_at(start, &tag(None))?;
             pending.insert(slot);
             if !self.slots.contains_key(&piece) {
                 self.taken(slot);
             }
         }
-        write_all_at(&file, start + TAG + at, bytes)
+        Ok(file.write_all_at(start + TAG + at, bytes)?)
     }
 
     // The piece still arriving verified: its slot is tagged, and it is
@@ -316,8 +312,8 @@ impl Side {
         let Some(slot) = self.pending.get(&piece).copied() else {
             return Ok(());
         };
-        let file = OpenOptions::new().write(true).open(self.file_path()?)?;
-        write_all_at(&file, self.at(slot), &tag(Some(piece)))?;
+        let file = open_existing(self.file_path()?)?;
+        file.write_all_at(self.at(slot), &tag(Some(piece)))?;
         self.pending.remove(&piece);
         self.slots.insert(piece, slot);
         Ok(())
@@ -340,7 +336,7 @@ impl Side {
     // The store's file open for writing, its head naming every file
     // `aside` sets aside, and the slot the piece goes in: the one it is
     // in, or the next free one. The files are scanned once per selection.
-    fn open_slot(&mut self, piece: u32, aside: &Arc<Vec<bool>>) -> io::Result<(File, u32)> {
+    fn open_slot(&mut self, piece: u32, aside: &Arc<Vec<bool>>) -> io::Result<(DiskFile, u32)> {
         let file = open_for_write(self.file_path()?)?;
         let covered = self.made
             && self
@@ -367,7 +363,7 @@ impl Side {
                     .zip(aside.iter())
                     .map(|(was, is)| *was || *is)
                     .collect();
-                write_all_at(&file, 0, &head(&named))?;
+                file.write_all_at(0, &head(&named))?;
                 self.recorded = named;
                 self.made = true;
             }
@@ -395,12 +391,8 @@ impl Side {
                     "the piece is not in the side store",
                 )
             })?;
-        let file = File::open(self.file_path()?)?;
-        read_exact_at(
-            &file,
-            self.base + u64::from(*slot) * self.slot_len + TAG + at,
-            out,
-        )
+        let file = Disk::local().open_blocking(self.file_path()?, OpenMode::Read)?;
+        Ok(file.read_exact_at(self.base + u64::from(*slot) * self.slot_len + TAG + at, out)?)
     }
 
     // The piece kept here no longer: its slot's tag is cleared, and the slot
@@ -414,21 +406,17 @@ impl Side {
         let Some(slot) = self.slots.get(&piece).copied() else {
             return Ok(());
         };
-        let file = OpenOptions::new().write(true).open(self.file_path()?)?;
-        write_all_at(
-            &file,
-            self.base + u64::from(slot) * self.slot_len,
-            &tag(None),
-        )?;
+        let file = open_existing(self.file_path()?)?;
+        file.write_all_at(self.base + u64::from(slot) * self.slot_len, &tag(None))?;
         self.slots.remove(&piece);
         self.free.push(slot);
         Ok(())
     }
 
     // The side store gone with its torrent; none there is nothing to do.
-    pub fn remove(path: &Path) -> io::Result<()> {
-        match std::fs::remove_file(path) {
-            Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
+    pub fn remove(at: &Location) -> io::Result<()> {
+        match Disk::local().remove_file_blocking(at) {
+            Err(error) if error.cause() != Cause::NotFound => Err(error.into()),
             _ => Ok(()),
         }
     }
@@ -465,7 +453,7 @@ mod tests {
         ];
         let run = |name: &str, fresh: bool| {
             let path = dir.path().join(name);
-            let mut side = Side::open(path.clone(), 4, FILES).unwrap();
+            let mut side = Side::open(Location::local(path.clone()), 4, FILES).unwrap();
             for (aside, pieces) in &steps {
                 let Some(aside) = aside else {
                     side.record(&fewer).unwrap();
@@ -508,7 +496,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work").join("t.side");
         let aside = sel(&[false, true]);
-        let mut side = Side::open(path.clone(), 4, 2).unwrap();
+        let mut side = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         side.keep_block(5, 2, b"cd", &aside).unwrap();
         side.keep_block(5, 0, b"ab", &aside).unwrap();
         assert!(side.holds(5));
@@ -516,10 +504,15 @@ mod tests {
         let mut out = [0; 4];
         side.read(5, 0, &mut out).unwrap();
         assert_eq!(&out, b"abcd");
-        assert!(Side::open(path.clone(), 4, 2).unwrap().pieces().is_empty());
+        assert!(
+            Side::open(Location::local(path.clone()), 4, 2)
+                .unwrap()
+                .pieces()
+                .is_empty()
+        );
 
         side.seal(5).unwrap();
-        let again = Side::open(path.clone(), 4, 2).unwrap();
+        let again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert_eq!(again.pieces(), [5]);
         again.read(5, 0, &mut out).unwrap();
         assert_eq!(&out, b"abcd");
@@ -530,14 +523,24 @@ mod tests {
         assert!(!side.holds(6));
         side.keep_block(7, 0, b"ijkl", &aside).unwrap();
         side.seal(7).unwrap();
-        assert_eq!(Side::open(path.clone(), 4, 2).unwrap().pieces(), [5, 7]);
+        assert_eq!(
+            Side::open(Location::local(path.clone()), 4, 2)
+                .unwrap()
+                .pieces(),
+            [5, 7]
+        );
         assert_eq!(side.count, 2);
 
         // Piece 5 dropped, its slot taken by 8 arriving: a restart before 8
         // verifies finds neither.
         side.drop_piece(5).unwrap();
         side.keep_block(8, 0, b"mn", &aside).unwrap();
-        assert_eq!(Side::open(path.clone(), 4, 2).unwrap().pieces(), [7]);
+        assert_eq!(
+            Side::open(Location::local(path.clone()), 4, 2)
+                .unwrap()
+                .pieces(),
+            [7]
+        );
         assert_eq!(side.count, 2);
     }
 
@@ -548,14 +551,14 @@ mod tests {
     fn pieces_kept_are_found_again_by_their_tags() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("work").join("t.side");
-        let mut side = Side::open(path.clone(), 4, 2).unwrap();
+        let mut side = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert!(!path.exists());
         side.keep(7, b"abcd", &sel(&[false, true])).unwrap();
         side.keep(2, b"efgh", &sel(&[false, true])).unwrap();
         side.drop_piece(7).unwrap();
         // A file no longer set aside stays named until it is recorded so.
         side.keep(9, b"ijkl", &sel(&[true, false])).unwrap();
-        let mut again = Side::open(path.clone(), 4, 2).unwrap();
+        let mut again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert_eq!(again.pieces(), [2, 9]);
         assert!(again.recorded(0) && again.recorded(1));
         let mut out = [0; 2];
@@ -566,11 +569,11 @@ mod tests {
             head_len(2) + 2 * (TAG + 4)
         );
         again.record(&[true, false]).unwrap();
-        let again = Side::open(path.clone(), 4, 2).unwrap();
+        let again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
         assert!(again.recorded(0) && !again.recorded(1));
         assert!(again.reset().is_none());
-        Side::remove(&path).unwrap();
-        Side::remove(&path).unwrap();
+        Side::remove(&Location::local(&path)).unwrap();
+        Side::remove(&Location::local(&path)).unwrap();
         assert!(!path.exists());
     }
 
@@ -583,7 +586,7 @@ mod tests {
     fn a_file_that_is_not_this_side_store_opens_empty() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.side");
-        let mut other = Side::open(path.clone(), 4, 3).unwrap();
+        let mut other = Side::open(Location::local(path.clone()), 4, 3).unwrap();
         other.keep(5, b"abcd", &sel(&[false, true, false])).unwrap();
         other.keep(6, b"efgh", &sel(&[false, true, false])).unwrap();
         let three = std::fs::read(&path).unwrap();
@@ -598,7 +601,7 @@ mod tests {
         ];
         for (reason, bytes) in cases {
             std::fs::write(&path, &bytes).unwrap();
-            let mut side = Side::open(path.clone(), 4, 2).unwrap();
+            let mut side = Side::open(Location::local(path.clone()), 4, 2).unwrap();
             assert_eq!(side.reset(), Some(reason));
             assert!(side.is_empty());
             assert!(!side.recorded(0) && !side.recorded(1));
@@ -607,7 +610,7 @@ mod tests {
             let mut out = [0; 4];
             side.read(6, 0, &mut out).unwrap();
             assert_eq!(&out, b"ijkl");
-            let again = Side::open(path.clone(), 4, 2).unwrap();
+            let again = Side::open(Location::local(path.clone()), 4, 2).unwrap();
             assert!(again.reset().is_none());
             assert_eq!(again.pieces(), [6]);
             assert!(again.recorded(1));
@@ -625,7 +628,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("t.side");
         std::fs::create_dir(&path).unwrap();
-        assert!(Side::open(path.clone(), 4, 2).is_err());
+        assert!(Side::open(Location::local(path.clone()), 4, 2).is_err());
         assert!(path.is_dir());
     }
 }

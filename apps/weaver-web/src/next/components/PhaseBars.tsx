@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobStatus } from "@/lib/status-tokens";
 import { memo, useEffect, useMemo, useRef, useState } from "react";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { JobData, JobPhase, JobPhaseProgressData } from "@/lib/job-types";
@@ -25,7 +26,7 @@ import {
 
 export interface JobProgressView {
   /** The status to label the job with, which trails a brief change. */
-  status: string;
+  status: JobStatus;
   /** The phases that have a bar, in pipeline order. None falls back to one bar for the job. */
   bars: JobPhaseProgressData[];
 }
@@ -157,6 +158,7 @@ const PHASE_LABEL_KEY: Record<JobPhase, string> = {
   REPAIRING: "phase.repairing",
   EXTRACTING: "phase.extracting",
   MOVING: "phase.moving",
+  SENDING: "phase.sending",
 };
 
 /**

@@ -7,8 +7,13 @@ import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
 import type { TorrentSummaryData } from "@/lib/torrents";
-import { isActiveStatus, statusToken } from "@/lib/status-tokens";
+import {
+  isActiveStatus,
+  statusToken,
+  type JobStatus,
+} from "@/lib/status-tokens";
 import { Square } from "@/next/components/chrome";
+import type { MenuPoint } from "@/next/components/ContextMenu";
 import { CheckBox } from "@/next/components/controls";
 import { Icon } from "@/next/components/icons";
 import { useHoldToPick } from "@/next/components/use-hold-to-pick";
@@ -37,6 +42,7 @@ export const DownloadCard = memo(function DownloadCard({
   onPick,
   onOpen,
   onPause,
+  onMenu,
   statusLabel,
   held,
   hold,
@@ -52,7 +58,9 @@ export const DownloadCard = memo(function DownloadCard({
   onPick: (id: number) => void;
   onOpen: (id: number) => void;
   onPause: (id: number, paused: boolean) => void;
-  statusLabel: (status: string) => string;
+  /** Open the card's menu at a point, for a mouse's right click. */
+  onMenu: (id: number, at: MenuPoint) => void;
+  statusLabel: (status: JobStatus) => string;
   held: string | null;
   hold: string | null;
   statusTitle?: string;
@@ -71,7 +79,13 @@ export const DownloadCard = memo(function DownloadCard({
   );
   const name = formatJobReleaseName(job);
   const isPaused = statusToken(job.status) === "paused";
-  const touch = useHoldToPick({ id: job.id, selecting, onPick, onOpen });
+  const touch = useHoldToPick({
+    id: job.id,
+    selecting,
+    onPick,
+    onOpen,
+    onMenu,
+  });
   return (
     <div
       data-testid={torrentIds.queueRow(job.id)}

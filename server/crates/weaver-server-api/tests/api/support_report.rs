@@ -6,15 +6,17 @@
 use weaver_server_core::jobs::JobsSupportFactsPersistenceQueries;
 use weaver_server_core::jobs::persistence::JobsPersistenceQueries;
 use weaver_server_core::jobs::repository::JobsRepositoryQueries;
+use weaver_server_disk::store::Location;
 
 use std::io::Write;
 use std::path::PathBuf;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use async_graphql::{Request, UploadValue, Variables};
 use base64::Engine;
+use graphql_turbo::{Request, UploadValue, Variables};
 use serde_json::json;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::{ActiveJob, JobHistoryRow, JobId};
 
 const SENTINEL: &str = "wkxsentinel";
@@ -55,14 +57,14 @@ fn seed_history_job_with_facts(h: &TestHarness, job_id: u64, facts: Option<Strin
         nzb_path: PathBuf::from(format!("/data/{SENTINEL}.nzb")),
         nzb_zstd: weaver_server_core::ingest::compress_nzb_bytes(sentinel_nzb().as_bytes())
             .unwrap(),
-        output_dir: PathBuf::from(format!("/data/{SENTINEL}")),
+        output_dir: Location::local(PathBuf::from(format!("/data/{SENTINEL}"))),
         created_at: 1_767_000_000,
         category: None,
         metadata: vec![],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: weaver_server_core::jobs::model::ActiveStatus::Downloading,
+        download_state: weaver_server_core::jobs::model::DownloadState::Downloading,
+        post_state: weaver_server_core::jobs::model::PostState::Idle,
+        run_state: weaver_server_core::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -77,11 +79,14 @@ fn seed_history_job_with_facts(h: &TestHarness, job_id: u64, facts: Option<Strin
     h.db.archive_job(
         JobId(job_id),
         &JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Nzb,
             job_id,
             job_hash: None,
             name: SENTINEL.to_string(),
-            status: "complete".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 2_000,
             downloaded_bytes: 2_000,
@@ -125,11 +130,17 @@ async fn read_scope_can_read_a_job_support_report() {
 
 #[tokio::test]
 async fn a_job_support_report_carries_the_demotion_and_article_gaps() {
+    use weaver_server_core::jobs::give_up_reason::GiveUpReason;
+    use weaver_server_core::jobs::model::ActiveStatus;
     use weaver_server_core::jobs::support_facts::{GapKind, GapPosition, JobSupportFacts};
 
     let h = TestHarness::new().await;
     let mut facts = JobSupportFacts::default();
-    facts.note_demotion("par2_damaged", "downloading", 1_767_000_005);
+    facts.note_demotion(
+        GiveUpReason::Unrepairable,
+        ActiveStatus::Downloading,
+        1_767_000_005,
+    );
     facts.note_gap(GapKind::Missing, GapPosition(0, 1));
     facts.note_gap_servers([3]);
     seed_history_job_with_facts(&h, 42, facts.to_storage_json());
@@ -145,7 +156,7 @@ async fn a_job_support_report_carries_the_demotion_and_article_gaps() {
     assert_redacted(report);
     let text = report["text"].as_str().unwrap();
     assert!(
-        text.contains("  demoted par2_damaged  in downloading  sets 1"),
+        text.contains("  demoted unrepairable  in downloading  sets 1"),
         "{text}"
     );
     assert!(
@@ -154,7 +165,7 @@ async fn a_job_support_report_carries_the_demotion_and_article_gaps() {
     );
     assert!(text.contains("  gap at f01#2"), "{text}");
     let json: serde_json::Value = serde_json::from_str(report["json"].as_str().unwrap()).unwrap();
-    assert_eq!(json["job"]["demotion"]["reason"], "par2_damaged");
+    assert_eq!(json["job"]["demotion"]["reason"], "unrepairable");
     assert_eq!(json["job"]["gaps"]["missing"], 1);
     assert_eq!(json["job"]["gaps"]["sample"][0], "f01#2");
 }
@@ -169,12 +180,8 @@ async fn unknown_job_reports_not_found() {
         )
         .await;
     assert_has_errors(&response);
-    let code = response.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"))
-        .cloned();
-    assert_eq!(code, Some(async_graphql::Value::from("NOT_FOUND")));
+    let code = response.errors[0].extensions().get("code").cloned();
+    assert_eq!(code, Some(graphql_turbo::Value::from("NOT_FOUND")));
 }
 
 #[tokio::test]
@@ -209,17 +216,17 @@ async fn analyze_accepts_an_upload_and_refuses_two_sources() {
     )
     .data(CallerScope::Read)
     .data(CallerIdentity::Local([9; 32]))
-    .variables(Variables::from_json(
-        json!({ "input": { "nzbUpload": null } }),
-    ));
-    request.set_upload(
+    .variables(
+        serde_json::from_value::<Variables>(json!({ "input": { "nzbUpload": null } })).unwrap(),
+    );
+    assert!(request.set_upload(
         "variables.input.nzbUpload",
         UploadValue {
             filename: format!("{SENTINEL}.nzb"),
             content_type: Some("application/x-nzb".to_string()),
             content: sentinel_nzb().into_bytes().into(),
         },
-    );
+    ));
     let response = h.schema.execute(request).await;
     assert_no_errors(&response);
     assert_redacted(&response_data(&response)["analyzeNzb"]);
@@ -331,17 +338,17 @@ async fn analyze_torrent_accepts_an_upload_and_refuses_two_sources() {
     )
     .data(CallerScope::Read)
     .data(CallerIdentity::Local([9; 32]))
-    .variables(Variables::from_json(
+    .variables(serde_json::from_value::<Variables>(
         json!({ "input": { "source": { "metainfoUpload": null } } }),
-    ));
-    request.set_upload(
+    ).unwrap());
+    assert!(request.set_upload(
         "variables.input.source.metainfoUpload",
         UploadValue {
             filename: format!("{SENTINEL}.torrent"),
             content_type: Some("application/x-bittorrent".to_string()),
             content: metainfo.into(),
         },
-    );
+    ));
     let response = h.schema.execute(request).await;
     assert_no_errors(&response);
     assert_redacted(&response_data(&response)["analyzeTorrent"]);
@@ -381,11 +388,17 @@ async fn a_retired_torrent_job_reports_from_its_hash() {
     h.db.archive_job(
         JobId(44),
         &JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: weaver_server_core::Protocol::Torrent,
             job_id: 44,
             job_hash: Some(HASH.to_vec()),
             name: SENTINEL.to_string(),
-            status: "failed".to_string(),
+            status: weaver_server_core::jobs::model::HistoryStatus::Failed,
+            failure_cause: Some(
+                weaver_server_core::jobs::job_failure::JobFailureCode::TorrentMetadataMissing
+                    .into(),
+            ),
             error_message: Some(format!("metadata for {SENTINEL} never arrived")),
             total_bytes: 0,
             downloaded_bytes: 0,

@@ -3,8 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-// Day of week for schedule entries. Reuses the same serialization as
-// [`super::QuotaWeekday`] but is a separate type to avoid coupling.
+// A day of the week a schedule runs on, or a weekly quota starts anew on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Weekday {

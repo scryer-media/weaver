@@ -57,7 +57,7 @@ function counted(date: string, fields: Partial<UsageTotals>): UsageDay {
 }
 
 function ledger(
-  kind: string,
+  kind: UsageConsumer["kind"],
   id: string,
   range: Partial<UsageTotals>,
   days: UsageDay[] = [],
@@ -82,8 +82,8 @@ function provider(overrides: Partial<ProviderHealth> = {}): ProviderHealth {
     port: 563,
     label: "news.example.test:563",
     tier: "PRIMARY",
-    state: "healthy",
-    activity: "downloading",
+    state: "HEALTHY",
+    activity: "DOWNLOADING",
     activityUntilEpochMs: null,
     connectionsOpen: 40,
     connectionsBusy: 38,
@@ -105,7 +105,7 @@ function provider(overrides: Partial<ProviderHealth> = {}): ProviderHealth {
 function consumer(id: string, rangeBytes: number): UsageConsumer {
   const totals = day("", rangeBytes);
   return {
-    kind: "server",
+    kind: "SERVER",
     id,
     today: totals,
     week: totals,
@@ -204,16 +204,16 @@ test("the providers tile counts servers up and names each one down with its reas
       provider(),
       provider({
         host: "backup.example.test",
-        state: "disabled",
-        activity: "disabled",
+        state: "DISABLED",
+        activity: "DISABLED",
         activityUntilEpochMs: NOW + 5 * 60_000,
         down: true,
       }),
       // Held back for capacity: still up, as the server says.
       provider({
         host: "held.example.test",
-        state: "cooling_down",
-        activity: "cooling_down",
+        state: "COOLING_DOWN",
+        activity: "COOLING_DOWN",
         down: false,
       }),
     ],
@@ -345,7 +345,7 @@ test("a stage's average is its time over its runs", () => {
 
 test("stages read in the order a job meets them", () => {
   const stages = ["move", "later", "download", "repair", "verify"].map((id) =>
-    ledger("stage", id, {}),
+    ledger("STAGE", id, {}),
   );
   assert.deepEqual(
     stagesInOrder(stages).map((stage) => stage.id),
@@ -363,9 +363,9 @@ test("ratio is uploaded over downloaded, and nothing downloaded is no figure", (
 
 test("trackers sort by uploaded in the range, the no-tracker row last", () => {
   const trackers = [
-    ledger("tracker", "", { bytesUploaded: 900 }),
-    ledger("tracker", "b.example.test", { bytesUploaded: 10 }),
-    ledger("tracker", "a.example.test", { bytesUploaded: 50 }),
+    ledger("TRACKER", "", { bytesUploaded: 900 }),
+    ledger("TRACKER", "b.example.test", { bytesUploaded: 10 }),
+    ledger("TRACKER", "a.example.test", { bytesUploaded: 50 }),
   ];
   assert.deepEqual(
     trackersInOrder(trackers).map((tracker) => tracker.id),
@@ -381,7 +381,7 @@ test("a server with no torrent ever reads as no torrents", () => {
     today: "2026-11-03",
     rangeStart: "2026-11-01",
     rangeEnd: "2026-11-03",
-    total: { ...ledger("torrent", "", {}), allTime: counted("", all) },
+    total: { ...ledger("TORRENT", "", {}), allTime: counted("", all) },
     trackers: [],
     live: { torrents, connectedPeers: 0, connectedSeeds: 0 },
   });

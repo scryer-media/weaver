@@ -14,7 +14,8 @@ use super::archive_scenario_fixtures::pairings::{Entry, copy, nested_encrypted, 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, kinds, par2_set, payload, run};
 use super::sevenz::SECRET;
 use super::streams::{gzip, xz};
-use crate::history::HistoryFailureKind;
+use crate::jobs::ArchivePasswordSource;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
 use crate::pipeline::tests::direct_store::scenarios::{
     HeaderCheck, encrypted_store_set, header_encrypted_store_set,
@@ -174,7 +175,10 @@ async fn an_aes_stored_7z_one_deep_offered_only_a_wrong_candidate_ends_as_at_the
     .await;
     for outcome in [&root, &nested] {
         assert!(!outcome.completed(), "{:?}", outcome.status);
-        assert_eq!(outcome.failure_kind, Some(HistoryFailureKind::Password));
+        assert_eq!(
+            outcome.failure_cause,
+            Some(JobFailureCode::PasswordRequired)
+        );
         let withheld = &outcome.graph().delivery.withheld;
         assert_eq!(withheld.len(), 1, "{withheld:?}");
         assert_eq!(withheld[0].0, "cinder.7z");
@@ -332,8 +336,8 @@ async fn a_nested_encrypted_download_keeps_its_tree_and_never_the_password() {
     for node in [outer, inner] {
         assert!(node.encrypted && node.password_needed, "{node:?}");
         assert_eq!(
-            node.password_source.as_deref(),
-            Some("explicit"),
+            node.password_source,
+            Some(ArchivePasswordSource::Explicit.into()),
             "{node:?}"
         );
         assert!(!node.given_up, "{node:?}");
@@ -457,6 +461,6 @@ async fn an_xz_member_of_a_compressed_7z_decodes_and_lands() {
 async fn a_capped_summary_keeps_the_first_nodes_and_the_true_count() {
     let summary = capped_summary(&nested_encrypted(), 1).await;
     assert_eq!(summary.nodes.len(), 1, "{summary:?}");
-    assert_eq!(summary.nodes[0].kind, "rar_store");
+    assert_eq!(summary.nodes[0].kind.as_str(), "rar_store");
     assert_eq!((summary.node_count, summary.max_depth), (2, 2));
 }

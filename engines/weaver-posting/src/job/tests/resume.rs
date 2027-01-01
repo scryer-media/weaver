@@ -691,14 +691,14 @@ fn a_run_stopped_by_failed_saves_keeps_its_staging_for_the_resume() {
             if checkpoint.staging.is_empty() {
                 Ok(())
             } else {
-                Err("the disk is full".to_owned())
+                Err(SaveFault::Write)
             }
         }));
         run_options.checkpoint_window = 1;
         run_options.checkpoint_interval = Duration::ZERO;
         match run(&harness, &plan, &run_options).outcome {
             Err(JobError::Post(PostJobError::StateSaveFailed(error))) => {
-                assert_eq!(error, "the disk is full");
+                assert_eq!(error, SaveFault::Write);
             }
             other => panic!("the run stops on failed saves: {other:?}"),
         }

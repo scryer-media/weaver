@@ -49,6 +49,10 @@ pub async fn name_proxy_resolvers(conn: &mut SqlConn<'_>) -> Result<(), StateErr
 
 // The profile with its resolver named, or `None` when it already names one
 // or cannot be read.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "a released migration stays as it shipped")
+)]
 fn named(raw: &str) -> Option<String> {
     let mut document: Value = match serde_json::from_str(raw) {
         Ok(document) => document,

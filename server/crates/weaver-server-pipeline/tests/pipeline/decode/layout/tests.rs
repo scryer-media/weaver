@@ -264,7 +264,7 @@ fn sparse_segment_list_places_later_articles_at_their_true_offsets() {
     }
 }
 
-// The `bytes` attribute is indexer-supplied and can simply be too small.
+// The `bytes` attribute is supplied with the NZB and can simply be too small.
 #[test]
 fn understated_declared_bytes_yield_to_a_truthful_article_size() {
     let file = assembly(&[10, 10]);

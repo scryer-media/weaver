@@ -22,9 +22,11 @@ import { saveResponseAsDownload } from "@/lib/download";
 import { KeyValueRow } from "../../../components/chrome";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { DangerButton, SecondaryButton } from "../../../components/controls";
+import { PathText } from "../../../components/PathText";
 import { Cell } from "../../../components/rows";
+import { onTv } from "../../../components/tv-frame";
 import { formatDate } from "../../../data/format";
-import { aroundSlot } from "../../../i18n/labels";
+import { aroundSlot, unknownLabel } from "../../../i18n/labels";
 import { settingsIds, testIds } from "@/next/testids";
 import { PathField } from "../../../features/DirectoryBrowserDialog";
 import {
@@ -52,12 +54,20 @@ interface BackupStatus {
   pending_restore_error?: string | null;
 }
 
+/** The database a backup was taken from. */
+type SourceEngine = "sqlite" | "postgres";
+
+const SOURCE_ENGINES: ReadonlySet<SourceEngine> = new Set<SourceEngine>([
+  "sqlite",
+  "postgres",
+]);
+
 interface BackupManifest {
   format_version: number | string;
-  scope: string;
+  scope: "stable_state";
   created_at_epoch_ms: number;
   source_weaver_version?: string;
-  source_engine?: string;
+  source_engine?: SourceEngine;
   weaver_schema_version: number;
   included_tables: string[];
   tables?: Record<
@@ -336,7 +346,12 @@ export function BackupPanel() {
   const [busy, setBusy] = useState(false);
   const [backupGeneration, setBackupGeneration] = useState(0);
   const createAction = useBackupAdminAction();
+  const [storedEdited, setStoredEdited] = useState(false);
+  // A new round starts the stored settings over from what is saved.
+  const [storedRound, setStoredRound] = useState(0);
 
+  // The TV has no files to restore from, and nowhere to keep a download.
+  const files = !onTv();
   const [password, setPassword] = useState("");
   const [passwordConfirm, setPasswordConfirm] = useState("");
 
@@ -360,6 +375,10 @@ export function BackupPanel() {
   usePanelStatus(
     errorLine ?? createAction.error ?? note,
     error !== null || createAction.error !== null,
+    {
+      edited: storedEdited,
+      revert: () => setStoredRound((round) => round + 1),
+    },
   );
 
   useEffect(() => {
@@ -477,14 +496,10 @@ export function BackupPanel() {
     0,
   );
 
-  const baseDir =
-    dataDir || currentDataDir || t("next.backup.theDataDirectory");
-
   const restoreFields: FieldSpec[] = [
     {
       id: "file",
       label: t("next.backup.archive"),
-      help: t("next.backup.archiveHelp"),
       control: {
         kind: "custom",
         control: (
@@ -531,14 +546,12 @@ export function BackupPanel() {
     {
       id: "dataDir",
       label: t("next.settings.dataDirectory"),
-      help: t("next.backup.dataDirHelp"),
       keywords: dataDir,
       control: { kind: "path", value: dataDir, onChange: setDataDir },
     },
     {
       id: "intermediateDir",
       label: t("next.backup.intermediateDir"),
-      help: t("next.backup.blankUses", { path: `${baseDir}/intermediate` }),
       control: {
         kind: "path",
         value: intermediateDir,
@@ -549,7 +562,6 @@ export function BackupPanel() {
     {
       id: "completeDir",
       label: t("next.general.completeDir"),
-      help: t("next.backup.blankUses", { path: `${baseDir}/complete` }),
       control: {
         kind: "path",
         value: completeDir,
@@ -560,7 +572,6 @@ export function BackupPanel() {
     {
       id: "inspect",
       label: t("next.backup.readTheArchive"),
-      help: t("next.backup.readTheArchiveHelp"),
       control: {
         kind: "custom",
         control: (
@@ -594,7 +605,7 @@ export function BackupPanel() {
     {
       id: "restore",
       label: t("next.backup.restore"),
-      help: t("next.backup.restoreHelp"),
+      warning: t("next.backup.restoreWarning"),
       control: {
         kind: "custom",
         control: (
@@ -616,13 +627,11 @@ export function BackupPanel() {
       kind: "section",
       id: "export",
       title: t("next.settings.panel.backup"),
-      noteIsHelp: true,
-      note: t("next.backup.exportNote"),
       fields: [
         {
           id: "password",
           label: t("next.backup.password"),
-          help: t("next.backup.passwordHelp"),
+          warning: t("next.backup.passwordWarning"),
           control: {
             kind: "text",
             type: "password",
@@ -672,13 +681,14 @@ export function BackupPanel() {
           ),
         }
       : null,
-    {
-      kind: "section",
-      id: "restore",
-      title: t("next.backup.restore"),
-      note: t("next.backup.restoreNote"),
-      fields: restoreFields,
-    },
+    files
+      ? {
+          kind: "section",
+          id: "restore",
+          title: t("next.backup.restore"),
+          fields: restoreFields,
+        }
+      : null,
     manifest
       ? {
           kind: "custom",
@@ -723,32 +733,26 @@ export function BackupPanel() {
               {manifest.source_engine ? (
                 <KeyValueRow
                   label={t("next.backup.sourceDatabase")}
-                  value={manifest.source_engine}
+                  value={
+                    SOURCE_ENGINES.has(manifest.source_engine)
+                      ? manifest.source_engine
+                      : unknownLabel(t, manifest.source_engine)
+                  }
                   testId={settingsIds.backupSourceEngine}
                 />
               ) : null}
               <KeyValueRow
                 label={t("next.backup.sourceDataDir")}
-                value={
-                  <span className="break-all">
-                    {manifest.source_paths.data_dir}
-                  </span>
-                }
+                value={<PathText path={manifest.source_paths.data_dir} />}
               />
               <KeyValueRow
                 label={t("next.backup.sourceCompleteDir")}
-                value={
-                  <span className="break-all">
-                    {manifest.source_paths.complete_dir}
-                  </span>
-                }
+                value={<PathText path={manifest.source_paths.complete_dir} />}
               />
               <KeyValueRow
                 label={t("next.backup.sourceIntermediateDir")}
                 value={
-                  <span className="break-all">
-                    {manifest.source_paths.intermediate_dir}
-                  </span>
+                  <PathText path={manifest.source_paths.intermediate_dir} />
                 }
               />
               {manifest.notes.map((entry) => (
@@ -829,14 +833,16 @@ export function BackupPanel() {
   return (
     <>
       <PanelControls>
-        <SecondaryButton
-          icon="downloadFile"
-          disabled={busy || status?.busy || !password.trim() || mismatch}
-          onClick={() => void download()}
-          testId={settingsIds.backupDownload}
-        >
-          {t("next.backup.download")}
-        </SecondaryButton>
+        {files ? (
+          <SecondaryButton
+            icon="downloadFile"
+            disabled={busy || status?.busy || !password.trim() || mismatch}
+            onClick={() => void download()}
+            testId={settingsIds.backupDownload}
+          >
+            {t("next.backup.download")}
+          </SecondaryButton>
+        ) : null}
         <SecondaryButton
           testId={settingsIds.backupCreate}
           icon="add"
@@ -848,7 +854,11 @@ export function BackupPanel() {
       </PanelControls>
 
       <SettingsBlocks blocks={blocks} loading={fetching && !data} />
-      <StoredBackups generation={backupGeneration} />
+      <StoredBackups
+        key={storedRound}
+        generation={backupGeneration}
+        onEdited={setStoredEdited}
+      />
       {createAction.reauthentication}
 
       <ConfirmDialog

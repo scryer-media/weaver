@@ -7,6 +7,8 @@ pub use weaver_server_jobs::jobs::assembly;
 pub mod diagnostic_names;
 pub mod diagnostic_tables;
 pub use weaver_server_jobs::jobs::download_summary;
+pub use weaver_server_jobs::jobs::give_up_reason;
+pub use weaver_server_jobs::jobs::stored_word;
 mod download_summary_persistence;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use download_summary_persistence::JobsDownloadSummaryPersistenceInternalQueries;
@@ -15,6 +17,7 @@ pub use weaver_server_jobs::jobs::duplicate;
 pub mod duplicate_persistence;
 pub use weaver_server_jobs::jobs::error;
 pub use weaver_server_jobs::jobs::feed_verdict;
+pub use weaver_server_jobs::jobs::job_failure;
 pub mod control;
 pub mod graph_checkpoint;
 pub mod model;
@@ -23,13 +26,17 @@ pub mod persistence;
 pub use weaver_server_jobs::jobs::phase_progress;
 pub mod queries;
 pub use weaver_server_jobs::jobs::record;
+pub use weaver_server_jobs::jobs::root_phase;
 pub mod report;
 pub mod repository;
 pub use support_facts_persistence::JobsSupportFactsPersistenceQueries;
 pub use weaver_server_jobs::jobs::JobsServerAttributionPersistenceInternalQueries;
 pub use weaver_server_jobs::jobs::server_attribution;
+pub use weaver_server_jobs::jobs::share_send;
+pub use weaver_server_jobs::jobs::share_send_persistence::JobsShareSendPersistenceQueries;
 pub use weaver_server_jobs::jobs::support_facts;
 use weaver_server_jobs::jobs::support_facts_persistence;
+pub use weaver_server_jobs::jobs::wait_reason;
 pub mod working_dir;
 
 pub use weaver_server_base::jobs::ids;
@@ -42,10 +49,10 @@ pub use control::{
     NntpRuntimeActivation, QueueMoveTarget, RestartRead, RestoreJobRequest, ServerTransportHealth,
 };
 pub use duplicate::{
-    CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
-    DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence, FingerprintKind,
-    JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent, SemanticTerminalCause,
-    SubmissionOrigin, classify_semantic_terminal_cause, duplicate_admission_metrics_snapshot,
+    CallerScopedIdempotency, DuplicateAction, DuplicateAdmissionStatus, DuplicateDecision,
+    DuplicateJobLifecycle, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
+    FingerprintKind, JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent,
+    SemanticTerminalCause, SubmissionOrigin, duplicate_admission_metrics_snapshot,
     normalize_semantic_duplicate_key, record_duplicate_admission_metric,
     record_semantic_duplicate_lifecycle_metric, semantic_duplicate_lifecycle_metrics_snapshot,
 };
@@ -57,11 +64,12 @@ pub use duplicate_persistence::{
 };
 pub use error::SchedulerError;
 pub use ids::{ConnectionId, JobId, MessageId, NzbFileId, SegmentId, ServerId};
+pub use job_failure::{JobFailure, JobFailureCode, StoredFailureCause};
 pub use model::{
     ArchivePasswordCandidate, ArchivePasswordSource, ClassHold, ClassNames, DownloadState,
     FieldUpdate, FileSpec, HeldClass, JobSpec, JobStatus, JobUpdate, MessageIds, PostState,
     Protocol, RunState, SegmentSpec, derive_legacy_job_status, epoch_ms_now,
-    job_status_from_persisted_str, runtime_lanes_from_status_snapshot,
+    runtime_lanes_from_status_snapshot,
 };
 pub use phase_progress::{JobPhase, JobPhaseProgress, PhaseAttemptCounters, PhaseCounters};
 pub use record::{ActiveFileIdentity, ActiveJob, FileIdentitySource, RecoveredJob};

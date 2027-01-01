@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 //! Announce order and deadlines. Entry slots are stable between replacements.
-//! Each tier contributes at most one deadline to each global index.
+//! Each group contributes at most one deadline to each global index. A group
+//! is the trackers of a tier that stand for it together, or one tracker that
+//! stands alone.
 
-use super::{Entry, Instant, ToldPorts};
+use super::{Entry, Instant, Stands, ToldPorts};
 use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -12,7 +14,7 @@ pub(super) struct Context {
     pub port: ToldPorts,
 }
 
-// Two different prefixes of the tier count. An announce walk stops at
+// Two different prefixes of the group count. An announce walk stops at
 // the first working tracker. The timer also stops at a waiting tracker.
 #[derive(Clone, Copy, Default)]
 struct Summary {
@@ -37,7 +39,7 @@ fn earlier<T: Ord>(a: Option<T>, b: Option<T>) -> Option<T> {
 
 impl Summary {
     fn entry(e: &Entry, cx: Context) -> Self {
-        if e.tracker.not_used.is_some() {
+        if e.tracker.not_used.is_some() || e.uncarried {
             return Self::default();
         }
         let waiting = e.waits();
@@ -67,23 +69,23 @@ impl Summary {
 }
 
 // A segment tree over the announce order. The root summarizes the entire
-// tier, so even a tier in which every tracker fails needs only a logarithmic
+// group, so even a group in which every tracker fails needs only a logarithmic
 // update per answer. A failure leaves a hole and appends at the tail. Compact
-// after at least a tier's worth of moves, keeping space linear in live entries.
-struct Tier {
+// after at least a group's worth of moves, keeping space linear in live entries.
+struct Group {
     order: Vec<Option<usize>>,
     tree: Vec<Summary>,
 }
 
-impl Tier {
-    fn new(slots: std::ops::Range<usize>) -> Self {
+impl Group {
+    fn new(slots: Vec<usize>) -> Self {
         let capacity = if slots.len() == 1 {
             1
         } else {
             (slots.len() * 2).next_power_of_two()
         };
         Self {
-            order: slots.map(Some).collect(),
+            order: slots.into_iter().map(Some).collect(),
             tree: vec![Summary::default(); capacity * 2],
         }
     }
@@ -136,8 +138,8 @@ impl Tier {
 #[derive(Default)]
 pub(super) struct Schedule {
     cx: Context,
-    tiers: Vec<Tier>,
-    // Stable entry slot -> dense tier, position in that tier's order.
+    groups: Vec<Group>,
+    // Stable entry slot -> dense group, position in that group's order.
     positions: Vec<(usize, usize)>,
     ready: BTreeSet<(Ready, usize)>,
     wake: BTreeSet<(Instant, usize)>,
@@ -146,24 +148,40 @@ pub(super) struct Schedule {
 impl Schedule {
     pub fn new(entries: &[Entry]) -> Self {
         let mut index = Self::default();
-        let mut at = 0;
-        for group in entries.chunk_by(|a, b| a.tier == b.tier) {
-            let t = index.tiers.len();
-            index.positions.extend((0..group.len()).map(|j| (t, j)));
-            index.tiers.push(Tier::new(at..at + group.len()));
-            at += group.len();
+        let mut slots = 0..;
+        for tier in entries.chunk_by(|a, b| a.tier == b.tier) {
+            // Those that stand for the tier together come first, then each
+            // that stands alone.
+            let mut together = Vec::new();
+            let mut alone = Vec::new();
+            for (e, i) in tier.iter().zip(&mut slots) {
+                match e.tracker.stands {
+                    Stands::ForTier => together.push(i),
+                    Stands::Alone => alone.push(vec![i]),
+                }
+            }
+            let together = (!together.is_empty()).then_some(together);
+            index
+                .groups
+                .extend(together.into_iter().chain(alone).map(Group::new));
+        }
+        index.positions = vec![(0, 0); entries.len()];
+        for (g, group) in index.groups.iter().enumerate() {
+            for (j, &i) in group.order.iter().flatten().enumerate() {
+                index.positions[i] = (g, j);
+            }
         }
         index.rebuild(entries, Context::default());
         index
     }
 
-    fn insert(&mut self, t: usize) {
-        let root = self.tiers[t].tree[1];
+    fn insert(&mut self, g: usize) {
+        let root = self.groups[g].tree[1];
         if let Some(at) = root.ready {
-            self.ready.insert((at, t));
+            self.ready.insert((at, g));
         }
         if let Some(at) = root.wake {
-            self.wake.insert((at, t));
+            self.wake.insert((at, g));
         }
     }
 
@@ -171,44 +189,44 @@ impl Schedule {
         self.cx = cx;
         self.ready.clear();
         self.wake.clear();
-        for t in 0..self.tiers.len() {
-            self.tiers[t].rebuild(entries, cx);
-            self.insert(t);
+        for g in 0..self.groups.len() {
+            self.groups[g].rebuild(entries, cx);
+            self.insert(g);
         }
     }
 
     pub fn update(&mut self, entries: &[Entry], i: usize, demote: bool) {
-        let (t, mut j) = self.positions[i];
-        let tier = &mut self.tiers[t];
-        let root = tier.tree[1];
+        let (g, mut j) = self.positions[i];
+        let group = &mut self.groups[g];
+        let root = group.tree[1];
         if let Some(at) = root.ready {
-            self.ready.remove(&(at, t));
+            self.ready.remove(&(at, g));
         }
         if let Some(at) = root.wake {
-            self.wake.remove(&(at, t));
+            self.wake.remove(&(at, g));
         }
-        if demote && j + 1 < tier.order.len() {
-            tier.order[j] = None;
-            tier.set(j, Summary::default());
-            if tier.order.len() == tier.base() {
-                tier.order.retain(Option::is_some);
-                for (k, &slot) in tier.order.iter().enumerate() {
-                    self.positions[slot.unwrap()] = (t, k);
+        if demote && j + 1 < group.order.len() {
+            group.order[j] = None;
+            group.set(j, Summary::default());
+            if group.order.len() == group.base() {
+                group.order.retain(Option::is_some);
+                for (k, &slot) in group.order.iter().enumerate() {
+                    self.positions[slot.unwrap()] = (g, k);
                 }
-                tier.rebuild(entries, self.cx);
+                group.rebuild(entries, self.cx);
             }
-            j = tier.order.len();
-            tier.order.push(Some(i));
-            self.positions[i] = (t, j);
+            j = group.order.len();
+            group.order.push(Some(i));
+            self.positions[i] = (g, j);
         }
-        tier.set(j, Summary::entry(&entries[i], self.cx));
-        self.insert(t);
+        group.set(j, Summary::entry(&entries[i], self.cx));
+        self.insert(g);
     }
 
     pub fn order(&self) -> impl Iterator<Item = usize> + '_ {
-        self.tiers
+        self.groups
             .iter()
-            .flat_map(|tier| tier.order.iter().flatten().copied())
+            .flat_map(|group| group.order.iter().flatten().copied())
     }
 
     pub fn next(&self) -> Option<Instant> {
@@ -219,15 +237,15 @@ impl Schedule {
         if cx != self.cx {
             self.rebuild(entries, cx);
         }
-        let mut tiers: Vec<_> = self
+        let mut groups: Vec<_> = self
             .ready
             .range(..=(Ready::At(now), usize::MAX))
-            .map(|&(_, t)| t)
+            .map(|&(_, g)| g)
             .collect();
-        tiers.sort_unstable();
+        groups.sort_unstable();
         let mut picked = Vec::new();
-        for t in tiers {
-            self.tiers[t].due(1, now, &mut picked);
+        for g in groups {
+            self.groups[g].due(1, now, &mut picked);
         }
         picked
     }

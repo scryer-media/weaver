@@ -15,7 +15,7 @@ const PEER: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 const OTHER_PEER: &str = "FpCyhws9cxwWoV4xELtfJvjJN+zQVRPISllRWgeopVE=";
 
 static CANNED: ProviderDescriptor = ProviderDescriptor {
-    id: "canned",
+    id: BuiltinProvider::Mullvad,
     name: "Canned VPN",
     sign_in: SignInKind::None,
     tunnel: TunnelSource::Configuration,
@@ -28,7 +28,7 @@ static CANNED: ProviderDescriptor = ProviderDescriptor {
 };
 
 static SIGNED: ProviderDescriptor = ProviderDescriptor {
-    id: "signed",
+    id: BuiltinProvider::ProtonVpn,
     name: "Signed VPN",
     sign_in: SignInKind::EmailPassword,
     tunnel: TunnelSource::Configuration,
@@ -109,7 +109,7 @@ impl VpnProvider for Canned {
         }
         match (request.password.as_str(), request.totp.as_deref()) {
             ("right", Some("123456")) => Ok(SignInOutcome::Session(SessionBlob {
-                format: "signed-v1".into(),
+                format: SessionFormat::ProtonVpnV1,
                 data: serde_json::json!({ "token": "fresh" }),
             })),
             ("right", None) => Ok(SignInOutcome::TotpRequired),
@@ -153,7 +153,7 @@ impl ProxiesChanged for Recorded {
     fn proxies_changed(
         &self,
         ids: Vec<u32>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), RoutesNotReloaded>> + Send + '_>> {
         self.0.lock().unwrap().push(ids);
         Box::pin(async { Ok(()) })
     }
@@ -244,9 +244,14 @@ async fn read<T: Send + 'static>(
 #[tokio::test(flavor = "multi_thread")]
 async fn a_linked_account_lists_servers_that_become_proxies() {
     let f = fixture();
-    let account = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    let account = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(account.label, "Canned VPN");
-    assert_eq!(account.provider, "canned");
+    assert_eq!(account.provider, BuiltinProvider::Mullvad);
     assert_eq!(f.canned.fetches(), 1);
 
     let page = read(&f.service, move |db| {
@@ -295,7 +300,12 @@ async fn a_linked_account_lists_servers_that_become_proxies() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_selection_is_bounded_and_must_be_listed() {
     let f = fixture();
-    let account = linked(f.service.link("canned", "x", tunnel(), None).await.unwrap());
+    let account = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "x", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     for endpoints in [
         Vec::new(),
         vec!["192.0.2.1".to_owned(), "192.0.2.1".to_owned()],
@@ -316,7 +326,7 @@ async fn a_selection_is_bounded_and_must_be_listed() {
         .await
         .unwrap_err();
     assert_eq!(
-        unlisted.refusal().map(|r| r.code),
+        unlisted.refusal().map(|r| r.code.as_str()),
         Some("VPN_SERVER_NOT_FOUND")
     );
     assert!(
@@ -333,38 +343,48 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
         private_key: "nope".into(),
         ..tunnel()
     };
-    assert!(f.service.link("canned", "", bad, None).await.is_err());
+    assert!(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", bad, None)
+            .await
+            .is_err()
+    );
     let unknown = f
         .service
-        .link("nonesuch", "", tunnel(), None)
+        .link(BuiltinProvider::Ivpn, "", tunnel(), None)
         .await
         .unwrap_err();
     assert_eq!(
-        unknown.refusal().map(|r| r.code),
+        unknown.refusal().map(|r| r.code.as_str()),
         Some("VPN_PROVIDER_UNKNOWN")
     );
     let unasked = f
         .service
-        .link("canned", "", tunnel(), Some(SignInRequest::default()))
+        .link(
+            BuiltinProvider::Mullvad,
+            "",
+            tunnel(),
+            Some(SignInRequest::default()),
+        )
         .await
         .unwrap_err();
     assert_eq!(
-        unasked.refusal().map(|r| r.code),
+        unasked.refusal().map(|r| r.code.as_str()),
         Some("VPN_SIGN_IN_NOT_SUPPORTED")
     );
     let missing = f
         .service
-        .link("signed", "", tunnel(), None)
+        .link(BuiltinProvider::ProtonVpn, "", tunnel(), None)
         .await
         .unwrap_err();
     assert_eq!(
-        missing.refusal().map(|r| r.code),
+        missing.refusal().map(|r| r.code.as_str()),
         Some("VPN_SIGN_IN_CREDENTIALS_MISSING")
     );
     let long = "x".repeat(MAX_VPN_ACCOUNT_LABEL + 1);
     assert!(
         f.service
-            .link("canned", &long, tunnel(), None)
+            .link(BuiltinProvider::Mullvad, &long, tunnel(), None)
             .await
             .is_err()
     );
@@ -372,7 +392,12 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
     f.canned.set(Err(VpnProviderRefusal::Unreachable {
         host: "vpn-api.example.test".into(),
     }));
-    assert!(f.service.link("canned", "", tunnel(), None).await.is_err());
+    assert!(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .is_err()
+    );
     assert!(
         read(&f.service, |db| db.list_vpn_accounts().unwrap())
             .await
@@ -392,7 +417,12 @@ async fn a_sign_in_asks_for_its_second_factor_then_links() {
     };
     let step = f
         .service
-        .link("signed", "", tunnel(), Some(request(None)))
+        .link(
+            BuiltinProvider::ProtonVpn,
+            "",
+            tunnel(),
+            Some(request(None)),
+        )
         .await
         .unwrap();
     assert_eq!(step, SignInStep::TotpRequired);
@@ -403,7 +433,12 @@ async fn a_sign_in_asks_for_its_second_factor_then_links() {
     );
     let account = linked(
         f.service
-            .link("signed", "", tunnel(), Some(request(Some("123456"))))
+            .link(
+                BuiltinProvider::ProtonVpn,
+                "",
+                tunnel(),
+                Some(request(Some("123456"))),
+            )
             .await
             .unwrap(),
     );
@@ -411,7 +446,9 @@ async fn a_sign_in_asks_for_its_second_factor_then_links() {
         db.vpn_account_session(account.id).unwrap()
     })
     .await;
-    assert_eq!(session.map(|s| s.format), Some("signed-v1".to_owned()));
+    let signed = session.expect("the sign-in's session is stored");
+    assert_eq!(signed.format, SessionFormat::ProtonVpnV1);
+    assert_eq!(signed.data, serde_json::json!({ "token": "fresh" }));
 }
 
 // A refresh that finds the same list writes nothing; one where a server
@@ -420,7 +457,12 @@ async fn a_sign_in_asks_for_its_second_factor_then_links() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_refresh_follows_moved_servers_and_keeps_vanished_ones() {
     let f = fixture();
-    let account = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    let account = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     let made = f
         .service
         .create_proxies(account.id, vec!["192.0.2.1".into(), "192.0.2.2".into()])
@@ -487,7 +529,12 @@ async fn a_rejected_session_needs_signing_in_again() {
     };
     let account = linked(
         f.service
-            .link("signed", "", tunnel(), Some(request.clone()))
+            .link(
+                BuiltinProvider::ProtonVpn,
+                "",
+                tunnel(),
+                Some(request.clone()),
+            )
             .await
             .unwrap(),
     );
@@ -499,7 +546,7 @@ async fn a_rejected_session_needs_signing_in_again() {
     f.signed.set(Err(VpnProviderRefusal::SessionRejected));
     let rejected = f.service.refresh(account.id).await.unwrap_err();
     assert_eq!(
-        rejected.refusal().map(|r| r.code),
+        rejected.refusal().map(|r| r.code.as_str()),
         Some("VPN_SESSION_REJECTED")
     );
     let state = read(&f.service, move |db| {
@@ -510,7 +557,7 @@ async fn a_rejected_session_needs_signing_in_again() {
     let fetches = f.signed.fetches();
     let blocked = f.service.refresh(account.id).await.unwrap_err();
     assert_eq!(
-        blocked.refusal().map(|r| r.code),
+        blocked.refusal().map(|r| r.code.as_str()),
         Some("VPN_ACCOUNT_NEEDS_SIGN_IN")
     );
     assert_eq!(f.signed.fetches(), fetches);
@@ -540,7 +587,12 @@ async fn a_refresh_on_the_old_session_does_not_undo_a_new_sign_in() {
     };
     let account = linked(
         f.service
-            .link("signed", "", tunnel(), Some(request.clone()))
+            .link(
+                BuiltinProvider::ProtonVpn,
+                "",
+                tunnel(),
+                Some(request.clone()),
+            )
             .await
             .unwrap(),
     );
@@ -556,7 +608,7 @@ async fn a_refresh_on_the_old_session_does_not_undo_a_new_sign_in() {
 
     let rejected = refresh.await.unwrap().unwrap_err();
     assert_eq!(
-        rejected.refusal().map(|r| r.code),
+        rejected.refusal().map(|r| r.code.as_str()),
         Some("VPN_SESSION_REJECTED")
     );
     let again = linked(again.await.unwrap().unwrap());
@@ -578,7 +630,12 @@ async fn the_daily_refresh_contacts_nothing_without_an_account() {
     // Taken before the link stamps its check time, so the day counts from
     // no earlier than this.
     let before = tokio::time::Instant::now();
-    let account = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    let account = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     let next = f.service.refresh_due().await.expect("an account is linked");
     assert!(next >= before + REFRESH_INTERVAL);
     assert_eq!(f.canned.fetches(), 1);
@@ -591,7 +648,12 @@ async fn the_daily_refresh_contacts_nothing_without_an_account() {
 #[tokio::test(start_paused = true)]
 async fn a_linked_account_is_read_again_after_a_day() {
     let f = fixture();
-    linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     assert_eq!(f.canned.fetches(), 1);
     tokio::time::advance(REFRESH_INTERVAL + Duration::from_secs(1)).await;
     f.service.refresh_due().await;
@@ -601,7 +663,12 @@ async fn a_linked_account_is_read_again_after_a_day() {
 #[tokio::test(flavor = "multi_thread")]
 async fn unlinking_keeps_the_proxies() {
     let f = fixture();
-    let account = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    let account = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     f.service
         .create_proxies(account.id, vec!["192.0.2.1".into()])
         .await
@@ -620,7 +687,7 @@ async fn unlinking_keeps_the_proxies() {
     );
     let gone = f.service.refresh(account.id).await.unwrap_err();
     assert_eq!(
-        gone.refusal().map(|r| r.code),
+        gone.refusal().map(|r| r.code.as_str()),
         Some("VPN_ACCOUNT_NOT_FOUND")
     );
 }
@@ -630,19 +697,29 @@ async fn unlinking_keeps_the_proxies() {
 #[tokio::test(flavor = "multi_thread")]
 async fn an_unlinked_accounts_id_is_not_given_again() {
     let f = fixture();
-    let first = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    let first = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     f.service.unlink(first.id).await.unwrap();
-    let second = linked(f.service.link("canned", "", tunnel(), None).await.unwrap());
+    let second = linked(
+        f.service
+            .link(BuiltinProvider::Mullvad, "", tunnel(), None)
+            .await
+            .unwrap(),
+    );
     assert!(second.id > first.id, "{} then {}", first.id, second.id);
     let gone = f.service.refresh(first.id).await.unwrap_err();
     assert_eq!(
-        gone.refusal().map(|r| r.code),
+        gone.refusal().map(|r| r.code.as_str()),
         Some("VPN_ACCOUNT_NOT_FOUND")
     );
 }
 
 static REGISTERING: ProviderDescriptor = ProviderDescriptor {
-    id: "registering",
+    id: BuiltinProvider::Pia,
     name: "Registering VPN",
     sign_in: SignInKind::UsernamePassword,
     tunnel: TunnelSource::Registered,
@@ -696,7 +773,7 @@ struct Registering {
 
 fn token(token: &str) -> SessionBlob {
     SessionBlob {
-        format: "registering-v1".into(),
+        format: SessionFormat::PiaV1,
         data: serde_json::json!({ "token": token }),
     }
 }
@@ -800,7 +877,12 @@ async fn registered() -> Registered {
         VpnAccountsService::new(db, proxies, registry, Arc::new(NoNetwork), changed.clone());
     let account = linked(
         service
-            .link("registering", "", None, Some(SignInRequest::default()))
+            .link(
+                BuiltinProvider::Pia,
+                "",
+                None,
+                Some(SignInRequest::default()),
+            )
             .await
             .unwrap(),
     );
@@ -834,27 +916,36 @@ impl Registered {
 
 fn code<T>(result: Result<T, StateError>) -> &'static str {
     let error = result.err().expect("refused");
-    error.refusal().expect("a refusal").code
+    error.refusal().expect("a refusal").code.as_str()
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_configuration_is_taken_where_it_is_used_and_only_there() {
     let f = fixture();
     assert_eq!(
-        code(f.service.link("canned", "", None, None).await),
+        code(
+            f.service
+                .link(BuiltinProvider::Mullvad, "", None, None)
+                .await
+        ),
         "VPN_CONFIGURATION_MISSING"
     );
     let r = registered().await;
     assert_eq!(
         code(
             r.service
-                .link("registering", "", tunnel(), Some(SignInRequest::default()))
+                .link(
+                    BuiltinProvider::Pia,
+                    "",
+                    tunnel(),
+                    Some(SignInRequest::default())
+                )
                 .await
         ),
         "VPN_CONFIGURATION_NOT_TAKEN"
     );
     assert_eq!(
-        code(r.service.link("registering", "", None, None).await),
+        code(r.service.link(BuiltinProvider::Pia, "", None, None).await),
         "VPN_SIGN_IN_CREDENTIALS_MISSING"
     );
 }
@@ -1168,9 +1259,12 @@ impl ProxiesChanged for Reloading {
     fn proxies_changed(
         &self,
         ids: Vec<u32>,
-    ) -> Pin<Box<dyn Future<Output = Result<(), String>> + Send + '_>> {
+    ) -> Pin<Box<dyn Future<Output = Result<(), RoutesNotReloaded>> + Send + '_>> {
         Box::pin(async move {
-            self.proxies.reload().await?;
+            self.proxies
+                .reload()
+                .await
+                .map_err(RoutesNotReloaded::Routes)?;
             let _ = self.reloaded.send(ids);
             Ok(())
         })
@@ -1195,7 +1289,9 @@ async fn fetch(proxies: &ProxyRuntime, url: &str) -> Result<Vec<u8>, String> {
     )
     .await
     .map_err(|failure| failure.to_string())?;
-    crate::proxies::read_body(response, 1 << 20).await
+    crate::proxies::read_body(response, 1 << 20)
+        .await
+        .map_err(|error| error.to_string())
 }
 
 // The whole path against a real WireGuard peer. The proxy holds a key the
@@ -1244,7 +1340,12 @@ async fn a_proxy_whose_server_forgot_its_key_recovers_by_itself() {
     );
     let account = linked(
         service
-            .link("registering", "", None, Some(SignInRequest::default()))
+            .link(
+                BuiltinProvider::Pia,
+                "",
+                None,
+                Some(SignInRequest::default()),
+            )
             .await
             .unwrap(),
     );

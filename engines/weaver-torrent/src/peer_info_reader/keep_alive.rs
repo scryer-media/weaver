@@ -663,7 +663,11 @@ async fn read_and_keep_alive(
                 match tokio::time::timeout(timeout, writer.write_all(&mut frame)).await {
                     Ok(Ok(())) => {}
                     Ok(Err(e)) => return Ended::Failed(crate::Error::Write(e)),
-                    Err(_) => return Ended::Failed(crate::Error::Timeout("writing keepalive")),
+                    Err(_) => {
+                        return Ended::Failed(crate::Error::Timeout(
+                            crate::IoStep::WritingKeepalive,
+                        ));
+                    }
                 }
                 writing.store(false, Ordering::Relaxed);
                 *keepalives += 1;

@@ -1,0 +1,8 @@
+# Write. Marks an I2P site as a favourite, or no longer.
+# name: any host under .i2p, a .b32.i2p one included; it need not be in the
+# address book. I2pAddressBook lists favourites first, and a new address book
+# keeps them. Refused with INVALID_INPUT past 256 favourites. Scope: ADMIN.
+# Variables: {"name": "tracker.i2p", "favorite": true}
+mutation SetI2pSiteFavorite($name: String!, $favorite: Boolean!) {
+  setI2pSiteFavorite(name: $name, favorite: $favorite)
+}

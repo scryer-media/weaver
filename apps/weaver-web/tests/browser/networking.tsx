@@ -191,6 +191,8 @@ const initial: NetworkRoute = {
     { ...directLeg(), egressId: 2, weight: 10 },
   ],
 };
+// With `?shared`, News backup leaves through Frankfurt, which Feed mirror's ladder names too.
+const backupProxy = new URLSearchParams(location.search).has("shared") ? 2 : 1;
 // A backup server that leaves through one proxy.
 const backup: NetworkRoute = {
   failover: "REDISTRIBUTE",
@@ -201,7 +203,14 @@ const backup: NetworkRoute = {
       path: {
         kind: "LADDER",
         directFallback: false,
-        rungs: [{ kind: "PROXY", proxyId: 1, poolId: null, chainIds: [] }],
+        rungs: [
+          {
+            kind: "PROXY",
+            proxyId: backupProxy,
+            poolId: null,
+            chainIds: [],
+          },
+        ],
       },
     },
   ],
@@ -209,6 +218,7 @@ const backup: NetworkRoute = {
 const backupLeg = {
   ...backup.legs[0]!,
   consumer: "server:2",
+  consumerKind: "SERVER",
   position: 0,
   target: 20,
   open: 8,
@@ -219,7 +229,7 @@ const backupLeg = {
   sourceAddress: "127.0.0.1:45125",
   bytesPerSecond: 6_000_000,
   selectedRung: 0,
-  selectedProxyId: 1,
+  selectedProxyId: backupProxy,
   rungStates: ["STANDBY"],
 };
 // A server made behind a kill switch and not given a route since: switched off, so the daemon has only its egress to report.
@@ -236,6 +246,7 @@ const held: NetworkRoute = {
 const heldLeg = {
   ...held.legs[0]!,
   consumer: "server:3",
+  consumerKind: "SERVER",
   position: 0,
   target: 0,
   open: 0,
@@ -271,6 +282,7 @@ const feed: NetworkRoute = {
 const feedLeg = {
   ...feed.legs[0]!,
   consumer: "rss:1",
+  consumerKind: "RSS",
   position: 0,
   target: 1,
   open: 1,
@@ -308,6 +320,7 @@ const outbound: NetworkRoute = {
 const outboundLeg = {
   ...outbound.legs[0]!,
   consumer: "outbound",
+  consumerKind: "OUTBOUND",
   position: 0,
   target: 1,
   open: 0,
@@ -370,6 +383,7 @@ const flowFor = (route: NetworkRoute, down: boolean): Flow => ({
     ...route.legs.map((leg, position) => ({
       ...leg,
       consumer: "server:1",
+      consumerKind: "SERVER",
       position,
       target: position === 2 || down ? 0 : ([30, 15][position] ?? 0),
       open: position === 2 || down ? 0 : ([24, 12][position] ?? 0),
@@ -445,7 +459,6 @@ const data: NetworkingData = {
     sourceAddressHint: null,
     container: false,
     bridgeNetworkSuspected: false,
-    maxWireguardInstances: 4,
     notes: [],
   },
   servers: [],

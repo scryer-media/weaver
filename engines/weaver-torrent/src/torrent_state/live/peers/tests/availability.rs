@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use super::*;
+use crate::torrent_state::live::peer::pieces::Pieces;
 
 #[test]
 fn full_bitfield_counts_as_seeder_and_is_uncounted_on_disconnect() {
@@ -270,6 +271,77 @@ fn a_seed_counts_once_and_a_dont_have_breaks_it_into_pieces() {
     assert_eq!(ranked(&peers), [1, 1, 2, 0, 1, 1, 1, 1]);
 }
 
+// A peer that names one piece as lost and had in turn: its pieces are counted
+// one by one once, when it stops being a seed, and every count stays right
+// through each turn and when it leaves.
+#[test]
+fn a_piece_lost_and_had_in_turn_counts_the_others_once() {
+    let peers = make_peer_states();
+    let total = u32::try_from(TOTAL_PIECES).unwrap();
+    let counted = || {
+        peers
+            .availability
+            .counted_whole
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let (a, _rx_a) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (b, _rx_b) = add_live_peer(&peers, "127.0.0.2:1235");
+    peers.update_bitfield(a.into(), full_bitfield()).unwrap();
+    peers.update_bitfield(b.into(), full_bitfield()).unwrap();
+    let before = counted();
+    for _ in 0..50 {
+        peers.peer_lost(a.into(), piece(total, 3)).unwrap();
+        assert_eq!(availability(&peers), [2, 2, 2, 1, 2, 2, 2, 2]);
+        assert_eq!(
+            peers.peer_has(a.into(), piece(total, 3)),
+            Some(Have::Completed)
+        );
+        assert_eq!(availability(&peers), [2; TOTAL_PIECES]);
+    }
+    assert_eq!(counted() - before, 1);
+    peers.drop_peer(a.into()).unwrap();
+    assert_eq!(availability(&peers), [1; TOTAL_PIECES]);
+}
+
+// A peer that says it has every piece, then none, over and over has no map
+// built and no piece counted for it, and one that says the same again is
+// known.
+#[test]
+fn a_claim_of_every_piece_or_none_maps_nothing() {
+    let peers = make_peer_states();
+    let (a, _rx_a) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (b, _rx_b) = add_live_peer(&peers, "127.0.0.2:1235");
+    peers.update_bitfield(b.into(), bitfield_of(&[2])).unwrap();
+    let is = |claimed: Pieces<&[u8]>| {
+        peers
+            .with_live(a.into(), |live| live.pieces.claim() == claimed)
+            .unwrap()
+    };
+    let counted = || {
+        peers
+            .availability
+            .counted_whole
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let before = counted();
+    assert!(is(Pieces::Untold));
+    for _ in 0..50 {
+        for _ in 0..2 {
+            peers.has_all_or_none(a.into(), false).unwrap();
+            assert!(is(Pieces::Nothing));
+            assert_eq!(availability(&peers), [0, 0, 1, 0, 0, 0, 0, 0]);
+            assert_eq!(live_seeders(&peers), (0, 0));
+        }
+        for _ in 0..2 {
+            peers.has_all_or_none(a.into(), true).unwrap();
+            assert!(is(Pieces::Everything));
+            assert_eq!(availability(&peers), [1, 1, 2, 1, 1, 1, 1, 1]);
+            assert_eq!(live_seeders(&peers), (1, 1));
+        }
+    }
+    assert_eq!(counted(), before);
+}
+
 #[test]
 fn a_second_bitfield_replaces_the_first() {
     let peers = make_peer_states();
@@ -350,10 +422,13 @@ fn piece(total_pieces: u32, index: u32) -> ValidPieceIndex {
         .unwrap()
 }
 
+// libtorrent `peer_connection::announce_piece` with `send_redundant_have` on,
+// its default; `bt_peer_connection::write_have` leaves a piece completed
+// before the bitfield is written to that bitfield.
 #[test]
-fn a_completed_piece_is_announced_to_every_live_peer_that_lacks_it() {
+fn a_completed_piece_is_announced_to_every_peer_whose_connection_has_opened() {
     let peers = make_peer_states();
-    let (_silent, mut silent_rx) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (silent, mut silent_rx) = add_live_peer(&peers, "127.0.0.1:1234");
     let (seeder, mut seeder_rx) = add_live_peer(&peers, "127.0.0.2:1235");
     let (leecher, mut leecher_rx) = add_live_peer(&peers, "127.0.0.3:1236");
     peers
@@ -362,13 +437,21 @@ fn a_completed_piece_is_announced_to_every_live_peer_that_lacks_it() {
     peers
         .update_bitfield(leecher.into(), empty_bitfield())
         .unwrap();
+    let (opening, mut opening_rx) = add_live_peer(&peers, "127.0.0.4:1237");
+    for addr in [silent, seeder, leecher] {
+        assert!(!peers.first_bitfield(addr.into(), || false));
+    }
 
     peers.announce_have(piece(u32::try_from(TOTAL_PIECES).unwrap(), 3));
 
-    // The peer that sent no bitfield has nothing, so it is told.
     assert_eq!(haves_queued(&mut silent_rx), vec![3]);
     assert_eq!(haves_queued(&mut leecher_rx), vec![3]);
-    assert_eq!(haves_queued(&mut seeder_rx), Vec::<u32>::new());
+    assert_eq!(haves_queued(&mut seeder_rx), vec![3]);
+    assert_eq!(haves_queued(&mut opening_rx), Vec::<u32>::new());
+
+    assert!(!peers.first_bitfield(opening.into(), || false));
+    peers.announce_have(piece(u32::try_from(TOTAL_PIECES).unwrap(), 2));
+    assert_eq!(haves_queued(&mut opening_rx), vec![2]);
 }
 
 #[test]
@@ -377,7 +460,8 @@ fn a_peer_that_falls_behind_still_learns_every_completed_piece() {
     // before the peer's writer reads a single one.
     const PIECES: u32 = 1000;
     let peers = make_peer_states();
-    let (_slow, mut slow_rx) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (slow, mut slow_rx) = add_live_peer(&peers, "127.0.0.1:1234");
+    peers.first_bitfield(slow.into(), || false);
 
     for index in 0..PIECES {
         peers.announce_have(piece(PIECES, index));
@@ -397,7 +481,7 @@ fn a_peer_id_is_held_by_one_connection_until_it_closes() {
     let below = Id20::new([0x10; 20]);
     let live = |addr: &str, id: Id20| {
         let addr: SocketAddr = addr.parse().unwrap();
-        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let (tx, rx) = PeerTx::channel();
         peers
             .add_incoming(
                 crate::peer_handle::PeerHandle::from(addr),

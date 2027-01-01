@@ -3,7 +3,10 @@
 
 use super::*;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
+use crate::jobs::give_up_reason::GiveUpReason;
 use crate::jobs::support_facts::{GapKind, GapPosition};
+use crate::pipeline::orchestrator::timestamp_secs;
+use weaver_server_db::persistence::WriteLabel;
 
 fn gap_kind(state: SegmentTerminalState) -> GapKind {
     match state {
@@ -23,6 +26,15 @@ fn gap_position(segment_id: SegmentId) -> GapPosition {
 }
 
 impl Pipeline {
+    // An archive of the job was given up on, with the job's status then.
+    pub(super) fn note_demotion_support_fact(&mut self, job_id: JobId, reason: GiveUpReason) {
+        if let Some(job) = self.jobs.get_mut(&job_id) {
+            job.support_facts
+                .note_demotion(reason, job.status.active(), timestamp_secs());
+            self.dirty_support_facts.insert(job_id);
+        }
+    }
+
     // A segment's pending-to-terminal edge.
     pub(super) fn note_gap_support_fact(
         &mut self,
@@ -109,11 +121,11 @@ impl Pipeline {
         else {
             return;
         };
-        if let Err(error) = self
-            .db
-            .try_queue_job_write(job_id, "active_support_facts", move |db| {
-                db.save_active_support_facts(vec![(job_id, Some(json))])
-            })
+        if let Err(error) =
+            self.db
+                .try_queue_job_write(job_id, WriteLabel::ActiveSupportFacts, move |db| {
+                    db.save_active_support_facts(vec![(job_id, Some(json))])
+                })
         {
             tracing::error!(%error, job_id = job_id.0, "failed to queue support facts before archive");
         }

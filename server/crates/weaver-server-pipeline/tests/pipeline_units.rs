@@ -210,6 +210,7 @@ mod pipeline {
             use support::*;
 
             mod fault_tests;
+            mod held_articles_tests;
             mod route_press_tests;
             mod routing_tests;
             mod tests;
@@ -304,7 +305,6 @@ mod pipeline {
                 use crate::runtime::file_cache;
                 use std::collections::HashSet;
                 use std::path::{Path, PathBuf};
-                use weaver_server_disk::runtime::fs::Placement;
                 use weaver_server_pipeline::jobs::working_dir::WORKING_DIR_MARKER;
                 use weaver_server_pipeline::pipeline::completion::finalize::deobfuscate::DeliveryNamingPlan;
 
@@ -314,6 +314,7 @@ mod pipeline {
                 use weaver_server_pipeline::jobs::PhaseCounters;
                 use weaver_server_pipeline::pipeline::*;
 
+                use weaver_server_pipeline::pipeline::completion::finalize::fault::*;
                 use weaver_server_pipeline::pipeline::completion::finalize::output::*;
 
                 mod category_destination_tests;

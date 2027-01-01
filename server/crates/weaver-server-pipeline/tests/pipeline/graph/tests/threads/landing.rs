@@ -7,6 +7,7 @@
 
 use super::*;
 use weaver_server_disk::operations::disk::volume::{LoopSite, LoopWait, Reservation};
+use weaver_server_disk::store::Location;
 
 // A job of `posts` whose working directory and delivered files lie on two
 // volumes, each sized at `figure`: the job, where its files are delivered,
@@ -37,6 +38,9 @@ async fn two_volume_job(
     .await;
     pipeline.volume_buffers.set_figure(figure, u64::MAX);
     pipeline.config.write().await.categories = vec![crate::categories::CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         id: 0,
         name: "movies".to_string(),
         dest_dir: Some(movies.display().to_string()),
@@ -60,12 +64,12 @@ async fn two_volume_job(
         .await
         .unwrap();
     crate::pipeline::tests::activate_job(&mut pipeline, job_id).await;
-    let staging_dir = crate::pipeline::queue::staging_dir_for(&movies, job_id);
+    let staging_dir = crate::pipeline::queue::staging_dir_for(&Location::local(&movies), job_id);
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap().clone();
     let working = Arc::clone(disk.working().volume());
     let output = Arc::clone(disk.under(&staging_dir).volume());
     assert!(!Arc::ptr_eq(&working, &output));
-    (pipeline, staging_dir, working, output)
+    (pipeline, staging_dir.into_local().unwrap(), working, output)
 }
 
 fn file(job_id: JobId, file_index: u32) -> NzbFileId {
@@ -589,7 +593,10 @@ async fn a_failed_job_lets_its_parked_results_go() {
         pipeline.volume_writers.hold(&output),
     ];
     park_two_on_output(&mut pipeline, job_id, &posts, &working, &output).await;
-    pipeline.fail_job(job_id, "the lantern went out".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("the lantern went out"),
+    );
     parked_gone_with_job(&pipeline, job_id, &working, &output);
     for hold in &holds {
         hold.open();
@@ -707,7 +714,7 @@ async fn a_producer_standing_on_output_wakes_when_a_leased_article_gives_back() 
     disk.barrier().wait_aside();
     assert_eq!(output.unwritten_bytes(), 0);
     // The job's own way to write to output, as its extraction counts there.
-    let producer = Arc::clone(disk.under(&staging_dir));
+    let producer = Arc::clone(disk.under(&Location::local(&staging_dir)));
     assert!(Arc::ptr_eq(producer.volume(), &output));
     let hold = pipeline.volume_writers.hold(&output);
 
@@ -1462,7 +1469,9 @@ async fn a_release_above_outputs_limit_parks_until_output_holds_nothing_then_goe
     // Output's writer has written everything the job gave it once the
     // job's own barrier, taken before the hold opens, returns.
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap().clone();
-    let given = disk.under(&staging_dir).barrier();
+    let given = disk
+        .under(&weaver_server_disk::store::Location::local(&staging_dir))
+        .barrier();
     let (said, heard) = tokio::sync::oneshot::channel();
     given.then(move || {
         let _ = said.send(());
@@ -1772,7 +1781,7 @@ async fn a_release_beside_only_carried_bytes_on_output_goes_on() {
     assert_eq!(output.unwritten_bytes(), 0);
     // Carried on output by the job's queuing thread, above the line the
     // step's own article fits below.
-    let producer = Arc::clone(disk.under(&staging_dir));
+    let producer = Arc::clone(disk.under(&Location::local(&staging_dir)));
     assert!(Arc::ptr_eq(producer.volume(), &output));
     let carried = hard - ARTICLE as u64 / 2;
     let mut credit = Credit::try_reserve([&producer], carried, Stand::UntilStopsEnd).unwrap();
@@ -1918,7 +1927,7 @@ async fn a_step_beside_carried_bytes_and_full_leases_takes_its_room() {
     let (pipeline, staging_dir, _working, output) =
         two_volume_job(&temp_dir, job_id, &posts, 16 * ARTICLE as u64).await;
     let disk = pipeline.graph_jobs[&job_id].disk().unwrap().clone();
-    let submitter = Arc::clone(disk.under(&staging_dir));
+    let submitter = Arc::clone(disk.under(&Location::local(&staging_dir)));
     let (_, hard) = output.buffer_limits();
     let mut carried = Credit::try_reserve([&submitter], 2 * ARTICLE as u64, Stand::UntilStop)
         .expect("granted alone on an empty volume");

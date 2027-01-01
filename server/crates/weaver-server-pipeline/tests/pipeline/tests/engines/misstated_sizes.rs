@@ -22,12 +22,12 @@ use super::harness::{
     Outcome, Post, Scenario, Stall, kinds, par2_volumes_sliced, payload, run, try_run,
 };
 use super::rar::delivered;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::{
     build_test_rar_end_header, build_test_rar_file_header, build_test_rar4_file_header,
     rar4_misstated_set, rar5_misstated_set,
 };
 use par2_rs::checksum;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "final.girl.x264-ulshd.mkv";
 const TRUE_BASE: &str = "final.girl.x264-ulshd";

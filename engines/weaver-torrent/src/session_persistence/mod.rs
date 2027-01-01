@@ -128,13 +128,13 @@ mod tests {
             )
         };
         let restored = |json: String| {
-            let saved: SerializedTorrent = serde_json::from_str(&json).unwrap();
+            let saved: SerializedTorrent = weaver_json::from_str(&json).unwrap();
             saved.into_add_torrent().unwrap().1.i2p
         };
         assert!(restored(record(r#","i2p":true"#)));
         assert!(!restored(record("")));
-        let saved: SerializedTorrent = serde_json::from_str(&record(r#","i2p":true"#)).unwrap();
-        let again = serde_json::to_string(&saved).unwrap();
+        let saved: SerializedTorrent = weaver_json::from_str(&record(r#","i2p":true"#)).unwrap();
+        let again = weaver_json::to_string(&saved).unwrap();
         assert!(restored(again));
     }
 }

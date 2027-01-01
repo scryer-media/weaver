@@ -18,6 +18,7 @@ use weaver_server_auth::auth::signing::SigningKeys;
 use tokio::sync::{mpsc, oneshot};
 
 use super::directives::{Directive, ScriptLogLevel};
+use super::effects::DirectiveRefused;
 use super::model::ScriptEventLabel;
 use super::runner::{ExecutionDisposition, OutputInjector, RunIdentity, ScriptExecutionResult};
 use weaver_server_auth::auth::service::{
@@ -54,20 +55,18 @@ impl RunAction {
         match self {
             Self::Command(directive) => {
                 if !directive.well_formed() {
-                    return Err(RunActionError::Refused("Invalid command".into()));
+                    return Err(RunActionError::Refused(ActionRefused::Malformed));
                 }
                 if !directive.allowed_for(event) {
-                    return Err(RunActionError::NotAllowed(format!(
-                        "Command {} is not allowed for {event}",
-                        directive.command()
-                    )));
+                    return Err(RunActionError::NotAllowed {
+                        command: directive.command(),
+                        event: event.clone(),
+                    });
                 }
             }
             Self::Log { text, .. } => {
                 if text.len() > MAX_LOG_TEXT_BYTES || text.contains('\0') {
-                    return Err(RunActionError::Refused(format!(
-                        "a log entry is at most {MAX_LOG_TEXT_BYTES} bytes of text"
-                    )));
+                    return Err(RunActionError::Refused(ActionRefused::LogEntry));
                 }
             }
             Self::Fail(reason) => {
@@ -75,9 +74,7 @@ impl RunAction {
                     || reason.len() > MAX_FAIL_REASON_BYTES
                     || reason.contains(['\0', '\n', '\r'])
                 {
-                    return Err(RunActionError::Refused(format!(
-                        "a reason is one line of at most {MAX_FAIL_REASON_BYTES} bytes"
-                    )));
+                    return Err(RunActionError::Refused(ActionRefused::FailReason));
                 }
             }
         }
@@ -86,19 +83,45 @@ impl RunAction {
 }
 
 // Why a script did not get what it asked for.
-#[derive(Debug, Clone, Eq, PartialEq, thiserror::Error)]
+#[derive(Debug, thiserror::Error)]
 pub enum RunActionError {
     #[error("the script run has ended")]
     Ended,
     // The run's trigger does not allow the command.
+    #[error("Command {command} is not allowed for {event}")]
+    NotAllowed {
+        command: &'static str,
+        event: ScriptEventLabel,
+    },
     #[error("{0}")]
-    NotAllowed(String),
-    #[error("{0}")]
-    Refused(String),
+    Refused(ActionRefused),
 }
 
-fn ended() -> String {
-    RunActionError::Ended.to_string()
+// What was wrong with what a script asked for.
+#[derive(Debug, thiserror::Error)]
+pub enum ActionRefused {
+    // The command is not one, or its values are not.
+    #[error("Invalid command")]
+    Malformed,
+    #[error("a log entry is at most {MAX_LOG_TEXT_BYTES} bytes of text")]
+    LogEntry,
+    #[error("a reason is one line of at most {MAX_FAIL_REASON_BYTES} bytes")]
+    FailReason,
+    // The run was over before it took it.
+    #[error("the script run has ended")]
+    RunEnded,
+    // The run would not take it.
+    #[error("{0}")]
+    Run(DirectiveRefused),
+}
+
+// Why a run did not take what its script asked for, as the run answers it.
+#[derive(Debug, thiserror::Error)]
+pub enum RequestRefused {
+    #[error("the script run has ended")]
+    Ended,
+    #[error("{0}")]
+    Command(#[from] DirectiveRefused),
 }
 
 // A script run that is going on now.
@@ -119,7 +142,7 @@ pub struct RunRequest {
     pub action: RunAction,
     // Answered once the request has been dealt with. Dropping it tells the
     // script the run has ended.
-    pub reply: oneshot::Sender<Result<(), String>>,
+    pub reply: oneshot::Sender<Result<(), RequestRefused>>,
 }
 
 struct Registered {
@@ -184,17 +207,17 @@ impl RunRequests {
 
     // Take a line the script logged. It joins the run's output, and comes
     // back with the run's secrets taken out for whatever else records it.
-    pub(crate) fn log(&self, text: &str) -> Result<String, String> {
-        let text = self.output.redact(text).ok_or_else(ended)?;
+    pub(crate) fn log(&self, text: &str) -> Result<String, RequestRefused> {
+        let text = self.output.redact(text).ok_or(RequestRefused::Ended)?;
         if !self.output.push(&text) {
-            return Err(ended());
+            return Err(RequestRefused::Ended);
         }
         Ok(text)
     }
 
     // Take the script's word that it failed.
-    pub(crate) fn fail(&mut self, reason: &str) -> Result<(), String> {
-        self.failure = Some(self.output.redact(reason).ok_or_else(ended)?);
+    pub(crate) fn fail(&mut self, reason: &str) -> Result<(), RequestRefused> {
+        self.failure = Some(self.output.redact(reason).ok_or(RequestRefused::Ended)?);
         Ok(())
     }
 
@@ -399,6 +422,62 @@ impl<D: PostprocDatabase> PostProcessingCallbacksQueries for D {
         answer
             .await
             .map_err(|_| RunActionError::Ended)?
-            .map_err(RunActionError::Refused)
+            .map_err(|refusal| match refusal {
+                RequestRefused::Ended => RunActionError::Refused(ActionRefused::RunEnded),
+                RequestRefused::Command(why) => RunActionError::Refused(ActionRefused::Run(why)),
+            })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // What a script reads of a refusal, in GraphQL.
+    #[test]
+    fn a_refused_action_says_what_it_said() {
+        let rows = [
+            (
+                RunActionError::Ended,
+                "the script run has ended".to_string(),
+            ),
+            (
+                RunActionError::NotAllowed {
+                    command: "PRIORITY",
+                    event: ScriptEventLabel::Scan,
+                },
+                format!(
+                    "Command PRIORITY is not allowed for {}",
+                    ScriptEventLabel::Scan
+                ),
+            ),
+            (
+                RunActionError::Refused(ActionRefused::Malformed),
+                "Invalid command".to_string(),
+            ),
+            (
+                RunActionError::Refused(ActionRefused::LogEntry),
+                format!("a log entry is at most {MAX_LOG_TEXT_BYTES} bytes of text"),
+            ),
+            (
+                RunActionError::Refused(ActionRefused::FailReason),
+                format!("a reason is one line of at most {MAX_FAIL_REASON_BYTES} bytes"),
+            ),
+            (
+                RunActionError::Refused(ActionRefused::RunEnded),
+                "the script run has ended".to_string(),
+            ),
+            (
+                RunActionError::Refused(ActionRefused::Run(DirectiveRefused::NeedsJob)),
+                "command requires a job".to_string(),
+            ),
+            (
+                RunActionError::Refused(ActionRefused::Run(DirectiveRefused::NotForJob)),
+                "command is not valid for a persisted job".to_string(),
+            ),
+        ];
+        for (error, words) in rows {
+            assert_eq!(error.to_string(), words);
+        }
     }
 }

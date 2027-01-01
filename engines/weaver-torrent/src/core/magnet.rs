@@ -126,7 +126,7 @@ impl Magnet {
             });
         }
         let url = url::Url::parse(url).context("magnet link must be a valid URL")?;
-        if url.scheme() != "magnet" {
+        if weaver_model::UrlScheme::of(url.scheme()) != weaver_model::UrlScheme::Magnet {
             anyhow::bail!("expected scheme magnet");
         }
         let mut info_hash_found = false;

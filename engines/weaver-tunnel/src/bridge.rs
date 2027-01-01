@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // An explicitly owned, revocable loopback bridge for socket-based consumers.
-use crate::{NoopTunnelObserver, TunnelError, TunnelProvider, socks5::Socks5Front};
+use crate::{
+    NoopTunnelObserver, TunnelError, TunnelProvider, error::NotHandedOut, socks5::Socks5Front,
+};
 use std::mem::DropGuard;
 use std::{
     collections::HashMap,
@@ -30,6 +32,9 @@ pub struct ConnectionOutcome {
     // The connection ended because its route went away under it, not
     // because the far side ended it. Kept for the connection's life.
     route_lost: AtomicBool,
+    // What the connection's kernel socket got of the send buffer it asked
+    // for, when it asked for one.
+    send_buffer: OnceLock<crate::send_buffer::SendBuffer>,
 }
 #[derive(Default)]
 struct OutcomeCallbacks {
@@ -61,6 +66,15 @@ impl ConnectionOutcome {
     // The bytes the connection's sockets reserved, by share.
     pub(crate) fn reservations(&self) -> Vec<crate::pipe::Reservation> {
         self.reserved.lock().expect("connection outcome").clone()
+    }
+    // The connection's kernel socket asked for a send buffer and got `sized`.
+    pub(crate) fn sized(&self, sized: crate::send_buffer::SendBuffer) {
+        let _ = self.send_buffer.set(sized);
+    }
+    // What the connection's kernel socket got of the send buffer it asked
+    // for, or `None` when it asked for none or has no kernel socket.
+    pub fn send_buffer(&self) -> Option<crate::send_buffer::SendBuffer> {
+        self.send_buffer.get().copied()
     }
     // The connection's stream holds its session busy through `hold`. Set
     // once, by the session's dial that made the connection.
@@ -279,16 +293,16 @@ impl Bridge {
             || credentials.0.len() > 255
             || credentials.1.len() > 255
         {
-            return Err(TunnelError::Engine("invalid bridge credentials".into()));
+            return Err(crate::HopFault::BridgeCredentials.engine());
         }
         let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))
-            .map_err(|_| TunnelError::Engine("could not bind proxy bridge".into()))?;
+            .map_err(|_| crate::HopFault::BridgeBind.engine())?;
         listener
             .set_nonblocking(true)
-            .map_err(|_| TunnelError::Engine("could not configure proxy bridge".into()))?;
+            .map_err(|_| crate::HopFault::BridgeConfigure.engine())?;
         let addr = listener
             .local_addr()
-            .map_err(|_| TunnelError::Engine("could not read proxy bridge address".into()))?;
+            .map_err(|_| crate::HopFault::BridgeAddress.engine())?;
         let shutdown = Arc::new(tokio::sync::Notify::new());
         let stopped = shutdown.clone();
         let outcomes = Outcomes::default();
@@ -334,7 +348,7 @@ impl Bridge {
             .direct_slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| std::io::Error::other("too many direct tunnel connections"))?;
+            .map_err(|_| std::io::Error::other(NotHandedOut::TooManyStreams))?;
         let provider = self.provider.clone();
         let streams = self.streams.clone();
         let host = host.to_owned();
@@ -346,9 +360,9 @@ impl Bridge {
             let outcome = Arc::new(ConnectionOutcome::default());
             let stream = tokio::select! {
                 biased;
-                () = streams.cancelled() => return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "proxy route was revoked")),
+                () = streams.cancelled() => return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, NotHandedOut::RouteRevoked)),
                 result = tokio::time::timeout(timeout, provider.dial_observed(&host, port, outcome.clone())) => {
-                    result.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy connection timed out"))?
+                    result.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, NotHandedOut::TimedOut))?
                         .map_err(std::io::Error::other)?
                 }
             };
@@ -363,7 +377,7 @@ impl Bridge {
     }
     pub fn addr(&self) -> Result<SocketAddr, std::io::Error> {
         if self.revoked.load(Ordering::Acquire) {
-            return Err(std::io::Error::other("proxy route was revoked"));
+            return Err(std::io::Error::other(NotHandedOut::RouteRevoked));
         }
         Ok(self.addr)
     }
@@ -379,7 +393,7 @@ impl Bridge {
         let mut outcomes = self.outcomes.lock().expect("bridge outcomes");
         outcomes.retain(|_, value| value.strong_count() > 0);
         if outcomes.len() >= 1024 {
-            return Err(std::io::Error::other("too many bridge connections"));
+            return Err(std::io::Error::other(NotHandedOut::TooManyBridged));
         }
         outcomes.insert(local_addr, Arc::downgrade(&outcome));
         Ok(outcome)

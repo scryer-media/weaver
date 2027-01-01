@@ -172,6 +172,7 @@ const client = new Client({
                         addRssFeed: {
                           id: 1,
                           rules: [],
+                          passwordSecret: null,
                           ...(variables.input as object),
                         },
                       }
@@ -245,7 +246,6 @@ const client = new Client({
                                             sourceAddressHint: null,
                                             container: false,
                                             bridgeNetworkSuspected: false,
-                                            maxWireguardInstances: 1,
                                             notes: [],
                                           },
                                         }
@@ -270,6 +270,7 @@ const client = new Client({
                                             generalSettings: {},
                                             rssFeeds: [],
                                             rssSeenItems: [],
+                                            secrets: [],
                                           };
           // Real urql hooks receive no new result until the test explicitly delivers it.
           if (

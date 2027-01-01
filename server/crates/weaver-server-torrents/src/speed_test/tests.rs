@@ -29,6 +29,11 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
+// Whether the run waits on one article in flight.
+fn draining_one(run: &SpeedTestRun) -> bool {
+    run.phase == Some(SpeedTestPhase::Draining) && run.draining == Some(1)
+}
+
 async fn rig() -> Rig {
     rig_on(Arc::new(
         crate::torrents::sessions::tests::FakeRoutes::default(),
@@ -150,7 +155,7 @@ async fn add_server_with_login(
     tls_ca: Option<&std::path::Path>,
     login: Option<(&str, &str)>,
 ) -> u32 {
-    let server: crate::servers::ServerConfig = serde_json::from_value(serde_json::json!({
+    let server: crate::servers::ServerConfig = weaver_json::from_value(weaver_json::json!({
         "id": 1,
         "host": "127.0.0.1",
         "port": nntp.addr.port(),
@@ -159,7 +164,7 @@ async fn add_server_with_login(
         "password": login.map(|(_, password)| password),
         "connections": 2,
         "active": true,
-        "tls_ca_cert": tls_ca,
+        "tls_ca_cert": tls_ca.map(|path| path.to_str().unwrap()),
     }))
     .unwrap();
     rig.config.write().await.servers.push(server);
@@ -194,7 +199,7 @@ fn usenet_request(server: u32, nzb_url: String) -> SpeedTestRequest {
         route: Some(direct_route()),
         overrides: PathOverride::default(),
         kind: SpeedTestKind::Usenet {
-            nzb: TestNzbSource::Url(nzb_url.parse().unwrap()),
+            nzb: TestNzbSource::Url(reqwest::Url::parse(&nzb_url).unwrap().into()),
             connections: None,
             max_duration: Duration::from_secs(600),
         },
@@ -208,7 +213,7 @@ fn bandwidth_request(url: String) -> SpeedTestRequest {
         overrides: PathOverride::default(),
         kind: SpeedTestKind::Bandwidth {
             provider: BandwidthProvider::Custom {
-                url: url.parse().unwrap(),
+                url: reqwest::Url::parse(&url).unwrap().into(),
             },
             upload: UploadRequest::default(),
         },
@@ -279,6 +284,47 @@ async fn usenet_run_over_tls_books_raw_bytes_and_counts_missing_articles() {
         "no 412 asked for a group, so none is selected: {:?}",
         nntp.log()
     );
+}
+
+// Each connection ends where the egress's quota refuses its next article, as
+// a bandwidth test's does, and says which egress it is.
+#[tokio::test]
+async fn a_usenet_run_past_the_egress_quota_ends_naming_the_egress() {
+    let rig = rig().await;
+    let articles: Vec<FixtureArticle> = (0..4)
+        .map(|i| FixtureArticle::patterned(&format!("quota{i}@fixture"), 40_000))
+        .collect();
+    let nntp = NntpFixture::start(articles, None, None).await;
+    let listed: Vec<(String, u64)> = (0..4)
+        .map(|i| (format!("quota{i}@fixture"), 41_000))
+        .collect();
+    let listed: Vec<(&str, u64)> = listed.iter().map(|(id, b)| (id.as_str(), *b)).collect();
+    let http = HttpFixture::start(nzb(&listed), 0, None).await;
+    let server = add_server(&rig, &nntp, None).await;
+    egress_quota(&rig, 50_000);
+
+    let started = rig
+        .service
+        .start(usenet_request(
+            server,
+            format!("http://{}/test.nzb", http.addr),
+        ))
+        .await
+        .unwrap();
+    let run = finished(&rig, started.id).await;
+
+    let used = SpeedTestFailure::EgressQuotaUsed { egress: 0 };
+    let result = run.result.unwrap();
+    assert!(!result.connections.is_empty());
+    assert!(
+        result
+            .connections
+            .iter()
+            .all(|c| c.error.as_ref() == Some(&used)),
+        "{:?}",
+        result.connections
+    );
+    assert_eq!(used.to_string(), "egress 0 has used its download quota");
 }
 
 #[tokio::test]
@@ -363,9 +409,9 @@ async fn a_refused_login_fails_the_run_with_the_refusal() {
     assert_eq!(run.status, SpeedTestStatus::Failed);
     assert_eq!(
         run.error,
-        Some(SpeedTestFailure::Other(
-            "no bytes were received: authentication failed (481)".into()
-        ))
+        Some(SpeedTestFailure::other(Said(
+            "no bytes were received: authentication failed (481)"
+        )))
     );
     assert!(nntp.log().is_empty(), "no BODY is sent: {:?}", nntp.log());
     assert_eq!(usenet::lane_fetches::on(nntp.addr.port()), 0);
@@ -513,7 +559,7 @@ async fn a_cancel_while_draining_ends_without_a_result_and_resumes_the_queue() {
     let mut revision = rig.service.subscribe();
     loop {
         let run = rig.service.run(started.id).unwrap();
-        if run.phase_label().as_deref() == Some("draining 1") {
+        if draining_one(&run) {
             break;
         }
         revision.changed().await.unwrap();
@@ -552,7 +598,7 @@ async fn an_aborted_drive_lifts_the_hold_and_ends_the_run() {
     let mut revision = rig.service.subscribe();
     loop {
         let run = rig.service.run(started.id).unwrap();
-        if run.phase_label().as_deref() == Some("draining 1") {
+        if draining_one(&run) {
             break;
         }
         revision.changed().await.unwrap();
@@ -596,14 +642,7 @@ async fn a_later_operator_pause_survives_speed_test_cancellation() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     rig.handle.pause_all().await.unwrap();
@@ -641,14 +680,7 @@ async fn an_operator_resume_leaves_a_running_test_held() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     // The test holds everything, seeding included, through the one pause.
@@ -723,14 +755,7 @@ async fn a_server_removed_while_draining_cannot_bypass_its_pool_loan() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     rig.handle
@@ -764,14 +789,7 @@ async fn a_server_whose_connections_drop_while_draining_is_refused_its_loan() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     rig.handle
@@ -996,7 +1014,7 @@ async fn a_get_shorter_than_a_slice_reserves_only_its_length() {
         result
             .connections
             .iter()
-            .all(|c| c.error.as_deref() == Some("egress 0 has used its download quota")),
+            .all(|c| c.error == Some(SpeedTestFailure::EgressQuotaUsed { egress: 0 })),
         "{:?}",
         result.connections
     );
@@ -1037,7 +1055,7 @@ async fn a_quota_smaller_than_one_download_is_used_a_slice_at_a_time() {
         result
             .connections
             .iter()
-            .all(|c| c.error.as_deref() == Some("egress 0 has used its download quota")),
+            .all(|c| c.error == Some(SpeedTestFailure::EgressQuotaUsed { egress: 0 })),
         "{:?}",
         result.connections
     );
@@ -1049,6 +1067,12 @@ async fn a_quota_smaller_than_one_download_is_used_a_slice_at_a_time() {
     );
 }
 
+// The words a run's failure is expected to say: failures are equal when they
+// say the same.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct Said(&'static str);
+
 #[test]
 fn an_uploaded_nzb_is_read_as_a_fetched_one_is() {
     let read = |bytes: &[u8]| UploadedNzb::read("test.nzb".into(), bytes);
@@ -1057,12 +1081,13 @@ fn an_uploaded_nzb_is_read_as_a_fetched_one_is() {
     assert!(
         read(b"not an nzb")
             .unwrap_err()
+            .to_string()
             .starts_with("the test NZB is not readable: ")
     );
     let mut padded = nzb_text.into_bytes();
     padded.resize(super::http::NZB_LIMIT + 1, b'\n');
     assert_eq!(
-        read(&padded).unwrap_err(),
+        read(&padded).unwrap_err().to_string(),
         format!(
             "the test NZB is larger than {} bytes",
             super::http::NZB_LIMIT
@@ -1106,7 +1131,7 @@ async fn an_uploaded_nzb_is_measured_and_held_with_its_run() {
     assert_eq!(rig.service.held_nzb(started.id).unwrap(), upload);
     assert_eq!(
         rig.service.held_nzb(started.id + 1).unwrap_err(),
-        SpeedTestError::Invalid(format!("run {} holds no uploaded NZB", started.id + 1))
+        SpeedTestError::Invalid(RunInvalid::NoHeldNzb(started.id + 1))
     );
     assert!(
         std::fs::read_dir(rig._dir.path()).unwrap().next().is_none(),
@@ -1225,9 +1250,9 @@ async fn nearest_fails_the_run_when_no_server_answers() {
     assert_eq!(run.status, SpeedTestStatus::Failed);
     assert_eq!(
         run.error,
-        Some(SpeedTestFailure::Other(
-            "no LibreSpeed server answered".to_owned()
-        ))
+        Some(SpeedTestFailure::other(Said(
+            "no LibreSpeed server answered"
+        )))
     );
     assert!(run.result.is_none());
     assert_eq!(*refusing.requests().borrow(), 1, "the ping was asked once");
@@ -1293,9 +1318,9 @@ async fn a_named_server_the_list_lacks_fails_the_run_without_a_ping() {
     assert_eq!(run.status, SpeedTestStatus::Failed);
     assert_eq!(
         run.error,
-        Some(SpeedTestFailure::Other(
-            "librespeed lists no server 9".to_owned()
-        ))
+        Some(SpeedTestFailure::other(Said(
+            "librespeed lists no server 9"
+        )))
     );
     assert_eq!(*listed.requests().borrow(), 0);
 }
@@ -1341,12 +1366,14 @@ async fn a_provider_answering_429_fails_the_run_as_rate_limited() {
         failure.to_string(),
         format!("GET {url} answered HTTP 429 Too Many Requests")
     );
-    assert_eq!(failure.params().get("url"), Some(&serde_json::json!(url)));
+    assert_eq!(failure.params().get("url"), Some(&weaver_json::json!(url)));
     let result = run.result.unwrap();
     assert_eq!(result.bytes, 0);
     assert!(
-        result.connections.iter().all(|c| c.error.as_deref()
-            == Some(format!("GET {url} answered HTTP 429 Too Many Requests").as_str())),
+        result
+            .connections
+            .iter()
+            .all(|c| c.error == Some(SpeedTestFailure::RateLimited { url: url.clone() })),
         "{:?}",
         result.connections
     );
@@ -1371,7 +1398,7 @@ async fn a_provider_answering_another_error_status_fails_the_run_with_that_statu
     );
     assert_eq!(
         failure.params().get("status"),
-        Some(&serde_json::json!(404))
+        Some(&weaver_json::json!(404))
     );
 }
 
@@ -1382,9 +1409,9 @@ async fn a_failure_with_no_kind_of_its_own_keeps_its_detail() {
     assert_eq!(run.status, SpeedTestStatus::Failed);
     assert_eq!(
         run.error,
-        Some(SpeedTestFailure::Other(
-            "no bytes were received: the response has no body".into()
-        ))
+        Some(SpeedTestFailure::other(Said(
+            "no bytes were received: the response has no body"
+        )))
     );
     assert!(run.error.unwrap().params().is_empty());
 }
@@ -1458,8 +1485,9 @@ async fn a_provider_without_an_upload_path_is_named_as_having_none() {
     let (http, _) = upload_fixture(&rig).await;
     let provider = BandwidthProvider::Custom {
         url: format!("https://127.0.0.1:{}/blob", http.addr.port())
-            .parse()
-            .unwrap(),
+            .parse::<reqwest::Url>()
+            .unwrap()
+            .into(),
     };
     let run = bandwidth_run_with_upload(&rig, provider, None).await;
 
@@ -1648,7 +1676,10 @@ async fn without_a_torrent_client_only_a_named_blocklist_fails_a_torrent_run() {
         ..banned
     };
     let error = service.ip_filter(&listed).await.unwrap_err();
-    assert!(error.contains("the blocklist did not load"), "{error}");
+    assert!(
+        error.to_string().contains("the blocklist did not load"),
+        "{error}"
+    );
 }
 
 // A torrent rig: torrents on, and the test torrent taken from `fixture`.
@@ -1658,6 +1689,85 @@ async fn torrent_rig(fixture: &super::torrent_fixture::TorrentFixture) -> Rig {
         .test_torrent_source_for_tests(fixture.source.clone());
     torrents_on(&rig).await;
     rig
+}
+
+// A leg that reaches I2P, or the clearnet, for the speed test's check of
+// where its targets are.
+struct Leg(Option<Arc<I2pOnly>>);
+
+struct I2pOnly;
+
+#[async_trait::async_trait]
+impl weaver_tunnel::i2p::I2pLeg for I2pOnly {
+    fn session_state(&self) -> tokio::sync::watch::Receiver<weaver_tunnel::i2p::SessionState> {
+        tokio::sync::watch::channel(weaver_tunnel::i2p::SessionState::Down).1
+    }
+    fn capabilities(&self) -> weaver_tunnel::i2p::session::Capabilities {
+        weaver_tunnel::i2p::session::Capabilities::default()
+    }
+    async fn open(
+        &self,
+        _: weaver_tunnel::i2p::Peer<'_>,
+        _: u16,
+        _: weaver_tunnel::i2p::session::Caller,
+        _: weaver_tunnel::i2p::session::FirstBytes<'_>,
+    ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        panic!("a speed test never opens an I2P stream")
+    }
+    async fn listen(
+        &self,
+    ) -> Result<Box<dyn weaver_tunnel::pipe::InboundListener>, weaver_tunnel::TunnelError> {
+        panic!("a speed test never listens on I2P")
+    }
+    async fn bind_datagrams(
+        &self,
+        _port: u16,
+        _takes: weaver_tunnel::i2p::session::DatagramKinds,
+    ) -> Result<Box<dyn weaver_tunnel::i2p::I2pDatagrams>, weaver_tunnel::pipe::DialError> {
+        Err(weaver_tunnel::i2p::unsupported_datagrams())
+    }
+}
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for Leg {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.0
+            .clone()
+            .map(|leg| leg as Arc<dyn weaver_tunnel::i2p::I2pLeg>)
+    }
+    async fn dial(
+        &self,
+        _: &weaver_tunnel::pipe::Target,
+    ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        panic!("the check dials nothing")
+    }
+    fn budget(&self) -> Duration {
+        Duration::ZERO
+    }
+    fn describe(&self) -> String {
+        "leg".into()
+    }
+}
+
+// A speed test's providers, servers and test torrent are on the clearnet:
+// a run that would test a leg reaching I2P is refused with its code, and
+// one on clearnet legs only is not.
+#[test]
+fn a_run_on_a_leg_that_reaches_i2p_is_refused() {
+    use weaver_tunnel::pipe::Dialer;
+    let clearnet = || Arc::new(Leg(None)) as Arc<dyn Dialer>;
+    let i2p = || Arc::new(Leg(Some(Arc::new(I2pOnly)))) as Arc<dyn Dialer>;
+    assert_eq!(
+        super::service::refuse_over_i2p([clearnet(), clearnet()]),
+        Ok(())
+    );
+    assert_eq!(super::service::refuse_over_i2p([]), Ok(()));
+    for stages in [vec![i2p()], vec![clearnet(), i2p()]] {
+        assert_eq!(
+            super::service::refuse_over_i2p(stages),
+            Err(crate::proxies::NetworkRefusal::SpeedTestOverI2p)
+        );
+    }
 }
 
 #[tokio::test]
@@ -1762,7 +1872,7 @@ async fn a_torrent_routes_run_keeps_to_one_leg_of_at_most_eight_exits() {
 // leg, and the pieces it held then go to the leecher the tracker sends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_run_pulls_from_the_swarm_and_serves_what_it_held() {
-    use super::torrent_fixture::{Answer, CONTENT_LEN, PIECE_LEN, TorrentFixture};
+    use super::torrent_fixture::{AnnounceEvent, Answer, CONTENT_LEN, PIECE_LEN, TorrentFixture};
     let fixture = TorrentFixture::start(true).await;
     fixture.answer(Answer {
         peers: vec![fixture.seeder(), fixture.leecher()],
@@ -1822,18 +1932,21 @@ async fn a_torrent_run_pulls_from_the_swarm_and_serves_what_it_held() {
                 .iter()
                 .skip(1)
                 .position(|announce| {
-                    matches!(announce.event.as_deref(), Some("started" | "paused"))
+                    matches!(
+                        announce.event,
+                        Some(AnnounceEvent::Started | AnnounceEvent::Paused)
+                    )
                 })
                 .map(|at| at + 1)
             else {
                 return false;
             };
             matches!(
-                announces[serve - 1].event.as_deref(),
-                Some("stopped" | "completed")
+                announces[serve - 1].event,
+                Some(AnnounceEvent::Stopped | AnnounceEvent::Completed)
             ) && announces[serve + 1..]
                 .iter()
-                .any(|announce| announce.event.as_deref() == Some("stopped"))
+                .any(|announce| announce.event == Some(AnnounceEvent::Stopped))
         })
         .await
         .unwrap();
@@ -1859,6 +1972,7 @@ async fn a_torrent_run_whose_tracker_fails_says_so() {
     assert_eq!(run.status, SpeedTestStatus::Failed);
     match run.error {
         Some(SpeedTestFailure::Other(error)) => {
+            let error = error.to_string();
             assert!(error.contains("torrent not registered"), "{error}");
         }
         other => panic!("failed otherwise: {other:?}"),

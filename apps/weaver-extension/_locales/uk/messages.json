@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Активний"
+  },
+  "addPaused": {
+    "message": "Додати призупиненим"
+  },
+  "added": {
+    "message": "Додано"
+  },
+  "address": {
+    "message": "Адреса Weaver"
+  },
+  "addressMismatch": {
+    "message": "Weaver використовує іншу адресу"
+  },
+  "alreadyAdded": {
+    "message": "Уже додано"
+  },
+  "ask": {
+    "message": "Запитати…"
+  },
+  "askFirst": {
+    "message": "Запитувати перед надсиланням"
+  },
+  "back": {
+    "message": "Назад"
+  },
+  "browsing": {
+    "message": "Перегляд сайтів I2P"
+  },
+  "browsingOff": {
+    "message": "Вимкнено у Weaver"
+  },
+  "cancel": {
+    "message": "Скасувати"
+  },
+  "cancelled": {
+    "message": "Скасовано"
+  },
+  "catchClicks": {
+    "message": "Надсилати кліки на сайтах .i2p у Weaver"
+  },
+  "catching": {
+    "message": "Перехоплення кліків"
+  },
+  "catchingNotLinked": {
+    "message": "Не пов'язано"
+  },
+  "catchingSwitchedOff": {
+    "message": "Вимкнено"
+  },
+  "category": {
+    "message": "Категорія"
+  },
+  "controlledElsewhere": {
+    "message": "Проксі керується ззовні"
+  },
+  "duplicateBlocked": {
+    "message": "Дублікат заблоковано"
+  },
+  "edit": {
+    "message": "Змінити"
+  },
+  "extDescription": {
+    "message": "Сайти I2P та завантаження через ваш Weaver"
+  },
+  "failed": {
+    "message": "Помилка"
+  },
+  "fetchFailed": {
+    "message": "Не вдалося отримати"
+  },
+  "fetching": {
+    "message": "Отримання"
+  },
+  "finished": {
+    "message": "Завершено"
+  },
+  "forbidden": {
+    "message": "Weaver не дозволяє"
+  },
+  "host": {
+    "message": "Хост"
+  },
+  "interrupted": {
+    "message": "Перервано"
+  },
+  "invalid": {
+    "message": "Недійсне"
+  },
+  "limit": {
+    "message": "Ліміт"
+  },
+  "link": {
+    "message": "Пов'язати"
+  },
+  "linkEnded": {
+    "message": "Weaver припинив зв'язок"
+  },
+  "linked": {
+    "message": "Під'єднано"
+  },
+  "linksOnPage": {
+    "message": "Посилання на цій сторінці"
+  },
+  "loading": {
+    "message": "Завантаження"
+  },
+  "loginRefused": {
+    "message": "Вхід відхилено"
+  },
+  "newPassword": {
+    "message": "Новий пароль"
+  },
+  "newPasswordConfirm": {
+    "message": "Поточний пароль перестане діяти."
+  },
+  "noAnswer": {
+    "message": "Недоступний"
+  },
+  "noLimit": {
+    "message": "Без ліміту"
+  },
+  "noLinks": {
+    "message": "Немає посилань"
+  },
+  "noRecent": {
+    "message": "Нічого не надіслано"
+  },
+  "none": {
+    "message": "Немає"
+  },
+  "notADownload": {
+    "message": "Не торент і не NZB"
+  },
+  "notALink": {
+    "message": "Не посилання на завантаження"
+  },
+  "notConfigured": {
+    "message": "Не налаштовано"
+  },
+  "notLinked": {
+    "message": "Не пов'язано з Weaver"
+  },
+  "notListening": {
+    "message": "Не прослуховується"
+  },
+  "notPausable": {
+    "message": "NZB не можна додати призупиненим"
+  },
+  "notWeaver": {
+    "message": "За цією адресою немає Weaver"
+  },
+  "notifyEnds": {
+    "message": "Сповіщати про завершення або помилку завантаження"
+  },
+  "off": {
+    "message": "Вимк."
+  },
+  "on": {
+    "message": "Увімк."
+  },
+  "options": {
+    "message": "Налаштування"
+  },
+  "otherDevicesOff": {
+    "message": "Інші пристрої вимкнено у Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Цю сторінку не можна прочитати"
+  },
+  "password": {
+    "message": "Пароль"
+  },
+  "pauseAll": {
+    "message": "Призупинити Weaver"
+  },
+  "pauseFor": {
+    "message": "Призупинити на"
+  },
+  "paused": {
+    "message": "Призупинено"
+  },
+  "permissionDenied": {
+    "message": "Доступ до сайту не дозволено"
+  },
+  "port": {
+    "message": "Порт"
+  },
+  "queued": {
+    "message": "У черзі"
+  },
+  "recent": {
+    "message": "Нещодавні"
+  },
+  "redirectedAway": {
+    "message": "Переспрямовано на інший сайт"
+  },
+  "refused": {
+    "message": "Відхилено"
+  },
+  "required": {
+    "message": "Обов'язково"
+  },
+  "resumeAll": {
+    "message": "Продовжити все"
+  },
+  "resumesAt": {
+    "message": "Продовження"
+  },
+  "save": {
+    "message": "Зберегти"
+  },
+  "saved": {
+    "message": "Збережено"
+  },
+  "send": {
+    "message": "Надіслати"
+  },
+  "sendAll": {
+    "message": "Надіслати все"
+  },
+  "sendPaused": {
+    "message": "Надіслати призупиненим"
+  },
+  "sendTab": {
+    "message": "Надіслати цю вкладку"
+  },
+  "sendToWeaver": {
+    "message": "Надіслати у Weaver"
+  },
+  "sending": {
+    "message": "Надсилання"
+  },
+  "siteRefused": {
+    "message": "Відхилено сайтом"
+  },
+  "speed": {
+    "message": "Швидкість"
+  },
+  "timedOut": {
+    "message": "Час вичерпано"
+  },
+  "tooLarge": {
+    "message": "Завелике"
+  },
+  "tooMany": {
+    "message": "Забагато одночасно"
+  },
+  "torrentsOff": {
+    "message": "Торенти вимкнено у Weaver"
+  },
+  "unlink": {
+    "message": "Від'єднати"
+  },
+  "unlinkedHereOnly": {
+    "message": "Відв'язано лише тут"
+  },
+  "username": {
+    "message": "Ім'я користувача"
+  }
+}

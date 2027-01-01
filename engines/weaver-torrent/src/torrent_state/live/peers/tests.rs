@@ -12,11 +12,14 @@ mod moving;
 mod one_entry;
 mod peer_list;
 mod rtc;
+mod selection;
 mod super_seed;
 
 use std::time::Duration;
 
 use super::*;
+use crate::peer_connection::WriterRequest;
+use crate::peer_protocol::Message;
 use crate::peer_protocol::extended::ut_pex::PexPeerInfo;
 use crate::torrent_state::live::peer::{MAX_FAILCOUNT, MAX_PEX_PEERS, MIN_RECONNECT_TIME};
 
@@ -44,7 +47,7 @@ fn make_peer_states() -> PeerStates {
 // Returns the peer address, keeping the receiving end of the peer channel alive.
 fn add_live_peer(peers: &PeerStates, addr: &str) -> (SocketAddr, PeerRx) {
     let addr: SocketAddr = addr.parse().unwrap();
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(addr),
@@ -136,7 +139,7 @@ fn never_failed(peers: &PeerStates, addr: SocketAddr) {
 }
 
 fn connected_to_us(peers: &PeerStates, addr: SocketAddr) -> Result<PeerRx, IncomingRefused> {
-    let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, rx) = PeerTx::channel();
     peers
         .add_incoming(
             crate::peer_handle::PeerHandle::from(addr),
@@ -182,7 +185,7 @@ fn the_list_takes_only_the_kinds_its_networks_hold() {
     let addr = peer_addr(1);
     on_i2p.add_peer(addr, PeerSourceFlag::Tracker);
     assert!(on_i2p.with_peer(addr.into(), |_| ()).is_none());
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert!(
         on_i2p
             .add_incoming(
@@ -208,7 +211,7 @@ fn the_list_takes_only_the_kinds_its_networks_hold() {
 fn i2p_endpoint(i: u32) -> crate::peer_book::Endpoint {
     let mut hash = [0; 32];
     hash[..4].copy_from_slice(&i.to_le_bytes());
-    crate::peer_book::Endpoint::I2p(crate::peer_book::I2pHash(hash))
+    crate::peer_book::Endpoint::I2p(crate::peer_book::DestHash::new(hash))
 }
 
 // Each I2P peer the list takes holds its entry in the session's book, a
@@ -231,7 +234,7 @@ fn hostless_peers_hold_their_book_entries_while_a_list_has_them() {
         assert!(peers.with_peer(handle, |_| ()).is_some());
     }
     let incoming = book.intern(i2p_endpoint(N)).unwrap();
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert!(
         peers
             .add_incoming(incoming, Id20::default(), tx, ConnectionKind::I2p, OUR_PORT)
@@ -263,7 +266,7 @@ fn a_hostless_peer_the_book_does_not_name_is_not_taken() {
         .in_book(Arc::clone(&book));
     peers.add_peer(stale, PeerSourceFlag::Tracker);
     assert!(peers.with_peer(stale, |_| ()).is_none());
-    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    let (tx, _rx) = PeerTx::channel();
     assert!(
         peers
             .add_incoming(stale, Id20::default(), tx, ConnectionKind::I2p, OUR_PORT)

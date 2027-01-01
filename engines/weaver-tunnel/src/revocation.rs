@@ -22,7 +22,7 @@ impl SocketRegistry {
         if self.0.lock().expect("socket registry").revoked {
             Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "consumer route revoked",
+                crate::error::NotHandedOut::ConsumerRevoked,
             ))
         } else {
             Ok(())
@@ -34,12 +34,12 @@ impl SocketRegistry {
             let _ = socket.shutdown(Shutdown::Both);
             return Err(io::Error::new(
                 io::ErrorKind::ConnectionAborted,
-                "consumer route revoked",
+                crate::error::NotHandedOut::ConsumerRevoked,
             ));
         }
         state.sockets.retain(|s| s.strong_count() != 0);
         if state.sockets.len() >= 16384 {
-            return Err(io::Error::other("consumer socket limit reached"));
+            return Err(io::Error::other(crate::error::NotHandedOut::TooManySockets));
         }
         let owned = Arc::new(socket.try_clone()?);
         sync_connected_state(&owned)?;

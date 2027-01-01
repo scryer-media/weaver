@@ -1,20 +1,40 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use async_graphql::{Data, Executor, futures_util::StreamExt};
-use async_graphql_axum::GraphQLResponse;
 use axum::extract::{
     ConnectInfo, Extension, WebSocketUpgrade,
     ws::{CloseFrame, Message, WebSocket},
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::IntoResponse;
-use std::{net::SocketAddr, str::FromStr, time::Duration};
-use tokio::sync::watch;
+use graphql_turbo::http::{
+    AcceptedWebSocket, Bytes, MessageTransport, MultipartOptions, OriginPolicy, RequestHead,
+    RequestOptions, WebSocketConnection, WebSocketOptions, WsClosed, WsFrame, WsMessage,
+};
+use graphql_turbo::{
+    BatchRequest, BatchResponse, Data, Executor, LimitMode, ParseRequestError, Response,
+    ServerError, Value,
+    futures_util::{
+        StreamExt,
+        future::BoxFuture,
+        stream::{self, BoxStream},
+    },
+    runtime::Runtime,
+};
+use std::{
+    future::{Future, ready},
+    net::SocketAddr,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+use tokio::sync::{Semaphore, mpsc, watch};
 use weaver_server_core::security::HttpAuthority;
 
 use weaver_server_api::WeaverSchema;
 use weaver_server_core::auth::CallerScope;
+
+use crate::http::json_response::GraphqlResponse;
+use weaver_server_api::refusal_code::RefusalCode;
 
 const WEBSOCKET_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 
@@ -24,6 +44,13 @@ const WEBSOCKET_AUTH_RECHECK_INTERVAL: Duration = Duration::from_secs(1);
 /// subscription frees its place when its stream ends, when the client stops
 /// it, or when the socket closes.
 const MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET: usize = 32;
+
+/// The most operations of any kind one GraphQL socket may hold at once.
+const MAX_OPERATIONS_PER_SOCKET: usize = 10_000;
+
+/// The most messages of a client that wait for the protocol. A socket past it
+/// is closed with 4429.
+const MAX_PENDING_MESSAGES: usize = 32;
 
 /// The most GraphQL sockets one caller may hold open at once, counted per
 /// credential: one API key, one login or browser session, or the one local
@@ -44,16 +71,18 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // Open GraphQL sockets per caller. An entry is removed when its count reaches
 // zero, so the map holds only callers with a socket open.
 static OPEN_SOCKETS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<weaver_server_api::auth::CallerIdentity, usize>>,
+    std::sync::Mutex<
+        std::collections::HashMap<weaver_server_api_core::auth::CallerIdentity, usize>,
+    >,
 > = std::sync::LazyLock::new(Default::default);
 
 // One open socket's place in its caller's count, given back when dropped.
 struct SocketPlace {
-    identity: weaver_server_api::auth::CallerIdentity,
+    identity: weaver_server_api_core::auth::CallerIdentity,
 }
 
 impl SocketPlace {
-    fn claim(identity: &weaver_server_api::auth::CallerIdentity) -> Option<Self> {
+    fn claim(identity: &weaver_server_api_core::auth::CallerIdentity) -> Option<Self> {
         let mut open = lock(&OPEN_SOCKETS);
         let count = open.entry(identity.clone()).or_default();
         if *count >= MAX_SOCKETS_PER_CALLER {
@@ -78,37 +107,9 @@ impl Drop for SocketPlace {
     }
 }
 
-// The live subscriptions of one socket, by operation id. Each start of an id
-// gets a new generation, so a stream replaced under a reused id cannot free
-// the place of the one that replaced it.
-#[derive(Default)]
-struct LiveSubscriptions {
-    ids: std::collections::HashMap<String, u64>,
-    next_generation: u64,
-}
-
-// A live subscription's place on its socket. It travels in the request's
-// data, which the subscription's stream holds for as long as it runs, so the
-// place is given back whenever the stream is dropped: it ended by itself, it
-// failed, the client stopped it, or the socket went away.
-struct SubscriptionPlace {
-    live: std::sync::Arc<std::sync::Mutex<LiveSubscriptions>>,
-    id: String,
-    generation: u64,
-}
-
-impl Drop for SubscriptionPlace {
-    fn drop(&mut self) {
-        let mut live = lock(&self.live);
-        if live.ids.get(&self.id) == Some(&self.generation) {
-            live.ids.remove(&self.id);
-        }
-    }
-}
-
 // Whether `request` runs a subscription. A request that does not parse, or
 // does not name one operation, is left to the schema to refuse.
-fn starts_subscription(request: &mut async_graphql::Request) -> bool {
+fn starts_subscription(request: &mut graphql_turbo::Request) -> bool {
     let name = request.operation_name.clone();
     let Ok(document) = request.parsed_query() else {
         return false;
@@ -123,50 +124,75 @@ fn starts_subscription(request: &mut async_graphql::Request) -> bool {
         },
     };
     operation.is_some_and(|(_, operation)| {
-        operation.node.ty == async_graphql::parser::types::OperationType::Subscription
+        operation.node.ty == graphql_turbo::parser::types::OperationType::Subscription
     })
 }
 
-// Counts a subscribe against the socket's live subscriptions. `false` when the
-// socket is full and the operation must be refused.
-fn admit_operation(
-    live: &std::sync::Arc<std::sync::Mutex<LiveSubscriptions>>,
-    id: &str,
-    request: &mut async_graphql::Request,
-) -> bool {
-    let subscription = starts_subscription(request);
-    let mut state = lock(live);
-    if !subscription {
-        // A query under a live id replaces that subscription's stream.
-        state.ids.remove(id);
-        return true;
-    }
-    if !state.ids.contains_key(id) && state.ids.len() >= MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET {
-        return false;
-    }
-    state.next_generation += 1;
-    let generation = state.next_generation;
-    state.ids.insert(id.to_owned(), generation);
-    request.data.insert(SubscriptionPlace {
-        live: live.clone(),
-        id: id.to_owned(),
-        generation,
-    });
-    true
+// The schema as one socket asks it: a subscribe past the socket's places is
+// refused for that operation alone. A place is held by the subscription's
+// stream, so it is given back whenever that is dropped: it ended by itself, it
+// failed, the client stopped it, or the socket went away.
+#[derive(Clone)]
+struct SocketExecutor<E> {
+    schema: E,
+    places: Arc<Semaphore>,
 }
 
-// The protocol's `error` message refusing operation `id`.
-fn too_many_subscriptions(protocol: async_graphql::http::WebSocketProtocols, id: &str) -> String {
-    let error = serde_json::json!({
-        "message": format!(
+impl<E: Executor> SocketExecutor<E> {
+    fn new(schema: E) -> Self {
+        Self {
+            schema,
+            places: Arc::new(Semaphore::new(MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET)),
+        }
+    }
+}
+
+impl<E: Executor> Executor for SocketExecutor<E> {
+    fn execute(&self, request: graphql_turbo::Request) -> impl Future<Output = Response> + Send {
+        self.schema.execute(request)
+    }
+
+    fn execute_batch(
+        &self,
+        batch_request: BatchRequest,
+    ) -> impl Future<Output = BatchResponse> + Send {
+        self.schema.execute_batch(batch_request)
+    }
+
+    fn execute_stream(
+        &self,
+        mut request: graphql_turbo::Request,
+        session_data: Option<Arc<Data>>,
+    ) -> BoxStream<'static, Response> {
+        if !starts_subscription(&mut request) {
+            return self.schema.execute_stream(request, session_data);
+        }
+        let Ok(place) = self.places.clone().try_acquire_owned() else {
+            return stream::once(ready(too_many_subscriptions())).boxed();
+        };
+        self.schema
+            .execute_stream(request, session_data)
+            .map(move |response| {
+                let _held = &place;
+                response
+            })
+            .boxed()
+    }
+
+    fn limit_mode(&self) -> LimitMode {
+        self.schema.limit_mode()
+    }
+}
+
+// The answer to a subscribe that finds the socket full, which the protocol
+// sends as its one `error` message.
+fn too_many_subscriptions() -> Response {
+    Response::from_request_errors(vec![ServerError::new(
+        format!(
             "Too many live subscriptions on this connection (limit {MAX_LIVE_SUBSCRIPTIONS_PER_SOCKET})"
         ),
-    });
-    let payload = match protocol {
-        async_graphql::http::WebSocketProtocols::GraphQLWS => serde_json::json!([error]),
-        async_graphql::http::WebSocketProtocols::SubscriptionsTransportWS => error,
-    };
-    serde_json::json!({ "type": "error", "id": id, "payload": payload }).to_string()
+        None,
+    )])
 }
 
 #[derive(Clone)]
@@ -179,7 +205,7 @@ enum WebSocketCredential {
 struct WebSocketAuthorization {
     credential: WebSocketCredential,
     scope: CallerScope,
-    identity: weaver_server_api::auth::CallerIdentity,
+    identity: weaver_server_api_core::auth::CallerIdentity,
 }
 
 impl WebSocketAuthorization {
@@ -187,8 +213,8 @@ impl WebSocketAuthorization {
         request_auth: &super::RequestAuthContext,
         peer: Option<SocketAddr>,
         headers: &HeaderMap,
-        payload: &serde_json::Value,
-    ) -> Result<Self, async_graphql::Error> {
+        payload: Option<&Value>,
+    ) -> Result<Self, graphql_turbo::Error> {
         let credential = if let Some(key) = connection_init_api_key(payload)? {
             // Credentials sent in connection_init are machine credentials.
             // Remove upgrade credentials so the payload cannot accidentally
@@ -199,21 +225,20 @@ impl WebSocketAuthorization {
             api_headers.insert(
                 header::AUTHORIZATION,
                 HeaderValue::from_str(&format!("Bearer {key}"))
-                    .map_err(|_| async_graphql::Error::new("Invalid authorization"))?,
+                    .map_err(|_| graphql_turbo::Error::new("Invalid authorization"))?,
             );
             WebSocketCredential::ApiKey(api_headers)
         } else {
             let mut browser_headers = headers.clone();
             if request_auth.security.authenticated_access_mode() {
-                let csrf = payload
-                    .get("csrf")
-                    .and_then(|value| value.as_str())
+                let csrf = init_field(payload, "csrf")
+                    .and_then(text)
                     .filter(|value| !value.is_empty())
-                    .ok_or_else(|| async_graphql::Error::new("CSRF token required"))?;
+                    .ok_or_else(|| graphql_turbo::Error::new("CSRF token required"))?;
                 browser_headers.insert(
                     "x-weaver-csrf",
                     HeaderValue::from_str(csrf)
-                        .map_err(|_| async_graphql::Error::new("Invalid CSRF token"))?,
+                        .map_err(|_| graphql_turbo::Error::new("Invalid CSRF token"))?,
                 );
             }
             WebSocketCredential::Browser(browser_headers)
@@ -221,7 +246,7 @@ impl WebSocketAuthorization {
 
         let caller = Self::resolve(request_auth, peer, &credential)
             .await
-            .map_err(|_| async_graphql::Error::new("Browser session rejected"))?;
+            .map_err(|_| graphql_turbo::Error::new("Browser session rejected"))?;
         Ok(Self {
             credential,
             scope: caller.scope,
@@ -257,7 +282,13 @@ impl WebSocketAuthorization {
                 }
                 headers
             }
-            WebSocketCredential::ApiKey(headers) => headers,
+            WebSocketCredential::ApiKey(headers) => {
+                if let Some(caller) = super::auth::resolve_access_token(request_auth, headers).await
+                {
+                    return Ok(caller);
+                }
+                headers
+            }
         };
         super::auth::resolve_caller(
             &request_auth.db,
@@ -276,145 +307,58 @@ impl WebSocketAuthorization {
         data.insert(self.scope);
         data.insert(self.identity.clone());
         data.insert(
-            weaver_server_api::auth::types::NetworkRequestSecurityContext {
+            weaver_server_api_types::auth::types::NetworkRequestSecurityContext {
                 peer,
                 headers: headers.clone(),
             },
         );
+        data.insert(browser_origin(headers));
         data
     }
 }
 
-fn connection_init_api_key(
-    payload: &serde_json::Value,
-) -> Result<Option<&str>, async_graphql::Error> {
-    let authorization = match payload.get("authorization") {
+// A field of the `connection_init` payload. A payload that is not an object
+// has none.
+fn init_field<'a>(payload: Option<&'a Value>, name: &str) -> Option<&'a Value> {
+    match payload? {
+        Value::Object(fields) => fields.get(name),
+        _ => None,
+    }
+}
+
+fn text(value: &Value) -> Option<&str> {
+    match value {
+        Value::String(text) => Some(text),
+        _ => None,
+    }
+}
+
+fn connection_init_api_key(payload: Option<&Value>) -> Result<Option<&str>, graphql_turbo::Error> {
+    let authorization = match init_field(payload, "authorization") {
         Some(value) => Some(
-            value
-                .as_str()
+            text(value)
                 .and_then(|value| value.strip_prefix("Bearer "))
                 .map(str::trim)
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| async_graphql::Error::new("Invalid authorization"))?,
+                .ok_or_else(|| graphql_turbo::Error::new("Invalid authorization"))?,
         ),
         None => None,
     };
-    let api_key = match payload.get("api_key") {
+    let api_key = match init_field(payload, "api_key") {
         Some(value) => Some(
-            value
-                .as_str()
+            text(value)
                 .filter(|value| !value.is_empty())
-                .ok_or_else(|| async_graphql::Error::new("Invalid api_key"))?,
+                .ok_or_else(|| graphql_turbo::Error::new("Invalid api_key"))?,
         ),
         None => None,
     };
     match (authorization, api_key) {
         (Some(authorization), Some(api_key)) if authorization != api_key => {
-            Err(async_graphql::Error::new("Conflicting API key credentials"))
+            Err(graphql_turbo::Error::new("Conflicting API key credentials"))
         }
         (Some(key), _) | (_, Some(key)) => Ok(Some(key)),
         (None, None) => Ok(None),
     }
-}
-
-// Stable codes the GraphQL endpoint sends as `code` beside `error` when it
-// refuses a request before the schema runs. Machine clients match the code,
-// never the sentence or the HTTP status alone. A released code is API: the
-// sentence may be reworded, but a code is never renamed, reused or
-// repurposed.
-pub(super) mod refusal {
-    // 401: an API key was presented (`Authorization: Bearer` or `X-API-Key`)
-    // and refused: malformed, conflicting between the two headers, unknown,
-    // or revoked.
-    pub(in crate::http) const INVALID_API_KEY: &str = "INVALID_API_KEY";
-    // 401: no API key was presented and no login or browser session the
-    // endpoint accepts came with the request.
-    pub(in crate::http) const AUTHENTICATION_REQUIRED: &str = "AUTHENTICATION_REQUIRED";
-    // 403: a browser session came with the request but failed its origin or
-    // CSRF binding.
-    pub(in crate::http) const BROWSER_VERIFICATION_REQUIRED: &str = "BROWSER_VERIFICATION_REQUIRED";
-    // 403: the caller is known, and its scope does not allow the request.
-    // Sent by the `/api` handlers; the same code GraphQL's scope guards
-    // put in `extensions.code`.
-    pub(in crate::http) const FORBIDDEN: &str = "FORBIDDEN";
-    // 413: an authenticated request's body is larger than the endpoint takes,
-    // by its declared length or by the bytes that arrived.
-    pub(in crate::http) const REQUEST_TOO_LARGE: &str = "REQUEST_TOO_LARGE";
-
-    // The MCP endpoint's codes. The first six are HTTP refusals sent as
-    // `code` beside `error`, before rmcp sees the request.
-    //
-    // 403: the endpoint is turned off, by the stored switch or by
-    // `WEAVER_MCP_ENABLED`. Sent before any other check.
-    pub(in crate::http) const MCP_DISABLED: &str = "MCP_DISABLED";
-    // 403: the request came from a browser page on an origin the GraphQL
-    // socket would refuse.
-    pub(in crate::http) const MCP_ORIGIN_NOT_ALLOWED: &str = "MCP_ORIGIN_NOT_ALLOWED";
-    // 401: no API key came with the request; a browser session or local
-    // access is not one.
-    pub(in crate::http) const MCP_API_KEY_REQUIRED: &str = "MCP_API_KEY_REQUIRED";
-    // 401: an API key was presented and refused.
-    pub(in crate::http) const MCP_API_KEY_INVALID: &str = "MCP_API_KEY_INVALID";
-    // 413: the body is larger than the endpoint takes.
-    pub(in crate::http) const MCP_REQUEST_TOO_LARGE: &str = "MCP_REQUEST_TOO_LARGE";
-    // 400: the body could not be read.
-    pub(in crate::http) const MCP_REQUEST_BODY_UNREADABLE: &str = "MCP_REQUEST_BODY_UNREADABLE";
-    // The rest are a tool error's `reason`, or a JSON-RPC error's
-    // `data.reason`. A tool name that is not served.
-    pub(in crate::http) const MCP_TOOL_UNKNOWN: &str = "MCP_TOOL_UNKNOWN";
-    // A tool argument that is missing, the wrong type or not taken.
-    pub(in crate::http) const MCP_ARGUMENTS_INVALID: &str = "MCP_ARGUMENTS_INVALID";
-    // A GraphQL error that carries no code of its own.
-    pub(in crate::http) const MCP_GRAPHQL_ERROR: &str = "MCP_GRAPHQL_ERROR";
-    // A run tool's result past its byte cap.
-    pub(in crate::http) const MCP_RESULT_TOO_LARGE: &str = "MCP_RESULT_TOO_LARGE";
-    // A confirmation token presented for a call other than its own.
-    pub(in crate::http) const MCP_CONFIRMATION_MISMATCH: &str = "MCP_CONFIRMATION_MISMATCH";
-    // A confirmation token that is unknown, expired or spent.
-    pub(in crate::http) const MCP_CONFIRMATION_UNKNOWN: &str = "MCP_CONFIRMATION_UNKNOWN";
-    // A query sent to the mutation tool, or the reverse.
-    pub(in crate::http) const MCP_OPERATION_KIND_MISMATCH: &str = "MCP_OPERATION_KIND_MISMATCH";
-    // No catalog operation has the name, or none in the named skill.
-    pub(in crate::http) const MCP_OPERATION_UNKNOWN: &str = "MCP_OPERATION_UNKNOWN";
-    // The name has differing texts in several skills and none was named.
-    pub(in crate::http) const MCP_OPERATION_AMBIGUOUS: &str = "MCP_OPERATION_AMBIGUOUS";
-    // No served operation is in the named skill.
-    pub(in crate::http) const MCP_SKILL_UNKNOWN: &str = "MCP_SKILL_UNKNOWN";
-    // The served schema could not be read.
-    pub(in crate::http) const MCP_SCHEMA_UNREADABLE: &str = "MCP_SCHEMA_UNREADABLE";
-    // A diagnostics tool called with a scope below ADMIN.
-    pub(in crate::http) const MCP_ADMIN_REQUIRED: &str = "MCP_ADMIN_REQUIRED";
-    // A log search pattern that is too long, not a regular expression, or
-    // too large once compiled.
-    pub(in crate::http) const MCP_LOG_PATTERN_INVALID: &str = "MCP_LOG_PATTERN_INVALID";
-
-    #[cfg(test)]
-    pub(in crate::http) const ALL: &[&str] = &[
-        INVALID_API_KEY,
-        AUTHENTICATION_REQUIRED,
-        BROWSER_VERIFICATION_REQUIRED,
-        FORBIDDEN,
-        REQUEST_TOO_LARGE,
-        MCP_DISABLED,
-        MCP_ORIGIN_NOT_ALLOWED,
-        MCP_API_KEY_REQUIRED,
-        MCP_API_KEY_INVALID,
-        MCP_REQUEST_TOO_LARGE,
-        MCP_REQUEST_BODY_UNREADABLE,
-        MCP_TOOL_UNKNOWN,
-        MCP_ARGUMENTS_INVALID,
-        MCP_GRAPHQL_ERROR,
-        MCP_RESULT_TOO_LARGE,
-        MCP_CONFIRMATION_MISMATCH,
-        MCP_CONFIRMATION_UNKNOWN,
-        MCP_OPERATION_KIND_MISMATCH,
-        MCP_OPERATION_UNKNOWN,
-        MCP_OPERATION_AMBIGUOUS,
-        MCP_SKILL_UNKNOWN,
-        MCP_SCHEMA_UNREADABLE,
-        MCP_ADMIN_REQUIRED,
-        MCP_LOG_PATTERN_INVALID,
-    ];
 }
 
 // Room in a request body for the JSON or multipart framing around its largest
@@ -431,6 +375,34 @@ pub(super) fn body_limit(security: &weaver_server_core::security::RuntimeSecurit
         .div_ceil(3)
         .saturating_mul(4)
         .saturating_add(BODY_FRAMING_BYTES)
+}
+
+// The library's limits on a body, none of them tighter than `limit`: the
+// handler bounds the body itself, and what fits in it is read. Uploaded files
+// are held in memory, so the body limit is also the bound on what one
+// request's files can hold.
+fn request_options(limit: u64) -> RequestOptions {
+    let limit = usize::try_from(limit).unwrap_or(usize::MAX);
+    RequestOptions::default()
+        .max_json_size(limit)
+        .max_json_values(limit)
+        .allow_batch(false)
+        // An upload needs no header beside its content type. Who may send one
+        // is checked by the credential, not by this.
+        .preflight_check(false)
+        .multipart(
+            MultipartOptions::default()
+                .max_file_size(limit)
+                .max_num_files(None)
+                .max_upload_size(limit)
+                .max_upload_memory(limit)
+                .max_num_parts(limit)
+                .max_header_size(limit)
+                .max_num_headers(limit)
+                .max_name_length(limit)
+                .max_num_map_entries(limit)
+                .max_num_map_paths(limit),
+        )
 }
 
 pub(super) struct GraphqlErrorResponse(Box<axum::response::Response>);
@@ -454,13 +426,13 @@ async fn read_request(
     headers: &HeaderMap,
     body: axum::body::Body,
     limit: u64,
-) -> Result<async_graphql::Request, GraphqlErrorResponse> {
-    use async_graphql::futures_util::TryStreamExt;
+) -> Result<graphql_turbo::Request, GraphqlErrorResponse> {
+    use graphql_turbo::futures_util::TryStreamExt;
 
     let too_large = || {
         super::coded_error_response(
             StatusCode::PAYLOAD_TOO_LARGE,
-            refusal::REQUEST_TOO_LARGE,
+            RefusalCode::RequestTooLarge,
             &format!("request body exceeds {limit} bytes"),
         )
     };
@@ -492,25 +464,34 @@ async fn read_request(
             }
         })
         .into_async_read();
+    // A body that does not say it is multipart is read as JSON, whatever type
+    // it names, if any.
     let content_type = headers
         .get(header::CONTENT_TYPE)
-        .and_then(|value| value.to_str().ok());
-    // Uploaded files are held in memory, so the body limit is also the
-    // bound on what one request's files can hold.
-    let parsed = async_graphql::http::receive_batch_body(
-        content_type,
-        reader,
-        async_graphql::http::MultipartOptions::default(),
-    )
-    .await
-    .and_then(async_graphql::BatchRequest::into_single);
+        .and_then(|value| value.to_str().ok())
+        .filter(|value| is_multipart(value))
+        .unwrap_or("application/json");
+    let parsed =
+        graphql_turbo::http::receive_body(Some(content_type), reader, request_options(limit)).await;
     match parsed {
         Ok(request) => Ok(request),
         Err(_) if overflowed.load(std::sync::atomic::Ordering::Relaxed) => Err(too_large().into()),
-        Err(error) => Err(async_graphql_axum::rejection::GraphQLRejection(error)
-            .into_response()
-            .into()),
+        Err(error) => Err(unreadable_request(&error).into()),
     }
+}
+
+fn is_multipart(content_type: &str) -> bool {
+    content_type
+        .split_once('/')
+        .is_some_and(|(kind, _)| kind.trim().eq_ignore_ascii_case("multipart"))
+}
+
+// A body that is no GraphQL request is a 400 that says why in text, whatever
+// is wrong with it.
+fn unreadable_request(error: &ParseRequestError) -> axum::response::Response {
+    let mut response = axum::response::Response::new(axum::body::Body::from(error.to_string()));
+    *response.status_mut() = StatusCode::BAD_REQUEST;
+    response
 }
 
 // The caller is resolved from the request's headers before any of its body
@@ -520,11 +501,15 @@ pub(super) async fn graphql_handler(
     Extension(request_auth): Extension<super::RequestAuthContext>,
     peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     req: axum::extract::Request,
-) -> Result<GraphQLResponse, GraphqlErrorResponse> {
+) -> Result<GraphqlResponse, GraphqlErrorResponse> {
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
     let (parts, body) = req.into_parts();
     let headers = parts.headers;
-    let resolved = match super::auth::resolve_script_run(&request_auth.db, &headers).await {
+    let machine = match super::auth::resolve_script_run(&request_auth.db, &headers).await {
+        Some(resolved) => Some(resolved),
+        None => super::auth::resolve_access_token(&request_auth, &headers).await,
+    };
+    let resolved = match machine {
         Some(resolved) => resolved,
         None => super::auth::resolve_caller(
             &request_auth.db,
@@ -540,8 +525,9 @@ pub(super) async fn graphql_handler(
     };
     if !matches!(
         resolved.identity,
-        weaver_server_api::auth::CallerIdentity::ApiKey(_)
-            | weaver_server_api::auth::CallerIdentity::ScriptRun(_)
+        weaver_server_api_core::auth::CallerIdentity::ApiKey(_)
+            | weaver_server_api_core::auth::CallerIdentity::ScriptRun(_)
+            | weaver_server_api_core::auth::CallerIdentity::OauthGrant(_)
     ) {
         super::auth::validate_browser_csrf(&request_auth.db, &request_auth.security, &headers)
             .await
@@ -549,10 +535,20 @@ pub(super) async fn graphql_handler(
     }
     let mut request = read_request(&headers, body, body_limit(&request_auth.security)).await?;
     request = request
+        .data(browser_origin(&headers))
         .data(resolved.scope)
         .data(resolved.identity)
-        .data(weaver_server_api::auth::types::NetworkRequestSecurityContext { peer, headers });
-    Ok(schema.execute(request).await.into())
+        .data(
+            weaver_server_api_types::auth::types::NetworkRequestSecurityContext { peer, headers },
+        );
+    Ok(GraphqlResponse(schema.execute(request).await))
+}
+
+// The page a request comes from, which is where a passkey is made.
+fn browser_origin(headers: &HeaderMap) -> weaver_server_api_types::auth::types::BrowserOrigin {
+    weaver_server_api_types::auth::types::BrowserOrigin(
+        super::auth::canonical_browser_origin(headers).ok(),
+    )
 }
 
 // Whether the page that opened this socket is this application.
@@ -640,8 +636,16 @@ pub(super) async fn ws_handler<E: Executor>(
     headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<axum::response::Response, StatusCode> {
-    let protocol = websocket_protocol(&headers)?;
     let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+    let handshake = Arc::new(Mutex::new(Handshake::default()));
+    let accepted = socket_options(
+        handshake.clone(),
+        request_auth.clone(),
+        peer,
+        headers.clone(),
+    )
+    .accept(&RequestHead::new("GET", "", &headers))
+    .map_err(|refusal| refusal.status())?;
     // Authenticated sessions bind an exact Origin and CSRF token at init.
     // Legacy browser sessions still need the upgrade Host/origin defense.
     if !request_auth.security.authenticated_access_mode()
@@ -653,15 +657,13 @@ pub(super) async fn ws_handler<E: Executor>(
     Ok(ws
         .max_message_size(64 * 1024)
         .max_frame_size(64 * 1024)
-        .protocols(async_graphql::http::ALL_WEBSOCKET_PROTOCOLS)
+        .protocols([accepted.protocol().sec_websocket_protocol()])
         .on_upgrade(move |socket| async move {
             serve_authenticated_websocket(
                 socket,
-                schema,
+                GraphqlConnection::new(schema, accepted, handshake),
                 request_auth,
                 peer,
-                headers,
-                protocol,
                 changes,
             )
             .await;
@@ -669,27 +671,156 @@ pub(super) async fn ws_handler<E: Executor>(
         .into_response())
 }
 
-fn websocket_protocol(
-    headers: &HeaderMap,
-) -> Result<async_graphql::http::WebSocketProtocols, StatusCode> {
-    headers
-        .get(header::SEC_WEBSOCKET_PROTOCOL)
-        .and_then(|value| value.to_str().ok())
-        .and_then(|protocols| {
-            protocols.split(',').find_map(|protocol| {
-                async_graphql::http::WebSocketProtocols::from_str(protocol.trim()).ok()
-            })
-        })
-        .ok_or(StatusCode::BAD_REQUEST)
+// How far the caller of a socket is known. The protocol hands over what
+// `connection_init` carries and is told whether the socket goes on; what the
+// client is told when it does not is decided here.
+#[derive(Default)]
+enum Handshake {
+    // Nothing has asked to open the connection.
+    #[default]
+    Waiting,
+    // `connection_init` came.
+    Asked,
+    Rejected,
+    // The credential has as many sockets open as it may.
+    Full,
+    Admitted {
+        authorization: WebSocketAuthorization,
+        place: SocketPlace,
+    },
 }
 
-async fn serve_authenticated_websocket<E: Executor>(
-    mut socket: WebSocket,
-    schema: E,
+// The library's part of a socket. The page a socket comes from and the time it
+// takes to open are Weaver's to check, and a client is neither pinged nor
+// timed.
+fn socket_options(
+    handshake: Arc<Mutex<Handshake>>,
     request_auth: super::RequestAuthContext,
     peer: Option<SocketAddr>,
     headers: HeaderMap,
-    protocol: async_graphql::http::WebSocketProtocols,
+) -> WebSocketOptions {
+    WebSocketOptions::default()
+        .origin_policy(OriginPolicy::any())
+        .connection_init_timeout(None::<Duration>)
+        .keepalive_interval(None::<Duration>)
+        .write_timeout(None::<Duration>)
+        .max_operations(MAX_OPERATIONS_PER_SOCKET)
+        .on_connection_init(move |payload| {
+            *lock(&handshake) = Handshake::Asked;
+            let handshake = handshake.clone();
+            let request_auth = request_auth.clone();
+            let headers = headers.clone();
+            async move {
+                let (outcome, answer) = match WebSocketAuthorization::from_connection_init(
+                    &request_auth,
+                    peer,
+                    &headers,
+                    Some(&payload),
+                )
+                .await
+                {
+                    Err(error) => (Handshake::Rejected, Err(error)),
+                    Ok(authorization) => match SocketPlace::claim(&authorization.identity) {
+                        None => (
+                            Handshake::Full,
+                            Err(graphql_turbo::Error::new("Too many open connections")),
+                        ),
+                        Some(place) => {
+                            let data = authorization.data(peer, &headers);
+                            (
+                                Handshake::Admitted {
+                                    authorization,
+                                    place,
+                                },
+                                Ok(data),
+                            )
+                        }
+                    },
+                };
+                *lock(&handshake) = outcome;
+                answer
+            }
+        })
+}
+
+// The protocol of one socket, which the library runs. It is given the client's
+// messages and gives the answers, and never has the socket itself: that stays
+// with the loop that watches the credential.
+struct GraphqlConnection {
+    handshake: Arc<Mutex<Handshake>>,
+    messages: mpsc::Sender<WsFrame>,
+    answers: mpsc::Receiver<WsMessage>,
+    // Gone once the protocol has ended.
+    serving: Option<BoxFuture<'static, ()>>,
+}
+
+impl GraphqlConnection {
+    fn new(
+        schema: impl Executor,
+        accepted: AcceptedWebSocket,
+        handshake: Arc<Mutex<Handshake>>,
+    ) -> Self {
+        let (messages, received) = mpsc::channel(MAX_PENDING_MESSAGES);
+        let (sender, answers) = mpsc::channel(1);
+        // The first message has to open the connection. Asked for a second one
+        // when it did not, the client has no more to say.
+        let first = (received, handshake.clone(), true);
+        let frames = stream::unfold(first, |(mut received, handshake, is_first)| async move {
+            if !is_first && matches!(*lock(&handshake), Handshake::Waiting) {
+                return None;
+            }
+            let frame = received.recv().await?;
+            Some((frame, (received, handshake, false)))
+        });
+        let transport = MessageTransport::new(
+            frames,
+            sender,
+            |sender: mpsc::Sender<WsMessage>, message| async move {
+                match sender.send(message).await {
+                    Ok(()) => Ok(sender),
+                    Err(_) => Err(WsClosed),
+                }
+            },
+        );
+        let serving = WebSocketConnection::new(SocketExecutor::new(schema), accepted)
+            .serve(transport, &Runtime::tokio());
+        Self {
+            handshake,
+            messages,
+            answers,
+            serving: Some(Box::pin(serving)),
+        }
+    }
+
+    // `false` when more messages wait than may.
+    fn receive(&self, message: Bytes) -> bool {
+        self.messages.try_send(WsFrame::Message(message)).is_ok()
+    }
+
+    // The next answer, or `None` once the protocol has ended and all of its
+    // answers were taken. Nothing is lost when this is dropped while it waits.
+    async fn next(&mut self) -> Option<WsMessage> {
+        if let Some(serving) = &mut self.serving {
+            tokio::select! {
+                biased;
+                answer = self.answers.recv() => return answer,
+                () = serving => {}
+            }
+            self.serving = None;
+        }
+        self.answers.recv().await
+    }
+
+    fn outcome(&self) -> Handshake {
+        std::mem::replace(&mut *lock(&self.handshake), Handshake::Asked)
+    }
+}
+
+async fn serve_authenticated_websocket(
+    mut socket: WebSocket,
+    mut graphql: GraphqlConnection,
+    request_auth: super::RequestAuthContext,
+    peer: Option<SocketAddr>,
     mut changes: RevocationWatch,
 ) {
     let initial = match tokio::time::timeout(
@@ -712,24 +843,22 @@ async fn serve_authenticated_websocket<E: Executor>(
     let Some(initial) = initial else {
         return;
     };
-    let Ok(initial) = initial else {
-        close_unauthorized(&mut socket).await;
+    if !graphql.receive(initial) {
         return;
-    };
-    let async_graphql::http::ClientMessage::ConnectionInit { ref payload } = initial else {
-        close_unauthorized(&mut socket).await;
-        return;
-    };
-    let authorization = match WebSocketAuthorization::from_connection_init(
-        &request_auth,
-        peer,
-        &headers,
-        &payload.clone().unwrap_or_default(),
-    )
-    .await
-    {
-        Ok(authorization) => authorization,
-        Err(_) => {
+    }
+    let answer = graphql.next().await;
+    // The place is held while the socket is served; every way out of this
+    // function gives it back.
+    let (authorization, place) = match graphql.outcome() {
+        Handshake::Admitted {
+            authorization,
+            place,
+        } => (authorization, place),
+        Handshake::Waiting | Handshake::Asked => {
+            close_unauthorized(&mut socket).await;
+            return;
+        }
+        Handshake::Rejected => {
             if request_auth.security.authenticated_access_mode() {
                 close_unauthorized(&mut socket).await;
             } else {
@@ -743,33 +872,28 @@ async fn serve_authenticated_websocket<E: Executor>(
             }
             return;
         }
-    };
-    // Held while the socket is served; every way out of this function gives
-    // the place back.
-    let Some(place) = SocketPlace::claim(&authorization.identity) else {
-        let _ = socket
-            .send(Message::Close(Some(CloseFrame {
-                code: CLOSE_TOO_MANY,
-                reason: format!(
-                    "Too many open connections for this credential (limit {MAX_SOCKETS_PER_CALLER})"
-                )
-                .into(),
-            })))
-            .await;
-        return;
+        Handshake::Full => {
+            let _ = socket
+                .send(Message::Close(Some(CloseFrame {
+                    code: CLOSE_TOO_MANY,
+                    reason: format!(
+                        "Too many open connections for this credential (limit {MAX_SOCKETS_PER_CALLER})"
+                    )
+                    .into(),
+                })))
+                .await;
+            return;
+        }
     };
     let mut place = Some(place);
-    let live = std::sync::Arc::new(std::sync::Mutex::new(LiveSubscriptions::default()));
-
-    let (input_sender, input_receiver) = tokio::sync::mpsc::channel(32);
-    let input = async_graphql::futures_util::stream::unfold(input_receiver, |mut receiver| async {
-        receiver.recv().await.map(|message| (message, receiver))
-    });
-    let mut graphql = Box::pin(
-        async_graphql::http::WebSocket::from_message_stream(schema, input, protocol)
-            .connection_data(authorization.data(peer, &headers)),
-    );
-    if input_sender.try_send(Ok(initial)).is_err() {
+    if !authorization.remains_active(&request_auth, peer).await {
+        close_unauthorized(&mut socket).await;
+        return;
+    }
+    let Some(accepted) = answer else {
+        return;
+    };
+    if !send_answer(&mut socket, accepted).await {
         return;
     }
 
@@ -793,63 +917,53 @@ async fn serve_authenticated_websocket<E: Executor>(
                 }
             }
             message = receive_graphql_message(&mut socket, &mut place) => {
-                let Some(mut message) = message else {
+                let Some(message) = message else {
                     return;
                 };
                 if !authorization.remains_active(&request_auth, peer).await {
                     close_unauthorized(&mut socket).await;
                     return;
                 }
-                match &mut message {
-                    Ok(async_graphql::http::ClientMessage::Start { id, payload }) => {
-                        if !admit_operation(&live, id, payload) {
-                            let refusal = too_many_subscriptions(protocol, id);
-                            if socket.send(Message::Text(refusal.into())).await.is_err() {
-                                return;
-                            }
-                            continue;
-                        }
-                    }
-                    // The place is free from the moment the client stops
-                    // the subscription, not when the protocol handler next
-                    // runs, so a stop followed by a subscribe always fits.
-                    Ok(async_graphql::http::ClientMessage::Stop { id }) => {
-                        lock(&live).ids.remove(id.as_str());
-                    }
-                    _ => {}
-                }
-                if input_sender.try_send(message).is_err() {
+                if !graphql.receive(message) {
                     let _ = socket.send(Message::Close(Some(CloseFrame {
-                        code: 4429, reason: "Too many pending operations".into(),
+                        code: CLOSE_TOO_MANY, reason: "Too many pending operations".into(),
                     }))).await;
                     return;
                 }
             }
-            response = graphql.next() => {
-                let Some(response) = response else {
+            answer = graphql.next() => {
+                let Some(answer) = answer else {
                     return;
                 };
                 if !authorization.remains_active(&request_auth, peer).await {
                     close_unauthorized(&mut socket).await;
                     return;
                 }
-                match response {
-                    async_graphql::http::WsMessage::Text(text) => {
-                        if socket.send(Message::Text(text.into())).await.is_err() {
-                            return;
-                        }
-                    }
-                    async_graphql::http::WsMessage::Close(code, reason) => {
-                        let _ = socket.send(Message::Close(Some(CloseFrame {
-                            code,
-                            reason: reason.into(),
-                        }))).await;
-                        return;
-                    }
+                if !send_answer(&mut socket, answer).await {
+                    return;
                 }
             }
         }
     }
+}
+
+// Whether the socket goes on after `answer`.
+async fn send_answer(socket: &mut WebSocket, answer: WsMessage) -> bool {
+    let (message, goes_on) = match answer {
+        WsMessage::Text(text) => (Message::Text(text.into()), true),
+        WsMessage::Ping => (Message::Ping(Bytes::new()), true),
+        WsMessage::Pong(payload) => (Message::Pong(payload), true),
+        WsMessage::Close(code, reason) => (
+            Message::Close(Some(CloseFrame {
+                code: code.code(),
+                reason: reason.into(),
+            })),
+            false,
+        ),
+        // Only a transport that says it takes parts is given one.
+        WsMessage::Part { .. } => return false,
+    };
+    socket.send(message).await.is_ok() && goes_on
 }
 
 // `place` is given back before a client's close is answered, so a client that
@@ -857,12 +971,12 @@ async fn serve_authenticated_websocket<E: Executor>(
 async fn receive_graphql_message(
     socket: &mut WebSocket,
     place: &mut Option<SocketPlace>,
-) -> Option<serde_json::Result<async_graphql::http::ClientMessage>> {
+) -> Option<Bytes> {
     loop {
         let message = socket.recv().await?.ok()?;
         match message {
-            Message::Text(text) => return Some(serde_json::from_str(&text)),
-            Message::Binary(bytes) => return Some(serde_json::from_slice(&bytes)),
+            Message::Text(text) => return Some(text.into()),
+            Message::Binary(bytes) => return Some(bytes),
             Message::Ping(payload) => {
                 socket.send(Message::Pong(payload)).await.ok()?;
             }
@@ -888,11 +1002,67 @@ async fn close_unauthorized(socket: &mut WebSocket) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Arc;
+    use graphql_turbo::value;
     use weaver_server_core::Database;
     use weaver_server_core::auth::repository::AuthRepositoryQueries;
     use weaver_server_core::auth::{ApiKeyCache, BrowserSession, LoginAuthCache, hash_api_key};
     use weaver_server_core::security::RuntimeSecurityConfig;
+
+    struct Ready;
+
+    #[graphql_turbo::Object]
+    impl Ready {
+        async fn ready(&self) -> bool {
+            true
+        }
+    }
+
+    struct Change;
+
+    #[graphql_turbo::Object]
+    impl Change {
+        async fn text(
+            &self,
+            ctx: &graphql_turbo::Context<'_>,
+            file: graphql_turbo::Upload,
+        ) -> graphql_turbo::Result<String> {
+            let file = file.value(ctx)?;
+            let text = std::str::from_utf8(&file.content)?;
+            Ok(format!("{}: {text}", file.filename))
+        }
+    }
+
+    // A file sent as multipart, with no header beside its content type,
+    // reaches the resolver whole and under its name.
+    #[tokio::test]
+    async fn an_uploaded_file_reaches_its_resolver() {
+        const BOUNDARY: &str = "fixture-boundary";
+        let part = |name: &str, body: &str| {
+            format!("--{BOUNDARY}\r\nContent-Disposition: form-data; name={name}\r\n\r\n{body}\r\n")
+        };
+        let mut body = part(
+            "\"operations\"",
+            r#"{"query":"mutation ($file: Upload!) { text(file: $file) }","variables":{"file":null}}"#,
+        );
+        body += &part("\"map\"", r#"{"0":["variables.file"]}"#);
+        body += &part("\"0\"; filename=\"fixture.nzb\"", "<nzb/>");
+        body += &format!("--{BOUNDARY}--\r\n");
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            header::CONTENT_TYPE,
+            format!("multipart/form-data; boundary={BOUNDARY}")
+                .parse()
+                .unwrap(),
+        );
+        let Ok(request) = read_request(&headers, axum::body::Body::from(body), 64 * 1024).await
+        else {
+            panic!("the upload was refused");
+        };
+        let schema =
+            graphql_turbo::Schema::new(Ready, Change, graphql_turbo::EmptySubscription).unwrap();
+        let answer = schema.execute(request).await.into_result().unwrap();
+        assert_eq!(answer.data, value!({ "text": "fixture.nzb: <nzb/>" }));
+    }
 
     fn epoch_seconds() -> i64 {
         std::time::SystemTime::now()
@@ -929,6 +1099,7 @@ mod tests {
             api_key_cache: ApiKeyCache::default(),
             session_token: super::super::SessionToken(Arc::new("process-token".into())),
             security: Arc::new(security),
+            oauth: Default::default(),
         }
     }
 
@@ -942,6 +1113,7 @@ mod tests {
             created_at: epoch_seconds(),
             expires_at,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         }
     }
 
@@ -960,7 +1132,7 @@ mod tests {
             &request_auth,
             peer,
             &browser_headers(token, csrf),
-            &serde_json::json!({ "csrf": csrf }),
+            Some(&value!({ "csrf": csrf })),
         )
         .await
         .unwrap();
@@ -972,6 +1144,57 @@ mod tests {
             !authorization.remains_active(&request_auth, peer).await,
             "the live transport check must close an existing subscription after revocation"
         );
+    }
+
+    // A socket a paired device opened ends when the device is removed, and when
+    // the app stops allowing other devices.
+    #[tokio::test]
+    async fn an_open_paired_device_subscription_loses_access_with_the_device() {
+        use weaver_server_core::auth::{DevicePlatform, PairedDeviceQueries, hash_api_key};
+        use weaver_server_core::security::DeviceSession;
+
+        let db = Database::open_in_memory().unwrap();
+        let mut security = RuntimeSecurityConfig::default();
+        security.device_session = DeviceSession::Open {
+            verifier: hash_to_hex("the app's own token"),
+        };
+        security.apply_stored_access_policy_revision(None, None, false);
+        security.apply_stored_other_devices(Some("true"));
+        let token = "a-paired-devices-token";
+        let id = db
+            .insert_paired_device(
+                &hash_api_key(token),
+                DevicePlatform::Iphone,
+                epoch_seconds(),
+            )
+            .unwrap()
+            .unwrap();
+        let request_auth = request_auth(db.clone(), security.clone());
+        let peer = Some("192.0.2.7:49152".parse().unwrap());
+        let mut headers = HeaderMap::new();
+        headers.insert(header::HOST, "192.0.2.1:9090".parse().unwrap());
+        headers.insert(header::ORIGIN, "http://192.0.2.1:9090".parse().unwrap());
+        headers.insert(
+            header::COOKIE,
+            format!("weaver_paired={token}").parse().unwrap(),
+        );
+        let csrf = super::super::auth::paired_csrf_token(token);
+        let authorization = WebSocketAuthorization::from_connection_init(
+            &request_auth,
+            peer,
+            &headers,
+            Some(&value!({ "csrf": csrf })),
+        )
+        .await
+        .unwrap();
+        assert!(authorization.remains_active(&request_auth, peer).await);
+
+        security.apply_stored_other_devices(Some("false"));
+        assert!(!authorization.remains_active(&request_auth, peer).await);
+        security.apply_stored_other_devices(Some("true"));
+        assert!(authorization.remains_active(&request_auth, peer).await);
+        db.delete_paired_device(id).unwrap();
+        assert!(!authorization.remains_active(&request_auth, peer).await);
     }
 
     #[tokio::test]
@@ -990,7 +1213,7 @@ mod tests {
             &request_auth,
             peer,
             &browser_headers(token, csrf),
-            &serde_json::json!({ "csrf": csrf }),
+            Some(&value!({ "csrf": csrf })),
         )
         .await
         .unwrap();

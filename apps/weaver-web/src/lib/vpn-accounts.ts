@@ -131,12 +131,21 @@ export type VpnProxyLink = {
 export type VpnSignInStatus =
   "DONE" | "TOTP_REQUIRED" | "VERIFICATION_REQUIRED";
 
+/** What a check that a person is signing in asks for. */
+export type VpnVerificationKind = "CAPTCHA" | "EMAIL" | "OTHER";
+
+/** A check the provider offers: its own word, sent back as it came and never compared, and what it asks for. */
+export type VpnVerificationOption = {
+  method: string;
+  kind: VpnVerificationKind;
+};
+
 export type VpnSignInResult = {
   status: VpnSignInStatus;
   account: { id: number } | null;
   verificationUrl: string | null;
   verificationToken: string | null;
-  verificationMethods: string[];
+  verificationOptions: VpnVerificationOption[];
 };
 
 /** The daemon turns at most this many servers into proxies at once. */

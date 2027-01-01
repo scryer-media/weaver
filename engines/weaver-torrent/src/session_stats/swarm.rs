@@ -116,6 +116,8 @@ impl MessageKind {
             Message::Extended(extended) => match extended {
                 ExtendedMessage::Handshake(_) => Self::ExtendedHandshake,
                 ExtendedMessage::UtPex(_) | ExtendedMessage::I2pPex(_) => Self::Pex,
+                // The I2P DHT's PORT message.
+                ExtendedMessage::I2pDht(_) => Self::Port,
                 ExtendedMessage::UtMetadata(_) => Self::Metadata,
                 ExtendedMessage::UtHolepunch(_) => Self::Holepunch,
                 ExtendedMessage::UploadOnly(_) => Self::UploadOnly,
@@ -137,15 +139,29 @@ impl WriterRequest {
         match self {
             Self::Message(message) => Some(MessageKind::of(message)),
             Self::UtPex(_) | Self::I2pPex(_) => Some(MessageKind::Pex),
-            Self::Answer(Answer::Reject(_)) | Self::ReadChunkRequest(_) => {
-                Some(MessageKind::Reject)
-            }
-            Self::Answer(Answer::HashReject(_)) => Some(MessageKind::HashReject),
-            Self::Answer(Answer::Hashes(_)) => Some(MessageKind::Hashes),
-            Self::Answer(Answer::Metadata(_)) => Some(MessageKind::Metadata),
+            Self::ReadChunkRequest(_) => Some(MessageKind::Reject),
+            Self::Answer(answer) => Some(match answer {
+                Answer::Reject(_) => MessageKind::Reject,
+                Answer::HashReject(_) => MessageKind::HashReject,
+                Answer::Hashes(_) => MessageKind::Hashes,
+                Answer::Metadata(_) => MessageKind::Metadata,
+                Answer::Choke => MessageKind::Choke,
+                Answer::Unchoke => MessageKind::Unchoke,
+                Answer::AllowedFast(_) => MessageKind::AllowedFast,
+                Answer::Interested => MessageKind::Interested,
+                Answer::NotInterested => MessageKind::NotInterested,
+                Answer::SuperSeed(_) => MessageKind::Have,
+                // The I2P DHT's PORT message too.
+                Answer::Port(_) | Answer::I2pDht(_) => MessageKind::Port,
+                Answer::Holepunch(_) | Answer::Introduction { .. } => MessageKind::Holepunch,
+            }),
             // Told apart once it is written: a bitfield, Have All or
             // Have None.
-            Self::Bitfield | Self::Disconnect(_) | Self::HandOver | Self::ReadTurns(_) => None,
+            Self::Bitfield
+            | Self::TakenBack { .. }
+            | Self::Disconnect(_)
+            | Self::HandOver
+            | Self::ReadTurns(_) => None,
         }
     }
 }
@@ -197,7 +213,8 @@ counted! {
         Timeout => "timeout",
         /// The connect did not complete.
         ConnectFailed => "connect_failed",
-        /// Our own settings turned the connect away.
+        /// Our own side turned the connect away: its settings, its uTP
+        /// socket, or its I2P router or route.
         NotAllowed => "not_allowed",
         /// A read or write of the open transport failed.
         Io => "io",
@@ -346,6 +363,8 @@ counted! {
         /// The torrent's own list: added with it, or saved by a restart.
         ResumeData => "resume_data",
         Incoming => "incoming",
+        /// The operator, by hand.
+        Operator => "operator",
     }
 }
 
@@ -358,6 +377,7 @@ impl PeerSource {
             PeerSourceFlag::Lsd => Self::Lsd,
             PeerSourceFlag::ResumeData => Self::ResumeData,
             PeerSourceFlag::Incoming => Self::Incoming,
+            PeerSourceFlag::Operator => Self::Operator,
         }
     }
 }
@@ -994,8 +1014,11 @@ mod tests {
             (Some(Error::TorrentIsNotLive), "closed"),
             (Some(Error::PeerDisconnected), "peer_closed"),
             (Some(Error::PeerDisconnectedReadingHandshake), "peer_closed"),
-            (Some(Error::Timeout("reading")), "timeout"),
-            (Some(Error::ConnectTimeout("connecting")), "timeout"),
+            (Some(Error::Timeout(crate::IoStep::Reading)), "timeout"),
+            (
+                Some(Error::ConnectTimeout(crate::ConnectStep::Connecting)),
+                "timeout",
+            ),
             (Some(Error::TcpConnect(io())), "connect_failed"),
             (Some(Error::TcpDisabled), "not_allowed"),
             (Some(Error::Read(io())), "io"),

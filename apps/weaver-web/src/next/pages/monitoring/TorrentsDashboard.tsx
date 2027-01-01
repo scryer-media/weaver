@@ -64,10 +64,8 @@ export function TorrentsDashboard() {
         {empty || torrents === null ? (
           <EmptyState
             centered
-            help
             testId="torrents-none"
             title={t("next.torrentDash.none")}
-            body={t("next.torrentDash.noneBody")}
             loading={isLoading}
           />
         ) : (
@@ -136,7 +134,6 @@ export function TorrentsDashboard() {
             <section className="flex flex-none flex-col">
               <SectionHeader
                 label={t("next.torrentDash.trackers")}
-                note={touch ? undefined : t("next.torrentDash.trackersNote")}
                 sticky={false}
               />
               {touch ? (

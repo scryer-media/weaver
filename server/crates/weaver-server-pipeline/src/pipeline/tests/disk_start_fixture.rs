@@ -6,7 +6,9 @@
 // its clock stopped, so a reading's age is what the test makes it.
 
 use super::*;
+use crate::jobs::stored_word::StoredWord;
 use crate::operations::{DiskSpace, StorageCapacity, StorageRoot};
+pub use crate::pipeline::nzb_admission::SlotCode;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use weaver_server_disk::operations::disk::DiskProbeError;
 
@@ -101,7 +103,7 @@ impl StartDisk {
         gate: crate::runtime::StartupDiskGate,
     ) -> Self {
         let roots = [
-            pipeline.script_data_dir.clone(),
+            Location::local(&pipeline.script_data_dir),
             pipeline.intermediate_dir.clone(),
             pipeline.complete_dir.clone(),
         ];
@@ -114,7 +116,7 @@ impl StartDisk {
         let probe = {
             let complete_dir = pipeline.complete_dir.clone();
             let (working, complete) = (working.clone(), complete.clone());
-            Arc::new(move |path: &std::path::Path| {
+            Arc::new(move |path: &Location| {
                 if path.starts_with(&complete_dir) {
                     complete.read()
                 } else {
@@ -228,7 +230,7 @@ pub fn shown(pipeline: &Pipeline, id: u64) -> (Option<String>, Option<u64>, Opti
     pipeline.shared_state.queue.read(|inner| {
         let info = inner.job(JobId(id)).unwrap().info(&inner.globals);
         (
-            info.download_wait_reason,
+            info.download_wait_reason.map(|reason| reason.to_string()),
             info.disk_need_bytes,
             info.disk_free_bytes,
         )
@@ -331,14 +333,15 @@ pub fn dispatch_pass(pipeline: &mut Pipeline) {
 pub fn slot_in_diagnostics(
     pipeline: &Pipeline,
     id: u64,
-) -> (Option<String>, Option<u64>, Option<u64>) {
+) -> (Option<SlotCode>, Option<u64>, Option<u64>) {
     let job = pipeline
         .diagnostics_snapshot()
         .jobs
         .into_iter()
         .find(|job| job.job_id == id)
         .expect("the job is installed");
-    (job.slot, job.slot_disk_need_bytes, job.slot_disk_room_bytes)
+    let slot = job.slot.as_ref().and_then(StoredWord::known);
+    (slot, job.slot_disk_need_bytes, job.slot_disk_room_bytes)
 }
 
 // The slots the diagnostics snapshot counts: held, and writes out to take one.

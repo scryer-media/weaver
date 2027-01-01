@@ -11,9 +11,10 @@ mod modulus;
 mod srp;
 
 use super::{
-    ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest, ProviderResponse,
-    ProviderServer, ServerFilterKind, SessionBlob, SignInKind, SignInOutcome, SignInRequest,
-    TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
+    BuiltinProvider, ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest,
+    ProviderResponse, ProviderServer, ServerFilterKind, SessionBlob, SessionFormat, SignInKind,
+    SignInOutcome, SignInRequest, TunnelSource, VerificationKind, VerificationMethod,
+    VerificationMethodId, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
     country_name, finish_list, parse_off_runtime,
 };
 use base64::Engine as _;
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 const DNS: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1))];
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "protonvpn",
+    id: BuiltinProvider::ProtonVpn,
     name: "Proton VPN",
     sign_in: SignInKind::EmailPassword,
     tunnel: TunnelSource::Configuration,
@@ -49,7 +50,6 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     },
 };
 
-const SESSION_FORMAT: &str = "protonvpn-session-v1";
 // Answers to the sign-in steps are small.
 const AUTH_BODY_LIMIT: u64 = 256 * 1024;
 const LOGICALS_BODY_LIMIT: u64 = 64 * 1024 * 1024;
@@ -87,14 +87,15 @@ struct Session {
 impl Session {
     fn blob(&self) -> SessionBlob {
         SessionBlob {
-            format: SESSION_FORMAT.to_owned(),
+            format: SessionFormat::ProtonVpnV1,
             data: serde_json::to_value(self).expect("a session serializes"),
         }
     }
     fn from_blob(blob: &SessionBlob) -> Option<Self> {
-        (blob.format == SESSION_FORMAT)
-            .then(|| serde_json::from_value(blob.data.clone()).ok())
-            .flatten()
+        match blob.format {
+            SessionFormat::ProtonVpnV1 => serde_json::from_value(blob.data.clone()).ok(),
+            SessionFormat::PiaV1 => None,
+        }
     }
 }
 
@@ -117,8 +118,17 @@ struct Verification {
     url: String,
 }
 
+// What the check Proton names asks for. The one place its words are read.
+fn verification_kind(method: &VerificationMethodId) -> VerificationKind {
+    match method.as_str() {
+        "captcha" => VerificationKind::Captcha,
+        "email" => VerificationKind::Email,
+        _ => VerificationKind::Other,
+    }
+}
+
 fn error_body(response: &ProviderResponse) -> ErrorBody {
-    serde_json::from_slice(&response.body).unwrap_or_default()
+    weaver_json::from_slice(&response.body).unwrap_or_default()
 }
 
 // The verification an answer asks for, if it asks for one.
@@ -132,7 +142,17 @@ fn verification(response: &ProviderResponse) -> Option<SignInOutcome> {
         SignInOutcome::VerificationRequired {
             url: details.url,
             token: details.token,
-            methods: details.methods,
+            methods: details
+                .methods
+                .into_iter()
+                .map(|word| {
+                    let id = VerificationMethodId::new(word);
+                    VerificationMethod {
+                        kind: verification_kind(&id),
+                        id,
+                    }
+                })
+                .collect(),
         },
     )
 }
@@ -150,7 +170,7 @@ fn refusal(response: &ProviderResponse) -> VpnProviderRefusal {
 }
 
 fn json<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T, VpnProviderRefusal> {
-    serde_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
+    weaver_json::from_slice(body).map_err(|_| VpnProviderRefusal::BadResponse)
 }
 
 fn normalized_totp(code: &str) -> Result<String, VpnProviderRefusal> {
@@ -211,7 +231,10 @@ impl ProtonVpn {
         let mut headers = identity::headers(version);
         if let Some(answer) = verification {
             headers.push(("x-pm-human-verification-token", answer.token.clone()));
-            headers.push(("x-pm-human-verification-token-type", answer.kind.clone()));
+            headers.push((
+                "x-pm-human-verification-token-type",
+                answer.method.as_str().to_owned(),
+            ));
         }
         ProviderRequest {
             label: "Proton VPN",
@@ -245,6 +268,28 @@ struct AuthInfo {
 struct TwoFactorInfo {
     #[serde(rename = "Enabled", default)]
     enabled: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthInfoRequest<'a> {
+    username: &'a str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "PascalCase")]
+struct AuthRequest<'a> {
+    client_ephemeral: &'a str,
+    client_proof: &'a str,
+    #[serde(rename = "SRPSession")]
+    srp_session: &'a str,
+    username: &'a str,
+}
+
+#[derive(Serialize)]
+struct TwoFactorRequest<'a> {
+    #[serde(rename = "TwoFactorCode")]
+    code: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -374,7 +419,7 @@ impl VpnProvider for ProtonVpn {
         let version = self.client_version(http).await;
         let email = request.email.trim().to_owned();
 
-        let body = serde_json::to_vec(&serde_json::json!({ "Username": email }))
+        let body = weaver_json::to_vec(&AuthInfoRequest { username: &email })
             .expect("a request serializes");
         let response = http
             .send(self.request(
@@ -403,12 +448,12 @@ impl VpnProvider for ProtonVpn {
         .await;
         let (proofs, info) = proofs?;
 
-        let body = serde_json::to_vec(&serde_json::json!({
-            "ClientEphemeral": proofs.client_ephemeral,
-            "ClientProof": proofs.client_proof,
-            "SRPSession": info.srp_session,
-            "Username": email,
-        }))
+        let body = weaver_json::to_vec(&AuthRequest {
+            client_ephemeral: &proofs.client_ephemeral,
+            client_proof: &proofs.client_proof,
+            srp_session: &info.srp_session,
+            username: &email,
+        })
         .expect("a request serializes");
         let response = http
             .send(self.request(
@@ -458,8 +503,8 @@ impl VpnProvider for ProtonVpn {
         let Some(totp) = totp else {
             return Ok(SignInOutcome::TotpRequired);
         };
-        let body = serde_json::to_vec(&serde_json::json!({ "TwoFactorCode": totp }))
-            .expect("a request serializes");
+        let body =
+            weaver_json::to_vec(&TwoFactorRequest { code: &totp }).expect("a request serializes");
         let mut second = self.request(
             &version,
             "/auth/2fa",

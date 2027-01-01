@@ -9,7 +9,7 @@ use weaver_server_core::auth::CallerScope;
 #[tokio::test]
 async fn backup_sizes_above_two_gibibytes_serialize_without_truncation() {
     struct SizeQuery;
-    #[async_graphql::Object]
+    #[graphql_turbo::Object]
     impl SizeQuery {
         async fn backup(&self) -> weaver_server_api::backup::types::BackupInfoGql {
             use weaver_server_api::backup::types::*;
@@ -19,21 +19,25 @@ async fn backup_sizes_above_two_gibibytes_serialize_without_truncation() {
                 created_at: "2026-01-01T00:00:00Z".into(),
                 format_version: "1".into(),
                 source_weaver_version: "0.14.2".into(),
-                source_engine: "sqlite".into(),
+                source_engine: Some(
+                    weaver_server_api_types::system::types::DatabaseEngineGql::Sqlite,
+                ),
                 encrypted: true,
-                row_counts: async_graphql::Json(Default::default()),
+                row_counts: graphql_turbo::Json(Default::default()),
                 trigger: BackupTriggerGql::Manual,
                 status: BackupArtifactStatusGql::Ready,
                 error: None,
             }
         }
     }
-    let schema = async_graphql::Schema::build(
+    let schema = graphql_turbo::Schema::build(
         SizeQuery,
-        async_graphql::EmptyMutation,
-        async_graphql::EmptySubscription,
+        graphql_turbo::EmptyMutation,
+        graphql_turbo::EmptySubscription,
     )
-    .finish();
+    .int_width(graphql_turbo::IntWidth::Bits64)
+    .finish()
+    .unwrap();
     let response = schema.execute("{ backup { sizeBytes } }").await;
     assert_no_errors(&response);
     assert_eq!(

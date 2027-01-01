@@ -24,6 +24,7 @@ use weaver_graph::{
 
 use crate::RuntimeTuner;
 use crate::runtime::{HardwareProfile, OverLimit};
+use weaver_server_disk::pipeline::extraction::safety::ExtractionLimits;
 
 #[derive(Clone, Debug, Default)]
 pub struct Hardware {
@@ -35,6 +36,9 @@ pub struct Hardware {
     // The storage the job's intermediate files lie on, as the pipeline
     // holds it: a repair reads several of its files at once only from flash.
     storage: weaver_graph::Storage,
+    // The most entries the operator lets a job extract, which no one archive
+    // of it may list more than. None outside a pipeline.
+    entries: Option<u64>,
 }
 
 // The pipeline's shutdown as graph work reads it: an atomic set from the
@@ -155,6 +159,7 @@ impl Grant {
             run: Budget {
                 memory_bytes: Some(tuning.sevenz_decode_memory_bytes),
                 window_bytes: Some(tuning.decode_window_bytes),
+                entries: None,
                 window_reserved: false,
                 threads,
                 pool: Some(lent),
@@ -164,6 +169,7 @@ impl Grant {
             repair: Budget {
                 memory_bytes: Some(tuning.repair_memory_bytes),
                 window_bytes: None,
+                entries: None,
                 window_reserved: false,
                 threads: repair_threads,
                 pool: None,
@@ -221,6 +227,7 @@ impl Hardware {
             shutdown: Shutdown::default(),
             lifted: false,
             storage: weaver_graph::Storage::Unknown,
+            entries: None,
         }
     }
 
@@ -243,6 +250,14 @@ impl Hardware {
     // whatever the profile says. Other jobs keep the profile's policy.
     pub fn lifted(self, lifted: bool) -> Self {
         Self { lifted, ..self }
+    }
+
+    // The same hardware, for a job held to `limits`.
+    pub(crate) fn within(self, limits: &ExtractionLimits) -> Self {
+        Self {
+            entries: Some(limits.max_entries),
+            ..self
+        }
     }
 
     // The same hardware, for a job whose files lie on `storage`.
@@ -279,6 +294,7 @@ impl Hardware {
             grant.over_limit = OverLimit::ScratchThenRam;
         }
         grant.repair.storage = self.storage;
+        grant.run.entries = self.entries;
         grant
     }
 

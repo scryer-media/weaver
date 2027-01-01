@@ -8,6 +8,7 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 
+use super::weighted::AllocationError;
 use super::{NetworkRefusal, ProxyKind, ProxyProfile, RoutingPolicy};
 
 pub const SYSTEM_EGRESS_ID: u32 = 0;
@@ -94,6 +95,116 @@ pub fn validate_instance_budget(
     Ok(())
 }
 
+/// What the operator confirms before the built-in I2P router is enabled for
+/// the first time: the path it takes out, and who answers its lookups.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct I2pFirstEnable {
+    pub egress_id: u32,
+    /// The proxies the router is reached through, outermost first. None is
+    /// the egress itself.
+    pub proxy_ids: Vec<u32>,
+    pub dns_profile_id: u32,
+}
+
+impl I2pFirstEnable {
+    /// The route that takes `router` out on the confirmed path.
+    pub fn route(&self, router: u32) -> super::RoutingPolicy {
+        only_through(self.egress_id, &self.proxy_ids, router)
+    }
+}
+
+/// A route on `egress_id` that leaves by `proxy`, reached through `beneath`
+/// outermost first, and never by anything else.
+pub fn only_through(egress_id: u32, beneath: &[u32], proxy: u32) -> super::RoutingPolicy {
+    let rung = if beneath.is_empty() {
+        Rung::Proxy { id: proxy }
+    } else {
+        Rung::Chain {
+            ids: beneath.iter().copied().chain([proxy]).collect(),
+        }
+    };
+    super::RoutingPolicy {
+        allow_direct: false,
+        legs: vec![RouteLeg {
+            egress_id,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![rung],
+                direct_fallback: false,
+            },
+        }],
+        failover: Failover::Hold,
+        ..Default::default()
+    }
+}
+
+/// Bootstrap uses one resolver even if several profiles share the router.
+/// No configured route is needed yet when saving a proxy or router settings.
+pub fn builtin_dns(profiles: &HashMap<u32, ProxyProfile>) -> Result<Option<u32>, NetworkRefusal> {
+    let mut ids = profiles
+        .values()
+        .filter(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
+        .map(|p| p.dns_profile_id);
+    let first = ids.next();
+    if ids.any(|id| Some(id) != first) {
+        return Err(NetworkRefusal::BuiltInRouterPathConflict);
+    }
+    Ok(first)
+}
+
+// The identity is unique to this installation. Even two distinct proxies
+// may only share it if all links and bootstrap requests take the same path.
+pub fn validate_builtin_paths(
+    routes: &[Route],
+    profiles: &HashMap<u32, ProxyProfile>,
+    pools: &HashMap<u32, ProxyPool>,
+) -> Result<(), NetworkRefusal> {
+    builtin_dns(profiles)?;
+    let dns = |id: &u32| {
+        profiles
+            .get(id)
+            .filter(|p| p.kind == ProxyKind::I2p && p.i2p_mode == super::I2pMode::BuiltIn)
+            .map(|p| p.dns_profile_id)
+    };
+    let mut pool_dns = HashMap::new();
+    let mut saved = None;
+    for leg in routes.iter().flat_map(|r| &r.legs) {
+        let LegPath::Ladder { rungs, .. } = &leg.path else {
+            continue;
+        };
+        for rung in rungs {
+            let (prefix, profile): (&[u32], _) = match rung {
+                Rung::Proxy { id } => (&[], dns(id)),
+                Rung::Chain { ids } => {
+                    let Some((last, rest)) = ids.split_last() else {
+                        continue;
+                    };
+                    (rest, dns(last))
+                }
+                Rung::Pool { id } => {
+                    let Some(pool) = pools.get(id) else { continue };
+                    let profile = pool_dns.entry(*id).or_insert_with(|| {
+                        let mut members = pool.member_ids.iter().filter_map(dns);
+                        let first = members.next();
+                        if members.any(|member| Some(member) != first) {
+                            Err(NetworkRefusal::BuiltInRouterPathConflict)
+                        } else {
+                            Ok(first)
+                        }
+                    });
+                    (&[], profile.clone()?)
+                }
+            };
+            let Some(profile) = profile else { continue };
+            let key = (leg.egress_id, prefix, profile);
+            if saved.replace(key).is_some_and(|prior| prior != key) {
+                return Err(NetworkRefusal::BuiltInRouterPathConflict);
+            }
+        }
+    }
+    Ok(())
+}
+
 // A WireGuard server keeps one endpoint per peer key, so one profile may
 // run only one session per egress: used directly and also stacked on
 // another WireGuard proxy, or stacked on two different ones, its two
@@ -130,6 +241,34 @@ pub enum EgressBinding {
     System,
     Interface { name: String },
     SourceAddress { address: IpAddr },
+}
+
+// How an egress binding is stored, beside the value it binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressBindingKind {
+    System,
+    Interface,
+    SourceAddress,
+}
+
+impl EgressBindingKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Interface => "interface",
+            Self::SourceAddress => "sourceAddress",
+        }
+    }
+
+    // None for a stored word that names no kind.
+    pub fn parse(stored: &str) -> Option<Self> {
+        match stored {
+            "system" => Some(Self::System),
+            "interface" => Some(Self::Interface),
+            "sourceAddress" => Some(Self::SourceAddress),
+            _ => None,
+        }
+    }
 }
 
 // The largest byte count or rate the database can hold.
@@ -210,7 +349,7 @@ pub struct EgressQuota {
     pub upload_hard_bytes: Option<u64>,
     pub period: crate::servers::ServerDownloadQuotaPeriod,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: crate::bandwidth::QuotaWeekday,
+    pub weekly_reset_weekday: crate::bandwidth::Weekday,
     pub monthly_reset_day: u8,
 }
 
@@ -223,7 +362,7 @@ impl Default for EgressQuota {
             upload_hard_bytes: None,
             period: crate::servers::ServerDownloadQuotaPeriod::OneTime,
             reset_time_minutes_local: 0,
-            weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Mon,
+            weekly_reset_weekday: crate::bandwidth::Weekday::Mon,
             monthly_reset_day: 1,
         }
     }
@@ -378,7 +517,7 @@ pub enum Failover {
     Hold,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum Rung {
     Proxy { id: u32 },
@@ -396,7 +535,7 @@ impl Rung {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LegPath {
     Direct,
@@ -698,10 +837,10 @@ impl Route {
 
     // Integer largest-remainder allocation; position breaks all ties.
     // HOLD parks a down leg's original allocation, including its rounding share.
-    pub fn targets(&self, cap: u16, healthy: &[bool]) -> Result<Vec<u16>, String> {
+    pub fn targets(&self, cap: u16, healthy: &[bool]) -> Result<Vec<u16>, AllocationError> {
         self.validate_allocation()?;
         if healthy.len() != self.legs.len() {
-            return Err("health must describe every route leg".into());
+            return Err(AllocationError::HealthCount);
         }
         let eligible = |i: usize| self.failover == Failover::Hold || healthy[i];
         let denominator: u32 = self

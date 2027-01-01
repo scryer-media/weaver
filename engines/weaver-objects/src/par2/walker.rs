@@ -101,6 +101,10 @@ pub(super) enum Found {
     // and no packet. What it read past is read again (`Again`), while the
     // volume may read bytes again.
     Failed,
+    // Places one after another that were not the start of a packet, each
+    // stepped past to the next that could be. As many as there were, so a
+    // run of them is one entry however long it is.
+    Resynced(u64),
     // Bytes the walk read past as a packet that was none, which it reads
     // again from the volume.
     Again(ByteRange),
@@ -151,6 +155,41 @@ impl Magic {
     }
 }
 
+// Bytes held side by side, those the front passed at their start. The front
+// moves over them in place, and what it passed is let go once it is more
+// than half: each byte is moved at most once for each time as many are
+// passed, and no more than twice what is ahead of the front stays in memory.
+#[derive(Default)]
+struct Island {
+    bytes: Vec<u8>,
+    passed: usize,
+}
+
+impl Island {
+    fn of(bytes: Vec<u8>) -> Self {
+        Self { bytes, passed: 0 }
+    }
+
+    // The bytes the front has not passed.
+    fn ahead(&self) -> &[u8] {
+        self.bytes.get(self.passed..).unwrap_or(&[])
+    }
+
+    fn len(&self) -> usize {
+        self.ahead().len()
+    }
+
+    // The front passes this many more bytes: how many had to be moved.
+    fn pass(&mut self, bytes: usize) -> usize {
+        self.passed += bytes;
+        if self.passed <= self.bytes.len() / 2 {
+            return 0;
+        }
+        *self = Self::of(self.ahead().to_vec());
+        self.bytes.len()
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Walker {
     // Where the next packet header is expected, or the next byte of the
@@ -159,9 +198,14 @@ pub(super) struct Walker {
     streamed: Option<Streamed>,
     // The volume's length, once known: no packet runs past it.
     length: Option<u64>,
-    // Coalesced islands of bytes at or past `next`, keyed by their offset.
-    held: BTreeMap<u64, Vec<u8>>,
+    // Coalesced islands of bytes at or past `next`, keyed by the offset of
+    // the first of them the front has not passed.
+    held: BTreeMap<u64, Island>,
+    // The bytes the islands hold ahead of the front.
     held_bytes: usize,
+    // Bytes copied into and inside the hold.
+    #[cfg(test)]
+    copied: u64,
     // Ranges no server has; the front steps over them and resyncs, or every
     // packet past a lost article would stay unfound.
     lost: Vec<ByteRange>,
@@ -240,6 +284,7 @@ impl Walker {
             None => self
                 .held
                 .get(&self.next)
+                .map(Island::ahead)
                 .filter(|front| front.len() >= HEADER_SIZE && &front[..8] == MAGIC)
                 .and_then(|front| PacketHeader::parse(front, self.next).ok())
                 .map(|header| header.packet_type),
@@ -302,7 +347,7 @@ impl Walker {
 
     // Where the bytes in hand at the front run out.
     fn reach(&self) -> u64 {
-        self.next + self.held.get(&self.next).map_or(0, Vec::len) as u64
+        self.next + self.held.get(&self.next).map_or(0, Island::len) as u64
     }
 
     // Where the bytes in hand run out at the front and a range that arrived
@@ -456,9 +501,9 @@ impl Walker {
             let whole = ByteRange::at(at, island.len() as u64);
             for keep in minus(whole, range) {
                 let from = (keep.start - at) as usize;
-                let kept = island[from..from + keep.len() as usize].to_vec();
+                let kept = island.ahead()[from..from + keep.len() as usize].to_vec();
                 self.held_bytes += kept.len();
-                self.held.insert(keep.start, kept);
+                self.held.insert(keep.start, Island::of(kept));
             }
         }
     }
@@ -494,12 +539,16 @@ impl Walker {
         let mut merged = vec![0u8; (merged_end - merged_start) as usize];
         for (at, island) in islands {
             let from = (at - merged_start) as usize;
-            merged[from..from + island.len()].copy_from_slice(&island);
+            merged[from..from + island.len()].copy_from_slice(island.ahead());
         }
         let from = (start - merged_start) as usize;
         merged[from..from + bytes.len()].copy_from_slice(bytes);
         self.held_bytes += merged.len();
-        self.held.insert(merged_start, merged);
+        #[cfg(test)]
+        {
+            self.copied += merged.len() as u64;
+        }
+        self.held.insert(merged_start, Island::of(merged));
     }
 
     // Advance the front over every packet the held bytes complete, and over
@@ -513,7 +562,7 @@ impl Walker {
     // to the range's end; a packet the loss cuts is dropped, and what lies
     // past it is not a trusted header and is resynced from.
     fn cross_loss(&mut self) -> bool {
-        let reach = self.next + self.held.get(&self.next).map_or(0, Vec::len) as u64;
+        let reach = self.next + self.held.get(&self.next).map_or(0, Island::len) as u64;
         let Some(lost) = self
             .lost
             .iter()
@@ -533,7 +582,7 @@ impl Walker {
         if self.streamed.is_some() {
             return self.stream(found);
         }
-        let Some(front) = self.held.get(&self.next) else {
+        let Some(front) = self.held.get(&self.next).map(Island::ahead) else {
             return false;
         };
         if front.len() < HEADER_SIZE {
@@ -548,6 +597,7 @@ impl Walker {
             |header: &PacketHeader| length.is_some_and(|length| at + header.length > length);
         let Some(header) = header.filter(|header| !past_end(header)) else {
             let step = resync(front);
+            resynced(found);
             self.advance(at + step);
             return true;
         };
@@ -582,7 +632,10 @@ impl Walker {
                 });
                 self.advance(at + header.length);
             }
-            Err(_) => self.advance(at + 1),
+            Err(_) => {
+                resynced(found);
+                self.advance(at + 1);
+            }
         }
         true
     }
@@ -591,7 +644,10 @@ impl Walker {
     // its hash passes. One that fails was none: the walk starts again from
     // the byte past its magic, reading what it took for the packet again.
     fn stream(&mut self, found: &mut Vec<Found>) -> bool {
-        let (Some(open), Some(front)) = (self.streamed.as_mut(), self.held.get(&self.next)) else {
+        let (Some(open), Some(front)) = (
+            self.streamed.as_mut(),
+            self.held.get(&self.next).map(Island::ahead),
+        ) else {
             return false;
         };
         let end = open.at + open.header.length;
@@ -624,19 +680,37 @@ impl Walker {
     // Move the front, dropping what it passed.
     fn advance(&mut self, to: u64) {
         self.next = to;
-        let passed: Vec<u64> = self.held.range(..to).map(|(at, _)| *at).collect();
-        for at in passed {
-            let Some(island) = self.held.remove(&at) else {
+        while let Some(first) = self.held.first_entry()
+            && *first.key() < to
+        {
+            let (at, mut island) = first.remove_entry();
+            let len = island.len();
+            let passed = usize::try_from(to - at).map_or(len, |passed| passed.min(len));
+            self.held_bytes -= passed;
+            if passed == len {
                 continue;
-            };
-            self.held_bytes -= island.len();
-            let end = at + island.len() as u64;
-            if end > to {
-                let keep = island[(to - at) as usize..].to_vec();
-                self.held_bytes += keep.len();
-                self.held.insert(to, keep);
             }
+            let _moved = island.pass(passed);
+            #[cfg(test)]
+            {
+                self.copied += _moved as u64;
+            }
+            self.held.insert(to, island);
         }
+    }
+
+    // The bytes copied into and inside the hold.
+    #[cfg(test)]
+    pub(super) fn copied(&self) -> u64 {
+        self.copied
+    }
+}
+
+// One place more that was not the start of a packet.
+fn resynced(found: &mut Vec<Found>) {
+    match found.last_mut() {
+        Some(Found::Resynced(places)) => *places += 1,
+        _ => found.push(Found::Resynced(1)),
     }
 }
 
@@ -710,14 +784,24 @@ impl Meter {
         self.examined
     }
 
-    // Charge one packet the walk found, or read as one and found none;
-    // false once a limit is passed.
+    // Charge one packet the walk found, or read as one and found none, or
+    // each place it stepped past as the start of none; false once a limit is
+    // passed. A step past a place covers all the bytes in hand up to the next
+    // magic, so what damage leaves of a volume costs about one for each time
+    // bytes of it arrive.
     // Variable metadata plus container and allocation overhead; recovery
     // payloads stay in the volume and cost nothing here.
     pub(super) fn charge(&mut self, found: &Found) -> bool {
-        self.examined += 1;
+        self.examined = self.examined.saturating_add(match found {
+            Found::Resynced(places) => *places,
+            Found::Metadata { .. }
+            | Found::Recovery { .. }
+            | Found::Unused
+            | Found::Failed
+            | Found::Again(_) => 1,
+        });
         let variable = match found {
-            Found::Unused | Found::Failed | Found::Again(_) => None,
+            Found::Unused | Found::Failed | Found::Resynced(_) | Found::Again(_) => None,
             Found::Recovery { .. } => Some(0),
             Found::Metadata { packet, .. } => Some(match packet {
                 Packet::Main(main) => (main.recovery_file_ids.len()

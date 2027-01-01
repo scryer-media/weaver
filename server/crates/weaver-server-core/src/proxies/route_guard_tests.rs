@@ -52,6 +52,11 @@ const BANNED: &[&str] = &[
 // call there is the route itself, or reaches only this machine; tests open
 // their sockets through the shared loopback fixtures.
 const LIFTED: &[(&str, usize)] = &[
+    // The Linux lab's routers bind the source address of their namespace.
+    (
+        "engines/weaver-i2p-router/src/tcp/tests/torrent/multi/native.rs",
+        1,
+    ),
     ("engines/weaver-nntp/benches/body_server_availability.rs", 1),
     ("engines/weaver-nntp/src/address_plan.rs", 1),
     ("engines/weaver-nntp/src/route_dialer.rs", 1),
@@ -230,6 +235,11 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
             "artifact-trust",
             "weaver",
             "weaver-server-api",
+            // The API crate split by domain: the resolvers that fetch, with
+            // their files.
+            "weaver-server-api-network",
+            "weaver-server-api-queue",
+            "weaver-server-api-torrents",
             // The routed client and the speed test, moved down from the
             // pipeline with their files.
             "weaver-server-composition",
@@ -257,7 +267,8 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
             "hyper-rustls",
             "hyper-util",
             "reqwest",
-            // DNS over HTTPS, on the TLS stream the hop's own dialer opened:
+            // DNS over HTTPS, on the TLS stream the hop's own dialer opened, and
+            // HTTP/1.1 to I2P hosts, on the stream the route's I2P leg opened:
             // no pooled client, no connector, no resolver.
             "weaver-tunnel",
         ],
@@ -270,6 +281,10 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
     ("h3", &["h3-quinn", "proxy-tunnels", "weaver-tunnel"]),
     // The torrent engine frames an already upgraded, routed HTTP stream.
     ("tokio-tungstenite", &["axum", "weaver", "weaver-torrent"]),
+    // smb2 can open a connection of its own. smb-share calls it only on a
+    // stream its caller dialled, and checks its own source for the calls
+    // that would not.
+    ("smb2", &["smb-share"]),
 ];
 
 // Crates that connect or resolve names their own way, none of which may enter

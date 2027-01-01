@@ -3,8 +3,10 @@
 
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::{ArchiveHistoryOutcome as Outcome, ArchiveHistoryResult};
+use weaver_server_disk::store::Location;
 use weaver_server_pipeline::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_pipeline::history::queries::HistoryQueries;
+use weaver_server_pipeline::jobs::model::HistoryStatus;
 use weaver_server_pipeline::jobs::repository::JobsRepositoryQueries;
 use weaver_server_pipeline::pipeline::tests::queue_fixture::report_all;
 use weaver_server_pipeline::pipeline::tests::{
@@ -26,7 +28,7 @@ async fn a_missing_folder_is_already_gone_and_a_retry_keeps_the_first_stamp() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Gone",
-            "complete",
+            HistoryStatus::Complete,
             complete_dir.join("never-delivered"),
         ))
         .unwrap();
@@ -72,7 +74,7 @@ async fn an_unmarked_output_dir_is_not_managed_and_kept() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Shared",
-            "complete",
+            HistoryStatus::Complete,
             output.clone(),
         ))
         .unwrap();
@@ -112,7 +114,7 @@ async fn a_relocated_output_dir_is_not_managed_and_kept() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Lantern",
-            "complete",
+            HistoryStatus::Complete,
             moved.clone(),
         ))
         .unwrap();
@@ -139,7 +141,7 @@ async fn a_symlinked_output_dir_is_not_managed_and_kept() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Link",
-            "complete",
+            HistoryStatus::Complete,
             link.clone(),
         ))
         .unwrap();
@@ -165,7 +167,7 @@ async fn a_folder_whose_parent_is_missing_fails_and_is_not_stamped() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Offline",
-            "complete",
+            HistoryStatus::Complete,
             output.clone(),
         ))
         .unwrap();
@@ -199,7 +201,7 @@ async fn an_unmarked_working_dir_is_removed_by_an_archive() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Unmarked",
-            "failed",
+            HistoryStatus::Failed,
             working.clone(),
         ))
         .unwrap();
@@ -220,7 +222,7 @@ async fn finishing_again_clears_the_stamp() {
     let (mut pipeline, _, complete_dir) = new_direct_pipeline(&temp_dir).await;
     let job_id = JobId(40030);
     let output = owned_output_dir(&complete_dir, "Again", job_id);
-    let row = history_row_with_output_dir(job_id, "Again", "complete", output.clone());
+    let row = history_row_with_output_dir(job_id, "Again", HistoryStatus::Complete, output.clone());
     database(&pipeline).insert_job_history(&row).unwrap();
     archive_entries(&mut pipeline, &[job_id], NOW).await;
     assert_eq!(stamp_of(&pipeline, job_id), Some(NOW));
@@ -253,7 +255,7 @@ async fn rewriting_the_entry_without_a_stamp_clears_the_record() {
     let (mut pipeline, _, complete_dir) = new_direct_pipeline(&temp_dir).await;
     let job_id = JobId(40031);
     let output = owned_output_dir(&complete_dir, "Rewritten", job_id);
-    let row = history_row_with_output_dir(job_id, "Rewritten", "complete", output);
+    let row = history_row_with_output_dir(job_id, "Rewritten", HistoryStatus::Complete, output);
     database(&pipeline).insert_job_history(&row).unwrap();
     archive_entries(&mut pipeline, &[job_id], NOW).await;
 
@@ -290,7 +292,7 @@ async fn the_archived_folder_is_recorded_in_listing_order_with_its_totals() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Recorded",
-            "complete",
+            HistoryStatus::Complete,
             output.clone(),
         ))
         .unwrap();
@@ -347,7 +349,7 @@ async fn the_record_keeps_the_first_files_up_to_the_cap_and_whole_totals() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Capped",
-            "complete",
+            HistoryStatus::Complete,
             output.clone(),
         ))
         .unwrap();
@@ -384,7 +386,7 @@ async fn the_record_does_not_follow_symbolic_links() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Linked",
-            "complete",
+            HistoryStatus::Complete,
             output.clone(),
         ))
         .unwrap();
@@ -416,7 +418,10 @@ async fn an_unmanaged_or_absent_folder_keeps_no_record() {
     ] {
         database(&pipeline)
             .insert_job_history(&history_row_with_output_dir(
-                job_id, "None", "complete", dir,
+                job_id,
+                "None",
+                HistoryStatus::Complete,
+                dir,
             ))
             .unwrap();
     }
@@ -443,7 +448,7 @@ async fn owned_files_are_removed_and_the_entry_is_stamped() {
     let staging = staging_dir(&complete_dir, job_id);
     insert_history_row_with_nzb_zstd(
         database(&pipeline),
-        &history_row_with_output_dir(job_id, "Lantern", "complete", output.clone()),
+        &history_row_with_output_dir(job_id, "Lantern", HistoryStatus::Complete, output.clone()),
         &sample_nzb_zstd(),
     );
 
@@ -496,7 +501,7 @@ async fn a_mixed_batch_returns_each_id_s_own_outcome() {
             .insert_job_history(&history_row_with_output_dir(
                 job_id,
                 "Mixed",
-                "complete",
+                HistoryStatus::Complete,
                 dir.clone(),
             ))
             .unwrap();
@@ -555,14 +560,20 @@ async fn a_failed_archive_is_unstamped_and_a_retry_finishes_it() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Locked",
-            "complete",
+            HistoryStatus::Complete,
             output.clone(),
         ))
         .unwrap();
 
-    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(&output, true);
+    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(
+        &Location::local(&output),
+        true,
+    );
     let failed = archive_entries(&mut pipeline, &[job_id], NOW).await;
-    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(&output, false);
+    weaver_server_pipeline::jobs::working_dir::inject_removal_failure(
+        &Location::local(&output),
+        false,
+    );
 
     assert_eq!(failed[&job_id].outcome, Outcome::Failed);
     assert_eq!(failed[&job_id].archived_at, None);
@@ -606,7 +617,7 @@ async fn a_folder_another_job_delivered_to_is_not_managed() {
             .insert_job_history(&history_row_with_output_dir(
                 job_id,
                 "Shared",
-                "complete",
+                HistoryStatus::Complete,
                 output.clone(),
             ))
             .unwrap();
@@ -640,7 +651,8 @@ async fn a_legacy_marker_is_removable_only_when_no_other_job_records_the_folder(
         let dir = complete_dir.join(name);
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("lantern.mkv"), b"delivered").unwrap();
-        weaver_server_pipeline::jobs::working_dir::mark_legacy_output_dir(&dir).unwrap();
+        weaver_server_pipeline::jobs::working_dir::mark_legacy_output_dir(&Location::local(&dir))
+            .unwrap();
         dir
     };
     let unique_dir = legacy("Unique");
@@ -654,7 +666,7 @@ async fn a_legacy_marker_is_removable_only_when_no_other_job_records_the_folder(
             .insert_job_history(&history_row_with_output_dir(
                 job_id,
                 "Legacy",
-                "complete",
+                HistoryStatus::Complete,
                 dir.clone(),
             ))
             .unwrap();
@@ -695,7 +707,7 @@ async fn an_unmarked_output_dir_under_the_intermediate_dir_is_kept() {
         .insert_job_history(&history_row_with_output_dir(
             job_id,
             "Replaced",
-            "complete",
+            HistoryStatus::Complete,
             delivery.clone(),
         ))
         .unwrap();
@@ -725,7 +737,7 @@ async fn deleting_history_still_takes_only_what_it_took() {
                 .insert_job_history(&history_row_with_output_dir(
                     job_id,
                     "Delete",
-                    "complete",
+                    HistoryStatus::Complete,
                     dir.clone(),
                 ))
                 .unwrap();
@@ -760,7 +772,12 @@ async fn deleting_the_entry_deletes_its_record() {
     for (id, name) in [(job_id, "Deleted"), (kept, "Kept")] {
         let output = owned_output_dir(&complete_dir, name, id);
         database(&pipeline)
-            .insert_job_history(&history_row_with_output_dir(id, name, "complete", output))
+            .insert_job_history(&history_row_with_output_dir(
+                id,
+                name,
+                HistoryStatus::Complete,
+                output,
+            ))
             .unwrap();
     }
     archive_entries(&mut pipeline, &[job_id, kept], NOW).await;
@@ -798,7 +815,12 @@ async fn a_script_a_later_job_gains_during_the_removals_stops_before_its_files_g
         (second, "Harbour", second_output.clone()),
     ] {
         database(&pipeline)
-            .insert_job_history(&history_row_with_output_dir(id, name, "complete", output))
+            .insert_job_history(&history_row_with_output_dir(
+                id,
+                name,
+                HistoryStatus::Complete,
+                output,
+            ))
             .unwrap();
     }
     let steps = Rc::new(RefCell::new(Vec::new()));

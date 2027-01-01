@@ -17,7 +17,10 @@ import {
   SYSTEM_INFO_QUERY,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import type { DownloadBlockState } from "@/lib/context/live-data-context";
+import type {
+  DownloadBlockState,
+  ScheduleHoldReason,
+} from "@/lib/context/live-data-context";
 import type { JobProtocol } from "@/lib/job-types";
 import { cn } from "@/lib/utils";
 import { RailBlock, RailMetric } from "./NextShell";
@@ -35,6 +38,7 @@ import { categoryColor, UNCATEGORISED_COLOR, WV } from "../data/palette";
 import { UNTAGGED } from "../data/tags";
 import { jobIds, testIds } from "../testids";
 import { useNow } from "../data/clock";
+import { useTorrentsEnabled } from "../data/use-torrents-shown";
 import {
   formatClock,
   formatDayClock,
@@ -46,7 +50,7 @@ import {
   providerActivityLabel,
   type ProviderActivity,
 } from "../data/provider-activity";
-import { countLabel, providerStateLabel } from "../i18n/labels";
+import { countLabel, knownLabel, providerStateLabel } from "../i18n/labels";
 
 /**
  * The rail's reusable bottom blocks.
@@ -239,14 +243,20 @@ export const ProvidersBlock = memo(function ProvidersBlock() {
 /**
  * The rail's one loud control. With no provider nothing can download, so the
  * empty state is an instruction rather than a caption, and it opens the add
- * form itself instead of the list the form sits behind.
+ * form itself instead of the list the form sits behind. It calls for attention
+ * only while torrents are off too: with them on there is something to download
+ * with, and Usenet may never be wanted.
  */
 function AddProviderButton() {
   const t = useTranslate();
+  const torrents = useTorrentsEnabled();
   return (
     <Link
       to="/settings/servers?add"
-      className="wv-ping flex h-[40px] items-center justify-between gap-2 bg-wv-accent px-3 text-[13px] font-medium tracking-[0.08em] text-wv-on-accent uppercase hover:bg-wv-accent-hover"
+      className={cn(
+        "flex h-[40px] items-center justify-between gap-2 bg-wv-accent px-3 text-[13px] font-medium tracking-[0.08em] text-wv-on-accent uppercase hover:bg-wv-accent-hover",
+        !torrents && "wv-ping",
+      )}
     >
       <span className="flex items-center gap-2">
         <Icon name="add" size={15} className="-ml-[1px] flex-none" />
@@ -276,6 +286,13 @@ export interface AttentionItem {
  * device off Wi-Fi, a quota or a schedule. Null while nothing does, and for a
  * quota or schedule while the queue is paused anyway.
  */
+const HOLD_LABELS: Record<ScheduleHoldReason, string> = {
+  INITIAL_REPLAY: "next.attention.hold.initial_replay",
+  STATE_UNAVAILABLE: "next.attention.hold.state_unavailable",
+  ACTION_FAILED: "next.attention.hold.action_failed",
+  EVALUATION_FAILED: "next.attention.hold.evaluation_failed",
+};
+
 export function downloadHoldText(
   t: Translate,
   downloadBlock: DownloadBlockState,
@@ -289,7 +306,9 @@ export function downloadHoldText(
       })
     : downloadBlock.kind === "SERVER_QUOTA"
       ? t("next.attention.quotaReached")
-      : t("next.attention.scheduleHold");
+      : downloadBlock.kind === "SCHEDULED" && downloadBlock.scheduleHoldReason
+        ? knownLabel(t, HOLD_LABELS, downloadBlock.scheduleHoldReason)
+        : t("next.attention.scheduleHold");
 }
 
 export function useAttentionItems(): AttentionItem[] {
@@ -326,13 +345,13 @@ function attentionItems(
   const named = new Set(holdoffs.map((holdoff) => holdoff.label));
   for (const provider of providers) {
     const held =
-      provider.activity === "over_limit" ||
-      provider.activity === "cooling_down" ||
-      provider.activity === "disabled";
-    if (!held && provider.state === "healthy") {
+      provider.activity === "OVER_LIMIT" ||
+      provider.activity === "COOLING_DOWN" ||
+      provider.activity === "DISABLED";
+    if (!held && provider.state === "HEALTHY") {
       continue;
     }
-    if (provider.activity === "over_limit" && named.has(provider.label)) {
+    if (provider.activity === "OVER_LIMIT" && named.has(provider.label)) {
       continue;
     }
     const activity = providerActivityLabel(provider, t, now);
@@ -349,10 +368,10 @@ function attentionItems(
       // Nothing the failure counters say explains a provider-side refusal, so
       // that one row carries the cause instead.
       meta:
-        provider.activity === "over_limit"
+        provider.activity === "OVER_LIMIT"
           ? (activity.cause ?? failures)
           : failures,
-      color: provider.activity === "disabled" ? WV.error : WV.warn,
+      color: provider.activity === "DISABLED" ? WV.error : WV.warn,
     });
   }
 

@@ -209,6 +209,8 @@ fn said(emits: &[Emit]) -> Vec<Said> {
             Emit::Refuse(why) => out.push(Said::Refuse(*why)),
             // Said right before a close; `checksums` reads them.
             Emit::Checked { .. } => {}
+            // What a link's body came to, which makes no member.
+            Emit::Passed { .. } => {}
             // Text for the log, which changes nothing.
             Emit::Failed(_) => {}
             other => panic!("an engine run does not say {other:?}"),
@@ -416,6 +418,63 @@ fn a_sink_that_says_stop_hears_nothing_more() {
         Said::Member(0, "notes.txt".into(), Some(NOTES.len() as u64))
     );
     assert!(matches!(said[1], Said::Bytes(0, _)));
+}
+
+// A link's body reaches no member, however long it decodes to: the run says
+// it is at work as it passes it, and a stop then ends it.
+#[test]
+fn a_long_body_of_no_member_is_heard_of_and_can_be_stopped() {
+    let mut options = Lzma2Options::from_level(1);
+    options.set_dictionary_size(64 << 10);
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    writer.set_content_methods(vec![EncoderConfiguration::from(options)]);
+    let body = vec![0; (2 * run::PASSED_SAID_EVERY + 1) as usize];
+    writer
+        .push_archive_entry(link("link"), Some(Cursor::new(body)))
+        .unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("notes.txt"),
+            Some(Cursor::new(NOTES.to_vec())),
+        )
+        .unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    let heard = |goes_on: bool| {
+        let mut emits = Vec::new();
+        SevenZipEngine::new().start().run(
+            Gate::whole(vec![archive.clone()]),
+            &mut |emit| {
+                let passed = matches!(emit, Emit::Passed { .. });
+                emits.push(emit);
+                goes_on || !passed
+            },
+            weaver_graph::Budget::default(),
+        );
+        emits
+    };
+    let mut whole = heard(true);
+    let mut passed = 0;
+    whole.retain(|emit| match emit {
+        Emit::Passed { bytes } => {
+            passed += bytes;
+            false
+        }
+        _ => true,
+    });
+    assert_eq!(passed, 2 * run::PASSED_SAID_EVERY + 1, "every byte is told");
+    assert_eq!(
+        said(&whole),
+        [
+            Said::Member(0, "notes.txt".into(), Some(NOTES.len() as u64)),
+            Said::Bytes(0, NOTES.to_vec()),
+            Said::Closed(0),
+        ]
+    );
+    let stopped = heard(false);
+    assert!(
+        matches!(stopped[..], [Emit::Passed { bytes }] if bytes <= 2 * run::PASSED_SAID_EVERY),
+        "{stopped:?}"
+    );
 }
 
 // A 7z is one file: no name numbers a piece of it, and a copy of the file
@@ -712,7 +771,7 @@ fn heard(emits: &[Emit]) -> Heard {
                 joined.extend_from_slice(bytes);
             }
             Emit::MemberClosed(member) => heard.closed.push(member.0),
-            Emit::Checked { .. } => {}
+            Emit::Checked { .. } | Emit::Passed { .. } => {}
             other => panic!("a clean run does not say {other:?}"),
         }
     }

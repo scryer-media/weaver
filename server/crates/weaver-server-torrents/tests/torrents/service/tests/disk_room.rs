@@ -10,9 +10,10 @@
 
 use std::path::Path;
 use std::sync::atomic::AtomicU64;
+use weaver_server_disk::store::Location;
 
 use super::*;
-use crate::jobs::handle::DISK_SPACE_WAIT_REASON;
+use crate::jobs::wait_reason::WaitCode;
 use crate::torrents::service::disk_room::DiskHeld;
 use crate::torrents::status::Stated;
 use weaver_server_disk::operations::disk::{
@@ -39,7 +40,7 @@ struct OnDisk {
 async fn on_disk(room: &Arc<AtomicU64>) -> OnDisk {
     let read = Arc::clone(room);
     on_disks(
-        move |_: &Path| {
+        move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -56,7 +57,7 @@ async fn on_disk(room: &Arc<AtomicU64>) -> OnDisk {
 // `roots`, else all in the seeder's directory, saved under `save` when
 // given. `before` sees the disks before the torrent is added.
 async fn on_disks(
-    probe: impl Fn(&Path) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
+    probe: impl Fn(&Location) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
     roots: Option<[std::path::PathBuf; 3]>,
     save: Option<std::path::PathBuf>,
     before: impl FnOnce(&StorageCapacity),
@@ -66,7 +67,7 @@ async fn on_disks(
 
 // `on_disks`, the jobs keeping `reserve` free.
 async fn on_disks_keeping(
-    probe: impl Fn(&Path) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
+    probe: impl Fn(&Location) -> Result<DiskSpace, DiskProbeError> + Send + Sync + 'static,
     roots: Option<[std::path::PathBuf; 3]>,
     save: Option<std::path::PathBuf>,
     before: impl FnOnce(&StorageCapacity),
@@ -84,7 +85,10 @@ async fn on_disks_keeping(
     };
     let (bytes, url) = (plain.to_vec(), tracker(peer).await);
 
-    let roots = roots.unwrap_or_else(|| [0, 1, 2].map(|_| seeds.path().to_path_buf()));
+    let roots = roots.map_or_else(
+        || [0, 1, 2].map(|_| Location::local(seeds.path())),
+        |roots| roots.map(Location::local),
+    );
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, Arc::new(probe)));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -204,6 +208,21 @@ async fn held(disk: &OnDisk) -> Arc<ManagedTorrent> {
 // disk wakes it at the next reading, with no click: it is judged and
 // promised what it has left, and fetches again. No piece came while it was
 // held: what it is promised is all 65,536 bytes.
+// A completion judged due before the torrent wanted its file again, and run
+// after, completes nothing: the torrent wants a file it does not have.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_completion_run_after_a_file_is_wanted_again_completes_nothing() {
+    let room = Arc::new(AtomicU64::new(1));
+    let disk = on_disk(&room).await;
+    let service = &disk.rig.service;
+    held(&disk).await;
+    service.completed(disk.job_id).await;
+    let view = service.torrent(disk.job_id).await.unwrap();
+    assert_eq!(view.state, TorrentState::Stalled);
+    assert_eq!(view.stated, Some(Stated::DiskSpace));
+    assert_eq!(view.completed_at_ms, None);
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_full_disk_holds_the_torrent_seeding_until_a_reading_shows_room() {
     let room = Arc::new(AtomicU64::new(1));
@@ -227,8 +246,9 @@ async fn a_full_disk_holds_the_torrent_seeding_until_a_reading_shows_room() {
                 .state()
                 .get_job(disk.job_id)
                 .and_then(|job| job.download_wait_reason)
+                .map(|reason| reason.to_string())
         }),
-        Some(Some(DISK_SPACE_WAIT_REASON.to_owned()))
+        Some(Some(WaitCode::DiskSpace.as_str().to_owned()))
     );
     assert_eq!(ledger.promised_total(), 0, "its promise went back");
     assert!(ledger.waited_on());
@@ -339,7 +359,7 @@ async fn a_short_disk_keeps_a_torrent_with_bytes_to_fetch_from_starting() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn with_no_reserve_a_start_past_the_free_bytes_is_refused() {
     let disk = on_disks_keeping(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: 1_000,
@@ -377,7 +397,7 @@ async fn with_no_reserve_a_start_past_the_free_bytes_is_refused() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_disk_too_small_for_a_torrent_says_so() {
     let disk = on_disks(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: RESERVE + 1_000,
                 available_bytes: RESERVE + 1_000,
@@ -406,9 +426,12 @@ async fn a_disk_too_small_for_a_torrent_says_so() {
                 .state()
                 .get_job(disk.job_id)
                 .and_then(|job| job.download_wait_reason)
+                .map(|reason| reason.to_string())
         }),
         Some(Some(
-            crate::jobs::handle::DISK_TOO_SMALL_WAIT_REASON.to_owned()
+            crate::jobs::wait_reason::WaitCode::DiskTooSmall
+                .as_str()
+                .to_owned()
         ))
     );
     service.stop().await;
@@ -515,13 +538,13 @@ async fn judged_past(judged: &mut tokio::sync::watch::Receiver<u64>, at: u64) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recheck_that_finds_a_complete_torrent_gone_downloads_it_again() {
     let disks = tempfile::tempdir().unwrap();
-    let probe = |_: &Path| {
+    let probe = |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + PLENTY,
         })
     };
-    let roots = [0, 1, 2].map(|_| disks.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(disks.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, Arc::new(probe)));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -589,6 +612,7 @@ async fn a_recheck_that_finds_a_complete_torrent_gone_downloads_it_again() {
     );
     placed(&again, job_id).await;
     promised(ledger, 3_000).await;
+    runs(&again, job_id).await;
     assert_eq!(job_have(&again, job_id).await, 0, "no block came");
     let handle = handle_of(&again, job_id).await;
     assert!(!handle.is_paused());
@@ -712,7 +736,7 @@ async fn a_moved_torrent_is_judged_on_its_new_disk() {
     let room = Arc::new(AtomicU64::new(1));
     let read = Arc::clone(&room);
     let full = working.path().to_path_buf();
-    let probe = Arc::new(move |path: &Path| {
+    let probe = Arc::new(move |path: &Location| {
         let over = if path.starts_with(&full) {
             read.load(Ordering::Acquire)
         } else {
@@ -724,9 +748,9 @@ async fn a_moved_torrent_is_judged_on_its_new_disk() {
         })
     });
     let roots = [
-        complete.path().to_path_buf(),
-        working.path().to_path_buf(),
-        complete.path().to_path_buf(),
+        Location::local(complete.path()),
+        Location::local(working.path()),
+        Location::local(complete.path()),
     ];
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
@@ -809,13 +833,13 @@ async fn a_moved_torrent_is_judged_on_its_new_disk() {
 async fn a_short_disk_starts_a_complete_torrent_seeding() {
     let (metainfo, data) = placed_torrent();
     let dir = tempfile::tempdir().unwrap();
-    let probe = Arc::new(move |_: &Path| {
+    let probe = Arc::new(move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE,
         })
     });
-    let roots = [0, 1, 2].map(|_| dir.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(dir.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -866,7 +890,10 @@ fn ledger_wait(service: &TorrentService, job_id: JobId) -> Option<u64> {
 }
 
 // Until the torrent's disk is known: where its pieces land.
-async fn placed(service: &TorrentService, job_id: JobId) -> crate::torrents::intake::Place {
+pub(super) async fn placed(
+    service: &TorrentService,
+    job_id: JobId,
+) -> crate::torrents::intake::Place {
     let mut moved = service.inner.disk_waits_moved.subscribe();
     loop {
         let place = service.inner.live.lock().await[&job_id]
@@ -896,7 +923,7 @@ async fn a_torrent_saved_on_another_disk_waits_on_that_disk() {
     let read = Arc::clone(&room);
     let full = working.path().to_path_buf();
     let disk = on_disks(
-        move |path: &Path| {
+        move |path: &Location| {
             let over = if path.starts_with(&full) {
                 read.load(Ordering::Acquire)
             } else {
@@ -1021,7 +1048,7 @@ async fn a_refusal_heard_after_the_wake_installs_no_wait() {
 async fn on_disk_promised(room: &Arc<AtomicU64>, promised: u64) -> OnDisk {
     let read = Arc::clone(room);
     on_disks(
-        move |_: &Path| {
+        move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -1037,6 +1064,25 @@ async fn on_disk_promised(room: &Arc<AtomicU64>, promised: u64) -> OnDisk {
 // Until `ledger` holds `bytes` promised.
 async fn promised(ledger: &weaver_server_disk::operations::disk::DiskLedger, bytes: u64) {
     while ledger.promised_total() != bytes {
+        tokio::task::yield_now().await;
+    }
+}
+
+// Until the torrent's run is under way: joined to its session, unpaused and
+// past its start. A start is promised its room before its run begins, so a
+// promise seen says nothing of the run yet, and a change to what a torrent
+// wants is judged as a running torrent's only once it runs.
+async fn runs(service: &TorrentService, job_id: JobId) {
+    loop {
+        let running = service.inner.live.lock().await[&job_id]
+            .attached
+            .as_ref()
+            .is_some_and(|attached| {
+                !attached.handle.is_paused() && attached.handle.live().is_some()
+            });
+        if running {
+            return;
+        }
         tokio::task::yield_now().await;
     }
 }
@@ -1075,6 +1121,7 @@ async fn a_start_is_promised_what_it_fetches_and_one_that_does_not_fit_waits() {
         .await
         .unwrap();
     promised(ledger, 3_000).await;
+    runs(service, small).await;
     assert!(!not_running(service, small).await, "the smaller one starts");
     assert_eq!(
         usenet_rule().book_on(capacity, StorageRoot::Complete, 2_000, 2_000),
@@ -1108,7 +1155,7 @@ async fn a_usenet_promise_holds_a_torrent_and_its_pieces_draw_on_its_own() {
     let disk = on_disks(
         {
             let read = Arc::clone(&room);
-            move |_: &Path| {
+            move |_: &Location| {
                 Ok(DiskSpace {
                     total_bytes: 1 << 40,
                     available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -1149,7 +1196,7 @@ async fn a_usenet_promise_holds_a_torrent_and_its_pieces_draw_on_its_own() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_usenet_job_waiting_for_room_holds_a_torrent_start() {
     let disk = on_disks(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + 70_000,
@@ -1229,9 +1276,9 @@ async fn a_magnet_is_judged_when_its_metadata_comes() {
     let read = Arc::clone(&room);
     let dir = tempfile::tempdir().unwrap();
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [0, 1, 2].map(|_| dir.path().to_path_buf()),
+        [0, 1, 2].map(|_| Location::local(dir.path())),
         NEVER,
-        Arc::new(move |_: &Path| {
+        Arc::new(move |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + read.load(Ordering::Acquire),
@@ -1339,6 +1386,7 @@ async fn a_wanted_change_judges_the_start_again() {
         .await
         .unwrap();
     promised(ledger, 3_000).await;
+    runs(service, job_id).await;
 
     service
         .set_file_priorities(job_id, &[(1, FilePriority::Ignored)])
@@ -1401,13 +1449,13 @@ async fn a_restart_promises_a_torrent_that_downloaded_unjudged() {
     disk.rig.service.stop().await;
 
     let read = Arc::clone(&room);
-    let probe = Arc::new(move |_: &Path| {
+    let probe = Arc::new(move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + read.load(Ordering::Acquire),
         })
     });
-    let roots = [0, 1, 2].map(|_| disk._seeds.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(disk._seeds.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -1437,7 +1485,7 @@ struct Restart {
     disk: OnDisk,
     again: TorrentService,
     capacity: Arc<StorageCapacity>,
-    dir: PathBuf,
+    dir: Location,
 }
 
 async fn downloaded_then_stopped() -> Restart {
@@ -1456,13 +1504,13 @@ async fn downloaded_then_stopped() -> Restart {
     };
     disk.rig.service.stop().await;
 
-    let probe = Arc::new(move |_: &Path| {
+    let probe = Arc::new(move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + room.load(Ordering::Acquire),
         })
     });
-    let roots = [0, 1, 2].map(|_| disk._seeds.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(disk._seeds.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, probe));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -1595,23 +1643,25 @@ async fn a_short_disk_holds_a_torrent_whatever_it_fetched_in_this_run() {
     for job_id in [disk.job_id, second] {
         // A torrent shows its start from what was saved first: the view is
         // read once it has. Its join to its session rings nothing (neither
-        // the queue's row nor the service's carries it), so the wait looks
-        // again each turn until it has joined.
-        let torrent = loop {
+        // the queue's row nor the service's carries it), and naming its
+        // tracker takes it out of its session and joins it again, so the
+        // session it is in may be replaced while this waits. Each turn
+        // takes the session it is in now, waits for that one to start,
+        // and reads the view; a view that does not hold is read again at
+        // the next turn, from whichever session it is in then.
+        loop {
             let attached = service.inner.live.lock().await[&job_id]
                 .attached
                 .as_ref()
                 .map(|attached| Arc::clone(&attached.handle));
-            if let Some(torrent) = attached {
-                break torrent;
+            if let Some(torrent) = attached
+                && torrent.wait_until_initialized().await.is_ok()
+                && service.torrent(job_id).await.unwrap().stated == Some(Stated::DiskSpace)
+            {
+                break;
             }
             tokio::task::yield_now().await;
-        };
-        torrent.wait_until_initialized().await.unwrap();
-        view_once(service, job_id, |view| {
-            view.stated == Some(Stated::DiskSpace)
-        })
-        .await;
+        }
         assert!(not_running(service, job_id).await);
     }
     // The second fetched half of itself in a run before this one.
@@ -1745,7 +1795,7 @@ async fn a_queue_pass_during_a_recheck_holds_only_its_download() {
         let mut live = service.inner.live.lock().await;
         let torrent = live.get_mut(&job_id).unwrap();
         service.end_disk_room(torrent);
-        service.rejudge_after_check(torrent, &session, &handle);
+        service.rejudge_after_check(torrent, &session, &handle, OwedLanding::Waits);
     }
     service.apply_queue().await;
     assert_eq!(
@@ -1916,7 +1966,7 @@ async fn a_torrent_whose_disk_cannot_be_told_waits_unplaced_and_a_later_look_pla
     weaver_server_disk::runtime::fs::test_devices::assign(working.path(), 73_002);
     let refused = weaver_server_disk::runtime::fs::test_devices::refuse(&save);
     let disk = on_disks(
-        |_: &Path| {
+        |_: &Location| {
             Ok(DiskSpace {
                 total_bytes: 1 << 40,
                 available_bytes: RESERVE + PLENTY,
@@ -1993,13 +2043,13 @@ async fn a_folder_named_during_a_look_is_placed_by_that_look() {
         let live = service.inner.live.lock().await;
         live[&job_id].intake.clone().unwrap()
     };
-    assert!(intake.room().aim(&before));
+    assert!(intake.room().aim(&Location::local(&before)));
     assert!(intake.room().begin_placing());
-    service.spawn_place(job_id, &intake, before.clone(), false);
+    service.spawn_place(job_id, &intake, Location::local(before.clone()), false);
     assert_eq!(reads.recv().await.unwrap(), before);
 
     // The folder moves while the look of the one before is held.
-    assert!(intake.room().aim(&after));
+    assert!(intake.room().aim(&Location::local(&after)));
     assert!(!intake.room().begin_placing(), "one look at a time");
     drop(hold);
     let mut moved = service.inner.disk_waits_moved.subscribe();
@@ -2016,7 +2066,11 @@ async fn a_folder_named_during_a_look_is_placed_by_that_look() {
 #[test]
 fn the_disk_warning_names_the_volume_and_the_waiting() {
     assert_eq!(
-        disk_warning(Path::new("/data/complete"), &["a", "b"]),
+        StandingWarning::DiskFull {
+            volume: "/data/complete".into(),
+            waiting: vec!["a".to_owned(), "b".to_owned()],
+        }
+        .to_string(),
         "Disk full on /data/complete: waiting a, b"
     );
 }
@@ -2088,20 +2142,26 @@ async fn a_full_disk_leaves_the_selection_as_it_was() {
     let view = rig.service.torrent(job_id).await.unwrap();
     assert_eq!(view.state, TorrentState::Stalled);
     assert_eq!(
-        (view.stated, view.detail.as_deref()),
+        (view.stated, view.detail_words().as_deref()),
         (Some(Stated::DiskFull), None)
     );
     assert_eq!(view.completed_at_ms, None);
     assert_eq!(torrent.file_priorities(), [FilePriority::Normal]);
     let warnings = rig.service.warnings().await;
-    assert_eq!(warnings.len(), 1);
-    assert!(warnings[0].contains(rig.dir.path().join("complete").to_str().unwrap()));
-    assert!(warnings[0].contains("set"));
+    assert_eq!(
+        warnings,
+        [StandingWarning::DiskFull {
+            volume: rig.dir.path().join("complete"),
+            waiting: vec!["set".to_owned()],
+        }]
+    );
     assert_eq!(
         queue
             .get_job(job_id)
             .unwrap()
             .download_wait_reason
+            .as_ref()
+            .map(ToString::to_string)
             .as_deref(),
         Some("disk_full")
     );
@@ -2121,14 +2181,18 @@ const LOOKS: usize = 20;
 fn looked_disks(dir: &Path) -> Arc<StorageCapacity> {
     let roots = dir.join("roots");
     std::fs::create_dir_all(&roots).unwrap();
-    let probe = |_: &Path| {
+    let probe = |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 40,
             available_bytes: RESERVE + PLENTY,
         })
     };
     let capacity = Arc::new(StorageCapacity::with_probe(
-        [roots.clone(), roots.clone(), roots],
+        [
+            Location::local(roots.clone()),
+            Location::local(roots.clone()),
+            Location::local(roots),
+        ],
         NEVER,
         Arc::new(probe),
     ));
@@ -2139,7 +2203,7 @@ fn looked_disks(dir: &Path) -> Arc<StorageCapacity> {
 }
 
 // `LOOKS` torrents added with their route down, each with its folder.
-async fn add_looked(service: &TorrentService) -> Vec<(JobId, PathBuf)> {
+async fn add_looked(service: &TorrentService) -> Vec<(JobId, Location)> {
     let mut added = Vec::new();
     for n in 0..LOOKS {
         let source = AddSource::Metainfo(plain(&format!("look{n}"), n as u8));
@@ -2167,7 +2231,7 @@ async fn passes_settled(service: &TorrentService) {
 // at a time, each settled before the next. The views built meanwhile.
 async fn views_of_looks(
     service: &TorrentService,
-    added: &[(JobId, PathBuf)],
+    added: &[(JobId, Location)],
     mut holds: Vec<(
         weaver_server_disk::runtime::fs::test_devices::HeldDevice,
         tokio::sync::mpsc::UnboundedReceiver<PathBuf>,

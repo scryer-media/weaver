@@ -2,6 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::post_processing::database::PostprocDatabase;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::error::ScriptStoreFault;
 // Script instances: a script wired to one trigger, with the inputs,
 // categories and run policy the operator saved for it.
 //
@@ -17,17 +19,23 @@ use super::model::{
     GlobalScriptsRun, OptionName, OptionValue, ResolvedOption, ScriptEventLabel, ScriptName,
     SecretOptionValue,
 };
-use super::secrets_persistence::{SecretRef, secrets_exist_tx};
+use super::secrets_persistence::{PostProcessingSecretsQueries, SecretRef, secrets_exist_tx};
 use weaver_server_db::persistence::StateError;
-use weaver_server_db::persistence::encryption::{decrypt_value, encrypt_value};
+use weaver_server_db::persistence::encryption::{decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{
-    SqlArg, SqlRuntime, SqlTx, is_foreign_key_violation,
+    SqlArg, SqlRuntime, SqlTx, is_foreign_key_violation, max_rows_for_tx,
 };
 use weaver_server_net::bandwidth::Weekday;
+use weaver_server_secrets::{
+    BraceRule, KnownSecrets, LinkFault, SecretId, SecretValues, TextFault, linked, linked_value,
+    placeholder,
+};
 
 const MAX_INSTANCE_NAME_BYTES: usize = 128;
 const MAX_INPUTS: usize = 256;
 const MAX_INPUT_VALUE_BYTES: usize = 64 * 1024;
+// A brace of no placeholder is the script's own.
+const BRACES: BraceRule = BraceRule::Plain;
 const MAX_CATEGORIES: usize = 256;
 const MAX_TIMEOUT_SECONDS: u64 = 7 * 24 * 60 * 60;
 
@@ -39,8 +47,9 @@ pub(super) struct DispatchJobs {
 
 pub use super::instance_model::*;
 
-// One input as the operator sent it: a plain value, the id of a secret to
-// link, or a secret of the instance's own.
+// One input as the operator sent it: a plain value, which may name secrets
+// with `{secret:NAME}`, the id of a secret to link, or a secret of the
+// instance's own.
 //
 // A secret of the instance's own is `sealed` with a value to seal, or, on an
 // update, `sealed` with nothing else to keep the one the instance already
@@ -250,7 +259,11 @@ fn missing_secret_race<T>(result: Result<T, StateError>) -> Result<T, ScriptInst
 // What an input row is to hold.
 #[derive(Debug, Clone)]
 enum StoredValue {
-    Plain(String),
+    // With each secret it names by its id.
+    Plain {
+        text: String,
+        secrets: Vec<SecretId>,
+    },
     // The id of the named secret it links.
     Secret(String),
     // A secret of the instance's own, already sealed.
@@ -290,13 +303,20 @@ struct ValidatedInstance {
 impl ValidatedInstance {
     // The ids of the secrets its inputs link.
     fn linked_secrets(&self) -> Vec<String> {
-        self.inputs
-            .iter()
-            .filter_map(|(_, stored)| match stored {
-                StoredValue::Secret(id) => Some(id.clone()),
-                StoredValue::Plain(_) | StoredValue::Sealed(_) | StoredValue::KeepSealed => None,
-            })
-            .collect()
+        let whole = self.inputs.iter().filter_map(|(_, stored)| match stored {
+            StoredValue::Secret(id) => Some(id.clone()),
+            StoredValue::Plain { .. } | StoredValue::Sealed(_) | StoredValue::KeepSealed => None,
+        });
+        whole.chain(self.secrets_in_text()).collect()
+    }
+
+    // The ids of the secrets its plain inputs name, each once.
+    fn secrets_in_text(&self) -> BTreeSet<String> {
+        let named = self.inputs.iter().filter_map(|(_, stored)| match stored {
+            StoredValue::Plain { secrets, .. } => Some(secrets),
+            StoredValue::Secret(_) | StoredValue::Sealed(_) | StoredValue::KeepSealed => None,
+        });
+        named.flatten().map(|id| id.as_str().to_owned()).collect()
     }
 
     // Whether any input keeps a secret the instance already holds.
@@ -314,7 +334,7 @@ impl ValidatedInstance {
             .iter()
             .map(|(name, stored)| {
                 let (value, secret_id, sealed_value) = match stored {
-                    StoredValue::Plain(value) => (value.clone(), None, None),
+                    StoredValue::Plain { text, .. } => (text.clone(), None, None),
                     StoredValue::Secret(secret_id) => {
                         (String::new(), Some(secret_id.clone()), None)
                     }
@@ -333,6 +353,35 @@ impl ValidatedInstance {
             })
             .collect()
     }
+}
+
+// A plain value as it is stored. What a run would be handed is held to the
+// limit of a value.
+fn plain_value(
+    input: &str,
+    value: &str,
+    known: &KnownSecrets,
+) -> Result<StoredValue, ScriptInstanceError> {
+    let (text, secrets) = known.stored(value, BRACES).map_err(|fault| {
+        let input = input.to_owned();
+        match fault {
+            TextFault::Unknown(name) => ScriptInstanceError::SecretUnknown { input, name },
+            TextFault::Unusable(name) => ScriptInstanceError::SecretInvalid { input, name },
+        }
+    })?;
+    let fits = secrets.is_empty()
+        || text.len() <= MAX_INPUT_VALUE_BYTES
+            && filled_value(&text, known.values())
+                .is_ok_and(|filled| filled.len() <= MAX_INPUT_VALUE_BYTES);
+    if !fits {
+        return Err(ScriptInstanceError::Invalid("input value is invalid"));
+    }
+    Ok(StoredValue::Plain { text, secrets })
+}
+
+// A stored plain value with what the secrets it names hold, as they are.
+fn filled_value(text: &str, values: &SecretValues) -> Result<String, LinkFault> {
+    linked::filled(text, BRACES, values, &str::to_owned)
 }
 
 trait PostProcessingInstancesLocalQueries {
@@ -355,7 +404,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
         let key = self.encryption_key().ok_or(ScriptInstanceError::Invalid(
             "an encryption key is required to store a secret",
         ))?;
-        encrypt_value(key, value).map_err(|error| ScriptInstanceError::Storage(storage(error)))
+        seal_value(key, value).map_err(|error| ScriptInstanceError::Storage(error.into()))
     }
 
     fn validate_script_instance(
@@ -403,6 +452,14 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
         if draft.inputs.len() > MAX_INPUTS {
             return Err(ScriptInstanceError::Invalid("too many inputs"));
         }
+        let known = {
+            let plain = draft.inputs.iter().filter(|input| !input.sealed);
+            let names: Vec<_> = plain
+                .filter_map(|input| input.value.as_deref())
+                .flat_map(|value| placeholder::names(value, BRACES))
+                .collect();
+            KnownSecrets::read(self, &names)?
+        };
         let mut seen = BTreeSet::new();
         let mut inputs = Vec::with_capacity(draft.inputs.len());
         for input in draft.inputs {
@@ -419,7 +476,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
                     if sealed {
                         StoredValue::Sealed(self.seal_input(&value)?)
                     } else {
-                        StoredValue::Plain(value)
+                        plain_value(name.as_str(), &value, &known)?
                     }
                 }
                 (None, Some(secret_id), false) => StoredValue::Secret(secret_id),
@@ -436,6 +493,12 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
                 }
             };
             inputs.push((name.as_str().to_string(), stored));
+        }
+        // A rule names the job to run it, so it has no time of its own.
+        if draft.trigger == InstanceTrigger::Rule && !draft.schedule.is_empty() {
+            return Err(ScriptInstanceError::Invalid(
+                "a script job a rule runs has no schedule",
+            ));
         }
         // Only a schedule job has run times; switching a job to another
         // trigger lets go of them.
@@ -460,13 +523,14 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
     }
 
     // Every instance, or only the one with id `only`. A secret input carries
-    // the secret's name and id, never its value.
+    // the secret's name and id, never its value, and a plain one names the
+    // secrets in it.
     fn load_script_instances(
         &self,
         only: Option<String>,
     ) -> Result<Vec<ScriptInstance>, StateError> {
         let datastore = self.datastore();
-        self.run_sql_blocking_read(async move {
+        let mut loaded = self.run_sql_blocking_read(async move {
             let (instance_filter, input_filter, category_filter) = if only.is_some() {
                 (
                     "WHERE id = {}",
@@ -585,7 +649,19 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
                 });
             }
             Ok(loaded)
-        })
+        })?;
+        let inputs = || loaded.iter().flat_map(|instance| &instance.inputs);
+        let ids: Vec<_> = inputs()
+            .flat_map(|input| placeholder::ids(&input.value, BRACES))
+            .collect();
+        if !ids.is_empty() {
+            let names = self.secret_names(&ids)?;
+            for input in loaded.iter_mut().flat_map(|instance| &mut instance.inputs) {
+                input.value =
+                    placeholder::to_shown(&input.value, BRACES, &|id| names.get(id).cloned());
+            }
+        }
+        Ok(loaded)
     }
 
     fn script_dispatch_jobs(&self) -> Result<DispatchJobs, StateError> {
@@ -691,7 +767,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let now = chrono::Utc::now().timestamp_millis();
         let created = id.clone();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "create_script_instance", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateScriptInstance, |tx| {
                 let instance = instance.clone();
                 let rows = rows.clone();
                 let id = id.clone();
@@ -723,7 +799,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let now = chrono::Utc::now().timestamp_millis();
         let target = id.to_string();
         let found = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "update_script_instance", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateScriptInstance, |tx| {
                 let instance = instance.clone();
                 let id = target.clone();
                 Box::pin(async move {
@@ -775,7 +851,11 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
                     if updated == 0 {
                         return Ok(Updated::NotFound);
                     }
-                    for table in ["script_instance_inputs", "script_instance_categories"] {
+                    for table in [
+                        "script_instance_inputs",
+                        "script_instance_input_secrets",
+                        "script_instance_categories",
+                    ] {
                         tx.execute(
                             &format!("DELETE FROM {table} WHERE instance_id = {{}}"),
                             &[SqlArg::Text(id.clone())],
@@ -789,7 +869,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
                         )
                         .await?;
                     }
-                    insert_instance_details_tx(tx, &id, &rows, &instance.categories).await?;
+                    insert_instance_details_tx(tx, &id, &rows, &instance).await?;
                     Ok(Updated::Done)
                 })
             })
@@ -812,7 +892,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let datastore = self.datastore();
         let target = id.to_string();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "delete_script_instance", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteScriptInstance, |tx| {
                 let id = target.clone();
                 Box::pin(async move {
                     tx.execute(
@@ -822,6 +902,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
                     .await?;
                     for table in [
                         "script_instance_inputs",
+                        "script_instance_input_secrets",
                         "script_instance_categories",
                         "feed_scripts",
                     ] {
@@ -852,7 +933,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let datastore = self.datastore();
         let ids = ids.to_vec();
         let result = self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "reorder_script_instances", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::ReorderScriptInstances, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move {
                     let existing = tx
@@ -969,7 +1050,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         let datastore = self.datastore();
         let ids = ids.to_vec();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "set_feed_script_instances", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetFeedScriptInstances, |tx| {
                 let ids = ids.clone();
                 Box::pin(async move { set_feed_scripts_tx(tx, feed_id, &ids).await })
             })
@@ -1029,8 +1110,9 @@ impl<D: PostprocDatabase> PostProcessingInstancesInternalQueries for D {
     }
 
     // An instance's inputs as a run receives them, secrets included: a
-    // secret of its own is handed over exactly as a linked one is. `None`
-    // when the instance is gone.
+    // secret of its own is handed over exactly as a linked one is, and a
+    // plain value that names secrets with what they hold in it. `None` when
+    // the instance is gone.
     fn script_instance_run_inputs(
         &self,
         id: &str,
@@ -1074,30 +1156,57 @@ impl<D: PostprocDatabase> PostProcessingInstancesInternalQueries for D {
         let Some(rows) = rows else {
             return Ok(None);
         };
+        let in_text: Vec<_> = rows
+            .iter()
+            .filter(|(_, _, sealed)| sealed.is_none())
+            .flat_map(|(_, value, _)| placeholder::ids(value, BRACES))
+            .collect();
+        let values = self.secret_values(&in_text)?;
         let key = self.encryption_key();
         let mut inputs = Vec::with_capacity(rows.len());
         for (name, value, sealed) in rows {
             let name = OptionName::new(name).map_err(storage)?;
             let value = match sealed {
-                None => OptionValue::String(value),
+                None => run_value(name.as_str(), value, &values)?,
                 Some(sealed) => {
                     let sealed = sealed.ok_or_else(|| {
-                        StateError::Database(format!(
-                            "the secret linked to input {} is gone",
-                            name.as_str()
-                        ))
+                        StateError::from(ScriptStoreFault::SecretGone(name.as_str().to_owned()))
                     })?;
-                    let key = key.ok_or_else(|| {
-                        StateError::Database("encryption key is required to load secrets".into())
-                    })?;
+                    let key = key.ok_or_else(|| StateError::from(ScriptStoreFault::NoKey))?;
                     OptionValue::Secret(SecretOptionValue::for_execution(
-                        decrypt_value(key, &sealed).map_err(storage)?,
+                        decrypt_value(key, &sealed).map_err(StateError::from)?,
                     ))
                 }
             };
             inputs.push(ResolvedOption::new(name, value));
         }
         Ok(Some(inputs))
+    }
+}
+
+// What a run is handed for the stored plain `value` of `input`. One that
+// names secrets is a secret itself, and the output is cleared of each.
+fn run_value(input: &str, value: String, values: &SecretValues) -> Result<OptionValue, StateError> {
+    let mut held = Vec::new();
+    let filled = placeholder::ids(&value, BRACES)
+        .try_for_each(|id| {
+            held.push(linked_value(values, &id)?.to_owned());
+            Ok(())
+        })
+        .and_then(|()| filled_value(&value, values));
+    if held.is_empty() && filled.is_ok() {
+        return Ok(OptionValue::String(value));
+    }
+    let input = || input.to_owned();
+    match filled {
+        Ok(text) if text.len() <= MAX_INPUT_VALUE_BYTES => {
+            held.sort_unstable();
+            held.dedup();
+            Ok(OptionValue::Secret(SecretOptionValue::holding(text, held)))
+        }
+        Ok(_) | Err(LinkFault::Unusable) => Err(ScriptStoreFault::SecretUnusable(input()).into()),
+        Err(LinkFault::Sealed) => Err(ScriptStoreFault::SecretSealed(input()).into()),
+        Err(LinkFault::Gone) => Err(ScriptStoreFault::SecretGone(input()).into()),
     }
 }
 
@@ -1175,14 +1284,14 @@ async fn insert_instance_tx(
         ],
     )
     .await?;
-    insert_instance_details_tx(tx, id, rows, &instance.categories).await
+    insert_instance_details_tx(tx, id, rows, instance).await
 }
 
 async fn insert_instance_details_tx(
     tx: &mut SqlTx<'_>,
     id: &str,
     rows: &[InputRow],
-    categories: &[String],
+    instance: &ValidatedInstance,
 ) -> Result<(), StateError> {
     for (position, row) in rows.iter().enumerate() {
         tx.execute(
@@ -1200,7 +1309,22 @@ async fn insert_instance_details_tx(
         )
         .await?;
     }
-    for category in categories {
+    let secrets: Vec<_> = instance.secrets_in_text().into_iter().collect();
+    for secrets in secrets.chunks(max_rows_for_tx(tx, 2)) {
+        let rows = vec!["({}, {})"; secrets.len()].join(", ");
+        let args: Vec<_> = secrets
+            .iter()
+            .flat_map(|secret| [SqlArg::Text(id.into()), SqlArg::Text(secret.clone())])
+            .collect();
+        tx.execute(
+            &format!(
+                "INSERT INTO script_instance_input_secrets (instance_id, secret_id) VALUES {rows}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    for category in &instance.categories {
         tx.execute(
             "INSERT INTO script_instance_categories (instance_id, category) VALUES ({}, {})",
             &[SqlArg::Text(id.into()), SqlArg::Text(category.clone())],
@@ -1210,6 +1334,6 @@ async fn insert_instance_details_tx(
     Ok(())
 }
 
-fn storage(error: impl fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+fn storage(error: impl Into<weaver_server_db::persistence::StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }

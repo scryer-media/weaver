@@ -7,14 +7,13 @@ use weaver_server_core::settings::SettingsSchedulesQueries;
 
 #[test]
 fn schedule_conversion_refuses_missing_action_parameters_without_fallbacks() {
-    use async_graphql::{InputType, value};
-    use weaver_server_api::settings::types::ScheduleInput;
+    use graphql_turbo::{InputType, value};
+    use weaver_server_api_types::settings::types::ScheduleInput;
 
     for action in [
-        "set_server_active",
-        "set_quota_metering",
-        "hardware_profile",
-        "unknown_action",
+        "SET_SERVER_ACTIVE",
+        "SET_QUOTA_METERING",
+        "HARDWARE_PROFILE",
     ] {
         let input = ScheduleInput::parse(Some(value!({ "time": "08:00", "actionType": action })))
             .unwrap_or_else(|_| panic!("failed to parse schedule test input"));
@@ -42,12 +41,12 @@ async fn deleting_a_provider_takes_its_limit_out_of_a_speed_rule() {
         .as_u64()
         .unwrap();
     let request = |query: String| {
-        async_graphql::Request::new(query)
+        graphql_turbo::Request::new(query)
             .data(weaver_server_core::auth::CallerScope::Local)
             .data(schedules.clone())
     };
     let response = h.schema.execute(request(format!(r#"mutation {{
-        createSchedule(input: {{ enabled: false, time: "08:00", actionType: "speed_limit",
+        createSchedule(input: {{ enabled: false, time: "08:00", actionType: SPEED_LIMIT,
             speedLimits: [{{ kind: GLOBAL, download: 5000000 }}, {{ kind: SERVER, id: {id}, download: 1000 }}] }}) {{
             speedLimits {{ kind id download upload }}
         }}
@@ -92,8 +91,8 @@ async fn concurrent_schedule_creates_preserve_every_rule_and_runtime_publication
         tasks.spawn(async move {
             schema
                 .execute(
-                    async_graphql::Request::new(format!(
-                        r#"mutation {{ createSchedule(input: {{ enabled: false, label: "rule-{number}", time: "08:00", actionType: "pause" }}) {{ id }} }}"#
+                    graphql_turbo::Request::new(format!(
+                        r#"mutation {{ createSchedule(input: {{ enabled: false, label: "rule-{number}", time: "08:00", actionType: PAUSE }}) {{ id }} }}"#
                     ))
                     .data(weaver_server_core::auth::CallerScope::Local)
                     .data(schedules),
@@ -124,12 +123,12 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
         .as_u64()
         .unwrap();
     let request = |query: String| {
-        async_graphql::Request::new(query)
+        graphql_turbo::Request::new(query)
             .data(weaver_server_core::auth::CallerScope::Local)
             .data(schedules.clone())
     };
     let response = h.schema.execute(request(format!(r#"mutation {{
-        createSchedule(input: {{ enabled: false, time: "08:00", actionType: "set_server_active", serverId: {id}, serverActive: false }}) {{ id }}
+        createSchedule(input: {{ enabled: false, time: "08:00", actionType: SET_SERVER_ACTIVE, serverId: {id}, serverActive: false }}) {{ id }}
     }}"#))).await;
     crate::common::assert_no_errors(&response);
     let (removed, created) = tokio::join!(
@@ -137,7 +136,7 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
             "mutation {{ removeServer(id: {id}) {{ id }} }}"
         ))),
         h.schema.execute(request(
-            r#"mutation { createSchedule(input: { enabled: false, time: "09:00", actionType: "pause" }) { id } }"#.into()
+            r#"mutation { createSchedule(input: { enabled: false, time: "09:00", actionType: PAUSE }) { id } }"#.into()
         )),
     );
     crate::common::assert_no_errors(&removed);
@@ -155,16 +154,16 @@ async fn server_deletion_and_schedule_creation_publish_the_same_rule_set() {
 async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
     let h = crate::common::TestHarness::new().await;
     for input in [
-        r#"{ time: "08:00", actionType: "pause", everyHourAtMinute: 10 }"#,
-        r#"{ time: "08:00", actionType: "prune_history", pruneFailed: { deleteFiles: false }, everyHourAtMinute: 60 }"#,
-        r#"{ time: "08:00", times: ["01:00", "02:00"], actionType: "speed_limit", speedLimits: [{ kind: GLOBAL, download: 1 }] }"#,
-        r#"{ time: "08:00", actionType: "speed_limit" }"#,
-        r#"{ time: "08:00", actionType: "fetch_rss" }"#,
-        r#"{ time: "08:00", actionType: "scan_watch_folder" }"#,
-        r#"{ time: "08:00", actionType: "configured_speed_limit" }"#,
-        r#"{ time: "08:00", actionType: "set_server_active" }"#,
-        r#"{ time: "08:00", actionType: "set_quota_metering" }"#,
-        r#"{ time: "08:00", actionType: "prune_history" }"#,
+        r#"{ time: "08:00", actionType: PAUSE, everyHourAtMinute: 10 }"#,
+        r#"{ time: "08:00", actionType: PRUNE_HISTORY, pruneFailed: { deleteFiles: false }, everyHourAtMinute: 60 }"#,
+        r#"{ time: "08:00", times: ["01:00", "02:00"], actionType: SPEED_LIMIT, speedLimits: [{ kind: GLOBAL, download: 1 }] }"#,
+        r#"{ time: "08:00", actionType: SPEED_LIMIT }"#,
+        r#"{ time: "08:00", actionType: FETCH_RSS }"#,
+        r#"{ time: "08:00", actionType: SCAN_WATCH_FOLDER }"#,
+        r#"{ time: "08:00", actionType: CONFIGURED_SPEED_LIMIT }"#,
+        r#"{ time: "08:00", actionType: SET_SERVER_ACTIVE }"#,
+        r#"{ time: "08:00", actionType: SET_QUOTA_METERING }"#,
+        r#"{ time: "08:00", actionType: PRUNE_HISTORY }"#,
     ] {
         let response = h
             .execute(&format!(
@@ -179,7 +178,7 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
     let response = h
         .execute(
             r#"mutation { createSchedule(input: {
-        enabled: false, time: "08:00", times: ["09:00", "17:00"], actionType: "prune_history",
+        enabled: false, time: "08:00", times: ["09:00", "17:00"], actionType: PRUNE_HISTORY,
         pruneFailed: { deleteFiles: false }
     }) { id time times track } }"#,
         )
@@ -191,7 +190,7 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
     assert_eq!(rule["track"], "ONE_SHOT");
     let id = rule["id"].as_str().unwrap();
     let response = h.execute(&format!(r#"mutation {{ updateSchedule(id: "{id}", input: {{
-        enabled: false, time: "00:00", everyHourAtMinute: 15, actionType: "prune_history",
+        enabled: false, time: "00:00", everyHourAtMinute: 15, actionType: PRUNE_HISTORY,
         pruneFailed: {{ deleteFiles: true }}, pruneCompleted: {{ deleteFiles: false }}
     }}) {{ id times everyHourAtMinute actionType pruneFailed {{ deleteFiles }} pruneCompleted {{ deleteFiles }} }} }}"#)).await;
     crate::common::assert_no_errors(&response);
@@ -206,7 +205,7 @@ async fn one_shot_and_hourly_inputs_validate_and_update_every_field() {
 use crate::common::{TestHarness, assert_no_errors, response_data};
 use weaver_server_core::auth::CallerScope;
 
-fn assert_forbidden(resp: &async_graphql::Response) {
+fn assert_forbidden(resp: &graphql_turbo::Response) {
     assert!(
         format!("{:?}", resp.errors).contains("FORBIDDEN"),
         "expected FORBIDDEN error, got {:?}",
@@ -232,16 +231,11 @@ async fn unknown_schedule_action_is_refused_without_saving_a_resume() {
     let response = h
         .execute(
             r#"mutation {
-        createSchedule(input: { time: "08:00", actionType: "typo" }) { id }
+        createSchedule(input: { time: "08:00", actionType: TYPO }) { id }
     }"#,
         )
         .await;
-    assert!(
-        response
-            .errors
-            .iter()
-            .any(|error| error.message.contains("unknown schedule actionType"))
-    );
+    assert!(!response.errors.is_empty());
     let response = h.execute("{ schedules { id } }").await;
     assert_no_errors(&response);
     assert!(
@@ -267,10 +261,10 @@ async fn schedules_require_admin_scope() {
 #[tokio::test]
 async fn pause_rss_and_resume_rss_hold_the_rss_track() {
     let h = TestHarness::new().await;
-    for action in ["pause_rss", "resume_rss"] {
+    for action in ["PAUSE_RSS", "RESUME_RSS"] {
         let response = h
             .execute(&format!(
-                r#"mutation {{ createSchedule(input: {{ enabled: false, time: "08:00", actionType: "{action}" }}) {{ actionType track }} }}"#
+                r#"mutation {{ createSchedule(input: {{ enabled: false, time: "08:00", actionType: {action} }}) {{ actionType track }} }}"#
             ))
             .await;
         assert_no_errors(&response);
@@ -290,7 +284,7 @@ async fn pause_rss_and_resume_rss_hold_the_rss_track() {
 async fn quota_metering_names_one_egress_or_every_egress() {
     let h = TestHarness::new().await;
     let response = h.execute(r#"mutation {
-        createSchedule(input: { enabled: false, time: "08:00", actionType: "set_quota_metering", quotaMeteringEnabled: false }) {
+        createSchedule(input: { enabled: false, time: "08:00", actionType: SET_QUOTA_METERING, quotaMeteringEnabled: false }) {
             quotaMeteringEnabled quotaEgressId track
         }
     }"#).await;
@@ -302,7 +296,7 @@ async fn quota_metering_names_one_egress_or_every_egress() {
     assert_eq!(rule["track"], "QUOTA");
     // An egress that does not exist is refused by name.
     let response = h.execute(r#"mutation {
-        createSchedule(input: { enabled: false, time: "08:00", actionType: "set_quota_metering", quotaMeteringEnabled: true, quotaEgressId: 4242 }) { id }
+        createSchedule(input: { enabled: false, time: "08:00", actionType: SET_QUOTA_METERING, quotaMeteringEnabled: true, quotaEgressId: 4242 }) { id }
     }"#).await;
     assert!(
         response
@@ -323,7 +317,7 @@ async fn schedule_mutations_require_admin_scope() {
             label: "Admin only",
             days: [],
             time: "08:00",
-            actionType: "pause"
+            actionType: PAUSE
         }) { id }
     }"#;
 
@@ -343,9 +337,9 @@ async fn create_schedule_pause() {
                 createSchedule(input: {
                     enabled: true,
                     label: "Night pause",
-                    days: ["mon", "tue"],
+                    days: [MON, TUE],
                     time: "22:00",
-                    actionType: "pause"
+                    actionType: PAUSE
                 }) {
                     id enabled label days time actionType speedLimitBytes
                 }
@@ -359,7 +353,7 @@ async fn create_schedule_pause() {
     let sched = &schedules[0];
     assert!(sched["enabled"].as_bool().unwrap());
     assert_eq!(sched["label"].as_str().unwrap(), "Night pause");
-    assert_eq!(sched["actionType"].as_str().unwrap(), "pause");
+    assert_eq!(sched["actionType"].as_str().unwrap(), "PAUSE");
     assert_eq!(sched["time"].as_str().unwrap(), "22:00");
     let days = sched["days"].as_array().unwrap();
     assert_eq!(days.len(), 2);
@@ -375,20 +369,14 @@ async fn create_schedule_refuses_an_unknown_weekday() {
                 createSchedule(input: {
                     enabled: false,
                     label: "Funday pause",
-                    days: ["mon", "funday"],
+                    days: [MON, FUNDAY],
                     time: "03:00",
-                    actionType: "pause"
+                    actionType: PAUSE
                 }) { id days }
             }"#,
         )
         .await;
-    assert!(
-        resp.errors
-            .iter()
-            .any(|error| error.message.contains("unknown schedule day: funday")),
-        "{:?}",
-        resp.errors
-    );
+    assert!(!resp.errors.is_empty());
     let after = h.execute(r#"{ schedules { id } }"#).await;
     assert_eq!(response_data(&after), response_data(&before));
 }
@@ -402,9 +390,9 @@ async fn create_schedule_speed_limit() {
                 createSchedule(input: {
                     enabled: true,
                     label: "Daytime limit",
-                    days: ["wed"],
+                    days: [WED],
                     time: "08:00",
-                    actionType: "speed_limit",
+                    actionType: SPEED_LIMIT,
                     speedLimitBytes: 1048576
                 }) {
                     id enabled label actionType speedLimitBytes
@@ -417,7 +405,7 @@ async fn create_schedule_speed_limit() {
     let schedules = data["createSchedule"].as_array().unwrap();
     assert_eq!(schedules.len(), 1);
     let sched = &schedules[0];
-    assert_eq!(sched["actionType"].as_str().unwrap(), "speed_limit");
+    assert_eq!(sched["actionType"].as_str().unwrap(), "SPEED_LIMIT");
     assert_eq!(sched["speedLimitBytes"].as_u64().unwrap(), 1_048_576);
 }
 
@@ -426,8 +414,8 @@ async fn create_watch_folder_scanning_schedules() {
     let h = TestHarness::new().await;
 
     for (label, action_type) in [
-        ("Pause watcher", "pause_watch_folder_scanning"),
-        ("Resume watcher", "resume_watch_folder_scanning"),
+        ("Pause watcher", "PAUSE_WATCH_FOLDER_SCANNING"),
+        ("Resume watcher", "RESUME_WATCH_FOLDER_SCANNING"),
     ] {
         let resp = h
             .execute(&format!(
@@ -437,7 +425,7 @@ async fn create_watch_folder_scanning_schedules() {
                         label: "{label}",
                         days: [],
                         time: "08:00",
-                        actionType: "{action_type}"
+                        actionType: {action_type}
                     }}) {{
                         label actionType speedLimitBytes
                     }}
@@ -468,7 +456,7 @@ async fn update_schedule() {
                     label: "Original",
                     days: [],
                     time: "08:00",
-                    actionType: "pause"
+                    actionType: PAUSE
                 }) {
                     id label
                 }
@@ -490,7 +478,7 @@ async fn update_schedule() {
                     label: "Updated",
                     days: [],
                     time: "09:00",
-                    actionType: "pause"
+                    actionType: PAUSE
                 }}) {{
                     id label time
                 }}
@@ -520,7 +508,7 @@ async fn delete_schedule() {
                     label: "To delete",
                     days: [],
                     time: "08:00",
-                    actionType: "pause"
+                    actionType: PAUSE
                 }) {
                     id
                 }
@@ -557,7 +545,7 @@ async fn toggle_schedule() {
                     label: "Toggle me",
                     days: [],
                     time: "08:00",
-                    actionType: "pause"
+                    actionType: PAUSE
                 }) {
                     id enabled
                 }
@@ -596,7 +584,7 @@ async fn create_hardware_profile_schedule() {
                     label: "Evening",
                     days: [],
                     time: "17:00",
-                    actionType: "hardware_profile",
+                    actionType: HARDWARE_PROFILE,
                     hardwareProfile: EFFICIENT
                 }) {
                     actionType speedLimitBytes hardwareProfile
@@ -607,7 +595,7 @@ async fn create_hardware_profile_schedule() {
     assert_no_errors(&resp);
     let data = response_data(&resp);
     let sched = &data["createSchedule"].as_array().unwrap()[0];
-    assert_eq!(sched["actionType"].as_str().unwrap(), "hardware_profile");
+    assert_eq!(sched["actionType"].as_str().unwrap(), "HARDWARE_PROFILE");
     assert_eq!(sched["hardwareProfile"].as_str().unwrap(), "EFFICIENT");
     assert!(sched["speedLimitBytes"].is_null());
 
@@ -630,7 +618,7 @@ async fn other_schedule_actions_carry_no_hardware_profile() {
             r#"mutation {
                 createSchedule(input: {
                     time: "08:00",
-                    actionType: "pause",
+                    actionType: PAUSE,
                     hardwareProfile: EFFICIENT
                 }) {
                     actionType hardwareProfile track
@@ -641,7 +629,7 @@ async fn other_schedule_actions_carry_no_hardware_profile() {
     assert_no_errors(&resp);
     let data = response_data(&resp);
     let sched = &data["createSchedule"].as_array().unwrap()[0];
-    assert_eq!(sched["actionType"].as_str().unwrap(), "pause");
+    assert_eq!(sched["actionType"].as_str().unwrap(), "PAUSE");
     assert_eq!(sched["track"].as_str().unwrap(), "DOWNLOADS");
     assert!(sched["hardwareProfile"].is_null());
 }
@@ -654,7 +642,7 @@ async fn a_hardware_profile_schedule_without_a_profile_is_refused() {
             r#"mutation {
                 createSchedule(input: {
                     time: "17:00",
-                    actionType: "hardware_profile"
+                    actionType: HARDWARE_PROFILE
                 }) { id }
             }"#,
         )
@@ -676,7 +664,7 @@ async fn a_hardware_profile_the_machine_cannot_honour_is_refused_in_a_schedule()
             r#"mutation {
                 createSchedule(input: {
                     time: "23:00",
-                    actionType: "hardware_profile",
+                    actionType: HARDWARE_PROFILE,
                     hardwareProfile: PERFORMANCE
                 }) { id }
             }"#,
@@ -700,7 +688,7 @@ async fn a_hardware_profile_the_machine_cannot_honour_is_refused_in_a_schedule()
             r#"mutation {
                 createSchedule(input: {
                     time: "23:00",
-                    actionType: "hardware_profile",
+                    actionType: HARDWARE_PROFILE,
                     hardwareProfile: BALANCED
                 }) { id }
             }"#,
@@ -716,7 +704,7 @@ async fn a_hardware_profile_the_machine_cannot_honour_is_refused_in_a_schedule()
             r#"mutation {{
                 updateSchedule(id: "{id}", input: {{
                     time: "23:00",
-                    actionType: "hardware_profile",
+                    actionType: HARDWARE_PROFILE,
                     hardwareProfile: PERFORMANCE
                 }}) {{ id }}
             }}"#
@@ -742,7 +730,7 @@ async fn a_split_rule_holds_the_split_track_and_lifts_without_a_percentage() {
     ] {
         let response = h
             .execute(&format!(
-                r#"mutation {{ createSchedule(input: {{ enabled: false, label: "split-{pct}", time: "08:00", actionType: "bandwidth_split", {input} }}) {{ label actionType track splitUsenetPct }} }}"#
+                r#"mutation {{ createSchedule(input: {{ enabled: false, label: "split-{pct}", time: "08:00", actionType: BANDWIDTH_SPLIT, {input} }}) {{ label actionType track splitUsenetPct }} }}"#
             ))
             .await;
         crate::common::assert_no_errors(&response);
@@ -754,12 +742,12 @@ async fn a_split_rule_holds_the_split_track_and_lifts_without_a_percentage() {
             .find(|rule| rule["label"] == format!("split-{pct}"))
             .cloned()
             .unwrap();
-        assert_eq!(rule["actionType"], "bandwidth_split");
+        assert_eq!(rule["actionType"], "BANDWIDTH_SPLIT");
         assert_eq!(rule["track"], "SPLIT");
         assert_eq!(rule["splitUsenetPct"], pct);
     }
     crate::common::assert_has_errors(
-        &h.execute(r#"mutation { createSchedule(input: { enabled: false, time: "08:00", actionType: "bandwidth_split", splitUsenetPct: 100 }) { id } }"#)
+        &h.execute(r#"mutation { createSchedule(input: { enabled: false, time: "08:00", actionType: BANDWIDTH_SPLIT, splitUsenetPct: 100 }) { id } }"#)
             .await,
     );
 }
@@ -768,10 +756,10 @@ async fn a_split_rule_holds_the_split_track_and_lifts_without_a_percentage() {
 async fn class_pause_actions_round_trip_on_their_own_track() {
     use weaver_server_core::bandwidth::ScheduleAction;
     let h = TestHarness::new().await;
-    for (time, action) in [("22:00", "pause_class"), ("06:00", "resume_class")] {
+    for (time, action) in [("22:00", "PAUSE_CLASS"), ("06:00", "RESUME_CLASS")] {
         let resp = h
             .execute(&format!(
-                r#"mutation {{ createSchedule(input: {{ time: "{time}", actionType: "{action}", class: TORRENT }}) {{ actionType class track }} }}"#
+                r#"mutation {{ createSchedule(input: {{ time: "{time}", actionType: {action}, class: TORRENT }}) {{ actionType class track }} }}"#
             ))
             .await;
         assert_no_errors(&resp);
@@ -803,8 +791,8 @@ async fn class_pause_actions_round_trip_on_their_own_track() {
     assert_eq!(
         listed,
         [
-            ("06:00".to_owned(), "resume_class".to_owned()),
-            ("22:00".to_owned(), "pause_class".to_owned()),
+            ("06:00".to_owned(), "RESUME_CLASS".to_owned()),
+            ("22:00".to_owned(), "PAUSE_CLASS".to_owned()),
         ]
     );
     let mut persisted: Vec<ScheduleAction> =
@@ -828,10 +816,10 @@ async fn class_pause_actions_round_trip_on_their_own_track() {
     // A class with no hold of its own, a class action with no class, and a
     // class on any other action are refused.
     for input in [
-        r#"{ time: "08:00", actionType: "pause_class", class: NZB }"#,
-        r#"{ time: "08:00", actionType: "resume_class" }"#,
-        r#"{ time: "08:00", actionType: "pause", class: TORRENT }"#,
-        r#"{ time: "08:00", actionType: "pause_torrent" }"#,
+        r#"{ time: "08:00", actionType: PAUSE_CLASS, class: NZB }"#,
+        r#"{ time: "08:00", actionType: RESUME_CLASS }"#,
+        r#"{ time: "08:00", actionType: PAUSE, class: TORRENT }"#,
+        r#"{ time: "08:00", actionType: PAUSE_TORRENT }"#,
     ] {
         crate::common::assert_has_errors(
             &h.execute(&format!(

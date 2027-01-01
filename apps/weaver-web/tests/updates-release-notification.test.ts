@@ -4,7 +4,6 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import {
-  androidPackageUrl,
   releaseNotification,
   type UpdateStatus,
 } from "../src/next/features/updates/update-notification.ts";
@@ -32,6 +31,7 @@ test("returns the version and URL when an update is available", () => {
       releaseUrl:
         "https://github.com/scryer-media/weaver/releases/tag/weaver-v1.3.0",
     }),
+    false,
   );
   assert.deepEqual(notification, {
     version: "1.3.0",
@@ -48,13 +48,14 @@ test("returns undefined when no update is available", () => {
         releaseUrl:
           "https://github.com/scryer-media/weaver/releases/tag/weaver-v1.2.3",
       }),
+      false,
     ),
     undefined,
   );
 });
 
 test("returns undefined before the first status arrives", () => {
-  assert.equal(releaseNotification(undefined), undefined);
+  assert.equal(releaseNotification(undefined, false), undefined);
 });
 
 test("returns undefined on a partial status that would render a dead link", () => {
@@ -66,6 +67,7 @@ test("returns undefined on a partial status that would render a dead link", () =
         latestVersion: null,
         releaseUrl: "https://example.invalid",
       }),
+      false,
     ),
     undefined,
   );
@@ -77,6 +79,7 @@ test("returns undefined on a partial status that would render a dead link", () =
         latestVersion: "1.3.0",
         releaseUrl: null,
       }),
+      false,
     ),
     undefined,
   );
@@ -84,22 +87,19 @@ test("returns undefined on a partial status that would render a dead link", () =
   assert.equal(
     releaseNotification(
       status({ updateAvailable: true, latestVersion: "", releaseUrl: "" }),
+      false,
     ),
     undefined,
   );
 });
 
-test("the Android app's link is the release's package, not its page", () => {
-  assert.equal(
-    androidPackageUrl(
+test("the Android app shows no notice, even for an available release", () => {
+  const available = status({
+    updateAvailable: true,
+    latestVersion: "1.3.0",
+    releaseUrl:
       "https://github.com/scryer-media/weaver/releases/tag/weaver-v1.3.0",
-    ),
-    "https://github.com/scryer-media/weaver/releases/download/weaver-v1.3.0/weaver-android.apk",
-  );
-  for (const other of [
-    "https://github.com/scryer-media/weaver/releases",
-    "https://example.invalid/releases/tag/weaver-v1.3.0",
-  ]) {
-    assert.equal(androidPackageUrl(other), other);
-  }
+  });
+  assert.notEqual(releaseNotification(available, false), undefined);
+  assert.equal(releaseNotification(available, true), undefined);
 });

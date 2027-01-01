@@ -51,7 +51,7 @@ type Scenario struct {
 	// terminal error and the run has to fail for that reason. Matched
 	// case-insensitively against the job's terminal error message.
 	ExpectedErrorContains              string            `json:"expectedErrorContains,omitempty"`
-	ExpectedFailureKind                string            `json:"expectedFailureKind,omitempty"`
+	ExpectedFailureCause               string            `json:"expectedFailureCause,omitempty"`
 	Password                           string            `json:"password,omitempty"`
 	SegmentSize                        int               `json:"segment_size,omitempty"`
 	NZBSegmentNumbers                  []int             `json:"nzb_segment_numbers,omitempty"`
@@ -449,10 +449,10 @@ func printUsage(w io.Writer) {
 Commands:
   doctor                Check the container engine and Compose provider this harness will use
   compose <args>        Run "compose <args>" here through the resolved container engine
-  seed <fixture-dir>    Post fixture via Nyuu, register NZB with indexer
+  seed <fixture-dir>    Post fixture via Nyuu, register its NZB with the mock site
   seed-all              Seed all fixtures from testdata/
   functional            Run functional full-suite phases with the dashboard
-  verify                STAT articles in NNTP server, search indexer
+  verify                STAT articles in NNTP server, search the mock site
   status                Check health of all e2e services
   scenarios             List all available test scenarios
   full                  Run all required functional, chaos, restart, product-behavior, and filesystem gates
@@ -775,35 +775,6 @@ func isHostPortBindCollisionMessage(message string, kind containerengine.Kind) b
 	// Podman reports the same collision from its rootless port forwarder,
 	// from its own listener, or from its machine's port binding.
 	for _, marker := range []string{"rootlessport", "cannot listen on the tcp port", "cannot bind tcp port"} {
-		if strings.Contains(message, marker) {
-			return true
-		}
-	}
-	return false
-}
-
-func isContainerEngineAPITransportFailure(err error) bool {
-	if err == nil {
-		return false
-	}
-	return isContainerEngineAPITransportMessage(err.Error())
-}
-
-// isContainerEngineAPITransportMessage reports whether a compose command
-// failed on the client's connection to the engine API rather than on
-// anything a service did. The docker API client, which compose and the
-// podman machine socket both go through, prefixes every transport failure
-// with "error during connect"; a dropped engine socket otherwise shows as an
-// EOF, reset or broken pipe on the socket path.
-func isContainerEngineAPITransportMessage(message string) bool {
-	message = strings.ToLower(message)
-	if strings.Contains(message, "error during connect") {
-		return true
-	}
-	if !strings.Contains(message, ".sock") {
-		return false
-	}
-	for _, marker := range []string{": eof", "unexpected eof", "connection reset by peer", "broken pipe"} {
 		if strings.Contains(message, marker) {
 			return true
 		}

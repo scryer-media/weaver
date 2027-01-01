@@ -18,6 +18,8 @@
 
 pub(super) mod catalog;
 pub(super) mod encode;
+mod i2p;
+mod i2p_events;
 mod render;
 mod torrent_services;
 mod torrent_swarm;
@@ -46,20 +48,6 @@ pub(super) use render::{
 };
 #[cfg(test)]
 pub(super) use weaver_server_core::operations::metrics_store::JobStatusCounts;
-
-// Reasons the extraction guardrails refuse an archive entry, in the order
-// `SchedulerHandle::get_extraction_rejections` returns their counters.
-pub(super) const EXTRACTION_REJECTION_REASONS: [&str; 9] = [
-    "unsafe_path",
-    "unsupported_entry",
-    "member_bytes",
-    "job_bytes",
-    "ratio",
-    "entries",
-    "deadline",
-    "memory",
-    "disk_reserve",
-];
 
 // Process start, captured when the exporter is built during startup.
 static PROCESS_START_EPOCH_SECONDS: OnceLock<f64> = OnceLock::new();
@@ -181,7 +169,7 @@ impl PrometheusMetricsExporter {
         >,
         config: SharedConfig,
     ) -> Self {
-        let build = BuildInfo::new(db.engine_name());
+        let build = BuildInfo::new(db.engine().as_str());
         process_start_epoch_seconds();
         Self {
             handle,
@@ -223,6 +211,8 @@ impl PrometheusMetricsExporter {
         // their own under the configured mode.
         let job_counts = self.handle.job_status_counts();
         let jobs = self.handle.metrics_jobs(per_job_series);
+        // Read after the jobs: atomics the download lanes keep themselves.
+        let lane_held_articles = self.handle.lane_held_articles(per_job_series);
         let download_block = self.handle.get_download_block();
         let nntp_pool = self
             .handle
@@ -237,10 +227,7 @@ impl PrometheusMetricsExporter {
         let server_transfers = self.transfer_policy.transfer_registry().snapshots();
         let egress_transfers = self.transfer_policy.egress_transfer_registry().snapshots();
 
-        let extraction_rejections: Vec<(&'static str, u64)> = EXTRACTION_REJECTION_REASONS
-            .into_iter()
-            .zip(self.handle.get_extraction_rejections())
-            .collect();
+        let extraction_rejections = self.handle.get_extraction_rejections();
 
         let post_processing =
             Some(weaver_server_core::post_processing::executor::metrics_snapshot());
@@ -262,11 +249,25 @@ impl PrometheusMetricsExporter {
             }
             None => weaver_server_core::bandwidth::schedule_metrics::counters_snapshot(),
         };
-        let network = self.handle.proxy_runtime().map(|runtime| {
-            weaver_server_core::proxies::network_metrics::snapshot(&runtime.network)
-        });
+        let (network, i2p) = self
+            .handle
+            .proxy_runtime()
+            .map(|runtime| {
+                (
+                    weaver_server_core::proxies::network_metrics::snapshot(&runtime.network),
+                    runtime.network.i2p_diagnostics(),
+                )
+            })
+            .unzip();
+        let i2p_events = self
+            .handle
+            .proxy_runtime()
+            .map(|runtime| runtime.network.i2p_events())
+            .unwrap_or_default();
         let tunnel = weaver_server_core::proxies::network_metrics::tunnel::snapshot();
         let dns = weaver_server_core::proxies::network_metrics::tunnel::dns_snapshot();
+        let i2p_browsing =
+            weaver_server_core::proxies::network_metrics::tunnel::browsing_snapshot();
         let speed_tests = weaver_server_core::speed_test::speed_test_metrics_snapshot();
         // What the torrent service last published, and its event counters.
         let torrents = self.torrents.as_ref().map(|torrents| torrents.metrics());
@@ -286,19 +287,13 @@ impl PrometheusMetricsExporter {
         let process = weaver_server_core::runtime::process_metrics::sample();
         let http_metrics = http_metrics.snapshot();
 
-        let duplicate_admission: Vec<_> =
-            weaver_server_core::jobs::duplicate_admission_metrics_snapshot()
-                .into_iter()
-                .map(|metric| (metric.origin, metric.status, metric.count))
-                .collect();
-        let semantic_duplicate_lifecycle: Vec<_> =
-            weaver_server_core::jobs::semantic_duplicate_lifecycle_metrics_snapshot()
-                .into_iter()
-                .map(|metric| (metric.event, metric.count))
-                .collect();
+        let duplicate_admission = weaver_server_core::jobs::duplicate_admission_metrics_snapshot();
+        let semantic_duplicate_lifecycle =
+            weaver_server_core::jobs::semantic_duplicate_lifecycle_metrics_snapshot();
 
         let mut input = PrometheusRenderInput::new(&snapshot, &download_block);
         input.jobs = &jobs;
+        input.lane_held_articles = &lane_held_articles;
         input.job_counts = &job_counts;
         input.pipeline_paused = self.handle.is_globally_paused();
         input.server_health = &server_health;
@@ -312,8 +307,11 @@ impl PrometheusMetricsExporter {
         input.script_runs = Some(&script_runs);
         input.schedules = Some(&schedules);
         input.network = network.as_ref();
+        input.i2p = i2p.as_ref();
+        input.i2p_events = &i2p_events;
         input.tunnel = Some(&tunnel);
         input.dns = Some(&dns);
+        input.i2p_browsing = Some(&i2p_browsing);
         input.speed_tests = Some(&speed_tests);
         input.torrents = torrents.as_ref();
         input.build = self.build;

@@ -25,8 +25,12 @@ export interface UsageDay extends UsageTotals {
   day: string;
 }
 
+/** What a row of usage belongs to, as the server names it. */
+export type UsageConsumerKind =
+  "SERVER" | "CATEGORY" | "JOB" | "STAGE" | "TORRENT" | "TRACKER";
+
 export interface UsageConsumer {
-  kind: string;
+  kind: UsageConsumerKind;
   id: string;
   today: UsageTotals;
   week: UsageTotals;
@@ -122,9 +126,19 @@ export interface RecoveryTotals {
   fetchedBytes: number;
 }
 
+/** What a failed job failed at, as the server names it. */
+export type FailureGroup =
+  | "REPAIR"
+  | "PASSWORD"
+  | "DISK_FULL"
+  | "UNPACK"
+  | "MOVE"
+  | "HEALTH"
+  | "DUPLICATE";
+
 export interface FailureCount {
-  /** The server's failure kind; empty when the job kept none. */
-  cause: string;
+  /** What these jobs failed at; null when they kept none. */
+  cause: FailureGroup | null;
   count: number;
 }
 
@@ -191,6 +205,7 @@ export const STAGE_ORDER = [
   "move",
   "post_process",
 ] as const;
+export type JobStage = (typeof STAGE_ORDER)[number];
 
 /** Stages in job order; a stage the web does not know goes last. */
 export function stagesInOrder(
@@ -232,14 +247,21 @@ export function trackersInOrder(
 /** How many daily rows the server keeps; older days fold into all time. */
 export const USAGE_KEPT_DAYS = 400;
 
+/** The midnight a local `YYYY-MM-DD` begins at; null for text that is no date. */
+export function dayStart(day: string): number | null {
+  const [year, month, date] = day.split("-").map(Number);
+  return year && month && date
+    ? new Date(year, month - 1, date).getTime()
+    : null;
+}
+
 /** The seconds a local date really has: an hour either way when the clocks change. */
 export function secondsInDay(day: string): number {
-  const [year, month, date] = day.split("-").map(Number);
-  if (!year || !month || !date) return 86_400;
-  const seconds =
-    (new Date(year, month - 1, date + 1).getTime() -
-      new Date(year, month - 1, date).getTime()) /
-    1000;
+  const start = dayStart(day);
+  if (start === null) return 86_400;
+  const next = new Date(start);
+  next.setDate(next.getDate() + 1);
+  const seconds = (next.getTime() - start) / 1000;
   return seconds > 0 ? seconds : 86_400;
 }
 
@@ -366,7 +388,7 @@ export function providerRows(
   providers: readonly ProviderHealth[],
   consumers: readonly UsageConsumer[],
 ): ProviderRow[] {
-  const servers = consumers.filter((consumer) => consumer.kind === "server");
+  const servers = consumers.filter((consumer) => consumer.kind === "SERVER");
   const byId = new Map(servers.map((consumer) => [consumer.id, consumer]));
   const seen = new Set<string>();
   const rows: ProviderRow[] = providers.map((provider) => {

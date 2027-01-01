@@ -22,7 +22,7 @@ import {
   SCHEDULE_TRACKS,
   type ScheduleTrack,
 } from "../../../data/schedule-tracks";
-import { withoutTorrentOnly } from "../../../data/torrents-shown";
+import { useRssInBuild } from "../../../data/use-rss-in-build";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import {
   profileName,
@@ -36,7 +36,6 @@ import {
 } from "../framework";
 import {
   scheduleActionFields,
-  scheduleActionHelp,
   scheduleSpeedSections,
   scheduleTimingFields,
   useScheduleTargets,
@@ -45,7 +44,6 @@ import {
   NEW_SCHEDULE_OPTIONS,
   SCHEDULE_ACTIONS,
   SCHEDULE_DAYS,
-  isOneShot,
   optionsFromSchedule,
   scheduleActionKey,
   scheduleActionOfKey,
@@ -55,11 +53,14 @@ import {
   scheduleTimeLabel,
   speedProblem,
   speedTarget,
-  torrentOnlyAction,
+  scheduleActionShown,
   type ScheduleClass,
   type ScheduleOptions,
   type ScheduleOptionsForm,
+  type ScheduleActionKey,
+  type ScheduleActionType,
   type ScheduleTargets,
+  type Weekday,
 } from "../../../data/schedule-options";
 
 /**
@@ -75,9 +76,9 @@ interface Schedule extends ScheduleOptions {
   id: string;
   enabled: boolean;
   label: string | null;
-  days: string[];
+  days: Weekday[];
   time: string;
-  actionType: string;
+  actionType: ScheduleActionType;
   class: ScheduleClass | null;
   track: ScheduleTrack;
   hardwareProfile: HardwareProfileName | null;
@@ -87,10 +88,10 @@ interface ScheduleForm {
   options: ScheduleOptionsForm;
   enabled: boolean;
   label: string;
-  days: string[];
+  days: Weekday[];
   time: string;
   /** The picker's key: the action, and the class a class's pause holds. */
-  actionType: string;
+  actionType: ScheduleActionKey;
   /** Null until one is picked; the editor then offers the recommendation. */
   hardwareProfile: HardwareProfileName | null;
 }
@@ -101,7 +102,7 @@ const NEW_SCHEDULE: ScheduleForm = {
   label: "",
   days: [],
   time: "08:00",
-  actionType: "pause",
+  actionType: "PAUSE",
   hardwareProfile: null,
 };
 
@@ -112,7 +113,7 @@ function actionLabel(
 ): string {
   const details = scheduleActionDetails(t, schedule, targets);
   if (details) return details;
-  if (schedule.actionType === "hardware_profile" && schedule.hardwareProfile) {
+  if (schedule.actionType === "HARDWARE_PROFILE" && schedule.hardwareProfile) {
     return t("next.schedules.profileTo", {
       profile: profileName(t, schedule.hardwareProfile),
     });
@@ -127,6 +128,8 @@ export function SchedulesPanel() {
   const t = useTranslate();
   const targets = useScheduleTargets();
   const torrentsOn = useTorrentsShown();
+  const rssFeeds = useRssInBuild();
+  const server = { torrents: torrentsOn, rssFeeds };
   const [{ data, fetching }, reexecute] = useQuery<{ schedules: Schedule[] }>({
     query: SCHEDULES_QUERY,
   });
@@ -183,7 +186,7 @@ export function SchedulesPanel() {
   };
 
   const save = async () => {
-    if (form.actionType === "speed_limit") {
+    if (form.actionType === "SPEED_LIMIT") {
       // What is wrong with a rate, or a rule that sets nothing, is said before saving.
       const typed = Object.entries(form.options.speeds);
       if (
@@ -212,7 +215,7 @@ export function SchedulesPanel() {
         editing?.speedLimits ?? [],
       ),
     };
-    if (form.actionType === "hardware_profile") {
+    if (form.actionType === "HARDWARE_PROFILE") {
       input.hardwareProfile = formProfile;
     }
     const result =
@@ -320,8 +323,6 @@ export function SchedulesPanel() {
       kind: "table",
       id: "schedules",
       title: t("next.settings.panel.schedules"),
-      noteIsHelp: true,
-      note: t("next.schedules.trackNote"),
       columns: "96px minmax(0, 0.8fr) minmax(0, 1.6fr) minmax(0, 1fr) 44px",
       headers: [
         t("next.schedules.time"),
@@ -344,17 +345,16 @@ export function SchedulesPanel() {
         id: track.value,
         title: t(track.label),
         // The one group whose rules do not hold says so in place of the list's note.
-        note:
-          track.value === "ONE_SHOT"
-            ? t("next.schedules.oneShotNote")
-            : undefined,
-        // A torrent-only rule is hidden with torrent things. Each rule saves
-        // on its own, so a hidden one is left as it is.
-        rows: withoutTorrentOnly(
-          schedules.filter((schedule) => schedule.track === track.value),
-          torrentsOn,
-          (schedule) => torrentOnlyAction(scheduleActionKey(schedule)),
-        ).map((schedule) => row(schedule)),
+        // A torrent-only rule is hidden with torrent things, and a feeds' one
+        // on a build without them. Each rule saves on its own, so a hidden
+        // one is left as it is.
+        rows: schedules
+          .filter(
+            (schedule) =>
+              schedule.track === track.value &&
+              scheduleActionShown(scheduleActionKey(schedule), server),
+          )
+          .map((schedule) => row(schedule)),
       })),
     },
   ];
@@ -366,8 +366,6 @@ export function SchedulesPanel() {
     onChange: (options: ScheduleOptionsForm) =>
       setForm((current) => ({ ...current, options })),
   };
-  // The editor says how long a rule lasts in the words its group uses in the list.
-  const runsOnce = isOneShot(form.actionType);
 
   return (
     <>
@@ -396,11 +394,6 @@ export function SchedulesPanel() {
           {
             id: "when",
             title: t("next.schedules.when"),
-            note: t(
-              runsOnce
-                ? "next.schedules.oneShotNote"
-                : "next.schedules.trackNote",
-            ),
             fields: [
               {
                 id: "time",
@@ -416,7 +409,6 @@ export function SchedulesPanel() {
               {
                 id: "days",
                 label: t("next.schedules.days"),
-                help: t("next.schedules.daysHelp"),
                 control: {
                   kind: "custom",
                   control: (
@@ -465,33 +457,33 @@ export function SchedulesPanel() {
               {
                 id: "actionType",
                 label: t("next.schedules.action"),
-                help: scheduleActionHelp(t, form.actionType),
                 control: {
                   kind: "select",
                   value: form.actionType,
-                  // Torrent-only actions are offered while torrents are on; a
-                  // rule that already takes one keeps it in the picker.
-                  options: withoutTorrentOnly(
-                    SCHEDULE_ACTIONS,
-                    torrentsOn,
-                    (option) =>
-                      "torrentOnly" in option &&
-                      option.value !== form.actionType,
+                  // Torrent-only actions are offered while torrents are on, and
+                  // the feeds' where the build has them; a rule that already
+                  // takes one keeps it in the picker.
+                  options: SCHEDULE_ACTIONS.filter(
+                    ({ value }) =>
+                      value === form.actionType ||
+                      scheduleActionShown(value, server),
                   ).map((option) => ({
                     value: option.value,
                     label: t(option.label),
                   })),
                   onChange: (next) =>
-                    setForm((current) => ({ ...current, actionType: next })),
+                    setForm((current) => ({
+                      ...current,
+                      actionType: next as ScheduleActionKey,
+                    })),
                 },
               },
               ...scheduleActionFields({ ...optionFields, targets }),
-              ...(form.actionType === "hardware_profile"
+              ...(form.actionType === "HARDWARE_PROFILE"
                 ? [
                     {
                       id: "hardwareProfile",
                       label: t("next.schedules.profile"),
-                      help: t("next.schedules.profileHelp"),
                       control: {
                         kind: "select" as const,
                         value: formProfile ?? "",
@@ -511,7 +503,6 @@ export function SchedulesPanel() {
               {
                 id: "label",
                 label: t("next.schedules.label"),
-                help: t("next.schedules.labelHelp"),
                 control: {
                   kind: "text",
                   mono: false,
@@ -533,7 +524,7 @@ export function SchedulesPanel() {
               },
             ],
           },
-          ...(form.actionType === "speed_limit"
+          ...(form.actionType === "SPEED_LIMIT"
             ? scheduleSpeedSections({
                 ...optionFields,
                 targets,

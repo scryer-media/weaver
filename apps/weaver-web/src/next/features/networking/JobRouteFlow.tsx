@@ -6,10 +6,13 @@ import { useTranslate } from "@/lib/context/translate-context";
 import type { NetworkFlow as Flow } from "@/lib/networking";
 import { DetailBlock, Eyebrow } from "../../components/chrome";
 import { useTouchLayout } from "../../components/use-touch-layout";
-import { useNetworkingWorkspace } from "./data";
+import { useNetworkingWorkspace, type Consumer } from "./data";
 import { useFlowDns } from "./dns-choices";
 import { type FlowTarget } from "./NetworkFlow";
 import { FlowPreview } from "./FlowPreview";
+
+const ownerKey = (owner: Pick<Consumer, "kind" | "id">) =>
+  `${owner.kind}:${owner.id}`;
 
 /**
  * A job's own routes: the live connection flow cut down to the routes the job
@@ -30,11 +33,11 @@ export function JobRouteFlow({
   proxyEditor,
 }: {
   /**
-   * The consumer keys the job leaves on: a torrent's route, or the servers
+   * What owns the routes the job leaves on: a torrent's route, or the servers
    * that served a usenet job. Empty for a usenet job none has served yet:
    * every server's route is drawn.
    */
-  routes: string[];
+  routes: Pick<Consumer, "kind" | "id">[];
   /** The job's name, as the enlarged view's note. */
   title: string;
   onReport: (message: string) => void;
@@ -53,13 +56,13 @@ export function JobRouteFlow({
   const flowDns = useFlowDns(!data);
   const [editing, setEditing] = useState<FlowTarget | null>(null);
 
-  const routeKey = routes.join("\n");
+  const routeKey = routes.map(ownerKey).join("\n");
   // A usenet job that no server has served yet may leave on any of them.
   const shown = useMemo(() => {
     if (routeKey === "")
       return consumers.filter((consumer) => consumer.kind === "SERVER");
     const wanted = new Set(routeKey.split("\n"));
-    return consumers.filter((consumer) => wanted.has(consumer.key));
+    return consumers.filter((consumer) => wanted.has(ownerKey(consumer)));
   }, [consumers, routeKey]);
   const shownFlow = useMemo<Flow>(() => {
     const wanted = new Set(shown.map((consumer) => consumer.key));

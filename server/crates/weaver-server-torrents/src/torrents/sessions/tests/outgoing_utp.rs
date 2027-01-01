@@ -84,11 +84,11 @@ impl DatagramTransport for CarriedRoute {
     }
     async fn bind(&self, _: SocketAddr) -> Result<Arc<dyn TunnelSocket>, TunnelError> {
         let sockets = weaver_torrent::network::KernelSockets::new(None)
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
         let inner = sockets
             .bind_udp((Ipv4Addr::LOCALHOST, 0).into())
             .await
-            .map_err(|error| TunnelError::Engine(error.to_string()))?;
+            .map_err(|error| weaver_tunnel::HopFault::Above(error.into()).engine())?;
         Ok(Arc::new(CarrierSocket {
             inner,
             carrier: self.0.clone(),
@@ -98,9 +98,12 @@ impl DatagramTransport for CarriedRoute {
 
 #[async_trait::async_trait]
 impl Dialer for CarriedRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         self.0.tcp.fetch_add(1, Ordering::Relaxed);
-        Err(DialError::Skipped("datagram-only route".into()))
+        Err(DialError::Skipped(weaver_tunnel::Skip::DatagramsOnly))
     }
     async fn resolve(&self, _: &str) -> Result<Resolution, DialError> {
         Ok(Resolution::Addresses(Vec::new()))
@@ -125,6 +128,10 @@ struct RoutedFactory {
 }
 
 impl SocketFactory for RoutedFactory {
+    fn i2p(&self) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        self.sockets.i2p()
+    }
+
     fn connect_tcp<'a>(
         &'a self,
         target: SocketAddr,

@@ -620,7 +620,12 @@ async fn snapshot(State(fixture): State<AppState>) -> Json<Value> {
                 double.name.to_string(),
                 json!({
                     "forwarded": double.double.forwarded_targets(),
-                    "acceptedAuth": double.double.accepted_auth(),
+                    "acceptedAuth": double
+                        .double
+                        .accepted_auth()
+                        .into_iter()
+                        .map(auth_name)
+                        .collect::<Vec<_>>(),
                 }),
             )
         })
@@ -1047,5 +1052,13 @@ mod tests {
             .is_ok()
         );
         assert!(!*fixture.endpoints["ssh1"].up.borrow());
+    }
+}
+
+// The name the specs read for a way of signing in.
+fn auth_name(method: proxy_tunnels::test_support::AuthMethod) -> &'static str {
+    match method {
+        proxy_tunnels::test_support::AuthMethod::Password => "password",
+        proxy_tunnels::test_support::AuthMethod::PublicKey => "publickey",
     }
 }

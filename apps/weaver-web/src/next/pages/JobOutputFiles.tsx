@@ -4,11 +4,13 @@
 import type { ReactNode } from "react";
 import { androidApp, openWithAndroid } from "@/lib/android-bridge";
 import { copyText } from "@/lib/clipboard";
+import { pathBelow } from "@/lib/path-below";
 import { useTranslate } from "@/lib/context/translate-context";
 import { jobIds } from "@/next/testids";
 import { DetailBlock } from "../components/chrome";
 import { SecondaryButton } from "../components/controls";
 import { Icon, type IconName } from "../components/icons";
+import { PathText } from "../components/PathText";
 import { GridRow } from "../components/rows";
 import { formatSize } from "../data/format";
 import { countLabel } from "../i18n/labels";
@@ -76,6 +78,7 @@ export function JobOutputFiles({
   totalBytes,
   outputDir,
   archived,
+  onShare,
   touch,
   more,
   onDownload,
@@ -87,6 +90,8 @@ export function JobOutputFiles({
   totalBytes: number;
   outputDir: string | null;
   archived: boolean;
+  /** The files are on an SMB share: their paths can be copied, and nothing fetched or opened. */
+  onShare: boolean;
   touch: boolean;
   /** What loads the next page, when there is one. */
   more: ReactNode;
@@ -132,7 +137,7 @@ export function JobOutputFiles({
             className="flex min-h-16 items-center gap-[14px] border-t border-wv-card-line py-2 pr-2 pl-4"
           >
             <span className="min-w-0 flex-1 font-wv-mono text-[15px] leading-5 [overflow-wrap:anywhere] text-wv-fg">
-              {file.name}
+              <PathText path={pathBelow(outputDir, file)} />
             </span>
             <span className="flex-none font-wv-mono text-[13px] text-wv-muted">
               {formatSize(file.sizeBytes)}
@@ -144,7 +149,7 @@ export function JobOutputFiles({
               >
                 {t("next.job.fileRemoved")}
               </span>
-            ) : inApp ? (
+            ) : inApp && !onShare ? (
               <FileButton
                 icon="resume"
                 accent
@@ -153,11 +158,13 @@ export function JobOutputFiles({
               />
             ) : (
               <span className="flex flex-none">
-                <FileButton
-                  icon="downloadFile"
-                  label={t("next.job.downloadFileTitle", { name: file.name })}
-                  onClick={() => onDownload(file)}
-                />
+                {onShare ? null : (
+                  <FileButton
+                    icon="downloadFile"
+                    label={t("next.job.downloadFileTitle", { name: file.name })}
+                    onClick={() => onDownload(file)}
+                  />
+                )}
                 <FileButton
                   icon="copy"
                   label={t("next.job.copyPathTitle")}
@@ -181,7 +188,7 @@ export function JobOutputFiles({
     >
       {files.length === 0 ? (
         <span className="text-[12.5px] text-wv-muted">
-          {t("next.job.filesAppear")}
+          {t("next.inspector.noFiles")}
         </span>
       ) : (
         <>
@@ -190,11 +197,11 @@ export function JobOutputFiles({
               key={file.path}
               columns={FILE_COLUMNS}
               gap={14}
-              className="h-[38px] border-t border-wv-hairline"
+              className="min-h-[38px] border-t py-[6px] border-wv-hairline"
               title={file.path}
             >
-              <div className="min-w-0 truncate font-wv-mono text-[12px] text-wv-fg">
-                {file.name}
+              <div className="min-w-0 font-wv-mono text-[12px] text-wv-fg">
+                <PathText path={pathBelow(outputDir, file)} />
               </div>
               <div className="text-right font-wv-mono text-[12px] text-wv-muted">
                 {formatSize(file.sizeBytes)}
@@ -207,6 +214,8 @@ export function JobOutputFiles({
                 >
                   {t("next.job.fileRemoved")}
                 </span>
+              ) : onShare ? (
+                <span aria-hidden="true" />
               ) : (
                 <SecondaryButton
                   icon="downloadFile"

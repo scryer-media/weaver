@@ -10,8 +10,9 @@ import {
   useState,
 } from "react";
 import { useQuery } from "urql";
-import { getGraphqlWsClient, useGraphqlClient } from "@/graphql/client";
+import { subscribeGraphql, useGraphqlClient } from "@/graphql/client";
 import { SERVICE_LOGS_QUERY } from "@/graphql/queries";
+import { useOnResubscribe } from "@/lib/hooks/use-on-resubscribe";
 import {
   LOG_LEVELS,
   mergeSnapshot,
@@ -99,12 +100,14 @@ export function useServiceLogs(
     scheduleRender();
   }, [scheduleRender]);
 
-  const [{ data, fetching }] = useQuery<{
+  const [{ data, fetching }, reread] = useQuery<{
     serviceLogs: { records: string[]; count: number };
   }>({
     query: SERVICE_LOGS_QUERY,
     variables: { limit: BUFFER_MAX },
   });
+  // Lines logged while the tail was ended are in the snapshot alone.
+  useOnResubscribe(() => reread({ requestPolicy: "network-only" }));
 
   useEffect(() => {
     const seed = data?.serviceLogs?.records;
@@ -132,12 +135,11 @@ export function useServiceLogs(
   // back to the foreground; the tail resubscribes on the new socket.
   const graphqlClient = useGraphqlClient();
   useEffect(() => {
-    const client = getGraphqlWsClient();
     // graphql-ws completes a sink some time after it is unsubscribed, which
     // by then is after the next subscription has reported itself connected.
     // A replaced subscription has nothing more to say about the tail.
     let current = true;
-    const unsubscribe = client.subscribe(
+    const unsubscribe = subscribeGraphql(
       { query: SERVICE_LOG_RECORDS_SUB },
       {
         next(result: { data?: { serviceLogRecords?: string } }) {

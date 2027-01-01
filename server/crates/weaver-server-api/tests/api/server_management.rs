@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Duration;
 use weaver_nntp::transfer::StableServerId;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 
 struct ScriptStep {
     expect_prefix: Option<&'static str>,
@@ -1362,7 +1362,7 @@ async fn set_server_posting_allowed_turns_posting_on_and_off() {
         .await;
     assert_eq!(resp.errors.len(), 1);
     assert!(
-        format!("{:?}", resp.errors[0].extensions).contains("NOT_FOUND"),
+        format!("{:?}", resp.errors[0].extensions()).contains("NOT_FOUND"),
         "{:?}",
         resp.errors
     );

@@ -23,7 +23,7 @@ use std::collections::{HashMap, HashSet};
 use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex};
 
-use serde_json::{Map, Value};
+use weaver_json::{Map, Value};
 
 // The clients whose state is kept; the one longest unheard from goes first,
 // and its next request is answered whole.
@@ -60,9 +60,9 @@ pub(super) struct Row<'a, V> {
 
 // What `sync/maindata` reports this poll beside the torrents.
 pub(super) struct Others {
-    pub(super) categories: Vec<(String, Map<String, Value>)>,
+    pub(super) categories: Vec<(String, Map)>,
     pub(super) tags: Vec<String>,
-    pub(super) server_state: Map<String, Value>,
+    pub(super) server_state: Map,
     // The server state's fields left out for having no reading, as a row's
     // `closed` marks its own.
     pub(super) server_closed: u8,
@@ -284,7 +284,7 @@ impl ClientSync {
             return Err(Box::new(others));
         }
         let mut body = self.changed(start, revision, moved, removed, others, fields)?;
-        body.insert("rid".to_owned(), Value::from(start.id));
+        body.insert("rid", Value::from(start.id));
         Ok(Value::Object(body))
     }
 
@@ -303,7 +303,7 @@ impl ClientSync {
         Clock: Fn(&V) -> [(&'static str, Value); CLOCK_KEYS],
     {
         let mut body = self.full(start, revision, rows, others, fields);
-        body.insert("rid".to_owned(), Value::from(start.id));
+        body.insert("rid", Value::from(start.id));
         Value::Object(body)
     }
 
@@ -316,7 +316,7 @@ impl ClientSync {
         rows: Vec<Row<'_, V>>,
         others: Others,
         fields: &Fields<Steady, Clock>,
-    ) -> Map<String, Value>
+    ) -> Map
     where
         Steady: Fn(&V) -> Vec<(&'static str, Value)>,
         Clock: Fn(&V) -> [(&'static str, Value); CLOCK_KEYS],
@@ -325,7 +325,7 @@ impl ClientSync {
         // touched, so that id sent again is answered with the changes.
         let mut held = self.state.take().filter(|_| self.accepted.is_some());
         let mut body = Map::new();
-        body.insert("full_update".to_owned(), Value::Bool(true));
+        body.insert("full_update", Value::Bool(true));
         let mut torrents = Map::new();
         let mut kept = HashMap::with_capacity(rows.len());
         let mut touched = HashMap::new();
@@ -356,7 +356,7 @@ impl ClientSync {
                     );
                 }
             }
-            let fields: Map<String, Value> = built
+            let fields: Map = built
                 .into_iter()
                 .chain(clock)
                 .map(|(name, value)| (name.to_owned(), value))
@@ -402,7 +402,7 @@ impl ClientSync {
         removed: Vec<String>,
         others: Others,
         fields: &Fields<Steady, Clock>,
-    ) -> Result<Map<String, Value>, Box<Others>>
+    ) -> Result<Map, Box<Others>>
     where
         Steady: Fn(&V) -> Vec<(&'static str, Value)>,
         Clock: Fn(&V) -> [(&'static str, Value); CLOCK_KEYS],
@@ -545,11 +545,7 @@ impl ClientSync {
 // Puts into `body` what of the categories and tags changed from `from`,
 // everything without it, and returns their state now with the server
 // state's changed keys, which go after the torrents.
-fn rest_changes(
-    body: &mut Map<String, Value>,
-    from: Option<&Rest>,
-    now: Others,
-) -> (Rest, Map<String, Value>) {
+fn rest_changes(body: &mut Map, from: Option<&Rest>, now: Others) -> (Rest, Map) {
     let mut categories = Map::new();
     let mut kept_categories = HashMap::with_capacity(now.categories.len());
     for (name, category) in now.categories {
@@ -611,7 +607,7 @@ fn hash_of(kept: &[(&'static str, u64)], index: usize, name: &str) -> Option<u64
 
 // The keys of `now` whose values differ from the hashes `before` kept, and
 // the hashes `now` leaves.
-fn keys_changes(before: Option<&Keys>, now: Map<String, Value>) -> (Map<String, Value>, Keys) {
+fn keys_changes(before: Option<&Keys>, now: Map) -> (Map, Keys) {
     let mut keys = HashMap::with_capacity(now.len());
     let changed = now
         .into_iter()
@@ -637,7 +633,7 @@ fn strings<'a>(items: impl Iterator<Item = &'a String>) -> Value {
 }
 
 // Sets `key` unless `value` is empty.
-fn put(body: &mut Map<String, Value>, key: &str, value: Value) {
+fn put(body: &mut Map, key: &str, value: Value) {
     let empty = match &value {
         Value::Object(map) => map.is_empty(),
         Value::Array(list) => list.is_empty(),
@@ -666,7 +662,7 @@ fn feed(value: &Value, hasher: &mut DefaultHasher) {
             } else if let Some(value) = number.as_i64() {
                 (1u8, value).hash(hasher);
             } else {
-                (2u8, number.as_f64().map(f64::to_bits)).hash(hasher);
+                (2u8, number.as_f64().to_bits()).hash(hasher);
             }
         }
         Value::String(value) => (3u8, value).hash(hasher),

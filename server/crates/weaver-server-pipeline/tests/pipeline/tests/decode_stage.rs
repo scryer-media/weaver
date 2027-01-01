@@ -5,8 +5,7 @@ use bytes::Bytes;
 use std::sync::atomic::Ordering;
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::runtime::system_profile::{
-    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageClass,
-    SystemProfile,
+    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageKind, SystemProfile,
 };
 use weaver_server_composition::{
     DownloadPressureReason, DownloadPressureState, JobId, JobStatus, NzbFileId, SegmentId,
@@ -49,7 +48,7 @@ fn hdd_profile_allocates_more_write_backlog_than_ssd() {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Apfs,
             sequential_write_mbps: 1000.0,
             random_read_iops: 50_000.0,
@@ -57,7 +56,7 @@ fn hdd_profile_allocates_more_write_backlog_than_ssd() {
         },
     };
     let mut hdd_profile = profile.clone();
-    hdd_profile.disk.storage_class = StorageClass::Hdd;
+    hdd_profile.disk.storage_class = StorageKind::Rotational;
     let backlog_base_bytes = 48 * 1024 * 1024;
 
     let ssd_budget = compute_write_backlog_budget_bytes(&profile, backlog_base_bytes);
@@ -77,16 +76,16 @@ async fn a_storage_class_learned_after_start_up_sizes_the_backlog_again() {
     let ssd_write = write_limit(&pipeline);
     let ssd_spool = spool_limit(&pipeline);
     let mut hdd = system_profile(&pipeline).clone();
-    hdd.disk.storage_class = StorageClass::Hdd;
+    hdd.disk.storage_class = StorageKind::Rotational;
     hdd.disk.filesystem = FilesystemType::Ext4;
     let hdd_write = compute_write_backlog_budget_bytes(&hdd, backlog_base_bytes);
     assert!(hdd_write > ssd_write);
 
-    set_storage_classification(&pipeline, StorageClass::Hdd, FilesystemType::Ext4);
+    set_storage_classification(&pipeline, StorageKind::Rotational, FilesystemType::Ext4);
     run_queue_intents(&mut pipeline).await;
 
     let disk = &system_profile(&pipeline).disk;
-    assert_eq!(disk.storage_class, StorageClass::Hdd);
+    assert_eq!(disk.storage_class, StorageKind::Rotational);
     assert_eq!(disk.filesystem, FilesystemType::Ext4);
     assert_eq!(write_limit(&pipeline), hdd_write);
     assert_eq!(
@@ -120,7 +119,7 @@ fn decode_backlog_budget_is_separate_bounded_raw_article_cache() {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Apfs,
             sequential_write_mbps: 1000.0,
             random_read_iops: 50_000.0,
@@ -155,7 +154,7 @@ fn decode_backlog_budget_respects_effective_memory_cap() {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Ext4,
             sequential_write_mbps: 250.0,
             random_read_iops: 5_000.0,
@@ -188,7 +187,7 @@ fn backlog_budgets_share_one_memory_ceiling() {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Ext4,
             sequential_write_mbps: 1000.0,
             random_read_iops: 50_000.0,
@@ -277,9 +276,11 @@ fn backlog_sizing_matches_the_former_pool_sized_limits_on_every_host() {
             .max(64 * 1024 * 1024)
             .min((available_bytes / 8).max(64 * 1024 * 1024));
         match profile.disk.storage_class {
-            StorageClass::Ssd => base,
-            StorageClass::Hdd => (base.saturating_mul(2)).min((available_bytes / 4).max(base)),
-            StorageClass::Network | StorageClass::Unknown => {
+            StorageKind::Solid => base,
+            StorageKind::Rotational => {
+                (base.saturating_mul(2)).min((available_bytes / 4).max(base))
+            }
+            StorageKind::Network | StorageKind::Unknown => {
                 (base.saturating_mul(3) / 2).min((available_bytes / 5).max(base))
             }
         }
@@ -310,7 +311,11 @@ fn backlog_sizing_matches_the_former_pool_sized_limits_on_every_host() {
             Some(16 * GIB),
             Some(64 * GIB),
         ] {
-            for storage_class in [StorageClass::Ssd, StorageClass::Hdd, StorageClass::Network] {
+            for storage_class in [
+                StorageKind::Solid,
+                StorageKind::Rotational,
+                StorageKind::Network,
+            ] {
                 let profile = SystemProfile {
                     cpu: CpuProfile {
                         physical_cores: 4,
@@ -325,7 +330,7 @@ fn backlog_sizing_matches_the_former_pool_sized_limits_on_every_host() {
                         guessed: false,
                     },
                     disk: DiskProfile {
-                        storage_class: storage_class.clone(),
+                        storage_class,
                         filesystem: FilesystemType::Ext4,
                         sequential_write_mbps: 500.0,
                         random_read_iops: 10_000.0,
@@ -392,7 +397,7 @@ async fn pump_decode_queue_releases_bytes_for_inactive_job() {
         &mut pipeline,
         job_id,
         JobStatus::Failed {
-            error: "inactive".to_string(),
+            error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("inactive"),
         },
     );
 
@@ -1173,7 +1178,11 @@ async fn fail_job_clears_write_backlog_accounting() {
     park_for_backlog(&mut pipeline, file_id);
     assert_eq!(held_parts(&pipeline), 1);
 
-    fail_job(&mut pipeline, job_id, "forced failure".to_string());
+    fail_job(
+        &mut pipeline,
+        job_id,
+        weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified("forced failure"),
+    );
 
     settle_failed_releases(&mut pipeline).await;
 
@@ -1217,7 +1226,7 @@ async fn disk_write_failure_fails_job_before_commit() {
         matches!(
             &status,
             JobStatus::Failed { error }
-                if error.contains("write path failed") && error.contains("blocked.bin")
+                if error.to_string().contains("write path failed") && error.to_string().contains("blocked.bin")
         ),
         "{status:?}"
     );

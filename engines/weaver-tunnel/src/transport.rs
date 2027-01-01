@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // TCP proxy adapters. Only the proxy endpoint is resolved on the host.
-use crate::{TunnelError, fault::authority};
+use crate::{HopFault, ProxyProtocol, TunnelError, fault::authority};
 use base64::Engine;
 use std::{
     fmt,
@@ -23,10 +23,10 @@ impl TransportKind {
             Self::Socks5 => crate::metrics::TunnelKind::Socks5,
         }
     }
-    fn protocol(self) -> &'static str {
+    fn protocol(self) -> ProxyProtocol {
         match self {
-            Self::Socks5 => "SOCKS",
-            Self::HttpConnect => "HTTP",
+            Self::Socks5 => ProxyProtocol::Socks,
+            Self::HttpConnect => ProxyProtocol::Http,
         }
     }
 }
@@ -44,7 +44,7 @@ pub struct TransportProxy {
 // carries a stream proxy's failure as engine text, so each sentence is
 // written here only, and `fault` reads it back by the same words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Said {
+pub enum Said {
     SocksClosed,
     NotSocks,
     SocksAuthRequired,
@@ -65,25 +65,6 @@ pub(crate) enum Said {
 }
 
 impl Said {
-    const ALL: [Self; 17] = [
-        Self::SocksClosed,
-        Self::NotSocks,
-        Self::SocksAuthRequired,
-        Self::SocksMethodRejected,
-        Self::SocksCredentialLength,
-        Self::SocksAuthClosed,
-        Self::SocksCredentialsRejected,
-        Self::SocksConnectClosed,
-        Self::SocksReplyInvalid,
-        Self::InvalidDestination,
-        Self::InvalidConnectDestination,
-        Self::HttpConnectClosed,
-        Self::HttpHeadersTooLarge,
-        Self::HttpResponseInvalid,
-        Self::HttpAuthRequired,
-        Self::HttpCredentialsRejected,
-        Self::SocketSetup,
-    ];
     pub(crate) fn text(self) -> &'static str {
         match self {
             Self::SocksClosed => "SOCKS negotiation failed",
@@ -105,21 +86,15 @@ impl Said {
             Self::SocketSetup => "proxy socket setup failed",
         }
     }
-    // Which of these `text` says, wherever in it, however it was wrapped.
-    pub(crate) fn find(text: &str) -> Option<Self> {
-        Self::ALL
-            .into_iter()
-            .find(|said| text.contains(said.text()))
-    }
 }
 
 fn failure(said: Said) -> TunnelError {
-    TunnelError::Engine(said.text().into())
+    HopFault::Said(said).engine()
 }
 
 // What a proxy answered when it did not open a stream to a destination.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Reply {
+pub enum Reply {
     Socks(u8),
     Http(u16),
     // Nothing, before the hop's time ran out.
@@ -129,26 +104,10 @@ pub(crate) enum Reply {
 impl fmt::Display for Reply {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Socks(code) => write!(f, "{SOCKS_REPLY}{code}"),
-            Self::Http(status) => write!(f, "{HTTP_REPLY}{status}"),
-            Self::Silent => f.write_str(SILENT),
+            Self::Socks(code) => write!(f, "SOCKS reply {code}"),
+            Self::Http(status) => write!(f, "HTTP {status}"),
+            Self::Silent => f.write_str("no answer"),
         }
-    }
-}
-
-const SOCKS_REPLY: &str = "SOCKS reply ";
-const HTTP_REPLY: &str = "HTTP ";
-const SILENT: &str = "no answer";
-
-impl Reply {
-    pub(crate) fn read(text: &str) -> Option<Self> {
-        if text == SILENT {
-            return Some(Self::Silent);
-        }
-        if let Some(code) = text.strip_prefix(SOCKS_REPLY) {
-            return code.parse().ok().map(Self::Socks);
-        }
-        text.strip_prefix(HTTP_REPLY)?.parse().ok().map(Self::Http)
     }
 }
 
@@ -166,36 +125,45 @@ impl From<TunnelError> for ConnectFailure {
     }
 }
 
-// The words every proxy's own refusal of a destination carries, and the
-// prefix a hop's failure to reach the next hop's endpoint carries.
-pub(crate) const UNREACHABLE: &str = " proxy could not connect to ";
-pub(crate) const HOP_BEFORE: &str = "the hop before it could not reach ";
-pub(crate) const REJECTED: &str = "HTTP proxy rejected CONNECT to ";
-pub(crate) const REJECTED_STATUS: &str = " with HTTP ";
-
-fn destination_unreachable(protocol: &str, host: &str, port: u16, reply: Reply) -> TunnelError {
-    TunnelError::Engine(format!(
-        "{protocol}{UNREACHABLE}{}: {reply}",
-        authority(host, port)
-    ))
+fn destination_unreachable(
+    protocol: ProxyProtocol,
+    host: &str,
+    port: u16,
+    reply: Reply,
+) -> TunnelError {
+    HopFault::ProxyUnreachable {
+        protocol,
+        target: authority(host, port),
+        reply,
+    }
+    .engine()
 }
 
 // What the hop before a proxy said when it could not reach that proxy's
 // endpoint, charged to that proxy.
 pub(crate) fn hop_before(host: &str, port: u16, reply: Reply) -> TunnelError {
-    TunnelError::Engine(format!("{HOP_BEFORE}{}: {reply}", authority(host, port)))
+    HopFault::HopBefore {
+        target: authority(host, port),
+        reply,
+    }
+    .engine()
 }
 
 // Whether `error` says the hop before got no answer from the next.
 pub(crate) fn is_silent_hop_before(error: &TunnelError) -> bool {
-    matches!(error, TunnelError::Engine(detail)
-        if detail.starts_with(HOP_BEFORE) && detail.ends_with(SILENT))
+    matches!(
+        HopFault::of(error),
+        Some(HopFault::HopBefore {
+            reply: Reply::Silent,
+            ..
+        })
+    )
 }
 
 // Whether `error` is a proxy's answer that it could not reach the
 // destination it was asked for.
 pub(crate) fn is_destination_unreachable(error: &TunnelError) -> bool {
-    matches!(error, TunnelError::Engine(detail) if detail.contains(UNREACHABLE))
+    matches!(HopFault::of(error), Some(HopFault::ProxyUnreachable { .. }))
 }
 
 // Establish a SOCKS5 CONNECT without resolving the destination locally.
@@ -211,7 +179,7 @@ pub async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
         .map_err(|failure| match failure {
             ConnectFailure::Proxy(error) => error,
             ConnectFailure::Unreachable(reply) => {
-                destination_unreachable("SOCKS", host, port, reply)
+                destination_unreachable(ProxyProtocol::Socks, host, port, reply)
             }
         })
 }
@@ -286,7 +254,13 @@ async fn socks_open<S: AsyncRead + AsyncWrite + Unpin + ?Sized>(
         // attempt. Every other one is the proxy declining or failing.
         (5, code @ 3..=6, _) => return Err(ConnectFailure::Unreachable(Reply::Socks(code))),
         (5, code @ 1.., _) => {
-            return Err(destination_unreachable("SOCKS", host, port, Reply::Socks(code)).into());
+            return Err(destination_unreachable(
+                ProxyProtocol::Socks,
+                host,
+                port,
+                Reply::Socks(code),
+            )
+            .into());
         }
         _ => return Err(failure(Said::SocksReplyInvalid).into()),
     }
@@ -445,10 +419,11 @@ impl TransportProxy {
                         Said::HttpAuthRequired
                     })
                     .into()),
-                    Some(status) => Err(TunnelError::Engine(format!(
-                        "{REJECTED}{}{REJECTED_STATUS}{status}",
-                        crate::fault::authority(host, port)
-                    ))
+                    Some(status) => Err(HopFault::Rejected {
+                        target: crate::fault::authority(host, port),
+                        status,
+                    }
+                    .engine()
                     .into()),
                     None => Err(failure(Said::HttpResponseInvalid).into()),
                 }

@@ -2564,3 +2564,853 @@ kind = "sql"
 file = "migrations/0165_tracker_rule_webrtc/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 166
+description = "history attribute duplicate checks seek one index"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0166_history_attribute_duplicates/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0166_history_attribute_duplicates/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 167
+description = "built-in I2P router identity, settings and directory"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0167_i2p_router/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0167_i2p_router/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 168
+description = "I2P DHT nodes kept across restarts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0168_i2p_dht_nodes/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0168_i2p_dht_nodes/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 169
+description = "Category torrent content layout and incomplete folder"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0169_category_torrent_placement/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0169_category_torrent_placement/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 170
+description = "Upload archive password"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0170_upload_archive_password/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0170_upload_archive_password/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 171
+description = "Torrent file length and root index"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0171_torrent_file_index/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0171_torrent_file_index/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 172
+description = "Torrents placed as links to another torrent's files"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0172_torrent_cross_seeds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0172_torrent_cross_seeds/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 173
+description = "What was fetched to make cross-seeds, and what came of it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_cross_seed_snatches/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0173_cross_seed_snatches/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 174
+description = "The bytes of each torrent, to tell which a feed item may be"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0174_torrent_total_length/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0174_torrent_total_length/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 175
+description = "How often a cross-seed item was asked for, and when it may be again"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0175_cross_seed_snatch_attempts/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0175_cross_seed_snatch_attempts/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 176
+description = "Which files of a hard-linked cross-seed are not its own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0176_cross_seed_linked_files/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0176_cross_seed_linked_files/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 177
+description = "The sources searched for cross-seeds, and what was searched on each"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0177_cross_seed_search_sources/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0177_cross_seed_search_sources/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 178
+description = "What each torrent's name is compared by"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0178_torrent_title_key/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0178_torrent_title_key/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 179
+description = "The matched items not decided, in an index"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0179_cross_seed_undecided/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0179_cross_seed_undecided/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 180
+description = "How a search source is asked, counted by its changes"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0180_cross_seed_search_source_generation/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0180_cross_seed_search_source_generation/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 181
+description = "The torrent added for a cross-seed item, kept with what came of it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0181_cross_seed_snatch_made/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0181_cross_seed_snatch_made/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 182
+description = "Which torrents list the file at a path"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0182_torrent_file_paths/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0182_torrent_file_paths/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 183
+description = "Who else a removed file or its folder is of"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0183_removed_files_lookups/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0183_removed_files_lookups/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 184
+description = "What was on disk before a torrent is not kept"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0184_torrent_adopted_dropped/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0184_torrent_adopted_dropped/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 185
+description = "History entries are not looked up by a file's path"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0185_history_file_lookup_dropped/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0185_history_file_lookup_dropped/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 186
+description = "OpenID Connect provider and browser session sign-in method"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0186_oidc_provider/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0186_oidc_provider/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 187
+description = "OAuth clients, grants, codes and tokens"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0187_oauth_server/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0187_oauth_server/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 188
+description = "Rules, their sources, matches and actions"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0188_rules/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0188_rules/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 189
+description = "A script instance that waits for a rule to name it"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0189_script_rule_trigger/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0189_script_rule_trigger/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 190
+description = "Folders the operator opens to scripts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0190_script_confinement_paths/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0190_script_confinement_paths/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 191
+description = "Queued events and their results name the handler that acts on them"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0191_queue_handlers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0191_queue_handlers/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 192
+description = "Webhooks, with the headers they add and the events they are sent for"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0192_webhooks/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0192_webhooks/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 193
+description = "SMB shares"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0193_smb_shares/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0193_smb_shares/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 194
+description = "Share sends"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0194_share_sends/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0194_share_sends/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 195
+description = "Devices paired with the Android app"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0195_paired_devices/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0195_paired_devices/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 196
+description = "One-time codes, recovery codes and passkeys"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0196_one_time_codes_and_passkeys/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0196_one_time_codes_and_passkeys/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 197
+description = "Share send failures"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0197_share_send_failures/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0197_share_send_failures/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 198
+description = "Output share port"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0198_output_share_port/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0198_output_share_port/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 199
+description = "Job sent files"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0199_job_sent_files/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0199_job_sent_files/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 200
+description = "API key scopes, the setup mark, switches, the access mode and job failures are stored in one form"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0200_one_form_per_stored_value/failure_causes.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0200_one_form_per_stored_value/failure_causes.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration.steps]]
+kind = "rust"
+hook_id = "one_form_per_stored_value_v200"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0200_one_form_per_stored_value/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0200_one_form_per_stored_value/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 201
+description = "An uploaded I2P starter file has its own kind, and no source is a path on the server"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0201_i2p_source_kinds/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0201_i2p_source_kinds/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 202
+description = "The files of finished Usenet jobs a cross-seed may be made of"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0202_cross_seed_usenet_jobs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0202_cross_seed_usenet_jobs/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 203
+description = "The built-in I2P starter list in use by default, beside the operator's own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0203_i2p_starter_list/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0203_i2p_starter_list/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 204
+description = "The first enable of the built-in I2P router confirmed by the operator, and System as its DNS profile"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0204_i2p_first_enable/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0204_i2p_first_enable/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 205
+description = "What the last release check found in a row of its own"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0205_release_check/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0205_release_check/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 206
+description = "The named secrets webhooks, search sources, RSS feeds, script inputs, DNS server lists and the IP filter link"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0206_secret_links/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0206_secret_links/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 207
+description = "Why no answer came to an RSS feed's last poll"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0207_rss_feed_faults/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0207_rss_feed_faults/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 208
+description = "Browsing I2P sites: its settings, and the address book of site names"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0208_i2p_browsing/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0208_i2p_browsing/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 209
+description = "The I2P sites marked as favourites"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0209_i2p_site_favorites/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0209_i2p_site_favorites/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 210
+description = "The I2P sites whose scripts are off"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0210_i2p_site_scripts_off/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0210_i2p_site_scripts_off/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 211
+description = "Whether each I2P site the operator chose for runs its scripts"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0211_i2p_site_scripts/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0211_i2p_site_scripts/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 212
+description = "The icons of the I2P sites shown"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0212_i2p_site_icons/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0212_i2p_site_icons/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 213
+description = "The cause of an application upgrade that failed before its cause was stored"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0213_upgrade_run_failure/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0213_upgrade_run_failure/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 214
+description = "The cause of an RSS poll that failed before its cause was stored"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0214_rss_feed_fault_backfill/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0214_rss_feed_fault_backfill/postgres.sql"
+engine = "postgres"
+scope = "all"

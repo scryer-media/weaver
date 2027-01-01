@@ -22,7 +22,7 @@ pub(crate) struct RuntimeContext {
 pub(crate) fn build_runtime_context(profile: SystemProfile) -> RuntimeContext {
     info!(
         cores = profile.cpu.physical_cores,
-        storage = ?profile.disk.storage_class,
+        storage = profile.disk.storage_class.profile_name(),
         iops = format!("{:.0}", profile.disk.random_read_iops),
         "system profile"
     );
@@ -67,7 +67,7 @@ pub(crate) fn settle_late_classification(
             let mut profile = profile
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            profile.disk.storage_class = storage_class.clone();
+            profile.disk.storage_class = storage_class;
             profile.disk.filesystem = filesystem.clone();
         }
         handle.update_storage_classification(storage_class, filesystem);
@@ -79,19 +79,17 @@ pub(crate) fn build_nntp_client(
     profile: &SystemProfile,
     policy_registry: &weaver_server_core::servers::transfer_policy::ServerTransferPolicyRegistry,
     proxies: &weaver_server_core::proxies::ProxyRuntime,
-) -> Result<NntpClient, String> {
+) -> Result<NntpClient, weaver_server_core::runtime::reload::NntpRuntimeFault> {
     let total_connections: usize = config
         .servers
         .iter()
         .filter(|server| server.active)
         .map(|server| server.connections as usize)
         .sum();
-    let effective_memory = profile
-        .memory
-        .cgroup_limit
-        .unwrap_or(profile.memory.available_bytes);
-    let buffer_profile =
-        weaver_nntp::connection::NntpBufferProfile::adaptive(effective_memory, total_connections);
+    let buffer_profile = weaver_nntp::connection::NntpBufferProfile::adaptive(
+        weaver_server_core::runtime::memory_plan::nntp_sizing_memory_bytes(&profile.memory),
+        total_connections,
+    );
     // A list stored past the server limit starts with no pool, so the
     // operator can reach the UI and delete servers; a rebuild then puts the
     // shorter list in force.
@@ -166,7 +164,7 @@ pub(crate) fn job_event_row(
     Some(weaver_server_core::JobEvent {
         job_id,
         timestamp,
-        kind: format!("{:?}", gql.kind),
+        kind: weaver_server_core::history::event_kind::EventKind::from(gql.kind).into(),
         message: gql.message,
         file_id: gql.file_id,
     })
@@ -311,6 +309,7 @@ async fn flush_job_event_batch(db: &Database, batch: &mut Vec<weaver_server_core
 #[cfg(test)]
 mod tests {
     use super::*;
+    use weaver_server_core::history::event_kind::{EventKind, StoredEventKind};
     use weaver_server_core::history::queries::HistoryQueries;
     use weaver_server_core::history::timeline::HistoryTimelineQueries;
     use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
@@ -337,7 +336,7 @@ mod tests {
 
     fn test_profile() -> SystemProfile {
         use weaver_server_core::runtime::system_profile::{
-            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageKind,
         };
         SystemProfile {
             cpu: CpuProfile {
@@ -353,7 +352,7 @@ mod tests {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Unknown,
+                storage_class: StorageKind::Unknown,
                 filesystem: FilesystemType::Unknown("test".into()),
                 sequential_write_mbps: 0.0,
                 random_read_iops: 0.0,
@@ -505,7 +504,7 @@ mod tests {
             job_id: JobId(7),
             member: "lantern.tar".to_string(),
             container: "tar".to_string(),
-            reason: "unrepairable".to_string(),
+            reason: weaver_server_core::jobs::give_up_reason::GiveUpReason::Unrepairable,
         })
         .unwrap();
         drop(tx);
@@ -513,7 +512,7 @@ mod tests {
 
         let events = db.get_job_events(7).unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "ArchiveDemoted");
+        assert_eq!(events[0].kind, EventKind::ArchiveDemoted.into());
         assert_eq!(
             events[0].message,
             "lantern.tar: tar archive given up because its damage could not be repaired (unrepairable)"
@@ -544,7 +543,7 @@ mod tests {
 
         let events = db.get_job_events(7).unwrap();
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, "SfvMismatch");
+        assert_eq!(events[0].kind, EventKind::SfvMismatch.into());
         assert_eq!(
             events[0].message,
             "lantern.mkv does not match its CRC32 in lantern.sfv"
@@ -581,14 +580,14 @@ mod tests {
         let reopened = Database::open(&path).unwrap();
         let events = reopened.get_job_events(7).unwrap();
         assert_eq!(events.len(), 2);
-        assert_eq!(events[0].kind, "RepairComplete");
+        assert_eq!(events[0].kind, EventKind::RepairComplete.into());
         assert!(events[0].message.starts_with("3 blocks repaired."));
         assert!(
             events[0]
                 .message
                 .contains("original carrier could not be restored byte for byte")
         );
-        assert_eq!(events[1].kind, "JobCompleted");
+        assert_eq!(events[1].kind, EventKind::JobCompleted.into());
         assert!(events[0].file_id.is_none());
     }
 
@@ -651,7 +650,7 @@ mod tests {
         for id in [7, 8] {
             let events = db.get_job_events(id).unwrap();
             assert_eq!(events.len(), 2);
-            assert_eq!(events[1].kind, "RepairComplete");
+            assert_eq!(events[1].kind, EventKind::RepairComplete.into());
         }
         shutdown.notify_one();
         task.await.unwrap();
@@ -703,7 +702,9 @@ mod tests {
             &tx,
             PipelineEvent::JobFailed {
                 job_id: JobId(7),
-                error: "no file was delivered whole".to_string(),
+                failure: weaver_server_core::jobs::job_failure::JobFailure::files_damaged(
+                    "no file was delivered whole",
+                ),
             },
         );
 
@@ -713,7 +714,7 @@ mod tests {
                 break;
             }
         }
-        let kinds = |db: &Database| -> Vec<String> {
+        let kinds = |db: &Database| -> Vec<StoredEventKind> {
             db.get_job_events(7)
                 .unwrap()
                 .into_iter()
@@ -723,7 +724,13 @@ mod tests {
         let heard = kinds(&db);
         assert_eq!(
             heard,
-            ["JobPaused", "JobResumed", "DownloadStarted", "JobFailed"],
+            [
+                EventKind::JobPaused,
+                EventKind::JobResumed,
+                EventKind::DownloadStarted,
+                EventKind::JobFailed,
+            ]
+            .map(StoredEventKind::from),
             "the job's event list when its terminal event is heard"
         );
         sent.await.unwrap();

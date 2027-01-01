@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { Eyebrow, Pie } from "./chrome";
+import { PathText } from "./PathText";
 import {
   mountUsedPercent,
   storageMounts,
@@ -74,7 +75,7 @@ export function StorageUsage({
           )}
           title={title}
         >
-          {label}
+          {wrap ? <PathText path={label} /> : label}
         </div>
         <div
           className="truncate text-[11px] text-wv-muted"
@@ -93,7 +94,6 @@ export function StorageUsage({
               "text-[11px] text-wv-warn",
               wrap ? "[overflow-wrap:anywhere]" : "truncate",
             )}
-            title={t(CAVEAT_DETAIL[caveat])}
             data-testid="storage-capacity-caveat"
           >
             {t(CAVEAT_NOTE[caveat])}
@@ -104,12 +104,9 @@ export function StorageUsage({
   );
 }
 
-/** The line said under figures the daemon doubts, and what it means in full. */
+/** The line said under figures the daemon doubts. */
 export const CAVEAT_NOTE: Record<StorageCapacityCaveat, string> = {
   DOCKER_DESKTOP_FILE_SHARE: "next.storage.caveat.dockerDesktop",
-};
-const CAVEAT_DETAIL: Record<StorageCapacityCaveat, string> = {
-  DOCKER_DESKTOP_FILE_SHARE: "next.storage.caveat.dockerDesktopDetail",
 };
 
 export function StorageMounts({

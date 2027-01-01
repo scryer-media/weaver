@@ -7,6 +7,7 @@ use super::EgressQuotaFault as Quota;
 use super::NetworkRefusal as R;
 use super::{Consumer, TorrentScope};
 use weaver_server_db::persistence::error::{Refusal, StateError};
+use weaver_server_db::persistence::refusal_code::RefusalCode;
 
 // Every refusal with the code and the sentence a client is promised. A code
 // is part of the API: renaming one, or rewording a sentence, fails here.
@@ -318,6 +319,25 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "a DNS over HTTPS server named by a host name also needs its IP address",
         ),
         (
+            R::ProxyDnsUrlSecretMisplaced,
+            "PROXY_DNS_URL_SECRET_MISPLACED",
+            "a DNS over HTTPS URL can link a secret in its path, and nowhere else",
+        ),
+        (
+            R::ProxyDnsUrlSecretUnknown {
+                name: Some("Resolver".into()),
+            },
+            "PROXY_DNS_URL_SECRET_UNKNOWN",
+            "a DNS over HTTPS URL links a secret that does not exist",
+        ),
+        (
+            R::ProxyDnsUrlSecretInvalid {
+                name: "Resolver".into(),
+            },
+            "PROXY_DNS_URL_SECRET_INVALID",
+            "a secret a DNS over HTTPS URL links does not open, or cannot be part of a path",
+        ),
+        (
             R::ProxyDnsPlainAfterEncrypted,
             "PROXY_DNS_PLAIN_AFTER_ENCRYPTED",
             "a plain DNS server cannot follow an encrypted one",
@@ -521,6 +541,13 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "taking the proxy out would leave no proxy for the default torrent route; choose one to replace it",
         ),
         (
+            R::FeedRouteInUse {
+                webhook: "Chat".into(),
+            },
+            "FEED_ROUTE_IN_USE",
+            "the feed's route is used by webhook Chat",
+        ),
+        (
             R::ProxyHostKeyNotSsh,
             "PROXY_HOST_KEY_NOT_SSH",
             "only SSH profiles have host-key trust",
@@ -551,6 +578,11 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "torrents are off; turn them on to run a torrent speed test",
         ),
         (
+            R::SpeedTestOverI2p,
+            "SPEED_TEST_OVER_I2P",
+            "a speed test reaches clearnet hosts only, and this route reaches I2P",
+        ),
+        (
             R::SpeedTestLegDownAll,
             "SPEED_TEST_LEG_DOWN_ALL",
             "every leg of the route would be down; leave at least one leg up",
@@ -568,7 +600,7 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             R::SpeedTestLeaseRefused {
                 server: 2,
                 name: "Primary".into(),
-                reason: "its health tracker has it out of service".into(),
+                reason: weaver_server_base::operations::speed_test::LeaseRefusal::OutOfService,
             },
             "SPEED_TEST_LEASE_REFUSED",
             "server Primary cannot lend its connections: its health tracker has it out of service",
@@ -601,7 +633,7 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (
             R::RouteI2pTorrentOnly(Consumer::Server(3)),
             "ROUTE_I2P_TORRENT_ONLY",
-            "only a torrent route may reach an I2P proxy, and server 3 is not one",
+            "only a torrent, feed or search route may reach an I2P proxy, and server 3 is none",
         ),
         (
             R::RouteI2pNotMixed,
@@ -631,7 +663,17 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (
             R::ProxyI2pBuiltinUnavailable,
             "I2P_BUILTIN_UNAVAILABLE",
-            "this Weaver has no built-in I2P router",
+            "the built-in I2P router is unavailable on this path",
+        ),
+        (
+            R::BuiltInRouterPathConflict,
+            "I2P_BUILTIN_PATH_CONFLICT",
+            "built-in I2P proxies must share one egress, proxy chain and bootstrap DNS profile",
+        ),
+        (
+            R::BuiltInRouterUnconfirmed,
+            "I2P_ROUTE_AND_DNS_UNCONFIRMED",
+            "choose a route and a DNS profile to enable the built-in I2P router for the first time",
         ),
     ]
 }
@@ -760,10 +802,17 @@ fn slot(refusal: &R) -> usize {
         R::ProxyI2pVarianceRange => 117,
         R::RouteI2pNotMixed => 118,
         R::ProxyI2pBuiltinUnavailable => 119,
-        R::ProxyLastOnRoute { .. } => 120,
+        R::BuiltInRouterPathConflict => 120,
+        R::SpeedTestOverI2p => 121,
+        R::FeedRouteInUse { .. } => 122,
+        R::BuiltInRouterUnconfirmed => 123,
+        R::ProxyDnsUrlSecretMisplaced => 124,
+        R::ProxyDnsUrlSecretUnknown { .. } => 125,
+        R::ProxyDnsUrlSecretInvalid { .. } => 126,
+        R::ProxyLastOnRoute { .. } => 127,
     }
 }
-const SLOTS: usize = 121;
+const SLOTS: usize = 128;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {
@@ -776,7 +825,7 @@ fn every_refusal_keeps_its_code_and_its_sentence() {
         "a refusal has no row in the table"
     );
     for (refusal, code, sentence) in table {
-        assert_eq!(refusal.code(), code, "{refusal:?}");
+        assert_eq!(refusal.code().as_str(), code, "{refusal:?}");
         assert_eq!(refusal.to_string(), sentence, "{refusal:?}");
     }
 }
@@ -819,12 +868,15 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
         assert_eq!(error.to_string(), sentence);
         assert!(!sentence.contains("database error") && !sentence.contains("db error"));
         let carried = error.refusal().expect("a refusal");
-        assert_eq!(carried.code, code);
+        assert_eq!(carried.code, RefusalCode::Network(refusal.code()));
+        assert_eq!(carried.code.as_str(), code);
         assert_eq!(carried.message, sentence);
         assert_eq!(carried, &Refusal::from(refusal));
     }
     // A storage fault is not a refusal and keeps its own wording.
-    let fault = StateError::Database("unknown stored egress binding".into());
+    let fault = StateError::Database(weaver_server_db::persistence::StoreFault::injected(
+        "unknown stored egress binding",
+    ));
     assert!(fault.refusal().is_none());
     assert_eq!(
         fault.to_string(),
@@ -835,7 +887,11 @@ fn a_refusal_reaches_a_state_error_as_its_plain_sentence_and_code() {
 #[test]
 fn only_the_sentences_that_name_values_carry_them() {
     for (refusal, code, _) in table() {
-        let params = serde_json::Value::Object(refusal.params());
+        let written = weaver_json::to_string(&refusal.params()).unwrap();
+        let params: serde_json::Value = serde_json::from_str(&written).unwrap();
+        // As compact as a plain write of it. Its keys are in the order they
+        // were written, which the reader keeps in some builds only.
+        assert_eq!(written.len(), params.to_string().len());
         match code {
             "WIREGUARD_PROXY_PATH_CONFLICT" => assert_eq!(
                 params,
@@ -882,6 +938,7 @@ fn only_the_sentences_that_name_values_carry_them() {
             "PROXY_LAST_ON_ROUTE" => {
                 assert_eq!(params, serde_json::json!({ "routes": ["torrent:default"] }))
             }
+            "FEED_ROUTE_IN_USE" => assert_eq!(params, serde_json::json!({ "webhook": "Chat" })),
             "DNS_LIST_IN_USE" => {
                 assert_eq!(params, serde_json::json!({ "profiles": ["Quad", "Home"] }))
             }
@@ -900,6 +957,9 @@ fn only_the_sentences_that_name_values_carry_them() {
                 params,
                 serde_json::json!({ "proxies": [3, 4], "routes": ["server:1"] })
             ),
+            "PROXY_DNS_URL_SECRET_UNKNOWN" | "PROXY_DNS_URL_SECRET_INVALID" => {
+                assert_eq!(params, serde_json::json!({ "name": "Resolver" }))
+            }
             "ROUTE_I2P_TORRENT_ONLY" => {
                 assert_eq!(params, serde_json::json!({ "consumer": "server:3" }))
             }

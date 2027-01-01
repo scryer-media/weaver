@@ -6,6 +6,7 @@ use crate::jobs::queries::JobsQueries;
 use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
+use weaver_server_disk::store::Location;
 
 use bytes::Bytes;
 use weaver_graph::holds::{HoldBudgets, HoldsAccountant};
@@ -166,7 +167,7 @@ pub(in crate::pipeline::graph) fn job_through(
     }));
     let writer = NamespaceWriter::new(
         1,
-        dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
         accountant,
         CapacityReader::unknown(),
     )
@@ -299,33 +300,30 @@ fn the_phase_is_the_first_state_that_holds() {
     ] {
         for extracting in [false, true] {
             assert_eq!(
-                RootPhase::derive(true, activity, extracting),
+                phase::derive(true, activity, extracting),
                 RootPhase::Downloading
             );
         }
     }
     for extracting in [false, true] {
         assert_eq!(
-            RootPhase::derive(false, Activity::Repairing, extracting),
+            phase::derive(false, Activity::Repairing, extracting),
             RootPhase::Repairing
         );
         assert_eq!(
-            RootPhase::derive(false, Activity::Verifying, extracting),
+            phase::derive(false, Activity::Verifying, extracting),
             RootPhase::Verifying
         );
         assert_eq!(
-            RootPhase::derive(false, Activity::Fetching, extracting),
+            phase::derive(false, Activity::Fetching, extracting),
             RootPhase::Downloading
         );
     }
     assert_eq!(
-        RootPhase::derive(false, Activity::Idle, true),
+        phase::derive(false, Activity::Idle, true),
         RootPhase::Extracting
     );
-    assert_eq!(
-        RootPhase::derive(false, Activity::Idle, false),
-        RootPhase::Done
-    );
+    assert_eq!(phase::derive(false, Activity::Idle, false), RootPhase::Done);
     assert_eq!(phase::activity([], false), Activity::Idle);
     assert_eq!(
         phase::activity([Some(RepairOutcome::Clean), None], false),
@@ -2012,7 +2010,7 @@ async fn a_restored_job_keeps_its_graph_job_and_root_phase() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2020,12 +2018,8 @@ async fn a_restored_job_keeps_its_graph_job_and_root_phase() {
     assert!(pipeline.graph_jobs.contains_key(&restored_id));
     pipeline.db.flush_write_queue().await.unwrap();
     assert_eq!(
-        pipeline
-            .db
-            .load_active_job_root_phase(restored_id)
-            .unwrap()
-            .as_deref(),
-        Some("downloading")
+        pipeline.db.load_active_job_root_phase(restored_id).unwrap(),
+        Some(RootPhase::Downloading.into())
     );
 }
 
@@ -2404,7 +2398,7 @@ async fn the_field_checkpoint_restores_and_the_job_goes_on() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await

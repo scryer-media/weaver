@@ -8,7 +8,7 @@ use weaver_server_core::proxies::ProxiesPersistenceQueries;
 use weaver_server_core::rss::RssQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::proxies::ProxyRuntime;
 
 async fn harness() -> TestHarness {
@@ -87,7 +87,7 @@ fn save_dns(id: Option<u64>, servers: &str) -> String {
 }
 
 // The saved list's id, and the list as it came back.
-fn saved_dns(result: &async_graphql::Response) -> (u64, serde_json::Value) {
+fn saved_dns(result: &graphql_turbo::Response) -> (u64, serde_json::Value) {
     assert_no_errors(result);
     let data = response_data(result);
     (
@@ -109,7 +109,7 @@ async fn a_wireguard_proxys_dns_servers_are_kept_by_an_update_without_them() {
     }}) {{ id dnsServers }} }}"#
         )
     };
-    let saved = |result: &async_graphql::Response| {
+    let saved = |result: &graphql_turbo::Response| {
         assert_no_errors(result);
         let data = response_data(result);
         (
@@ -263,7 +263,7 @@ async fn dns_servers_come_back_as_they_were_given() {
 #[tokio::test]
 async fn a_dns_server_list_no_resolver_could_use_is_refused() {
     let h = harness().await;
-    let refused = |result: &async_graphql::Response| {
+    let refused = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         serde_json::to_value(&result.errors[0]).unwrap()["extensions"]["code"]
             .as_str()
@@ -444,7 +444,7 @@ async fn a_wireguard_proxy_keeps_nat_pmp_or_a_forwarded_port() {
     }}) {{ natpmp forwardedPort }} }}"#
         )
     };
-    let saved = |result: &async_graphql::Response| {
+    let saved = |result: &graphql_turbo::Response| {
         assert_no_errors(result);
         let data = response_data(result);
         (
@@ -585,7 +585,7 @@ async fn a_proxy_test_answers_with_a_code() {
     ) {{ leg egressId carrierIds proxyId success code message params failingProxyId }} }}"#
         )
     };
-    let refused = |result: &async_graphql::Response| {
+    let refused = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         serde_json::to_value(&result.errors[0]).unwrap()["extensions"]["code"].clone()
     };
@@ -685,7 +685,7 @@ async fn a_test_says_how_its_host_was_resolved() {
     );
     assert_eq!(resolution["connectedAddress"], serde_json::Value::Null);
     assert_eq!(resolution["error"], serde_json::Value::Null);
-    let sdl = weaver_server_api::export_schema_sdl();
+    let sdl = weaver_server_api::export_schema_sdl().unwrap();
     let codes = sdl
         .split("enum LookupErrorCode {")
         .nth(1)
@@ -871,7 +871,7 @@ async fn a_test_says_the_wire_and_trust_of_its_dns_servers() {
         validated["error"],
         serde_json::json!({ "code": "DNSSEC_UNAVAILABLE" })
     );
-    let sdl = weaver_server_api::export_schema_sdl();
+    let sdl = weaver_server_api::export_schema_sdl().unwrap();
     let outcomes = sdl
         .split("enum LookupTrust {")
         .nth(1)
@@ -892,7 +892,7 @@ async fn a_test_refuses_a_route_its_save_would_refuse_before_dialling() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         (
@@ -980,7 +980,7 @@ async fn a_dns_server_test_refuses_a_route_its_save_would_refuse_before_dialling
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         (
@@ -1434,7 +1434,7 @@ async fn a_posting_route_is_saved_read_back_kept_cleared_and_deleted() {
 #[tokio::test]
 async fn a_proxy_selects_a_proxy_name_profile_for_its_own_address() {
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         (
@@ -1462,7 +1462,7 @@ async fn a_proxy_selects_a_proxy_name_profile_for_its_own_address() {
         code(&h.execute(&profile("")).await).0,
         "DNS_PROFILE_KIND_REQUIRED"
     );
-    let saved = |result: &async_graphql::Response| {
+    let saved = |result: &graphql_turbo::Response| {
         assert_no_errors(result);
         let data = response_data(result);
         assert!(data["saveDnsProfile"]["kind"].is_string());
@@ -1677,7 +1677,7 @@ async fn dns_profiles_of_one_kind_are_system_then_that_kind() {
 #[tokio::test]
 async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
+    let code = |result: &graphql_turbo::Response| {
         assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
         let error = serde_json::to_value(&result.errors[0]).unwrap();
         error["extensions"]["code"].as_str().unwrap().to_owned()
@@ -1802,7 +1802,7 @@ async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
         )
     };
 
-    // Only a torrent route reaches it.
+    // The Default outbound route does not reach it.
     assert_eq!(
         code(
             &h.execute(&save("OUTBOUND", format!("{{ proxy: {i2p} }}")))
@@ -1836,16 +1836,10 @@ async fn an_i2p_proxy_keeps_its_tunnels_and_serves_torrent_routes_only() {
 }
 
 // An I2P proxy is External unless told otherwise, and keeps its mode across
-// an update that leaves it out. Built-in, with no host or port, is refused
-// by its code. Another kind has no mode.
+// an update that leaves it out. A built-in proxy has no SAM endpoint.
 #[tokio::test]
-async fn an_i2p_proxy_is_external_and_built_in_is_refused() {
+async fn an_i2p_proxy_is_external_until_built_in_is_selected() {
     let h = harness().await;
-    let code = |result: &async_graphql::Response| {
-        assert_eq!(result.errors.len(), 1, "{:?}", result.errors);
-        let error = serde_json::to_value(&result.errors[0]).unwrap();
-        error["extensions"]["code"].as_str().unwrap().to_owned()
-    };
     let result = h
         .execute(
             r#"mutation { saveProxyProfile(input: {
@@ -1872,23 +1866,46 @@ async fn an_i2p_proxy_is_external_and_built_in_is_refused() {
         "EXTERNAL"
     );
 
-    for id in [String::new(), format!("id: {i2p}, ")] {
-        let result = h
-            .execute(&format!(
-                r#"mutation {{ saveProxyProfile({id}input: {{
-        name: "own", kind: I2P, enabled: true, host: "", port: 0, i2pMode: BUILT_IN
-    }}) {{ id }} }}"#
-            ))
-            .await;
-        assert_eq!(code(&result), "I2P_BUILTIN_UNAVAILABLE", "{id}");
+    // The first is refused by its code until a route and a DNS profile are
+    // confirmed with it, and the confirmation is for nothing else.
+    let save = |id: &str, enabled: bool, confirmed: &str| {
+        format!(
+            r#"mutation {{ saveProxyProfile({id}input: {{
+        name: "own {id}", kind: I2P, enabled: {enabled}, host: "", port: 0, i2pMode: BUILT_IN
+    }}{confirmed}) {{ id i2pMode }} }}"#
+        )
+    };
+    let confirmed = ", i2pFirstEnable: { egressId: 0, proxyIds: [], dnsProfileId: 0 }";
+    for (mutation, code) in [
+        (save("", true, ""), "I2P_ROUTE_AND_DNS_UNCONFIRMED"),
+        (save("", false, confirmed), "INVALID_INPUT"),
+    ] {
+        let refused = serde_json::to_value(&h.execute(&mutation).await).unwrap();
+        assert_eq!(
+            refused["errors"][0]["extensions"]["code"], code,
+            "{refused}"
+        );
+    }
+    for (id, confirmed) in [("", confirmed), (&*format!("id: {i2p}, "), "")] {
+        let result = h.execute(&save(id, true, confirmed)).await;
+        assert_no_errors(&result);
+        assert_eq!(
+            response_data(&result)["saveProxyProfile"]["i2pMode"],
+            "BUILT_IN"
+        );
     }
     let result = h
         .execute("{ proxyProfiles { id i2pMode host port } }")
         .await;
     assert_no_errors(&result);
-    assert_eq!(
-        response_data(&result)["proxyProfiles"],
-        serde_json::json!([{ "id": i2p, "i2pMode": "EXTERNAL", "host": "127.0.0.1", "port": 7656 }])
+    let data = response_data(&result);
+    let profiles = data["proxyProfiles"].as_array().unwrap();
+    assert_eq!(profiles.len(), 2);
+    assert!(profiles.iter().any(|p| p["id"] == i2p));
+    assert!(
+        profiles
+            .iter()
+            .all(|p| p["i2pMode"] == "BUILT_IN" && p["host"] == "" && p["port"] == 0)
     );
 
     // Another kind has no mode, and one given to it is dropped.

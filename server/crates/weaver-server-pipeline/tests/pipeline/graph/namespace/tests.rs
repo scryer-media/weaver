@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::sync::Mutex;
+use weaver_server_db::persistence::store_fault::{SqlCause, StoreFault};
 use weaver_server_disk::operations::disk::volume::LoopSite;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::holds::{HoldBudgets, ScratchHold};
 
@@ -389,11 +391,20 @@ impl Segments for Source {
     }
 }
 
+// What the pretend set does with a fix it set aside.
+#[derive(Clone, Copy)]
+enum SetAside {
+    Kept,
+    Left,
+}
+
 // What the pretend recovery set saw: its evidence, and what it read when
 // asked to repair, and what happens between its two reads.
 #[derive(Default)]
 struct Seen {
     report_error: bool,
+    // Whether it sets its fix aside first, and what becomes of that.
+    aside: Option<SetAside>,
     proof: Option<ByteRange>,
     fed: Vec<Segment>,
     read: Option<Vec<u8>>,
@@ -679,8 +690,33 @@ impl Par {
         if access.read(member, fix.read, &mut bytes) {
             self.seen.lock().unwrap().read = Some(bytes);
         }
-        access.write_repaired(member, fix.fix.0, fix.fix.1);
-        RepairOutcome::Repaired { slices: 1 }
+        let short = RepairOutcome::Impossible {
+            damaged: 1,
+            reachable: 1,
+        };
+        let (at, bytes) = fix.fix;
+        let held = self.seen.lock().unwrap().aside;
+        let Some(held) = held else {
+            access.write_repaired(member, at, bytes);
+            return RepairOutcome::Repaired { slices: 1 };
+        };
+        let length = bytes.len() as u64;
+        let Some(aside) = access.set_aside(length) else {
+            return short;
+        };
+        if !access.write_aside(&aside, 0, bytes) {
+            return RepairOutcome::Waiting;
+        }
+        let mut back = Vec::new();
+        assert!(access.read_aside(&aside, ByteRange::new(0, length), &mut back));
+        assert_eq!(back, bytes);
+        match held {
+            SetAside::Kept => {
+                access.keep_aside(aside, member, length);
+                RepairOutcome::Repaired { slices: 1 }
+            }
+            SetAside::Left => short,
+        }
     }
 }
 
@@ -715,7 +751,7 @@ impl Job {
         let accountant = Arc::new(HoldsAccountant::new(budgets));
         let mut writer = NamespaceWriter::new(
             1,
-            dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(dir.path().to_path_buf()),
             Arc::clone(&accountant),
             CapacityReader::unknown(),
         );
@@ -1079,7 +1115,7 @@ fn holds_paged_out_at_a_stop_read_back_in_a_writer_rebuilt_from_their_records() 
         &mut job.writer,
         NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             Arc::clone(&job.accountant),
             CapacityReader::unknown(),
         ),
@@ -1273,7 +1309,7 @@ fn a_job_whose_holds_find_the_budgets_full_spills_and_the_first_keeps_its_own() 
     second.accountant = Arc::clone(&first.accountant);
     second.writer = NamespaceWriter::new(
         2,
-        second.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(second.dir.path().to_path_buf()),
         Arc::clone(&first.accountant),
         CapacityReader::unknown(),
     );
@@ -1353,7 +1389,7 @@ fn holds_restored_under_a_lower_ceiling_come_back_on_file() {
         &mut job.writer,
         NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             lower,
             CapacityReader::unknown(),
         ),
@@ -1405,7 +1441,7 @@ fn restarted(job: &mut Job, accountant: Arc<HoldsAccountant>, records: &[HoldRec
         &mut job.writer,
         NamespaceWriter::new(
             1,
-            job.dir.path().to_path_buf(),
+            weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
             accountant,
             CapacityReader::unknown(),
         ),
@@ -2046,7 +2082,9 @@ fn a_member_closes_exactly_when_covered_at_its_length() {
     let length = std::fs::metadata(job.dir.path().join("video.mkv"))
         .unwrap()
         .len();
-    let sized = weaver_server_disk::pipeline::graph::sparse::sizes_files_in(job.dir.path());
+    let sized = weaver_server_disk::pipeline::graph::sparse::sizes_files_in(&Location::local(
+        job.dir.path(),
+    ));
     assert_eq!(length, if sized { 9 } else { 3 });
     job.send(member, 6, b"end", Provenance::Fresh);
     assert!(job.is_open(NodeId::ROOT, member));
@@ -2401,7 +2439,7 @@ fn a_name_a_discarded_file_sat_at_is_free_once_its_checkpoint_commits() {
 fn a_discarded_leaf_with_no_file_takes_no_newer_file_at_its_path() {
     let mut job = Job::new(PLENTY);
     let name = crate::pipeline::graph::envelope::envelope_name(NodeId(2), 1);
-    let leaf = Leaf::at(job.dir.path(), &name);
+    let leaf = Leaf::at(&Location::local(job.dir.path()), &name);
     job.writer.discard(leaf).expect("discard");
     let path = job.dir.path().join(&name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -2416,7 +2454,7 @@ fn a_discarded_leaf_with_no_file_takes_no_newer_file_at_its_path() {
 fn a_discarded_leaf_with_no_file_leaves_a_newer_file_already_at_its_path() {
     let mut job = Job::new(PLENTY);
     let name = crate::pipeline::graph::envelope::envelope_name(NodeId(2), 1);
-    let leaf = Leaf::at(job.dir.path(), &name);
+    let leaf = Leaf::at(&Location::local(job.dir.path()), &name);
     let path = job.dir.path().join(&name);
     std::fs::create_dir_all(path.parent().unwrap()).unwrap();
     std::fs::write(&path, b"next").unwrap();
@@ -2464,7 +2502,7 @@ fn a_new_repair_leaf_cannot_outlive_its_uncommitted_name_during_a_move() {
     job.tree.rebuild_names();
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -2564,7 +2602,7 @@ fn a_committed_leaf_move_rejects_an_unowned_destination() {
 fn an_exclusive_leaf_move_preserves_case_only_renaming() {
     let directory = tempfile::tempdir().unwrap();
     std::fs::write(directory.path().join("BEACON.BIN"), b"owned").unwrap();
-    let mut leaf = Leaf::found(directory.path(), "BEACON.BIN").unwrap();
+    let mut leaf = Leaf::found(&Location::local(directory.path()), "BEACON.BIN").unwrap();
     // The name ledger intentionally keeps an already-equivalent spelling.
     // Exercise the filesystem operation with an actual leaf move intent.
     leaf.intend("beacon.bin");
@@ -2593,7 +2631,7 @@ fn a_file_waits_off_a_name_another_file_still_sits_at() {
     let (first, second) = (MemberId(1), MemberId(2));
     for (member, name, bytes) in [(first, "x.bin", b"alpha"), (second, "y.bin", b"bravo")] {
         std::fs::write(job.dir.path().join(name), bytes).expect("file");
-        let leaf = Leaf::found(job.dir.path(), name).unwrap();
+        let leaf = Leaf::found(&Location::local(job.dir.path()), name).unwrap();
         job.writer
             .files_mut(NodeId::ROOT)
             .leaves
@@ -2626,12 +2664,12 @@ fn delivery_releases_partial_and_retired_files_without_changing_their_bytes() {
     let mut job = Job::new(PLENTY);
     let member = job.member("partial.bin", Some(10));
     job.send(member, 0, b"front", Provenance::Fresh);
-    let mut retired = Leaf::at(job.dir.path(), "retired.bin");
+    let mut retired = Leaf::at(&Location::local(job.dir.path()), "retired.bin");
     retired
         .write(LoopSite::LeafWrite, 0, b"old", None, false)
         .unwrap();
     job.writer.discard(retired).unwrap();
-    let mut scratch = Leaf::at(job.dir.path(), ".weaver-chunks/scratch");
+    let mut scratch = Leaf::at(&Location::local(job.dir.path()), ".weaver-chunks/scratch");
     scratch
         .write(LoopSite::LeafWrite, 0, b"held", None, false)
         .unwrap();
@@ -2691,11 +2729,14 @@ fn a_name_a_waiting_move_wants_is_held_for_it() {
     job.writer
         .files_mut(NodeId::ROOT)
         .leaves
-        .insert(first, Leaf::at(job.dir.path(), "x.bin"));
+        .insert(first, Leaf::at(&Location::local(job.dir.path()), "x.bin"));
     job.writer.intend(NodeId::ROOT, first, "y.bin");
-    let leaf = job
-        .writer
-        .new_leaf((NodeId::ROOT, second), "y.bin", false, job.dir.path());
+    let leaf = job.writer.new_leaf(
+        (NodeId::ROOT, second),
+        "y.bin",
+        false,
+        &weaver_server_disk::store::Location::local(job.dir.path()),
+    );
     job.writer
         .files_mut(NodeId::ROOT)
         .leaves
@@ -2714,19 +2755,22 @@ fn a_left_name_and_the_names_under_it_stay_shut_until_recorded() {
     let mut job = Job::new(PLENTY);
     let first = MemberId(1);
     std::fs::write(job.dir.path().join("box"), b"alpha").expect("file");
-    job.writer
-        .files_mut(NodeId::ROOT)
-        .leaves
-        .insert(first, Leaf::found(job.dir.path(), "box").unwrap());
+    job.writer.files_mut(NodeId::ROOT).leaves.insert(
+        first,
+        Leaf::found(&Location::local(job.dir.path()), "box").unwrap(),
+    );
     job.writer.intend(NodeId::ROOT, first, "crate.bin");
     job.writer.recorded(1);
     assert!(job.writer.commit_moves(&mut job.tree, 1).expect("commit"));
     assert_eq!(job.file("crate.bin"), b"alpha");
     assert!(job.writer.moves.is_empty());
     for (member, name) in [(MemberId(2), "box"), (MemberId(3), "box/inner.bin")] {
-        let leaf = job
-            .writer
-            .new_leaf((NodeId::ROOT, member), name, false, job.dir.path());
+        let leaf = job.writer.new_leaf(
+            (NodeId::ROOT, member),
+            name,
+            false,
+            &weaver_server_disk::store::Location::local(job.dir.path()),
+        );
         assert!(
             leaf.name().starts_with(weaver_graph::names::INTERNAL_DIR),
             "{name}"
@@ -2736,9 +2780,12 @@ fn a_left_name_and_the_names_under_it_stay_shut_until_recorded() {
     assert!(job.writer.commit_moves(&mut job.tree, 2).expect("commit"));
     assert!(!job.writer.moves_waiting());
     for (member, name) in [(MemberId(4), "box"), (MemberId(5), "box/inner.bin")] {
-        let leaf = job
-            .writer
-            .new_leaf((NodeId::ROOT, member), name, false, job.dir.path());
+        let leaf = job.writer.new_leaf(
+            (NodeId::ROOT, member),
+            name,
+            false,
+            &weaver_server_disk::store::Location::local(job.dir.path()),
+        );
         assert_eq!(leaf.name(), name);
     }
 }
@@ -2796,7 +2843,7 @@ fn a_restore_finds_a_file_opened_while_a_move_waited_at_its_name() {
 
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3035,7 +3082,7 @@ fn an_envelope_on_disk_reads_through_the_root_only_after_its_ownership_is_restor
     let file = job.writer.file_state(child, MemberId(0));
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3065,7 +3112,7 @@ fn a_deleted_output_does_not_hide_the_surviving_committed_envelope() {
     let file = job.writer.file_state(child, MemberId(0));
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3113,7 +3160,7 @@ fn give_back_retains_the_unreplayed_leaf_without_adopting_sparse_holes() {
             )
             .unwrap();
         let original = job.writer.files[&NodeId::ROOT].leaves[&member]
-            .path()
+            .location()
             .to_path_buf();
         let record = job
             .tree
@@ -3152,7 +3199,11 @@ fn give_back_retains_the_unreplayed_leaf_without_adopting_sparse_holes() {
         assert_eq!(record.coverage.covered(ByteRange::new(HEADER, 10)), !sparse);
         assert_eq!(record.closed, !sparse);
         let leaf = &job.writer.files[&NodeId::ROOT].leaves[&member];
-        assert_eq!(leaf.path(), original, "handover keeps the recorded source");
+        assert_eq!(
+            *leaf.location(),
+            original,
+            "handover keeps the recorded source"
+        );
         let mut actual = Vec::new();
         leaf.read(LoopSite::LeafWrite, 0, 12, &mut actual).unwrap();
         assert_eq!(&actual[..HEADER as usize], SIGNATURE);
@@ -3187,7 +3238,7 @@ fn give_back_does_not_retain_a_truncated_leaf_tail() {
     leaf.close(LoopSite::LeafWrite, 12, false).unwrap();
     std::fs::OpenOptions::new()
         .write(true)
-        .open(leaf.path())
+        .open(leaf.location())
         .unwrap()
         .set_len(9)
         .unwrap();
@@ -3239,7 +3290,7 @@ fn give_back_reports_a_missing_recorded_leaf_without_discarding_the_source_recor
         .get_mut(&member)
         .unwrap();
     leaf.close(LoopSite::LeafWrite, 12, false).unwrap();
-    std::fs::remove_file(leaf.path()).unwrap();
+    std::fs::remove_file(leaf.location()).unwrap();
 
     assert!(
         job.writer
@@ -3267,7 +3318,7 @@ fn a_member_given_back_after_a_restore_holds_only_what_its_envelope_kept() {
     assert_eq!(kept.len(), 1);
     job.writer = NamespaceWriter::new(
         1,
-        job.dir.path().to_path_buf(),
+        weaver_server_disk::store::Location::local(job.dir.path().to_path_buf()),
         Arc::clone(&job.accountant),
         CapacityReader::unknown(),
     );
@@ -3978,14 +4029,40 @@ fn a_member_given_back_logs_object_refused() {
     );
 }
 
+#[test]
+fn a_listing_over_the_entry_limit_fails_the_job() {
+    use crate::pipeline::extraction::ExtractionRejectionReason;
+    let mut job = Job::new(PLENTY);
+    let (_, child) = bound_store(&mut job);
+    let mut build = job.build();
+    let refused = job.writer.said(
+        &mut job.tree,
+        &mut build,
+        &Source,
+        child,
+        Emit::Refuse(Why::TooMany {
+            entries: 6,
+            limit: 5,
+        }),
+        &mut job.out,
+    );
+    assert!(refused.is_err());
+    let refusal = job.writer.refusal().expect("refused");
+    assert_eq!(refusal.reason(), ExtractionRejectionReason::Entries);
+}
+
 // Every reason an object can give a member back for reaches the job's
 // events, with the member and the archive that gave it back; the same
 // reason again says nothing new. A volume refused as scattered is not
 // given back: it moves to the namespace above (`Why::gives_back`), and
-// says nothing.
+// says nothing. One of too many entries fails the job instead, as the
+// job's entry limit does (`a_listing_over_the_entry_limit_fails_the_job`).
 #[test]
 fn every_reason_a_member_is_given_back_for_is_noted_once() {
-    for why in crate::pipeline::graph::checkpoint::REASONS {
+    let given_back = crate::pipeline::graph::checkpoint::REASONS
+        .into_iter()
+        .filter(|why| !matches!(why, Why::TooMany { .. }));
+    for why in given_back {
         let mut job = Job::new(PLENTY);
         let (_, child) = bound_store(&mut job);
         for _ in 0..2 {
@@ -4111,8 +4188,23 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
         let _waiting = decoding.wait();
         tokio::time::advance(past).await;
     }
+    // A run that decodes on and writes nothing is held to it too.
+    let (inner, _) = job.tree.child_of(NodeId::ROOT, store).expect("the archive");
+    let decodes_on = |job: &mut Job| {
+        let mut build = job.build();
+        job.writer.said(
+            &mut job.tree,
+            &mut build,
+            &Source,
+            inner,
+            Emit::Passed { bytes: 1 },
+            &mut job.out,
+        )
+    };
+    assert!(decodes_on(&mut job).is_ok());
     tokio::time::advance(past).await;
     drop(decoding);
+    assert!(decodes_on(&mut job).is_err());
     let mut build = job.build();
     let refused = job.writer.deliver(
         &mut job.tree,
@@ -4130,6 +4222,50 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
             "WEAVER_EXTRACTION_REJECTED[deadline]: extraction exceeded the {DEADLINE} second deadline"
         )
     );
+}
+
+// What a run decodes of no member counts toward the job's output with what
+// is written, and a run that starts over counts it once.
+#[tokio::test]
+async fn bytes_decoded_of_no_member_count_toward_the_output_limit_once() {
+    use crate::pipeline::extraction::{ExtractionLimits, ExtractionRejectionReason};
+    use crate::post_processing::model::PostProcessingSettings;
+
+    let mut limits = ExtractionLimits::unbounded();
+    limits.max_ratio = 1;
+    limits.ratio_floor_bytes = 100;
+    let policy = PostProcessingSettings {
+        unacceptable_extensions: Vec::new(),
+        ..PostProcessingSettings::default()
+    };
+    let mut job = Job::new(PLENTY);
+    job.writer = job.writer.capped(Caps::new(
+        Arc::new(limits),
+        crate::pipeline::graph::limits::known_policy(policy),
+        Vec::new(),
+    ));
+    let store = job.member("show.rar", None);
+    job.send(store, 0, SIGNATURE, Provenance::Fresh);
+    let (run, _) = job.tree.child_of(NodeId::ROOT, store).expect("the archive");
+    let passed = |job: &mut Job, bytes: u64| {
+        let mut build = job.build();
+        job.writer.said(
+            &mut job.tree,
+            &mut build,
+            &Source,
+            run,
+            Emit::Passed { bytes },
+            &mut job.out,
+        )
+    };
+    job.writer.run_starts(run);
+    assert!(passed(&mut job, 60).is_ok());
+    job.writer.run_starts(run);
+    assert!(passed(&mut job, 60).is_ok());
+    assert!(passed(&mut job, 40).is_ok());
+    assert!(passed(&mut job, 1).is_err());
+    let refusal = job.writer.refusal().expect("refused");
+    assert_eq!(refusal.reason(), ExtractionRejectionReason::Ratio);
 }
 
 // Time the job spends paused is not extraction: a decoder that executes
@@ -4223,7 +4359,10 @@ fn names_placed_while_the_policy_is_unreadable_are_judged_once_it_reads() {
                     ..PostProcessingSettings::default()
                 }))
             } else {
-                Err("database is locked".into())
+                Err(crate::StateError::Database(StoreFault::Injected {
+                    cause: SqlCause::Busy,
+                    words: "database is locked",
+                }))
             }
         })
     };
@@ -4239,13 +4378,16 @@ fn names_placed_while_the_policy_is_unreadable_are_judged_once_it_reads() {
 
     let unread = job.writer.learn_policy();
     assert_eq!(
-        unread,
-        Err("The Unacceptable extensions setting could not be read: database is locked".into())
+        unread.map_err(|error| error.to_string()),
+        Err(
+            "The Unacceptable extensions setting could not be read: database error: database is locked"
+                .into()
+        )
     );
     assert!(job.writer.refusal().is_none());
 
     readable.store(true, Ordering::SeqCst);
-    assert_eq!(job.writer.learn_policy(), Ok(()));
+    assert!(job.writer.learn_policy().is_ok());
     let refusal = job.writer.refusal().expect("the waiting name is refused");
     assert_eq!(refusal.reason(), ExtractionRejectionReason::ContentPolicy);
     assert_eq!(
@@ -4279,7 +4421,10 @@ fn nothing_opens_until_the_policy_reads_and_then_only_what_it_does_not_list() {
                         ..PostProcessingSettings::default()
                     }))
                 } else {
-                    Err("database is locked".into())
+                    Err(crate::StateError::Database(StoreFault::Injected {
+                        cause: SqlCause::Busy,
+                        words: "database is locked",
+                    }))
                 }
             })
         };
@@ -4316,7 +4461,7 @@ fn nothing_opens_until_the_policy_reads_and_then_only_what_it_does_not_list() {
         );
 
         readable.store(true, Ordering::SeqCst);
-        assert_eq!(job.writer.learn_policy(), Ok(()));
+        assert!(job.writer.learn_policy().is_ok());
         let mut build = job.build();
         job.writer
             .rule_known(&mut job.tree, &mut build, &Source, &mut job.out)
@@ -4370,7 +4515,10 @@ fn on_disk(reader: &CapacityReader, reserve: u64, inner: u64) -> Job {
             crate::pipeline::graph::limits::known_policy(Default::default()),
             Vec::new(),
         ))
-        .delivering_to(dir, reader.clone());
+        .delivering_to(
+            weaver_server_disk::store::Location::local(dir),
+            reader.clone(),
+        );
     job
 }
 

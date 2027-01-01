@@ -6,7 +6,8 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    sync::Arc,
+    net::SocketAddr,
+    sync::{Arc, Weak},
     time::{Duration, Instant},
 };
 
@@ -21,6 +22,9 @@ use crate::peer_protocol::{
     extended::{
         ExtendedMessage, PeerExtendedMessageIds,
         handshake::ExtendedHandshake,
+        i2p_dht::I2pDhtPorts,
+        i2p_pex::I2pPex,
+        ut_holepunch::UtHolepunch,
         ut_metadata::{UtMetadata, UtMetadataData},
         ut_pex::UtPex,
     },
@@ -39,6 +43,7 @@ use crate::{
 use futures::TryFutureExt;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
+use tokio::sync::mpsc::{UnboundedReceiver, UnboundedSender, unbounded_channel};
 use tokio::time::timeout;
 use tracing::{Instrument, debug, trace, trace_span};
 
@@ -166,6 +171,17 @@ pub trait PeerConnectionHandler {
     /// the blocks the connection queued for it (libtorrent's `bw_disk`
     /// state). A handler that queues nothing never waits.
     async fn disk_room(&self) {}
+    /// Where the connection's reads stand, for a handler whose second tick
+    /// times them out: a read then takes no timer. A handler with none
+    /// gives each read a timer of its own.
+    fn read_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        None
+    }
+    /// Where the connection's writes stand, as [`Self::read_watch`] has
+    /// its reads: a write that waits then takes no timer either.
+    fn write_watch(&self) -> Option<&crate::read_buf::IoWatch> {
+        None
+    }
     fn on_uploaded_bytes(&self, bytes: u32);
     /// One write handed the connection's writer `bytes` of block payload,
     /// each block already told to [`Self::on_uploaded_bytes`]. Told once per
@@ -278,9 +294,9 @@ pub trait PeerConnectionHandler {
     fn dht_port(&self) -> Option<u16> {
         None
     }
-    /// The answers to the peer's requests queued and not yet written. While
+    /// The answers to the peer's messages queued and not yet written. While
     /// they hold [`ANSWER_BACKLOG_LIMIT`] bytes or more, nothing more is read
-    /// from the peer. A handler that answers no requests has none.
+    /// from the peer. A handler that answers nothing has none.
     fn answers(&self) -> Option<&AnswerBacklog> {
         None
     }
@@ -292,7 +308,7 @@ pub trait PeerConnectionHandler {
     }
 }
 
-/// The most bytes of answers to a peer's requests that may wait for the
+/// The most bytes of answers to a peer's messages that may wait for the
 /// writer before the connection stops reading from the peer. libtorrent
 /// bounds none of these: a hash request is answered at once whatever its
 /// send buffer holds (bt_peer_connection.cpp:1162-1233, v2.0.15), as is a
@@ -309,13 +325,20 @@ pub(crate) const ANSWER_BACKLOG_LIMIT: usize = 500 * 1024;
 pub struct AnswerBacklog {
     bytes: std::sync::atomic::AtomicUsize,
     drained: tokio::sync::Notify,
+    // The most bytes queued at once, for a test to read.
+    #[cfg(test)]
+    most: std::sync::atomic::AtomicUsize,
 }
 
 impl AnswerBacklog {
-    /// `answer` is queued for the writer.
-    pub(crate) fn queued(&self, answer: &Answer) {
-        self.bytes
-            .fetch_add(answer.wire_len(), std::sync::atomic::Ordering::AcqRel);
+    /// Answers of `bytes` in all are queued for the writer.
+    fn queued(&self, bytes: usize) {
+        let _held = self
+            .bytes
+            .fetch_add(bytes, std::sync::atomic::Ordering::AcqRel);
+        #[cfg(test)]
+        self.most
+            .fetch_max(_held + bytes, std::sync::atomic::Ordering::AcqRel);
     }
 
     /// Answers of `bytes` in all left the queue, written or dropped.
@@ -329,6 +352,12 @@ impl AnswerBacklog {
             |held| Some(held.saturating_sub(bytes)),
         );
         self.drained.notify_waiters();
+    }
+
+    /// The most bytes queued at once so far.
+    #[cfg(test)]
+    pub(crate) fn most(&self) -> usize {
+        self.most.load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// The bytes queued now.
@@ -350,30 +379,62 @@ impl AnswerBacklog {
     }
 }
 
-/// An answer to one of the peer's requests, counted in its connection's
-/// [`AnswerBacklog`] while it waits for the writer.
+/// A message queued because of what the peer sent, counted in its
+/// connection's [`AnswerBacklog`] while it waits for the writer. What a
+/// message of the peer's brings about is one of these, never one of the
+/// messages [`PeerTx`] sends of our own accord.
 #[derive(Debug)]
 pub enum Answer {
     /// A Reject of a block request (BEP 6).
     Reject(Request),
     HashReject(HashRequest),
     Hashes(Hashes<ByteBufOwned>),
-    /// A piece of the metadata (BEP 9).
+    /// A piece of the metadata, or a Reject of a request for one (BEP 9).
     Metadata(UtMetadata<ByteBufOwned>),
+    Choke,
+    Unchoke,
+    /// A piece the peer may fetch while choked (BEP 6), on its first
+    /// Interested.
+    AllowedFast(u32),
+    /// We want something of what the peer says it has.
+    Interested,
+    NotInterested,
+    /// The next piece a super-seeded peer is handed, once it has the last.
+    SuperSeed(u32),
+    /// Our DHT node's port (BEP 5).
+    Port(u16),
+    /// Our I2P DHT node's ports.
+    I2pDht(I2pDhtPorts),
+    /// The answer to the peer's rendezvous (BEP 55).
+    Holepunch(UtHolepunch),
+    /// The peer at the address asked to be introduced to this one, which is
+    /// told to connect to it: counted in that peer's backlog, not in this
+    /// one's ([`PeerTx::introduction`]).
+    Introduction {
+        addr: SocketAddr,
+        // Kept for its drop alone.
+        _charge: Charge,
+    },
 }
 
 impl Answer {
     /// The bytes the answer takes on the wire, near enough: its frame
-    /// header, fixed fields and payload.
+    /// header, fixed fields and payload. None for one counted elsewhere.
     pub(crate) fn wire_len(&self) -> usize {
         match self {
-            Self::Reject(_) => 17,
+            Self::Choke | Self::Unchoke | Self::Interested | Self::NotInterested => 5,
+            Self::Port(_) => 7,
+            Self::AllowedFast(_) | Self::SuperSeed(_) => 9,
+            Self::Reject(_) => REQUEST_LEN,
+            Self::Holepunch(_) => HOLEPUNCH_LEN,
+            Self::I2pDht(_) => 36,
             Self::HashReject(_) => 53,
             Self::Hashes(hashes) => 53 + hashes.hashes.as_ref().len(),
             Self::Metadata(utm) => match utm.as_borrowed() {
                 UtMetadata::Data(data) => 64 + data.len(),
                 _ => 64,
             },
+            Self::Introduction { .. } => 0,
         }
     }
 
@@ -382,17 +443,27 @@ impl Answer {
         out: &mut [u8],
         ext_msg_ids: &dyn Fn() -> PeerExtendedMessageIds,
     ) -> std::result::Result<usize, SerializeError> {
-        match self {
-            Self::Reject(request) => Message::Reject(*request).serialize(out, ext_msg_ids),
-            Self::HashReject(request) => Message::HashReject(*request).serialize(out, ext_msg_ids),
-            Self::Hashes(hashes) => {
-                Message::Hashes(hashes.as_borrowed()).serialize(out, ext_msg_ids)
-            }
+        let message = match self {
+            Self::Reject(request) => Message::Reject(*request),
+            Self::HashReject(request) => Message::HashReject(*request),
+            Self::Hashes(hashes) => Message::Hashes(hashes.as_borrowed()),
             Self::Metadata(utm) => {
                 Message::Extended(ExtendedMessage::UtMetadata(utm.as_borrowed()))
-                    .serialize(out, ext_msg_ids)
             }
-        }
+            Self::Choke => Message::Choke,
+            Self::Unchoke => Message::Unchoke,
+            Self::AllowedFast(piece) => Message::AllowedFast(*piece),
+            Self::Interested => Message::Interested,
+            Self::NotInterested => Message::NotInterested,
+            Self::SuperSeed(piece) => Message::Have(*piece),
+            Self::Port(port) => Message::Port(*port),
+            Self::I2pDht(ports) => Message::Extended(ExtendedMessage::I2pDht(*ports)),
+            Self::Holepunch(message) => Message::Extended(ExtendedMessage::UtHolepunch(*message)),
+            Self::Introduction { addr, .. } => {
+                Message::Extended(ExtendedMessage::UtHolepunch(UtHolepunch::Connect(*addr)))
+            }
+        };
+        message.serialize(out, ext_msg_ids)
     }
 }
 
@@ -403,14 +474,205 @@ impl Answer {
     }
 }
 
+// The longest holepunch message: its frame and extension header, its type,
+// an IPv6 address and its kind, a port and an error code.
+const HOLEPUNCH_LEN: usize = 6 + 2 + 16 + 2 + 4;
+
+// A request for a block, and the Reject of one: the frame and message ids,
+// the piece, the offset and the length.
+const REQUEST_LEN: usize = 4 + 1 + 3 * 4;
+
+/// What something queued takes of a connection's backlog, another's or its
+/// own, given back once it is dropped: taken by the writer it waited for, or
+/// left in the queue of a connection that ended.
+#[derive(Debug)]
+pub struct Charge {
+    // Weak, so what waits in a queue holds neither that queue nor another's
+    // open.
+    to: Weak<Outgoing>,
+    bytes: usize,
+}
+
+impl Drop for Charge {
+    fn drop(&mut self) {
+        if let Some(to) = self.to.upgrade() {
+            to.answers.written(self.bytes);
+        }
+    }
+}
+
+#[derive(Debug)]
+struct Outgoing {
+    queue: UnboundedSender<WriterRequest>,
+    answers: AnswerBacklog,
+}
+
+/// A connection's queue to its writer, with the backlog of its answers. What
+/// a peer's message brings about is queued by [`Self::answer`] alone, which
+/// counts it; the rest are what we send of our own accord, one method each,
+/// so that nothing else can be queued uncounted. Each is false once the
+/// writer is gone.
+#[derive(Debug, Clone)]
+pub struct PeerTx(Arc<Outgoing>);
+
+impl PeerTx {
+    /// A connection's queue, and the end its writer takes.
+    pub(crate) fn channel() -> (Self, UnboundedReceiver<WriterRequest>) {
+        let (queue, rx) = unbounded_channel();
+        let answers = AnswerBacklog::default();
+        (Self(Arc::new(Outgoing { queue, answers })), rx)
+    }
+
+    /// The answers queued and not yet written.
+    pub(crate) fn answers(&self) -> &AnswerBacklog {
+        &self.0.answers
+    }
+
+    /// How many hold the queue open.
+    #[cfg(test)]
+    pub(crate) fn holders(&self) -> usize {
+        Arc::strong_count(&self.0)
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.0.queue.is_closed()
+    }
+
+    pub(crate) fn same_channel(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0)
+    }
+
+    fn send(&self, request: WriterRequest) -> bool {
+        self.0.queue.send(request).is_ok()
+    }
+
+    /// Queues `answer`, counted until it is written.
+    pub(crate) fn answer(&self, answer: Answer) -> bool {
+        self.0.answers.queued(answer.wire_len());
+        self.send(WriterRequest::Answer(answer))
+    }
+
+    /// The answer that tells another peer to connect to this connection's,
+    /// at `addr`, which asked for it: counted here until that peer's writer
+    /// takes it.
+    pub(crate) fn introduction(&self, addr: SocketAddr) -> Answer {
+        self.0.answers.queued(HOLEPUNCH_LEN);
+        Answer::Introduction {
+            addr,
+            _charge: Charge {
+                to: Arc::downgrade(&self.0),
+                bytes: HOLEPUNCH_LEN,
+            },
+        }
+    }
+
+    /// We ask for a block.
+    pub(crate) fn request(&self, request: Request) -> bool {
+        self.send(WriterRequest::Message(Message::Request(request)))
+    }
+
+    /// We take a request for a block back.
+    pub(crate) fn cancel(&self, request: Request) -> bool {
+        self.send(WriterRequest::Message(Message::Cancel(request)))
+    }
+
+    /// The peer's Choke or Reject took `requests` of ours back, and room was
+    /// made for as many new ones, while those taken back may wait to be
+    /// written still. They count as answers from now until the writer is
+    /// past all that is queued: a peer that takes requests back over and
+    /// over, reading none, is read no further. A request is counted nowhere
+    /// else, as the peer's request window bounds those outstanding.
+    pub(crate) fn requests_taken_back(&self, requests: usize) -> bool {
+        if requests == 0 {
+            return true;
+        }
+        let bytes = requests.saturating_mul(REQUEST_LEN);
+        self.0.answers.queued(bytes);
+        self.send(WriterRequest::TakenBack {
+            _charge: Charge {
+                to: Arc::downgrade(&self.0),
+                bytes,
+            },
+        })
+    }
+
+    /// We ask for hashes.
+    pub(crate) fn request_hashes(&self, request: HashRequest) -> bool {
+        self.send(WriterRequest::Message(Message::HashRequest(request)))
+    }
+
+    /// We ask for a piece of the metadata.
+    pub(crate) fn request_metadata(&self, piece: u32) -> bool {
+        self.send(WriterRequest::Message(Message::Extended(
+            ExtendedMessage::UtMetadata(UtMetadata::Request(piece)),
+        )))
+    }
+
+    /// We ask to be introduced to the peer at `addr` (BEP 55).
+    pub(crate) fn request_introduction(&self, addr: SocketAddr) -> bool {
+        self.send(WriterRequest::Message(Message::Extended(
+            ExtendedMessage::UtHolepunch(UtHolepunch::Rendezvous(addr)),
+        )))
+    }
+
+    /// We completed a piece.
+    pub(crate) fn have(&self, piece: u32) -> bool {
+        self.send(WriterRequest::Message(Message::Have(piece)))
+    }
+
+    /// We only upload the torrent now, or no longer only do.
+    pub(crate) fn upload_only(&self, enabled: bool) -> bool {
+        self.send(WriterRequest::Message(Message::Extended(
+            ExtendedMessage::UploadOnly(enabled),
+        )))
+    }
+
+    pub(crate) fn pex(&self, message: UtPex<ByteBufOwned>) -> bool {
+        self.send(WriterRequest::UtPex(message))
+    }
+
+    pub(crate) fn i2p_pex(&self, message: I2pPex<ByteBufOwned>) -> bool {
+        self.send(WriterRequest::I2pPex(message))
+    }
+
+    /// A block the peer's send buffer has room for: how many wait is bounded
+    /// apart, by the peer's upload ledger.
+    pub(crate) fn upload(&self, chunk: ChunkInfo) -> bool {
+        self.send(WriterRequest::ReadChunkRequest(chunk))
+    }
+
+    /// What we have, written again.
+    pub(crate) fn bitfield(&self) -> bool {
+        self.send(WriterRequest::Bitfield)
+    }
+
+    pub(crate) fn read_turns(&self, turns: ReadTurns) -> bool {
+        self.send(WriterRequest::ReadTurns(turns))
+    }
+
+    pub(crate) fn hand_over(&self) -> bool {
+        self.send(WriterRequest::HandOver)
+    }
+
+    pub(crate) fn disconnect(&self, why: anyhow::Result<()>) -> bool {
+        self.send(WriterRequest::Disconnect(why))
+    }
+}
+
 #[derive(Debug)]
 pub enum WriterRequest {
     Message(Message<'static>),
     UtPex(UtPex<ByteBufOwned>),
     /// An I2P PEX message; see [`crate::peer_protocol::extended::i2p_pex`].
-    I2pPex(crate::peer_protocol::extended::i2p_pex::I2pPex<ByteBufOwned>),
-    /// An answer to a request of the peer's; see [`AnswerBacklog`].
+    I2pPex(I2pPex<ByteBufOwned>),
+    /// An answer to a message of the peer's; see [`AnswerBacklog`].
     Answer(Answer),
+    /// Requests queued before this were taken back by the peer; see
+    /// [`PeerTx::requests_taken_back`]. Nothing is written for it.
+    TakenBack {
+        // Kept for its drop alone.
+        _charge: Charge,
+    },
     ReadChunkRequest(ChunkInfo),
     /// What we have, written again as the connection's first message is
     /// ([`PeerConnectionHandler::should_send_bitfield`],
@@ -559,16 +821,66 @@ pub(crate) struct PeerConnection<H> {
     transports: Transports,
     // An SSL torrent's: an outgoing connection is TLS under its CA.
     ssl: Option<Arc<SslTorrent>>,
+    // Whom an outgoing connection is dialled for.
+    caller: weaver_tunnel::i2p::session::Caller,
+}
+
+// The timers and timeouts connections set and make on this thread: a test
+// on a runtime of one thread reads how many a run of one sets, whatever
+// other tests' connections set at the same time.
+#[cfg(test)]
+thread_local! {
+    static TIMERS_SET: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    static TIMEOUTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+pub(crate) fn timers_set() -> usize {
+    TIMERS_SET.with(std::cell::Cell::get)
+}
+
+pub(crate) fn timer_set() {
+    #[cfg(test)]
+    TIMERS_SET.with(|set| set.set(set.get() + 1));
+}
+
+// A timeout's timer is set when what it bounds first waits: tokio's
+// `Timeout` polls it before its timer, and a timer is set on its first
+// poll.
+#[cfg(test)]
+fn counted<T>(fut: impl std::future::Future<Output = T>) -> impl std::future::Future<Output = T> {
+    let mut fut = Box::pin(fut);
+    let mut waited = false;
+    std::future::poll_fn(move |cx| {
+        let polled = fut.as_mut().poll(cx);
+        if polled.is_pending() && !std::mem::replace(&mut waited, true) {
+            timer_set();
+        }
+        polled
+    })
+}
+
+#[cfg(not(test))]
+fn counted<F: std::future::Future>(fut: F) -> F {
+    fut
+}
+
+// The timeouts connections make on this thread, set or not.
+#[cfg(test)]
+pub(crate) fn timeouts_made() -> usize {
+    TIMEOUTS_MADE.with(std::cell::Cell::get)
 }
 
 pub(crate) async fn with_timeout<T>(
-    name: &'static str,
+    step: crate::IoStep,
     timeout_value: Duration,
     fut: impl std::future::Future<Output = Result<T>>,
 ) -> crate::Result<T> {
-    match timeout(timeout_value, fut).await {
+    #[cfg(test)]
+    TIMEOUTS_MADE.with(|made| made.set(made.get() + 1));
+    match timeout(timeout_value, counted(fut)).await {
         Ok(v) => v,
-        Err(_) => Err(Error::Timeout(name)),
+        Err(_) => Err(Error::Timeout(step)),
     }
 }
 
@@ -971,17 +1283,90 @@ fn read_len(chunks: &[ChunkInfo]) -> u64 {
     chunks.iter().map(|chunk| u64::from(chunk.size)).sum()
 }
 
-/// Writes `buf` once its bytes are paid for. The timeout runs only while the
-/// socket is written, not while the quota is waited for.
+/// Writes `buf` once its bytes are paid for, `written` counting those the
+/// socket took however it ends. The timeout runs only while the socket is
+/// written, not while the quota is waited for.
 async fn send<H: PeerConnectionHandler>(
     quota: &mut Quota<'_, H>,
     write: &mut crate::mse::Outbound,
     buf: &mut [u8],
-    what: &'static str,
-    timeout: Duration,
+    written: &mut usize,
+    what: crate::read_buf::IoWait,
+    timeout: crate::read_buf::IoTimeout<'_>,
 ) -> Result<()> {
     quota.reserve(buf.len() as u64).await;
-    with_timeout(what, timeout, write.write_all(buf).map_err(Error::Write)).await
+    timeout
+        .bound(
+            what,
+            write.write_counted(buf, written).map_err(Error::Write),
+        )
+        .await
+}
+
+/// The frames of one write, in their order in it. However the connection
+/// ends, its writer stopping, or its task dropped, each frame the socket
+/// took whole is told to the handler, once; one it took part of is not.
+struct Batch<'a, H: PeerConnectionHandler> {
+    handler: &'a H,
+    frames: Vec<Framed>,
+    /// The bytes of the frames the socket took.
+    written: usize,
+    /// The blocks among the frames told, kept for its room.
+    sent: Vec<ChunkInfo>,
+}
+
+impl<'a, H: PeerConnectionHandler> Batch<'a, H> {
+    fn new(handler: &'a H) -> Self {
+        Self {
+            handler,
+            frames: Vec::new(),
+            written: 0,
+            sent: Vec::new(),
+        }
+    }
+
+    /// Tells the handler of the frames written, and is empty again.
+    fn count(&mut self) {
+        let mut left = std::mem::take(&mut self.written);
+        let mut sent_payload = 0u64;
+        for framed in self.frames.drain(..) {
+            let Some(after) = left.checked_sub(framed.len) else {
+                break;
+            };
+            left = after;
+            let payload = framed.chunk.map_or(0, |chunk| chunk.size as usize);
+            self.handler
+                .on_protocol_bytes(Channel::Upload, (framed.len - payload) as u64);
+            if let Some(kind) = framed.kind {
+                self.handler.on_wire_messages(Direction::Out, kind, 1);
+            }
+            if let Some(chunk) = framed.chunk {
+                sent_payload += u64::from(chunk.size);
+                self.handler.on_uploaded_bytes(chunk.size);
+                self.sent.push(chunk);
+            }
+        }
+        if !self.sent.is_empty() {
+            self.handler.on_wire_messages(
+                Direction::Out,
+                MessageKind::Piece,
+                self.sent.len() as u64,
+            );
+            self.handler.uploads_done(&self.sent);
+            self.sent.clear();
+        }
+        if sent_payload > 0 {
+            self.handler.on_payload_written(sent_payload);
+        }
+    }
+}
+
+impl<H: PeerConnectionHandler> Drop for Batch<'_, H> {
+    fn drop(&mut self) {
+        if self.written > 0 {
+            self.count();
+        }
+    }
 }
 
 /// The bytes received and not yet read as a message. However the connection
@@ -1021,6 +1406,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             connector,
             transports: Transports::Any,
             ssl: None,
+            caller: weaver_tunnel::i2p::session::Caller::SHARED,
         }
     }
 
@@ -1033,6 +1419,11 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
     /// an SSL torrent; the encryption policy is not read then.
     pub fn under(self, ssl: Option<Arc<SslTorrent>>) -> Self {
         Self { ssl, ..self }
+    }
+
+    /// The outgoing connection is dialled for `caller`.
+    pub(crate) fn for_caller(self, caller: weaver_tunnel::i2p::session::Caller) -> Self {
+        Self { caller, ..self }
     }
 
     // By the time this is called:
@@ -1089,7 +1480,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let my_handshake = self.greeting(speaks_v2);
             let hlen = my_handshake.serialize_unchecked_len(&mut write_buf);
             with_timeout(
-                "writing handshake",
+                crate::IoStep::WritingHandshake,
                 self.options.handshake_timeout_over(incoming.kind),
                 incoming
                     .writer
@@ -1200,6 +1591,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         .unwrap_or_else(|| self.connector.dial_orders())
                         .pick(self.handler.seeding()),
                 ),
+                self.caller,
             )
             .await;
         if let Some(opened) = seen.get() {
@@ -1362,6 +1754,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
 
         let link_kind = opened.kind;
         let rwtimeout = self.options.read_write_timeout_over(link_kind);
+        let read_timeout = match self.handler.read_watch() {
+            Some(watch) => crate::read_buf::IoTimeout::Watched(watch, rwtimeout),
+            None => crate::read_buf::IoTimeout::Timer(rwtimeout),
+        };
+        let write_timeout = match self.handler.write_watch() {
+            Some(watch) => crate::read_buf::IoTimeout::Watched(watch, rwtimeout),
+            None => crate::read_buf::IoTimeout::Timer(rwtimeout),
+        };
 
         // The handshakes, and the encryption handshake before them, crossed
         // already: protocol bytes, and a debt each quota pays first. On a
@@ -1448,8 +1848,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 &mut up,
                 &mut write,
                 &mut write_buf[..esz],
-                "writing extended handshake",
-                rwtimeout,
+                &mut 0,
+                crate::read_buf::IoWait::WritingExtendedHandshake,
+                write_timeout,
             )
             .await?;
             self.handler.on_protocol_bytes(Channel::Upload, esz as u64);
@@ -1528,8 +1929,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     &mut up,
                     &mut write,
                     &mut write_buf[..len],
-                    "writing bitfield",
-                    rwtimeout,
+                    &mut 0,
+                    crate::read_buf::IoWait::WritingBitfield,
+                    write_timeout,
                 )
                 .await?;
                 stats.sent(transport);
@@ -1545,22 +1947,42 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             // that does not fit is the first of the next write.
             let longest_frame = write_buf.len() - PIECE_MESSAGE_DEFAULT_LEN;
             let mut carried: Option<WriterRequest> = None;
-            let mut batch: Vec<Framed> = Vec::new();
-            let mut sent: Vec<ChunkInfo> = Vec::new();
+            let mut batch = Batch::new(&self.handler);
             let mut batch_buf = BatchBuf::new(keep_alive_interval, self.spawner.stats().clone());
             // Asked to hand over: the reader has stopped, and what is queued
             // goes out before the writing half does.
             let mut draining = false;
+            // One timer for the connection's keepalives, not one for each
+            // wait: it is set again only when it goes off before a
+            // keepalive is due.
+            timer_set();
+            let mut keep_alive = std::pin::pin!(tokio::time::sleep(keep_alive_interval));
             loop {
                 let first = match carried.take() {
                     Some(req) => req,
-                    None => match timeout(keep_alive_interval, outgoing_chan.recv()).await {
-                        Ok(Some(msg)) => msg,
-                        Ok(None) => {
-                            return Err(Error::TorrentIsNotLive);
+                    None => {
+                        let due = tokio::time::Instant::now().checked_add(keep_alive_interval);
+                        loop {
+                            tokio::select! {
+                                biased;
+                                msg = outgoing_chan.recv() => match msg {
+                                    // Nothing is written for it, so it does
+                                    // not put the keepalive off.
+                                    Some(WriterRequest::TakenBack { .. }) => {}
+                                    Some(msg) => break msg,
+                                    None => return Err(Error::TorrentIsNotLive),
+                                },
+                                () = keep_alive.as_mut(), if due.is_some() => {
+                                    let due = due.expect("a keepalive is due");
+                                    if tokio::time::Instant::now() >= due {
+                                        break WriterRequest::Message(Message::KeepAlive);
+                                    }
+                                    timer_set();
+                                    keep_alive.as_mut().reset(due);
+                                }
+                            }
                         }
-                        Err(_) => WriterRequest::Message(Message::KeepAlive),
-                    },
+                    }
                 };
 
                 // The rest of the connection runs once this task has run its
@@ -1600,52 +2022,25 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         WriterRequest::ReadChunkRequest(chunk) => {
                             PIECE_MESSAGE_PREAMBLE_LEN + chunk.size as usize
                         }
-                        WriterRequest::Disconnect(_) | WriterRequest::HandOver => 0,
+                        WriterRequest::Disconnect(_)
+                        | WriterRequest::HandOver
+                        | WriterRequest::TakenBack { .. } => 0,
                         // New turns are taken between two batches: the
                         // blocks framed before them read on the old ones.
-                        WriterRequest::ReadTurns(_) if batch.iter().any(|framed| framed.read) => {
+                        WriterRequest::ReadTurns(_)
+                            if batch.frames.iter().any(|framed| framed.read) =>
+                        {
                             usize::MAX
                         }
                         WriterRequest::ReadTurns(_) => 0,
                         // An I2P PEX message is as long as the peers it
-                        // names.
+                        // names, at most MAX_I2P_PEX_ADDED.
                         WriterRequest::I2pPex(pex) => pex.frame_len(),
                         _ => longest_frame,
                     };
                     if filled > 0 && buf.len() - filled < needs {
                         carried = Some(req);
                         break;
-                    }
-                    // One longer than the buffer, with nothing framed before
-                    // it, goes out alone from a buffer of its own, so the
-                    // writer's own buffer does not grow for every message.
-                    if let WriterRequest::I2pPex(pex) = &req
-                        && needs > buf.len()
-                    {
-                        let mut own = vec![0u8; needs];
-                        let framed = addressed(
-                            Message::Extended(ExtendedMessage::I2pPex(pex.as_borrowed()))
-                                .serialize(&mut own, ext_msg_ids),
-                        )?;
-                        if let Some(framed) = framed {
-                            send(
-                                &mut up,
-                                &mut write,
-                                &mut own[..framed.len],
-                                "writing i2p pex",
-                                rwtimeout,
-                            )
-                            .await?;
-                            stats.sent(transport);
-                            self.handler.on_ip_overhead(written_overhead(framed.len));
-                            self.handler
-                                .on_protocol_bytes(Channel::Upload, framed.len as u64);
-                            if let Some(kind) = req.frame_kind() {
-                                self.handler.on_wire_messages(Direction::Out, kind, 1);
-                            }
-                        }
-                        next = outgoing_chan.try_recv().ok();
-                        continue;
                     }
                     let out = &mut buf[filled..];
                     let mut kind = req.frame_kind();
@@ -1664,6 +2059,8 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                             answered += answer.wire_len();
                             addressed(answer.serialize(out, ext_msg_ids))?
                         }
+                        // The requests before it are framed.
+                        WriterRequest::TakenBack { .. } => None,
                         WriterRequest::ReadChunkRequest(chunk) => {
                             if !self.handler.claim_upload(&chunk) {
                                 trace!(?chunk, "upload taken off the queue before it was sent");
@@ -1768,7 +2165,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         }
                         filled += framed.len;
                         requests += u64::from(request);
-                        batch.push(framed);
+                        batch.frames.push(framed);
                     }
                     next = outgoing_chan.try_recv().ok();
                 }
@@ -1778,14 +2175,14 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 // read. A read that fails ends the connection once the
                 // frames before its block are out.
                 let mut failed = None;
-                if batch.iter().any(|framed| framed.read) {
+                if batch.frames.iter().any(|framed| framed.read) {
                     // Each block read: where its frame is in the batch and
                     // the buffer, the block, and where its payload goes.
                     let mut places = Vec::new();
                     let mut chunks = Vec::new();
                     let mut spans = Vec::new();
                     let mut at = 0;
-                    for (i, framed) in batch.iter().enumerate() {
+                    for (i, framed) in batch.frames.iter().enumerate() {
                         if let (true, Some(chunk)) = (framed.read, framed.chunk) {
                             places.push((i, at));
                             chunks.push(chunk);
@@ -1841,11 +2238,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     };
                     if let Err((k, e)) = read {
                         let (i, at) = places[k];
-                        batch.truncate(i);
+                        batch.frames.truncate(i);
                         filled = at;
                         // The requests framed behind the block go out no
                         // more than it does.
                         requests = batch
+                            .frames
                             .iter()
                             .filter(|framed| framed.kind == Some(MessageKind::Request))
                             .count() as u64;
@@ -1862,8 +2260,9 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                         &mut up,
                         &mut write,
                         &mut buf[..filled],
-                        "writing",
-                        rwtimeout,
+                        &mut batch.written,
+                        crate::read_buf::IoWait::Writing,
+                        write_timeout,
                     )
                     .await?;
                     stats.sent(transport);
@@ -1879,32 +2278,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                     batch_buf.keep(lent);
                 }
 
-                let mut sent_payload = 0u64;
-                for framed in batch.drain(..) {
-                    let payload = framed.chunk.map_or(0, |chunk| chunk.size as usize);
-                    self.handler
-                        .on_protocol_bytes(Channel::Upload, (framed.len - payload) as u64);
-                    if let Some(kind) = framed.kind {
-                        self.handler.on_wire_messages(Direction::Out, kind, 1);
-                    }
-                    if let Some(chunk) = framed.chunk {
-                        sent_payload += u64::from(chunk.size);
-                        self.handler.on_uploaded_bytes(chunk.size);
-                        sent.push(chunk);
-                    }
-                }
-                if !sent.is_empty() {
-                    self.handler.on_wire_messages(
-                        Direction::Out,
-                        MessageKind::Piece,
-                        sent.len() as u64,
-                    );
-                    self.handler.uploads_done(&sent);
-                    sent.clear();
-                }
-                if sent_payload > 0 {
-                    self.handler.on_payload_written(sent_payload);
-                }
+                batch.count();
 
                 if let Some(e) = failed.or(ending) {
                     return Err(e);
@@ -1933,9 +2307,20 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             let num_pieces = self.handler.num_pieces();
             loop {
                 // A peer whose answers pile up, unread, is not read from
-                // until the writer has sent enough of them.
-                if let Some(answers) = self.handler.answers() {
-                    answers.below(ANSWER_BACKLOG_LIMIT).await;
+                // until the writer has sent enough of them. A stop comes
+                // here too: the writer that asks for it sends nothing until
+                // the reader has stopped.
+                if let Some(answers) = self.handler.answers()
+                    && answers.held() >= ANSWER_BACKLOG_LIMIT
+                {
+                    tokio::select! {
+                        biased;
+                        () = stop.notified() => {
+                            stopped.notify_one();
+                            return Ok::<_, Error>(read);
+                        }
+                        () = answers.below(ANSWER_BACKLOG_LIMIT) => {}
+                    }
                 }
                 // A connection the disk is behind waits for it first.
                 self.handler.disk_room().await;
@@ -1965,7 +2350,7 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 let next = tokio::select! {
                     biased;
                     () = stop.notified() => None,
-                    next = reading.read_next(&mut read, rwtimeout, num_pieces, &mut down) => Some(next),
+                    next = reading.read_next(&mut read, read_timeout, num_pieces, &mut down) => Some(next),
                 };
                 let Some(next) = next else {
                     stopped.notify_one();
@@ -2050,38 +2435,60 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
         let ended = {
             let mut reader = std::pin::pin!(reader);
             let mut writer = std::pin::pin!(writer);
-            let first = tokio::select! {
-                r = &mut reader => Err(r),
-                r = &mut writer => Ok(r),
-            };
-            match first {
-                // The reader stopped for a hand-over: the writer writes what
-                // is queued and gives its half back.
-                Err(Ok(read)) => match writer.await {
-                    Ok((write, outgoing_chan)) => {
-                        drop(outgoing_chan);
-                        Ok((read, write))
+            use std::task::Poll;
+            // The reader and the writer, each with a waker of its own, so
+            // what one does for the other is done in the same poll.
+            let mut links = crate::link_poll::LinkPoll::<2>::new();
+            // The half that ended first, Ok; the other runs on.
+            let mut read_half = None;
+            let mut write_half = None;
+            std::future::poll_fn(|cx| {
+                links.poll(cx, |turn| {
+                    if read_half.is_none()
+                        && let Poll::Ready(r) = turn.poll(0, reader.as_mut())
+                    {
+                        match r {
+                            // The reader stopped for a hand-over: the writer
+                            // writes what is queued and gives its half back.
+                            Ok(read) => match write_half.take() {
+                                Some((write, outgoing_chan)) => {
+                                    drop(outgoing_chan);
+                                    return Poll::Ready(Ok((read, write)));
+                                }
+                                None => read_half = Some(read),
+                            },
+                            Err(e) => {
+                                if write_half.is_none() {
+                                    trace!("reader finished with error: {e:#}");
+                                }
+                                return Poll::Ready(Err(e));
+                            }
+                        }
                     }
-                    Err(e) => {
-                        trace!("writer finished with error: {e:#}");
-                        Err(e)
+                    if write_half.is_none()
+                        && let Poll::Ready(r) = turn.poll(1, writer.as_mut())
+                    {
+                        match r {
+                            Ok((write, outgoing_chan)) => match read_half.take() {
+                                Some(read) => {
+                                    drop(outgoing_chan);
+                                    return Poll::Ready(Ok((read, write)));
+                                }
+                                None => {
+                                    stop.notify_one();
+                                    write_half = Some((write, outgoing_chan));
+                                }
+                            },
+                            Err(e) => {
+                                trace!("writer finished with error: {e:#}");
+                                return Poll::Ready(Err(e));
+                            }
+                        }
                     }
-                },
-                Err(Err(e)) => {
-                    trace!("reader finished with error: {e:#}");
-                    Err(e)
-                }
-                Ok(Err(e)) => {
-                    trace!("writer finished with error: {e:#}");
-                    Err(e)
-                }
-                Ok(Ok((write, outgoing_chan))) => {
-                    stop.notify_one();
-                    let read = reader.await;
-                    drop(outgoing_chan);
-                    read.map(|read| (read, write))
-                }
-            }
+                    Poll::Pending
+                })
+            })
+            .await
         };
         // Payload bytes copied on their way to a block buffer: the headers
         // a read cut short, and what followed a block a read guessed wrong.
@@ -2236,8 +2643,11 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn an_outgoing_handshake_unanswered_ends_at_the_handshake_timeout() {
         for (encryption, step) in [
-            (EncryptionPolicy::Disabled, "reading"),
-            (EncryptionPolicy::Require, "encryption handshake"),
+            (EncryptionPolicy::Disabled, crate::IoStep::Reading),
+            (
+                EncryptionPolicy::Require,
+                crate::IoStep::EncryptionHandshake,
+            ),
         ] {
             let (connection, _dialed) = connection(encryption).await;
             let (_tx, rx) = mpsc::unbounded_channel();
@@ -2257,6 +2667,10 @@ mod tests {
     struct Unanswered;
 
     impl SocketFactory for Unanswered {
+        fn i2p(&self) -> Option<Arc<dyn crate::network::I2pLeg>> {
+            None
+        }
+
         fn connect_tcp<'a>(
             &'a self,
             _addr: SocketAddr,
@@ -2296,7 +2710,10 @@ mod tests {
         let start = Instant::now();
         let result = connection.manage_peer_outgoing(rx).await;
         assert!(
-            matches!(result, Err(Error::ConnectTimeout("connecting"))),
+            matches!(
+                result,
+                Err(Error::ConnectTimeout(crate::ConnectStep::Connecting))
+            ),
             "{result:?}"
         );
         assert_eq!(start.elapsed(), DEFAULT_CONNECT_TIMEOUT);
@@ -2411,6 +2828,44 @@ mod tests {
         }
     }
 
+    // Requests the peer took back leave nothing to write, so the keepalive
+    // goes out when it would have without them.
+    #[tokio::test(start_paused = true)]
+    async fn requests_taken_back_do_not_put_a_keepalive_off() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        let (mut connection, mut dialed) = connection(EncryptionPolicy::Disabled).await;
+        connection.options.keep_alive_interval = Some(Duration::from_secs(30));
+        let (tx, rx) = super::PeerTx::channel();
+        let task = tokio::spawn(async move { connection.manage_peer_outgoing(rx).await });
+        let (_, mut peer) = dialed.recv().await.unwrap();
+        peer.read_exact(&mut [0; 68]).await.unwrap();
+        let mut ours = [0; 68];
+        let len =
+            Handshake::new(Id20::new(HASH), Id20::new([2; 20])).serialize_unchecked_len(&mut ours);
+        peer.write_all(&ours[..len]).await.unwrap();
+        let start = Instant::now();
+        // What goes out first is read, up to the first keepalive.
+        loop {
+            let frame = peer.read_u32().await.unwrap();
+            if frame == 0 {
+                break;
+            }
+            let mut body = vec![0; frame as usize];
+            peer.read_exact(&mut body).await.unwrap();
+        }
+        assert_eq!(start.elapsed(), Duration::from_secs(30));
+
+        tokio::time::advance(Duration::from_secs(10)).await;
+        assert!(tx.requests_taken_back(4));
+        assert_eq!(tx.answers().held(), 4 * super::REQUEST_LEN);
+        while tx.answers().held() > 0 {
+            tokio::task::yield_now().await;
+        }
+        assert_eq!(peer.read_u32().await.unwrap(), 0);
+        assert_eq!(start.elapsed(), Duration::from_secs(60));
+        task.abort();
+    }
+
     #[tokio::test(start_paused = true)]
     async fn a_keepalive_goes_out_at_half_the_read_timeout_unless_set() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -2458,7 +2913,10 @@ mod tests {
                 }
                 assert!(!task.is_finished(), "closed before 120 s");
                 let ended = task.await.unwrap();
-                assert!(matches!(ended, Err(Error::Timeout("reading"))), "{ended:?}");
+                assert!(
+                    matches!(ended, Err(Error::Timeout(crate::IoStep::Reading))),
+                    "{ended:?}"
+                );
                 assert_eq!(start.elapsed(), Duration::from_secs(120));
                 continue;
             }
@@ -2489,7 +2947,7 @@ mod tests {
         let start = Instant::now();
         let result = connection.manage_peer_incoming(rx, incoming).await;
         assert!(
-            matches!(result, Err(Error::Timeout("writing handshake"))),
+            matches!(result, Err(Error::Timeout(crate::IoStep::WritingHandshake))),
             "{result:?}"
         );
         assert_eq!(start.elapsed(), DEFAULT_HANDSHAKE_TIMEOUT);
@@ -2760,8 +3218,7 @@ mod tests {
     /// Answers every Have with 512 hashes, about 16 KiB, as a peer's hash
     /// requests are answered.
     struct Answering {
-        tx: mpsc::UnboundedSender<WriterRequest>,
-        answers: super::AnswerBacklog,
+        tx: super::PeerTx,
         received: AtomicU64,
     }
 
@@ -2791,8 +3248,7 @@ mod tests {
                 let hashes = vec![crate::core::hash_id::Id32::new([2; 32]); 512];
                 let answer =
                     super::Answer::Hashes(crate::peer_protocol::Hashes::new(request, &hashes));
-                self.answers.queued(&answer);
-                let _ = self.tx.send(WriterRequest::Answer(answer));
+                self.tx.answer(answer);
             }
             Ok(())
         }
@@ -2801,7 +3257,7 @@ mod tests {
             Ok(())
         }
         fn answers(&self) -> Option<&super::AnswerBacklog> {
-            Some(&self.answers)
+            Some(self.tx.answers())
         }
     }
 
@@ -2812,10 +3268,9 @@ mod tests {
     #[tokio::test(start_paused = true)]
     async fn a_peer_that_reads_no_answers_is_not_read_from_past_the_backlog_limit() {
         use tokio::io::{AsyncReadExt, AsyncWriteExt};
-        let (tx, rx) = mpsc::unbounded_channel();
+        let (tx, rx) = super::PeerTx::channel();
         let answering = Answering {
             tx,
-            answers: Default::default(),
             received: AtomicU64::new(0),
         };
         let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
@@ -2878,7 +3333,7 @@ mod tests {
             received <= (super::ANSWER_BACKLOG_LIMIT + (1 << 16)) / answer_len + 2,
             "{received}"
         );
-        assert!(answering.answers.held() >= super::ANSWER_BACKLOG_LIMIT - (1 << 16));
+        assert!(answering.tx.answers().held() >= super::ANSWER_BACKLOG_LIMIT - (1 << 16));
     }
 
     /// Takes blocks into buffers of `pool`'s and keeps them, as queued
@@ -3165,6 +3620,127 @@ mod tests {
         told
     }
 
+    /// Counts the payload bytes it is told were sent, block by block and
+    /// write by write.
+    #[derive(Default)]
+    struct Sent {
+        blocks: std::sync::atomic::AtomicU64,
+        writes: std::sync::atomic::AtomicU64,
+    }
+
+    impl PeerConnectionHandler for &Sent {
+        fn should_send_bitfield(&self) -> bool {
+            false
+        }
+        fn serialize_bitfield_message_to_buf(&self, _: &mut [u8]) -> anyhow::Result<usize> {
+            Ok(0)
+        }
+        fn on_handshake(&self, _: Handshake, _: ConnectionKind, _: bool) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn on_extended_handshake(&self, _: &ExtendedHandshake<ByteBuf>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        async fn on_received_message(&self, _: Message<'_>) -> anyhow::Result<()> {
+            Ok(())
+        }
+        fn on_uploaded_bytes(&self, bytes: u32) {
+            self.blocks
+                .fetch_add(u64::from(bytes), std::sync::atomic::Ordering::Relaxed);
+        }
+        fn on_payload_written(&self, bytes: u64) {
+            self.writes
+                .fetch_add(bytes, std::sync::atomic::Ordering::Relaxed);
+        }
+        fn claim_upload(&self, _: &ChunkInfo) -> bool {
+            true
+        }
+        fn read_chunk(&self, _: &ChunkInfo, buf: &mut [u8]) -> anyhow::Result<()> {
+            buf.fill(0xab);
+            Ok(())
+        }
+    }
+
+    // A write of two blocks that ends part way through the second, as the
+    // peer leaves or as our side lets the connection go: the block the
+    // socket took whole is counted, once, and the other is not.
+    #[tokio::test(start_paused = true)]
+    async fn a_write_cut_in_its_second_block_counts_the_first() {
+        for peer_leaves in [true, false] {
+            let sent = Sent::default();
+            cut_in_the_second_block(&sent, peer_leaves).await;
+            assert_eq!(
+                (
+                    sent.blocks.into_inner(),
+                    sent.writes.into_inner(),
+                    peer_leaves
+                ),
+                (u64::from(BLOCK), u64::from(BLOCK), peer_leaves)
+            );
+        }
+    }
+
+    async fn cut_in_the_second_block(sent: &Sent, peer_leaves: bool) {
+        use tokio::io::AsyncReadExt;
+        let (connection, _dialed) = connection(EncryptionPolicy::Disabled).await;
+        let connection = PeerConnection::new(
+            connection.peer,
+            connection.info_hashes,
+            connection.peer_id,
+            sent,
+            Some(connection.options),
+            BlockingSpawner::new(1),
+            connection.connector,
+        );
+        // Room for a small part of a block, so the write waits in the second
+        // while the peer has read only the start of it.
+        let (ours, mut theirs) = tokio::io::duplex(1 << 10);
+        let (reader, writer) = halves(ours);
+        let (meter, reader, writer) = Meter::wrap(reader, writer);
+        let incoming = CheckedIncomingConnection {
+            opened_by_peer: true,
+            kind: ConnectionKind::Tcp,
+            peer: crate::peer_handle::PeerHandle::from(
+                "127.0.0.1:6881".parse::<std::net::SocketAddr>().unwrap(),
+            ),
+            reader,
+            writer: writer.into(),
+            read_buf: ReadBuf::new(),
+            handshake: Handshake::new(Id20::new(HASH), Id20::new([2; 20])),
+            encryption: crate::mse::Encryption::None,
+            meter,
+        };
+        let lengths = crate::core::lengths::Lengths::new(2 * u64::from(BLOCK), BLOCK).unwrap();
+        let (tx, rx) = mpsc::unbounded_channel();
+        for piece in [0, 1] {
+            let piece = lengths.validate_piece_index(piece).unwrap();
+            let block = lengths
+                .chunk_info_from_received_data(piece, 0, BLOCK)
+                .unwrap();
+            tx.send(WriterRequest::ReadChunkRequest(block)).unwrap();
+        }
+        let mut served = std::pin::pin!(connection.manage_peer_incoming(rx, incoming));
+        let peer = async {
+            theirs.read_exact(&mut [0; 68]).await.unwrap();
+            loop {
+                let mut body = vec![0; theirs.read_u32().await.unwrap() as usize];
+                theirs.read_exact(&mut body).await.unwrap();
+                if body.first() == Some(&7) {
+                    break;
+                }
+            }
+            theirs.read_exact(&mut [0; 100]).await.unwrap();
+        };
+        tokio::select! {
+            result = &mut served => panic!("ended before the cut: {result:?}"),
+            () = peer => {}
+        }
+        if peer_leaves {
+            drop(theirs);
+            assert!(served.await.is_err());
+        }
+    }
+
     /// Records the blocks cut short it is told of; reads under the download
     /// `limits`, asking them for `wanted` besides the frame.
     struct Cut {
@@ -3371,7 +3947,9 @@ mod tests {
                 if let Some(result) = result {
                     let ended_as_expected = match ending {
                         Ending::PeerCloses => matches!(result, Err(Error::PeerDisconnected)),
-                        Ending::ReadTimesOut => matches!(result, Err(Error::Timeout("reading"))),
+                        Ending::ReadTimesOut => {
+                            matches!(result, Err(Error::Timeout(crate::IoStep::Reading)))
+                        }
                         Ending::WriteFails => matches!(result, Err(Error::Write(_))),
                         Ending::Disconnected => matches!(result, Err(Error::Disconnect)),
                         Ending::TorrentGone => matches!(result, Err(Error::TorrentIsNotLive)),
@@ -3449,8 +4027,8 @@ mod tests {
             }),
         };
         assert_eq!(
-            serde_json::to_value(options).unwrap(),
-            serde_json::json!({
+            weaver_json::to_value(&options).unwrap(),
+            weaver_json::json!({
                 "connect_timeout": 1,
                 "read_write_timeout": 2,
                 "keep_alive_interval": null,
@@ -3461,7 +4039,7 @@ mod tests {
             })
         );
         let parsed: PeerConnectionOptions =
-            serde_json::from_str(r#"{"connect_timeout": 3, "max_request_window": null}"#).unwrap();
+            weaver_json::from_str(r#"{"connect_timeout": 3, "max_request_window": null}"#).unwrap();
         assert_eq!(
             parsed,
             PeerConnectionOptions {

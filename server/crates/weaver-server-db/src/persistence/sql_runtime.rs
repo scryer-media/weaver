@@ -3,16 +3,18 @@
 
 #![allow(dead_code)]
 
+use super::write_label::{ReadLabel, WriteLabel};
+use crate::persistence::store_fault::{
+    NoRoom, OpenFault, RowFault, SqlCause, SqlFault, StoreFault,
+};
 use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
 use chrono::{DateTime, Utc};
-use serde_json::Value as JsonValue;
 use sqlx::postgres::{PgArguments, PgPool, PgRow};
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqlitePool, SqliteRow};
-use sqlx::types::Json;
 use sqlx::{AssertSqlSafe, Postgres, Row, Sqlite, Transaction};
 
 use crate::persistence::StateError;
@@ -81,20 +83,7 @@ impl StoreDatastore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SqlEngine {
-    Sqlite,
-    Postgres,
-}
-
-impl SqlEngine {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sqlite => "sqlite",
-            Self::Postgres => "postgres",
-        }
-    }
-}
+pub use weaver_server_base::sql_engine::SqlEngine;
 
 pub enum SqlTarget<'a> {
     Sqlite(&'a SqlitePool),
@@ -127,8 +116,7 @@ pub enum SqlArg {
     OptBool(Option<bool>),
     Timestamp(DateTime<Utc>),
     OptTimestamp(Option<DateTime<Utc>>),
-    Json(JsonValue),
-    OptJson(Option<JsonValue>),
+    Json(weaver_json::Value),
     Bytes(Vec<u8>),
     OptBytes(Option<Vec<u8>>),
 }
@@ -157,6 +145,21 @@ pub enum SqlConn<'c> {
     Postgres(&'c mut sqlx::PgConnection),
 }
 
+/// The `LIKE` pattern, with `\` for `ESCAPE`, that finds `needle` anywhere in
+/// a text.
+pub fn contains_pattern(needle: &str) -> String {
+    let mut pattern = String::with_capacity(needle.len() + 2);
+    pattern.push('%');
+    for c in needle.chars() {
+        if matches!(c, '%' | '_' | '\\') {
+            pattern.push('\\');
+        }
+        pattern.push(c);
+    }
+    pattern.push('%');
+    pattern
+}
+
 pub fn max_rows_for_engine(engine: SqlEngine, binds_per_row: usize) -> usize {
     let bind_limit = match engine {
         SqlEngine::Sqlite => SQLITE_BATCH_BIND_LIMIT,
@@ -173,12 +176,28 @@ pub fn max_rows_for_tx(tx: &SqlTx<'_>, binds_per_row: usize) -> usize {
     max_rows_for_engine(engine, binds_per_row)
 }
 
+/// Only callers with an independent way to check the committed state may
+/// use the tentative result after a lost PostgreSQL acknowledgement.
+pub enum Commit<T> {
+    Confirmed(T),
+    Unknown(T, StateError),
+}
+
+impl<T> Commit<T> {
+    pub fn confirmed(self) -> SqlResult<T> {
+        match self {
+            Self::Confirmed(value) => Ok(value),
+            Self::Unknown(_, error) => Err(error),
+        }
+    }
+}
+
 pub struct SqlRuntime;
 
 impl SqlRuntime {
     pub async fn run_serialized_sqlite<T, Op, Fut>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         mut op: Op,
     ) -> SqlResult<T>
     where
@@ -187,17 +206,15 @@ impl SqlRuntime {
         Fut: Future<Output = SqlResult<T>> + Send,
     {
         let StoreDatastore::Sqlite { pool, writer_gate } = datastore else {
-            return Err(StateError::Database(format!(
-                "operation `{op_name}` requires sqlite datastore"
-            )));
+            return Err(StateError::from(OpenFault::OperationNeedsSqlite(label)));
         };
 
         let started = Instant::now();
         let _guard = writer_gate.lock().await;
-        let result = run_with_sqlite_busy_retries(op_name, || op(pool.clone())).await;
+        let result = run_with_sqlite_busy_retries(label.as_str(), || op(pool.clone())).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
-            "sqlite",
-            op_name,
+            SqlEngine::Sqlite,
+            label.as_str(),
             started.elapsed(),
         );
         result
@@ -209,7 +226,7 @@ impl SqlRuntime {
     )]
     pub async fn run_serialized_sqlite_connection<T, Op, Fut>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: Op,
     ) -> SqlResult<T>
     where
@@ -217,9 +234,7 @@ impl SqlRuntime {
         Fut: Future<Output = SqlResult<T>>,
     {
         let StoreDatastore::Sqlite { pool, writer_gate } = datastore else {
-            return Err(StateError::Database(format!(
-                "operation `{op_name}` requires sqlite datastore"
-            )));
+            return Err(StateError::from(OpenFault::OperationNeedsSqlite(label)));
         };
 
         let started = Instant::now();
@@ -227,8 +242,8 @@ impl SqlRuntime {
         let conn = pool.acquire().await.map_err(db_err)?;
         let result = op(conn).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
-            "sqlite",
-            op_name,
+            SqlEngine::Sqlite,
+            label.as_str(),
             started.elapsed(),
         );
         result
@@ -247,7 +262,7 @@ impl SqlRuntime {
                 let query = bind_sqlite(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                 let result = query.execute(pool).await.map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "execute",
                     template,
                     started.elapsed(),
@@ -262,7 +277,7 @@ impl SqlRuntime {
                     let query = bind_sqlite(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                     let outcome = query.execute(pool).await.map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "execute",
                         template,
                         started.elapsed(),
@@ -283,7 +298,7 @@ impl SqlRuntime {
                     let outcome = query.execute(pool).await.map_err(pg_db_err);
                     // Record each attempt's real query time, excluding retry sleeps.
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "execute",
                         template,
                         started.elapsed(),
@@ -319,7 +334,7 @@ impl SqlRuntime {
                     .map(|row| row.map(SqlRow::Sqlite))
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "execute_returning",
                     template,
                     started.elapsed(),
@@ -337,7 +352,7 @@ impl SqlRuntime {
                         .map(|row| row.map(SqlRow::Sqlite))
                         .map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "execute_returning",
                         template,
                         started.elapsed(),
@@ -361,7 +376,7 @@ impl SqlRuntime {
                         .map_err(pg_db_err);
                     // Record each attempt's real query time, excluding retry sleeps.
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "execute_returning",
                         template,
                         started.elapsed(),
@@ -391,7 +406,7 @@ impl SqlRuntime {
                     .map(|row| row.map(SqlRow::Sqlite))
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "fetch_optional",
                     template,
                     started.elapsed(),
@@ -409,7 +424,7 @@ impl SqlRuntime {
                         .map(|row| row.map(SqlRow::Sqlite))
                         .map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "fetch_optional",
                         template,
                         started.elapsed(),
@@ -430,7 +445,7 @@ impl SqlRuntime {
                         .map(|row| row.map(SqlRow::Postgres))
                         .map_err(pg_db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "fetch_optional",
                         template,
                         started.elapsed(),
@@ -460,7 +475,7 @@ impl SqlRuntime {
                     .map(|rows| rows.into_iter().map(SqlRow::Sqlite).collect())
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "fetch_all",
                     template,
                     started.elapsed(),
@@ -478,7 +493,7 @@ impl SqlRuntime {
                         .map(|rows| rows.into_iter().map(SqlRow::Sqlite).collect())
                         .map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "fetch_all",
                         template,
                         started.elapsed(),
@@ -499,7 +514,7 @@ impl SqlRuntime {
                         .map(|rows| rows.into_iter().map(SqlRow::Postgres).collect())
                         .map_err(pg_db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "fetch_all",
                         template,
                         started.elapsed(),
@@ -512,28 +527,107 @@ impl SqlRuntime {
         }
     }
 
-    #[expect(
-        clippy::disallowed_methods,
-        reason = "writer gate: this is the gate; the transaction begins and commits under it, Postgres has no writer gate"
-    )]
     pub async fn run_in_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: WriteLabel,
         op: F,
     ) -> SqlResult<T>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        let engine = datastore.engine().as_str();
+        Self::run_observed_transaction(datastore, label, op)
+            .await?
+            .confirmed()
+    }
+
+    pub async fn run_observed_transaction<T, F>(
+        datastore: &StoreDatastore,
+        label: WriteLabel,
+        op: F,
+    ) -> SqlResult<Commit<T>>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::transaction(datastore, label, false, op).await
+    }
+
+    /// Identity and other restart-critical state must be durable before use.
+    /// Preserve the ordinary gate, conflict retries and commit error policy.
+    pub(crate) async fn run_durable_transaction<T, F>(
+        datastore: &StoreDatastore,
+        label: WriteLabel,
+        op: F,
+    ) -> SqlResult<T>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        Self::transaction(datastore, label, true, op)
+            .await?
+            .confirmed()
+    }
+
+    #[expect(
+        clippy::disallowed_methods,
+        reason = "writer gate: this is the gate; the transaction begins and commits under it, Postgres has no writer gate"
+    )]
+    async fn transaction<T, F>(
+        datastore: &StoreDatastore,
+        label: WriteLabel,
+        durable: bool,
+        op: F,
+    ) -> SqlResult<Commit<T>>
+    where
+        T: Send,
+        F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
+    {
+        let engine = datastore.engine();
         match datastore {
             StoreDatastore::Sqlite { pool, writer_gate } => {
                 let started = Instant::now();
                 let _guard = writer_gate.lock().await;
-                let result = run_with_sqlite_busy_retries(op_name, || {
+                let result = run_with_sqlite_busy_retries(label.as_str(), || {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
+                        if durable {
+                            use sqlx::Connection;
+                            // SQLite only permits changing synchronous outside
+                            // a transaction. Hold the same gated connection
+                            // through commit. Cancellation can only strengthen
+                            // its policy and SQLx rolls back a dropped tx.
+                            let mut conn = pool.acquire().await.map_err(sqlite_write_err)?;
+                            let mut db = SqlConn::Sqlite(&mut conn);
+                            let sync = db
+                                .fetch_all("PRAGMA synchronous", &[])
+                                .await?
+                                .first()
+                                .ok_or_else(|| StateError::from(RowFault::NoSynchronous))?
+                                .i64("synchronous")?;
+                            if sync < 2 {
+                                db.execute("PRAGMA synchronous = FULL", &[]).await?;
+                            }
+                            let result = async {
+                                let mut tx =
+                                    SqlTx::Sqlite(conn.begin().await.map_err(sqlite_write_err)?);
+                                let result = op(&mut tx).await?;
+                                tx.commit().await?;
+                                Ok(result)
+                            }
+                            .await;
+                            if sync < 2 {
+                                let restore = if sync == 0 {
+                                    "PRAGMA synchronous = OFF"
+                                } else {
+                                    "PRAGMA synchronous = NORMAL"
+                                };
+                                // A failed restore cannot undo a durable commit.
+                                let _ = SqlConn::Sqlite(&mut conn).execute(restore, &[]).await;
+                            }
+                            return result;
+                        }
                         let mut tx = SqlTx::Sqlite(pool.begin().await.map_err(sqlite_write_err)?);
                         let result = {
                             let future = op(&mut tx);
@@ -546,10 +640,10 @@ impl SqlRuntime {
                 .await;
                 weaver_server_base::runtime::perf_probe::record_sql_op(
                     engine,
-                    op_name,
+                    label.as_str(),
                     started.elapsed(),
                 );
-                result
+                result.map(Commit::Confirmed)
             }
             StoreDatastore::Postgres { pool } => {
                 // Phase-aware retry. A begin/op failure applied nothing durable,
@@ -560,29 +654,34 @@ impl SqlRuntime {
                 // the server may have committed before the ack was lost — so
                 // re-running would duplicate plain INSERT batches. `op` is `Fn`,
                 // so re-invocation before commit is sound.
-                run_postgres_transaction_with_retries(op_name, || async {
+                run_postgres_transaction_with_retries(label.as_str(), || async {
                     let started = Instant::now();
                     let mut tx =
                         SqlTx::Postgres(pool.begin().await.map_err(|e| {
                             PostgresTxError::new(TxPhase::BeforeCommit, pg_db_err(e))
                         })?);
+                    if durable {
+                        tx.execute("SET LOCAL synchronous_commit = on", &[])
+                            .await
+                            .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?;
+                    }
                     let result = {
                         let future = op(&mut tx);
                         future
                             .await
                             .map_err(|e| PostgresTxError::new(TxPhase::BeforeCommit, e))?
                     };
-                    tx.commit()
-                        .await
-                        .map_err(|e| PostgresTxError::new(TxPhase::Commit, e))?;
+                    if let Err(error) = tx.commit().await {
+                        return postgres_commit_failure(label.as_str(), result, error);
+                    }
                     // Record the successful attempt's real duration only (retry
                     // sleeps and failed attempts are excluded).
                     weaver_server_base::runtime::perf_probe::record_sql_op(
                         engine,
-                        op_name,
+                        label.as_str(),
                         started.elapsed(),
                     );
-                    Ok(result)
+                    Ok(Commit::Confirmed(result))
                 })
                 .await
             }
@@ -601,18 +700,18 @@ impl SqlRuntime {
     )]
     pub async fn run_read_transaction<T, F>(
         datastore: &StoreDatastore,
-        op_name: &'static str,
+        label: ReadLabel,
         op: F,
     ) -> SqlResult<T>
     where
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        let engine = datastore.engine().as_str();
+        let engine = datastore.engine();
         let started = Instant::now();
         let result = match datastore {
             StoreDatastore::Sqlite { pool, .. } => {
-                run_with_sqlite_busy_retries(op_name, || {
+                run_with_sqlite_busy_retries(label.as_str(), || {
                     let pool = pool.clone();
                     let op = &op;
                     async move {
@@ -625,7 +724,7 @@ impl SqlRuntime {
                 .await
             }
             StoreDatastore::Postgres { pool } => {
-                run_postgres_transaction_with_retries(op_name, || async {
+                run_postgres_transaction_with_retries(label.as_str(), || async {
                     let before = |e| PostgresTxError::new(TxPhase::BeforeCommit, e);
                     let mut tx =
                         SqlTx::Postgres(pool.begin().await.map_err(|e| before(pg_db_err(e)))?);
@@ -639,7 +738,11 @@ impl SqlRuntime {
                 .await
             }
         };
-        weaver_server_base::runtime::perf_probe::record_sql_op(engine, op_name, started.elapsed());
+        weaver_server_base::runtime::perf_probe::record_sql_op(
+            engine,
+            label.as_str(),
+            started.elapsed(),
+        );
         result
     }
 }
@@ -651,6 +754,18 @@ impl<'db> SqlTx<'db> {
         match self {
             SqlTx::Sqlite(tx) => SqlConn::Sqlite(tx),
             SqlTx::Postgres(tx) => SqlConn::Postgres(tx),
+        }
+    }
+
+    // Has every read of this transaction see what the first does. The first
+    // statement of a read transaction: SQLite's reads are so without it.
+    pub async fn one_snapshot(&mut self) -> SqlResult<()> {
+        match self {
+            SqlTx::Sqlite(_) => Ok(()),
+            SqlTx::Postgres(_) => self
+                .execute("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ", &[])
+                .await
+                .map(|_| ()),
         }
     }
 
@@ -666,7 +781,7 @@ impl<'db> SqlTx<'db> {
                 let query = bind_sqlite(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                 let result = query.execute(&mut **tx).await.map_err(sqlite_write_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "tx_execute",
                     template,
                     started.elapsed(),
@@ -680,7 +795,7 @@ impl<'db> SqlTx<'db> {
                 let query = bind_postgres(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                 let result = query.execute(&mut **tx).await.map_err(pg_db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "postgres",
+                    SqlEngine::Postgres,
                     "tx_execute",
                     template,
                     started.elapsed(),
@@ -707,7 +822,7 @@ impl<'db> SqlTx<'db> {
                     .map(|row| row.map(SqlRow::Sqlite))
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "tx_fetch_optional",
                     template,
                     started.elapsed(),
@@ -724,7 +839,7 @@ impl<'db> SqlTx<'db> {
                     .map(|row| row.map(SqlRow::Postgres))
                     .map_err(pg_db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "postgres",
+                    SqlEngine::Postgres,
                     "tx_fetch_optional",
                     template,
                     started.elapsed(),
@@ -746,7 +861,7 @@ impl<'db> SqlTx<'db> {
                     .map(|rows| rows.into_iter().map(SqlRow::Sqlite).collect())
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "tx_fetch_all",
                     template,
                     started.elapsed(),
@@ -763,7 +878,7 @@ impl<'db> SqlTx<'db> {
                     .map(|rows| rows.into_iter().map(SqlRow::Postgres).collect())
                     .map_err(pg_db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "postgres",
+                    SqlEngine::Postgres,
                     "tx_fetch_all",
                     template,
                     started.elapsed(),
@@ -935,29 +1050,6 @@ impl SqlRow {
         }
     }
 
-    pub fn opt_json(&self, column: &str) -> SqlResult<Option<JsonValue>> {
-        match self {
-            SqlRow::Sqlite(row) => {
-                let raw: Option<String> = row.try_get(column).map_err(db_err)?;
-                match raw {
-                    Some(raw) if !raw.trim().is_empty() => {
-                        serde_json::from_str(&raw).map(Some).map_err(db_err)
-                    }
-                    Some(_) | None => Ok(None),
-                }
-            }
-            SqlRow::Postgres(row) => {
-                if let Ok(raw) = row.try_get::<Option<Json<JsonValue>>, _>(column) {
-                    return Ok(raw.map(|value| value.0));
-                }
-                let raw: Option<String> = row.try_get(column).map_err(db_err)?;
-                raw.filter(|value| !value.trim().is_empty())
-                    .map(|value| serde_json::from_str(&value).map_err(db_err))
-                    .transpose()
-            }
-        }
-    }
-
     pub fn opt_bytes(&self, column: &str) -> SqlResult<Option<Vec<u8>>> {
         match self {
             SqlRow::Sqlite(row) => row.try_get(column).map_err(db_err),
@@ -994,7 +1086,6 @@ fn bind_sqlite<'q>(mut query: SqliteQuery<'q>, values: &'q [SqlArg]) -> SqliteQu
             SqlArg::Timestamp(value) => query.bind(value.to_rfc3339()),
             SqlArg::OptTimestamp(value) => query.bind(value.map(|value| value.to_rfc3339())),
             SqlArg::Json(value) => query.bind(value.to_string()),
-            SqlArg::OptJson(value) => query.bind(value.as_ref().map(JsonValue::to_string)),
             SqlArg::Bytes(value) => query.bind(value),
             SqlArg::OptBytes(value) => query.bind(value),
         };
@@ -1018,7 +1109,6 @@ fn bind_postgres<'q>(mut query: PostgresQuery<'q>, values: &'q [SqlArg]) -> Post
             SqlArg::Timestamp(value) => query.bind(*value),
             SqlArg::OptTimestamp(value) => query.bind(*value),
             SqlArg::Json(value) => query.bind(value.to_string()),
-            SqlArg::OptJson(value) => query.bind(value.as_ref().map(JsonValue::to_string)),
             SqlArg::Bytes(value) => query.bind(value),
             SqlArg::OptBytes(value) => query.bind(value),
         };
@@ -1029,9 +1119,10 @@ fn bind_postgres<'q>(mut query: PostgresQuery<'q>, values: &'q [SqlArg]) -> Post
 fn render_sql(template: &str, dialect: PlaceholderDialect, bind_count: usize) -> SqlResult<String> {
     let placeholder_count = template.matches("{}").count();
     if placeholder_count != bind_count {
-        return Err(StateError::Database(format!(
-            "sql placeholder mismatch: expected {placeholder_count} bind(s), received {bind_count}"
-        )));
+        return Err(StateError::from(RowFault::Placeholders {
+            expected: placeholder_count,
+            received: bind_count,
+        }));
     }
 
     let mut next_index = 1usize;
@@ -1058,9 +1149,11 @@ fn opt_text_from_sqlite_row(row: &SqliteRow, column: &str) -> SqlResult<Option<S
         Ok(value) => Ok(value),
         Err(string_error) => match row.try_get::<Option<i64>, _>(column) {
             Ok(value) => Ok(value.map(|value| value.to_string())),
-            Err(integer_error) => Err(StateError::Database(format!(
-                "failed decode {column} as optional text: {string_error}; {integer_error}"
-            ))),
+            Err(integer_error) => Err(StateError::from(RowFault::NeitherTextNorNumber {
+                column: column.to_owned(),
+                text: Box::new(string_error),
+                number: Box::new(integer_error),
+            })),
         },
     }
 }
@@ -1070,9 +1163,11 @@ fn opt_text_from_pg_row(row: &PgRow, column: &str) -> SqlResult<Option<String>> 
         Ok(value) => Ok(value),
         Err(string_error) => match row.try_get::<Option<i64>, _>(column) {
             Ok(value) => Ok(value.map(|value| value.to_string())),
-            Err(integer_error) => Err(StateError::Database(format!(
-                "failed decode {column} as optional text: {string_error}; {integer_error}"
-            ))),
+            Err(integer_error) => Err(StateError::from(RowFault::NeitherTextNorNumber {
+                column: column.to_owned(),
+                text: Box::new(string_error),
+                number: Box::new(integer_error),
+            })),
         },
     }
 }
@@ -1132,9 +1227,10 @@ fn opt_i32_from_pg_row(row: &PgRow, column: &str) -> SqlResult<Option<i32>> {
 
 fn i32_from_i64(column: &str, value: i64) -> SqlResult<i32> {
     i32::try_from(value).map_err(|_| {
-        StateError::Database(format!(
-            "value out of range for i32 column {column}: {value}"
-        ))
+        StateError::from(RowFault::PastI32 {
+            column: column.to_owned(),
+            value,
+        })
     })
 }
 
@@ -1156,63 +1252,17 @@ fn opt_bool_from_pg_row(row: &PgRow, column: &str) -> SqlResult<Option<bool>> {
     row.try_get(column).map_err(db_err)
 }
 
-// SQLite extended result codes that mean "retry later, the DB is momentarily
-// busy/locked": SQLITE_BUSY (5) and its BUSY_RECOVERY/BUSY_SNAPSHOT/BUSY_TIMEOUT
-// variants (261/517/773), plus SQLITE_LOCKED (6) and LOCKED_SHAREDCACHE (262).
-// These are the ONLY codes safe to spin on — a disk I/O error (e.g. code 522,
-// SQLITE_IOERR_SHORT_READ) must surface immediately, not retry for 120s.
-const SQLITE_BUSY_TRANSIENT_CODES: [u32; 6] = [5, 261, 517, 773, 6, 262];
-
+// A locked database or table: nothing was applied, and a later try may be.
+// A disk I/O error is not one, and must surface at once.
 pub fn is_transient_sqlite_busy(error: &StateError) -> bool {
-    let StateError::Database(message) = error else {
-        return false;
-    };
-
-    let normalized = message.to_ascii_lowercase();
-    normalized.contains("database is locked")
-        || normalized.contains("database table is locked")
-        || normalized.contains("database schema is locked")
-        || normalized.contains("sqlite_busy")
-        || normalized.contains("busy_snapshot")
-        // Boundary-aware numeric match on both marker shapes. A plain
-        // `contains("code: 5")` would also match "code: 522" (a disk I/O error)
-        // and spin futilely, so parse the digit run and compare exact codes.
-        || contains_sqlite_code(&normalized, "sqlite_code=", SQLITE_BUSY_TRANSIENT_CODES.as_slice())
-        || contains_sqlite_code(&normalized, "code: ", SQLITE_BUSY_TRANSIENT_CODES.as_slice())
-}
-
-// Scan `haystack` for every occurrence of `marker`, parse the contiguous digit
-// run that immediately follows it as a `u32`, and return true if any parsed
-// value is in `codes`. The match is boundary-aware: the digit run ends at the
-// first non-digit, so `"code: 5)"` yields 5 while `"code: 522"` yields 522.
-fn contains_sqlite_code(haystack: &str, marker: &str, codes: &[u32]) -> bool {
-    let mut rest = haystack;
-    while let Some(pos) = rest.find(marker) {
-        let after = &rest[pos + marker.len()..];
-        let digits: String = after.chars().take_while(|c| c.is_ascii_digit()).collect();
-        if let Ok(code) = digits.parse::<u32>()
-            && codes.contains(&code)
-        {
-            return true;
-        }
-        // Advance past this marker to find any later occurrences.
-        rest = &after[digits.len()..];
-    }
-    false
+    error.sql_cause() == Some(SqlCause::Busy)
 }
 
 // Postgres errors that are always safe to retry because the failed transaction
 // is guaranteed to have rolled back: serialization failures (SQLSTATE 40001)
-// and deadlocks (40P01). The code is preserved by [`pg_db_err`].
+// and deadlocks (40P01).
 pub fn is_postgres_rolled_back_transient(error: &StateError) -> bool {
-    let StateError::Database(message) = error else {
-        return false;
-    };
-    let normalized = message.to_ascii_lowercase();
-    normalized.contains("sqlstate=40001")
-        || normalized.contains("sqlstate=40p01")
-        || normalized.contains("deadlock detected")
-        || normalized.contains("could not serialize access")
+    error.sql_cause() == Some(SqlCause::RolledBack)
 }
 
 // Postgres connection-level failures (SQLSTATE class 08 or a dropped socket).
@@ -1220,45 +1270,17 @@ pub fn is_postgres_rolled_back_transient(error: &StateError) -> bool {
 // aborts an open transaction) but NOT for a bare autocommit write, whose
 // commit outcome is unknown.
 pub fn is_postgres_connection_error(error: &StateError) -> bool {
-    let StateError::Database(message) = error else {
-        return false;
-    };
-    let normalized = message.to_ascii_lowercase();
-    // `connection_error` is the marker `pg_db_err` attaches to transport-level
-    // sqlx errors (Io/Tls/Protocol) that have no SQLSTATE — e.g. an abrupt EOF
-    // from a dropped backend or a stale pooled connection.
-    normalized.contains("connection_error")
-        || normalized.contains("sqlstate=08")
-        || normalized.contains("connection reset")
-        || normalized.contains("connection closed")
-        || normalized.contains("broken pipe")
-        || normalized.contains("terminating connection")
-        || normalized.contains("server closed the connection")
-        || normalized.contains("no connection to the server")
+    error.sql_cause() == Some(SqlCause::ConnectionLost)
 }
 
-// A write refused by a unique constraint or index: SQLSTATE 23505 on
-// Postgres, `UNIQUE constraint failed` on SQLite.
+// A write refused by a unique constraint or index.
 pub fn is_unique_violation(error: &StateError) -> bool {
-    let StateError::Database(message) = error else {
-        return false;
-    };
-    let normalized = message.to_ascii_lowercase();
-    normalized.contains("sqlstate=23505")
-        || normalized.contains("unique constraint failed")
-        || normalized.contains("duplicate key value violates unique constraint")
+    error.sql_cause() == Some(SqlCause::Unique)
 }
 
-// A write refused by a foreign key: SQLSTATE 23503 on Postgres,
-// `FOREIGN KEY constraint failed` on SQLite.
+// A write refused by a foreign key.
 pub fn is_foreign_key_violation(error: &StateError) -> bool {
-    let StateError::Database(message) = error else {
-        return false;
-    };
-    let normalized = message.to_ascii_lowercase();
-    normalized.contains("sqlstate=23503")
-        || normalized.contains("foreign key constraint failed")
-        || normalized.contains("violates foreign key constraint")
+    error.sql_cause() == Some(SqlCause::ForeignKey)
 }
 
 async fn run_with_postgres_retries<T, Op, Fut>(
@@ -1297,9 +1319,8 @@ where
 }
 
 // Which phase of a Postgres transaction produced an error. The retry decision
-// keys on this flag *structurally* — never on the error message — because a
-// connection-class failure at COMMIT stringifies with the same `connection_error`
-// marker as one before COMMIT, yet only the pre-commit case is safe to retry.
+// keys on this flag because a connection-class failure at COMMIT has the same
+// cause as one before it, yet only the pre-commit case is safe to retry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 enum TxPhase {
     // `pool.begin()` or a statement inside `op(&mut tx)` failed. Nothing was
@@ -1313,12 +1334,17 @@ enum TxPhase {
 // A transaction error tagged with the phase it originated in.
 struct PostgresTxError {
     phase: TxPhase,
-    error: StateError,
+    // Boxed: a transaction returns this, and the cause alone is near the
+    // size a returned error may have.
+    error: Box<StateError>,
 }
 
 impl PostgresTxError {
     fn new(phase: TxPhase, error: StateError) -> Self {
-        Self { phase, error }
+        Self {
+            phase,
+            error: Box::new(error),
+        }
     }
 }
 
@@ -1335,6 +1361,24 @@ fn postgres_tx_retry_eligible(phase: TxPhase, error: &StateError) -> bool {
             is_postgres_rolled_back_transient(error) || is_postgres_connection_error(error)
         }
         TxPhase::Commit => is_postgres_rolled_back_transient(error),
+    }
+}
+
+// Preserve the tentative result only for a connection lost at COMMIT.
+// Definite failures take the existing phase-aware retry path unchanged.
+fn postgres_commit_failure<T>(
+    op_name: &str,
+    result: T,
+    error: StateError,
+) -> Result<Commit<T>, PostgresTxError> {
+    if !postgres_tx_retry_eligible(TxPhase::Commit, &error) && is_postgres_connection_error(&error)
+    {
+        Ok(Commit::Unknown(
+            result,
+            commit_outcome_unknown(op_name, error),
+        ))
+    } else {
+        Err(PostgresTxError::new(TxPhase::Commit, error))
     }
 }
 
@@ -1356,6 +1400,7 @@ where
         match op().await {
             Ok(value) => return Ok(value),
             Err(PostgresTxError { phase, error }) => {
+                let error = *error;
                 let eligible = postgres_tx_retry_eligible(phase, &error);
                 if eligible && attempt < POSTGRES_TRANSIENT_RETRY_DELAYS.len() {
                     let delay = POSTGRES_TRANSIENT_RETRY_DELAYS[attempt];
@@ -1387,9 +1432,10 @@ where
 // Rewrite a commit-phase connection error so its message clearly conveys that
 // the commit's outcome is unknown (the write may or may not have landed).
 fn commit_outcome_unknown(op_name: &str, error: StateError) -> StateError {
-    StateError::Database(format!(
-        "commit_outcome_unknown; transaction `{op_name}` lost its connection at COMMIT, so it may or may not have committed: {error}"
-    ))
+    StateError::Database(StoreFault::CommitUnknown {
+        operation: op_name.to_owned(),
+        error: Box::new(error),
+    })
 }
 
 // An autocommit statement on the writer gate. A busy statement applied
@@ -1483,10 +1529,12 @@ where
                         operation = operation_name,
                         "serialized sqlite writer: retry deadline exhausted"
                     );
-                    return Err(StateError::Database(format!(
-                        "serialized sqlite writer: retry deadline exceeded for operation `{operation_name}` after {attempt} attempts over {}ms: {error}",
-                        elapsed.as_millis()
-                    )));
+                    return Err(StateError::Database(StoreFault::RetriesExhausted {
+                        operation: operation_name.to_owned(),
+                        attempts: attempt,
+                        waited: elapsed,
+                        error: Box::new(error),
+                    }));
                 }
 
                 let scheduled_delay = SQLITE_BUSY_RETRY_DELAYS
@@ -1515,93 +1563,29 @@ fn parse_utc_datetime(raw: &str) -> SqlResult<DateTime<Utc>> {
         .map_err(db_err)
 }
 
-pub fn db_err(error: impl std::fmt::Display) -> StateError {
-    StateError::Database(error.to_string())
+pub fn db_err(error: impl Into<StoreFault>) -> StateError {
+    StateError::Database(error.into())
 }
-
-// SQLite's result code for a write the disk had no room for; an extended
-// code keeps it in its low byte.
-const SQLITE_FULL: u32 = 13;
-// SQLite's I/O error code, and the extended codes of it a disk with no
-// room, or a quota, gives a write. SQLite says SQLITE_FULL only for a write
-// the system refused as a full disk; a write a quota refused is an I/O
-// error on the write. A sync can be where a network or delayed-allocation
-// filesystem first says it has no room, and the shared-memory file is
-// grown by a write that a full disk refuses. A truncate takes no room and
-// is left an error. These codes also carry I/O errors that are not want of
-// room: such a write is held with the others, which loses nothing a
-// failure would have kept.
-const SQLITE_IOERR: u32 = 10;
-const SQLITE_IOERR_WRITE: u32 = SQLITE_IOERR | (3 << 8);
-const SQLITE_IOERR_FSYNC: u32 = SQLITE_IOERR | (4 << 8);
-const SQLITE_IOERR_SHMSIZE: u32 = SQLITE_IOERR | (19 << 8);
-
-// Whether SQLite's result code, extended or not, says the write found no
-// room.
-fn sqlite_code_out_of_space(code: u32) -> bool {
-    code & 0xff == SQLITE_FULL
-        || matches!(
-            code,
-            SQLITE_IOERR_WRITE | SQLITE_IOERR_FSYNC | SQLITE_IOERR_SHMSIZE
-        )
-}
-
-// The SQLSTATE a Postgres server gives a statement its disk had no room
-// for.
-const PG_DISK_FULL: &str = "53100";
 
 // A SQLite write's error, kept apart when the database's disk had no room
 // for it: by SQLite's own code, or by the kind of the I/O error under it.
 pub fn sqlite_write_err(error: sqlx::Error) -> StateError {
-    let full = match &error {
-        sqlx::Error::Database(database) => database
-            .code()
-            .and_then(|code| code.parse::<u32>().ok())
-            .is_some_and(sqlite_code_out_of_space),
-        sqlx::Error::Io(io) => weaver_server_disk::operations::is_out_of_space(io),
-        _ => false,
-    };
-    if full {
-        StateError::OutOfSpace(error.to_string())
-    } else {
-        db_err(error)
-    }
+    by_room(error.into())
 }
 
-// Map a Postgres `sqlx::Error` to `StateError`, prefixing the SQLSTATE code as
-// `sqlstate=<code>;` so the transient-retry classifiers can recognize
-// serialization/deadlock/connection failures after the error is stringified.
+// A Postgres statement's error. Its words start with the SQLSTATE, or with
+// `connection_error` where the connection was lost and there is none. A server
+// whose disk had no room is kept apart, as SQLite's is.
 pub fn pg_db_err(error: sqlx::Error) -> StateError {
-    if let Some(code) = error
-        .as_database_error()
-        .and_then(|db| db.code())
-        .map(|code| code.into_owned())
-    {
-        // The server's disk had no room: kept apart, as SQLite's is.
-        if code == PG_DISK_FULL {
-            return StateError::OutOfSpace(format!("sqlstate={code}; {error}"));
-        }
-        return StateError::Database(format!("sqlstate={code}; {error}"));
+    by_room(SqlFault::postgres(error))
+}
+
+fn by_room(fault: SqlFault) -> StateError {
+    if fault.cause() == SqlCause::NoRoom {
+        StateError::OutOfSpace(NoRoom::Sql(Box::new(fault)))
+    } else {
+        StateError::Database(StoreFault::Sql(Box::new(fault)))
     }
-    // Transport/pool failures carry no SQLSTATE. Crucially, an abruptly dropped
-    // backend (crash, kill, proxy/idle-timeout FIN, container restart) surfaces
-    // as `Error::Io(UnexpectedEof)` — NOT a `DatabaseError` — so it must be
-    // classified by the error variant, not by matching locale-dependent io
-    // message text. Tag it with a stable marker the retry classifier keys on.
-    if matches!(
-        &error,
-        sqlx::Error::Io(_) | sqlx::Error::Tls(_) | sqlx::Error::Protocol(_)
-    ) {
-        return StateError::Database(format!("connection_error; {error}"));
-    }
-    // A pool acquire timeout never sent a statement, so it is safe to retry for
-    // reads and whole transactions (both re-acquire on the next attempt). It is
-    // NEVER retried for a bare autocommit write because those run with retry
-    // mode `false`, which ignores connection-class errors.
-    if matches!(&error, sqlx::Error::PoolTimedOut) {
-        return StateError::Database(format!("connection_error; {error}"));
-    }
-    StateError::Database(error.to_string())
 }
 
 #[cfg(test)]
@@ -1673,10 +1657,12 @@ mod tests {
     // as want of room, with its SQLSTATE; any other keeps its class.
     #[test]
     fn a_postgres_statement_the_disk_refused_is_out_of_space() {
-        let StateError::OutOfSpace(message) = pg_db_err(coded("53100")) else {
-            panic!("disk full is want of room");
-        };
-        assert!(message.starts_with("sqlstate=53100;"), "{message}");
+        let error = pg_db_err(coded("53100"));
+        assert!(matches!(error, StateError::OutOfSpace(_)), "{error}");
+        assert_eq!(
+            error.to_string(),
+            "database error: sqlstate=53100; error returned from database: coded 53100"
+        );
         for code in ["53200", "53300", "40001", "23505"] {
             assert!(
                 matches!(pg_db_err(coded(code)), StateError::Database(_)),
@@ -1729,84 +1715,113 @@ mod tests {
         assert!(error.to_string().contains("sql placeholder mismatch"));
     }
 
+    // Each code either engine gives for a cause is read as that cause, and as
+    // no other.
     #[test]
-    fn detects_transient_sqlite_busy_errors() {
-        assert!(is_transient_sqlite_busy(&StateError::Database(
-            "database is locked".to_string()
-        )));
-        assert!(!is_transient_sqlite_busy(&StateError::Database(
-            "syntax error".to_string()
-        )));
-    }
-
-    #[test]
-    fn detects_rolled_back_postgres_transients() {
-        assert!(is_postgres_rolled_back_transient(&StateError::Database(
-            "sqlstate=40P01; deadlock detected".to_string()
-        )));
-        assert!(is_postgres_rolled_back_transient(&StateError::Database(
-            "sqlstate=40001; could not serialize access".to_string()
-        )));
-        // A connection drop is not "guaranteed rolled back" for a bare write.
-        assert!(!is_postgres_rolled_back_transient(&StateError::Database(
-            "sqlstate=08006; connection reset".to_string()
-        )));
-        assert!(!is_postgres_rolled_back_transient(&StateError::Database(
-            "syntax error".to_string()
-        )));
-    }
-
-    #[test]
-    fn classifies_unique_and_foreign_key_violations_on_both_backends() {
-        let error = |message: &str| StateError::Database(message.to_string());
-        // SQLite.
-        let sqlite_unique = error(
-            "error returned from database: (code: 2067) UNIQUE constraint failed: secrets.name_key",
-        );
-        let sqlite_foreign =
-            error("error returned from database: (code: 787) FOREIGN KEY constraint failed");
-        assert!(is_unique_violation(&sqlite_unique));
-        assert!(!is_foreign_key_violation(&sqlite_unique));
-        assert!(is_foreign_key_violation(&sqlite_foreign));
-        assert!(!is_unique_violation(&sqlite_foreign));
-        // Postgres, as `pg_db_err` renders it.
-        let postgres_unique = error(
-            "sqlstate=23505; error returned from database: duplicate key value violates unique constraint \"secrets_name_key_key\"",
-        );
-        let postgres_foreign = error(
-            "sqlstate=23503; error returned from database: update or delete on table \"secrets\" violates foreign key constraint \"script_instance_inputs_secret_id_fkey\" on table \"script_instance_inputs\"",
-        );
-        assert!(is_unique_violation(&postgres_unique));
-        assert!(!is_foreign_key_violation(&postgres_unique));
-        assert!(is_foreign_key_violation(&postgres_foreign));
-        assert!(!is_unique_violation(&postgres_foreign));
-        // The bare driver messages, without the SQLSTATE prefix.
-        assert!(is_unique_violation(&error(
-            "duplicate key value violates unique constraint \"x\""
-        )));
-        assert!(is_foreign_key_violation(&error(
-            "insert or update on table \"x\" violates foreign key constraint \"y\""
-        )));
-        for unrelated in ["database is locked", "syntax error", "sqlstate=40001; x"] {
-            assert!(!is_unique_violation(&error(unrelated)), "{unrelated}");
-            assert!(!is_foreign_key_violation(&error(unrelated)), "{unrelated}");
+    fn a_drivers_code_is_read_as_one_cause() {
+        for (codes, cause) in [
+            (
+                ["5", "261", "517", "773", "6", "262"].as_slice(),
+                SqlCause::Busy,
+            ),
+            (["40001", "40P01"].as_slice(), SqlCause::RolledBack),
+            (
+                ["08000", "08006", "57P01", "57P05", "25P03"].as_slice(),
+                SqlCause::ConnectionLost,
+            ),
+            (
+                ["1555", "2067", "2579", "23505"].as_slice(),
+                SqlCause::Unique,
+            ),
+            (["787", "23503"].as_slice(), SqlCause::ForeignKey),
+            (["19", "275", "23502"].as_slice(), SqlCause::Constraint),
+            // 522 is SQLITE_IOERR_SHORT_READ: spinning on it as on a locked
+            // database would hide it for the whole retry deadline.
+            (["10", "522", "1546", "58030"].as_slice(), SqlCause::Io),
+            (["22P02"].as_slice(), SqlCause::Decode),
+            (["1", "50", "42601"].as_slice(), SqlCause::Other),
+        ] {
+            for code in codes {
+                let error = db_err(coded(code));
+                assert_eq!(error.sql_cause(), Some(cause), "{code}");
+                assert_eq!(is_transient_sqlite_busy(&error), cause == SqlCause::Busy);
+                assert_eq!(
+                    is_postgres_rolled_back_transient(&error),
+                    cause == SqlCause::RolledBack
+                );
+                assert_eq!(
+                    is_postgres_connection_error(&error),
+                    cause == SqlCause::ConnectionLost
+                );
+                assert_eq!(is_unique_violation(&error), cause == SqlCause::Unique);
+                assert_eq!(
+                    is_foreign_key_violation(&error),
+                    cause == SqlCause::ForeignKey
+                );
+            }
         }
-        assert!(!is_unique_violation(&StateError::Conflict(
-            "UNIQUE constraint failed".to_string()
-        )));
+        // A fault that is no driver's is none of them.
+        let error = StateError::from(RowFault::NoSynchronous);
+        assert_eq!(error.sql_cause(), None);
     }
 
+    // The words a statement's error reaches a log and the API with.
     #[test]
-    fn detects_postgres_connection_errors() {
-        assert!(is_postgres_connection_error(&StateError::Database(
-            "sqlstate=08006; server closed the connection unexpectedly".to_string()
-        )));
-        assert!(is_postgres_connection_error(&StateError::Database(
-            "connection reset by peer".to_string()
-        )));
-        assert!(!is_postgres_connection_error(&StateError::Database(
-            "sqlstate=40001; could not serialize access".to_string()
-        )));
+    fn a_drivers_error_keeps_its_words() {
+        let words = "error returned from database: coded 23505";
+        assert_eq!(
+            db_err(coded("23505")).to_string(),
+            format!("database error: {words}")
+        );
+        assert_eq!(
+            sqlite_write_err(coded("2067")).to_string(),
+            "database error: error returned from database: coded 2067"
+        );
+        assert_eq!(
+            pg_db_err(coded("23505")).to_string(),
+            format!("database error: sqlstate=23505; {words}")
+        );
+        let lost = sqlx::Error::PoolTimedOut;
+        let words = lost.to_string();
+        assert_eq!(
+            pg_db_err(lost).to_string(),
+            format!("database error: connection_error; {words}")
+        );
+        let missing = sqlx::Error::RowNotFound;
+        let words = missing.to_string();
+        assert_eq!(
+            pg_db_err(missing).to_string(),
+            format!("database error: {words}")
+        );
+    }
+
+    // A SQLite writer that outlasts its deadline says so and keeps why.
+    #[tokio::test]
+    async fn a_writer_past_its_deadline_keeps_the_cause() {
+        let error =
+            run_with_sqlite_busy_retries_with_deadline("edit", Duration::ZERO, &mut || async {
+                Err::<(), _>(db_err(coded("5")))
+            })
+            .await
+            .unwrap_err();
+        assert!(is_transient_sqlite_busy(&error));
+        let StateError::Database(StoreFault::RetriesExhausted {
+            operation,
+            attempts: 0,
+            waited,
+            ..
+        }) = &error
+        else {
+            panic!("the deadline is the cause, got {error:?}");
+        };
+        assert_eq!(operation, "edit");
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "database error: serialized sqlite writer: retry deadline exceeded for operation `edit` after 0 attempts over {}ms: database error: error returned from database: coded 5",
+                waited.as_millis()
+            )
+        );
     }
 
     #[test]
@@ -1832,25 +1847,30 @@ mod tests {
         assert!(!is_postgres_rolled_back_transient(&mapped));
     }
 
+    // A statement whose connection was dropped under it.
+    fn lost() -> StateError {
+        pg_db_err(sqlx::Error::Io(std::io::ErrorKind::BrokenPipe.into()))
+    }
+
     #[test]
     fn phase_aware_retry_op_phase_connection_error_is_retried() {
         // A connection error before COMMIT applied nothing durable → retry.
-        let error = StateError::Database("connection_error; unexpected end of file".to_string());
+        let error = lost();
         assert!(postgres_tx_retry_eligible(TxPhase::BeforeCommit, &error));
     }
 
     #[test]
     fn phase_aware_retry_commit_phase_connection_error_is_not_retried() {
         // A connection error AT COMMIT leaves the outcome unknown → do NOT retry,
-        // even though the message carries the `connection_error` marker.
-        let error = StateError::Database("connection_error; broken pipe".to_string());
+        // even though its cause is a lost connection.
+        let error = lost();
         assert!(!postgres_tx_retry_eligible(TxPhase::Commit, &error));
     }
 
     #[test]
     fn phase_aware_retry_commit_phase_serialization_is_retried() {
         // A 40001 raised at COMMIT is guaranteed rolled back → retry.
-        let error = StateError::Database("sqlstate=40001; could not serialize access".to_string());
+        let error = pg_db_err(coded("40001"));
         assert!(postgres_tx_retry_eligible(TxPhase::Commit, &error));
         // ...and it is retried before COMMIT too.
         assert!(postgres_tx_retry_eligible(TxPhase::BeforeCommit, &error));
@@ -1858,7 +1878,7 @@ mod tests {
 
     #[test]
     fn phase_aware_retry_op_phase_deadlock_is_retried() {
-        let error = StateError::Database("sqlstate=40P01; deadlock detected".to_string());
+        let error = pg_db_err(coded("40P01"));
         assert!(postgres_tx_retry_eligible(TxPhase::BeforeCommit, &error));
         assert!(postgres_tx_retry_eligible(TxPhase::Commit, &error));
     }
@@ -1872,10 +1892,7 @@ mod tests {
             let attempts = &attempts;
             async move {
                 attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err(PostgresTxError::new(
-                    TxPhase::BeforeCommit,
-                    StateError::Database("connection_error; broken pipe".to_string()),
-                ))
+                Err(PostgresTxError::new(TxPhase::BeforeCommit, lost()))
             }
         })
         .await;
@@ -1884,6 +1901,19 @@ mod tests {
             attempts.load(std::sync::atomic::Ordering::SeqCst),
             1 + POSTGRES_TRANSIENT_RETRY_DELAYS.len()
         );
+    }
+
+    #[test]
+    fn only_an_ambiguous_postgres_commit_retains_the_tentative_result() {
+        let lost = lost();
+        let Ok(outcome @ Commit::Unknown(7, _)) = postgres_commit_failure("edit", 7, lost) else {
+            panic!("expected an unconfirmed result");
+        };
+        assert!(outcome.confirmed().is_err());
+        for code in ["40001", "23505"] {
+            let error = pg_db_err(coded(code));
+            assert!(postgres_commit_failure("edit", 7, error).is_err());
+        }
     }
 
     #[tokio::test]
@@ -1895,65 +1925,23 @@ mod tests {
             let attempts = &attempts;
             async move {
                 attempts.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                Err(PostgresTxError::new(
-                    TxPhase::Commit,
-                    StateError::Database(
-                        "connection_error; server closed the connection".to_string(),
-                    ),
-                ))
+                Err(PostgresTxError::new(TxPhase::Commit, lost()))
             }
         })
         .await;
         assert_eq!(attempts.load(std::sync::atomic::Ordering::SeqCst), 1);
-        let StateError::Database(message) = result.unwrap_err() else {
-            panic!("expected a Database error");
-        };
-        assert!(
-            message.contains("commit_outcome_unknown"),
-            "message should flag commit-outcome-unknown, got: {message}"
-        );
-    }
-
-    #[test]
-    fn sqlite_busy_classifier_is_boundary_aware() {
-        // BUSY (5) and LOCKED-family codes match on both marker shapes...
-        assert!(is_transient_sqlite_busy(&StateError::Database(
-            "error returned from database: (code: 5) database is locked".to_string()
-        )));
-        assert!(is_transient_sqlite_busy(&StateError::Database(
-            "(code: 517) busy_snapshot".to_string()
-        )));
-        assert!(is_transient_sqlite_busy(&StateError::Database(
-            "sqlite_code=261 busy_recovery".to_string()
-        )));
-        assert!(is_transient_sqlite_busy(&StateError::Database(
-            "sqlite_code=6 locked".to_string()
-        )));
-        // ...but a disk I/O error (522, SQLITE_IOERR_SHORT_READ) must NOT — it
-        // would otherwise spin for the whole 120s hard cap before surfacing.
-        assert!(!is_transient_sqlite_busy(&StateError::Database(
-            "error returned from database: (code: 522) disk I/O error".to_string()
-        )));
-        // A truncated/partial numeric prefix must not match by accident.
-        assert!(!is_transient_sqlite_busy(&StateError::Database(
-            "(code: 50) something".to_string()
-        )));
-        assert!(!is_transient_sqlite_busy(&StateError::Database(
-            "sqlite_code=522 disk".to_string()
-        )));
-    }
-
-    #[test]
-    fn contains_sqlite_code_parses_digit_boundary() {
-        assert!(contains_sqlite_code("(code: 5)", "code: ", &[5]));
-        assert!(contains_sqlite_code("code: 517 foo", "code: ", &[517]));
-        assert!(!contains_sqlite_code("code: 522", "code: ", &[5, 517]));
-        assert!(!contains_sqlite_code("code: 50", "code: ", &[5]));
-        // A later valid marker still matches after an earlier non-matching one.
-        assert!(contains_sqlite_code(
-            "code: 522 then code: 5)",
-            "code: ",
-            &[5]
+        let error = result.unwrap_err();
+        assert!(matches!(
+            &error,
+            StateError::Database(StoreFault::CommitUnknown { operation, .. })
+                if operation == "test_commit"
         ));
+        assert_eq!(
+            error.to_string(),
+            format!(
+                "database error: commit_outcome_unknown; transaction `test_commit` lost its connection at COMMIT, so it may or may not have committed: {}",
+                lost()
+            )
+        );
     }
 }

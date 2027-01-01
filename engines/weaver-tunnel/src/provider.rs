@@ -74,6 +74,23 @@ pub trait TunnelProvider: Send + Sync {
         self.dial_observed(host, port, outcome).await
     }
 
+    // As `dial_sized`, with the stream's read mark when its bytes reach a
+    // socket that takes one unchanged. A tunnel that frames or carries the
+    // stream's bytes itself has none.
+    async fn dial_marked(
+        &self,
+        host: &str,
+        port: u16,
+        outcome: std::sync::Arc<crate::bridge::ConnectionOutcome>,
+        buffers: Option<crate::wireguard::TcpBuffers>,
+        socket: &mut crate::pipe::StreamSocket,
+    ) -> Result<(Box<dyn TunnelStream>, Option<crate::ReadMark>), TunnelError> {
+        let stream = self
+            .dial_sized(host, port, outcome, buffers, socket)
+            .await?;
+        Ok((stream, None))
+    }
+
     // Short human description of where this tunnel goes, for health text and
     // tracing. Must not contain credentials.
     fn describe(&self) -> String;
@@ -88,7 +105,7 @@ pub trait TunnelProvider: Send + Sync {
 pub trait TunnelObserver: Send + Sync {
     // A connection through the tunnel failed. `message` is already
     // operator-facing and free of secrets.
-    fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &str);
+    fn tunnel_dial_failed(&self, proxy_config_id: &str, error: &TunnelError);
 
     // A connection through the tunnel succeeded.
     fn tunnel_dial_succeeded(&self, proxy_config_id: &str);
@@ -116,7 +133,7 @@ pub trait TunnelObserver: Send + Sync {
 pub struct NoopTunnelObserver;
 
 impl TunnelObserver for NoopTunnelObserver {
-    fn tunnel_dial_failed(&self, _proxy_config_id: &str, _message: &str) {}
+    fn tunnel_dial_failed(&self, _proxy_config_id: &str, _error: &TunnelError) {}
     fn tunnel_dial_succeeded(&self, _proxy_config_id: &str) {}
     fn host_key_pinned(&self, _proxy_config_id: &str, _fingerprint: &str) {}
 }

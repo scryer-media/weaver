@@ -39,13 +39,12 @@ const pagedFixture = fixture("ui-paged");
 const category = "e2e-torrent-category";
 
 /**
- * The queue row of a download, by the name it shows: the queue shows a
- * release name with its dots read as spaces.
+ * The queue row of a torrent, by the name it shows: the queue shows a
+ * torrent's name as it is, dots included.
  */
 function queueRow(page: Page, name: string): Locator {
-  const shown = name.replaceAll(".", " ").replace(/\s+/g, " ").trim();
   return byTestIdPrefix(page, torrentIds.queueRowPrefix).filter({
-    has: page.getByTestId(torrentIds.queueRowName).and(page.getByText(shown, { exact: true })),
+    has: page.getByTestId(torrentIds.queueRowName).and(page.getByText(name, { exact: true })),
   });
 }
 

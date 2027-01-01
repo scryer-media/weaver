@@ -1,0 +1,26 @@
+[package]
+name = "weaver-json"
+description = "JSON reading and writing for Weaver"
+publish = false
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+indexmap = { workspace = true }
+serde = { workspace = true }
+
+# The conditions are those of `src/backend/mod.rs`. What reads:
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+sonic-rs = { workspace = true }
+
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip", "unbounded_depth"] }
+
+# What writes, everywhere but 64-bit ARM:
+[target.'cfg(not(all(target_arch = "aarch64", target_feature = "neon")))'.dependencies]
+serde_json = { workspace = true }
+
+[dev-dependencies]
+serde_json = { workspace = true, features = ["float_roundtrip", "preserve_order", "raw_value", "unbounded_depth"] }

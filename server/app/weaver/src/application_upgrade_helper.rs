@@ -19,7 +19,7 @@ impl TrayStartup for WeaverTrayStartup {
     fn startup_enabled(&self) -> Result<bool, String> {
         #[cfg(windows)]
         {
-            crate::windows_startup::startup_enabled()
+            crate::windows_startup::startup_enabled().map_err(|fault| fault.to_string())
         }
         #[cfg(not(windows))]
         {
@@ -30,7 +30,7 @@ impl TrayStartup for WeaverTrayStartup {
     fn register_startup(&self, tray_path: &Path) -> Result<(), String> {
         #[cfg(windows)]
         {
-            crate::windows_startup::register_startup(tray_path)
+            crate::windows_startup::register_startup(tray_path).map_err(|fault| fault.to_string())
         }
         #[cfg(not(windows))]
         {

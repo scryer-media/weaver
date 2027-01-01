@@ -1,0 +1,12 @@
+# Write. Takes a toolchain Weaver installed out of use.
+# Its files are deleted when Weaver next starts, so a script running on it can
+# finish. Scripts started later use the interpreter in the script settings,
+# else the one on PATH. Needs the operator's yes.
+# Scope: ADMIN.
+# Variables: {"runtime": "GO"}
+mutation RemoveScriptRuntime($runtime: ScriptRuntimeName!) {
+  removeScriptRuntime(runtime: $runtime) {
+    runtime
+    state
+  }
+}

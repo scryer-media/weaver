@@ -7,11 +7,12 @@
 
 pub(crate) mod bprotocol;
 mod error;
+mod named_ports;
 mod peer_store;
 mod persistence;
-mod query_limiter;
+pub(crate) mod query_limiter;
 mod routing_table;
-mod send_quota;
+pub(crate) mod send_quota;
 mod send_windows;
 mod state;
 mod utils;
@@ -20,6 +21,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 pub use error::{Error, Result};
+#[cfg(test)]
+pub(crate) use named_ports::DHT_PORTS_PER_PEER;
+pub(crate) use named_ports::NamedDhtPorts;
 
 pub use crate::core::hash_id::Id20;
 pub use crate::dht::state::DhtStats;

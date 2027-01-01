@@ -7,18 +7,22 @@ use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use tracing::{debug, info, warn};
-use weaver_graph::recovery::{RepairOutcome, SetRuling};
+use weaver_graph::recovery::{RepairOutcome, SetRuling, UnboundReason};
 use weaver_graph::slots::AskerId;
 use weaver_graph::{MemberId, NodeId, Why};
+use weaver_server_db::persistence::WriteLabel;
 
 use super::claims::{self, Claim, ClaimedMember, Described};
 use super::{
-    Delivery, Failure, RecoverySummary, RootJob, SetSummary, Step, Unarrived, drive, failure,
-    metrics, shown_status,
+    Delivery, Failure, FailureCause, RecoverySummary, RootJob, SetSummary, Step, Unarrived, drive,
+    failure, metrics, shown_status,
 };
 use crate::jobs::JobPhase;
+use crate::jobs::hold::JobFault;
+use crate::jobs::job_failure::JobFailure;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::completion::finalize::check::par2_damage_ignorable;
+use crate::pipeline::completion::finalize::fault::Undelivered;
 use crate::pipeline::extraction::ExtractionError;
 use crate::pipeline::graph::job::{GraphJob, Note};
 use crate::pipeline::graph::root::phase::RootPhase;
@@ -26,7 +30,8 @@ use crate::pipeline::post_health::{Place, names_a_place, names_nothing};
 use crate::pipeline::{Pipeline, TerminalReconciliation, health_milli};
 use crate::post_processing::model::PipelineFailureStage;
 use std::collections::{BTreeMap, HashSet};
-use weaver_server_base::events::model::PipelineEvent;
+use weaver_server_base::events::model::{NotRepairable, PipelineEvent};
+use weaver_server_base::jobs::give_up_reason::UnusedSetReason;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 use weaver_server_base::operations::instrumentation::{JobStageKind, StageOutcomeKind};
 
@@ -105,10 +110,7 @@ pub async fn advance(pipeline: &mut Pipeline, job_id: JobId) {
     // does, and its resume reads the policy again.
     let policy_read = unread.is_ok();
     if let (Step::Deliver, Err(error)) = (&step, unread) {
-        pipeline.hold_graph_job_on_host_error(
-            job_id,
-            format!("{error}. Resolve the database error and resume to retry; files are retained."),
-        );
+        pipeline.hold_graph_job_on_host_error(job_id, JobFault::PolicyUnread(error));
         return;
     }
     let waits = step == Step::Wait;
@@ -173,7 +175,7 @@ async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
         Some(JobStatus::Failed { error }) if pipeline.graph_failure_from_feed(job_id) => {
             // Nothing came whole of a post the feed gave up: it failed
             // at its download, in the feed's words.
-            metrics::failed("post_dead");
+            metrics::failed(metrics::FailedFor::PostDead);
             pipeline
                 .pipeline_failure_stages
                 .entry(job_id)
@@ -202,7 +204,7 @@ async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
                 .is_some_and(|summary| summary.repaired())
                 .then_some(weaver_server_base::e2e_failpoint::DIRECT_STORE_POST_REPAIR_VERIFY);
             if let Err(error) = pipeline.start_move_to_complete_held(job_id, hold).await {
-                pipeline.fail_job(job_id, error);
+                pipeline.fail_job(job_id, error.failure());
             }
         }
     }
@@ -282,6 +284,16 @@ fn log_set_rulings(job_id: JobId, job: &GraphJob) {
     }
 }
 
+fn unused_set_reason(reason: UnboundReason) -> UnusedSetReason {
+    match reason {
+        UnboundReason::NoSet => UnusedSetReason::NoSet,
+        UnboundReason::Undescribed => UnusedSetReason::Undescribed,
+        UnboundReason::Unreadable => UnusedSetReason::Unreadable,
+        UnboundReason::TooLarge => UnusedSetReason::TooLarge,
+        UnboundReason::Unmatched => UnusedSetReason::Unmatched,
+    }
+}
+
 // Every recovery set the job ends with that bound no file, said once, when
 // the root is done, as its object gives the reason: a line of the log and
 // an event of the job's each.
@@ -295,21 +307,21 @@ fn unused_sets(job_id: JobId, job: &GraphJob) -> Vec<PipelineEvent> {
                 .writer()
                 .set_name(tree, node)
                 .map_or_else(|| kind.to_string(), str::to_owned);
-            let reason = unbound.reason.label();
+            let reason = unused_set_reason(unbound.reason);
             info!(
                 job_id = job_id.0,
                 node = node.0,
                 kind = %kind,
                 set = %set,
                 recovery_set_id = unbound.id.as_deref().unwrap_or(""),
-                reason = reason,
+                reason = reason.as_str(),
                 "{}",
                 weaver_server_base::events::model::recovery_set_unused_message(&set, reason)
             );
             PipelineEvent::RecoverySetUnused {
                 job_id,
                 set,
-                reason: reason.to_owned(),
+                reason,
             }
         })
         .collect()
@@ -444,7 +456,7 @@ pub struct ArrivedCost {
 // Whether a delivery with this failure failed for its post.
 fn failure_is_health(delivery: &Delivery, failure: Option<&Failure>) -> bool {
     match failure {
-        Some(failure) => failure.rejection.is_none(),
+        Some(failure) => failure.refusal().is_none(),
         None => delivery.withheld.is_empty(),
     }
 }
@@ -716,21 +728,57 @@ pub fn delivery_of(job: &GraphJob, posted: Posted<'_>) -> (Delivery, Option<Fail
     }
 }
 
-// Why a delivery is short of whole, as every job class words it. A partial
-// delivery says what it lacks, from its lists; any other says why, and what
-// the policy left out beside it.
-pub fn shortfall_message(delivery: &Delivery, failure: Option<&Failure>) -> Option<String> {
-    if delivery.status(failure) == JobStatus::Partial {
-        return Some(delivery.partial_error());
+// Why a delivery is short of whole, by cause, as every job class words it.
+#[derive(Debug, Clone, Copy)]
+pub enum Shortfall<'a> {
+    // Delivered in part: it says what it lacks, from its lists.
+    InPart(&'a Delivery, Option<&'a Failure>),
+    // Its failure, and what the policy left out beside it.
+    Failed(&'a Failure, &'a Delivery),
+    // What was withheld, and what the policy left out beside it.
+    Withheld(&'a Delivery),
+    // Only what the policy left out.
+    Removed(&'a Delivery),
+}
+
+impl<'a> Shortfall<'a> {
+    pub fn of(delivery: &'a Delivery, failure: Option<&'a Failure>) -> Option<Self> {
+        if delivery.status(failure) == JobStatus::Partial {
+            return Some(Self::InPart(delivery, failure));
+        }
+        match failure {
+            Some(failure) => Some(Self::Failed(failure, delivery)),
+            None if !delivery.withheld.is_empty() => Some(Self::Withheld(delivery)),
+            None if !delivery.removed.is_empty() => Some(Self::Removed(delivery)),
+            None => None,
+        }
     }
-    match (
-        failure
-            .map(|failure| failure.message.clone())
-            .or_else(|| delivery.withheld_error()),
-        delivery.removed_error(),
-    ) {
-        (Some(why), Some(removed)) => Some(format!("{why}; {removed}")),
-        (why, removed) => why.or(removed),
+}
+
+impl Shortfall<'_> {
+    pub fn failure(&self) -> JobFailure {
+        match self {
+            Self::InPart(delivery, failure) => delivery.partial_failure(*failure),
+            Self::Failed(failure, _) => JobFailure::of(failure.code(), self),
+            Self::Withheld(delivery) => match delivery.withheld_failure() {
+                Some(withheld) => JobFailure::of(withheld.code(), self),
+                None => JobFailure::archive_unreadable(self),
+            },
+            Self::Removed(_) => JobFailure::unwanted_content(self),
+        }
+    }
+}
+
+impl std::fmt::Display for Shortfall<'_> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let (why, delivery) = match self {
+            Self::InPart(delivery, _) => return formatter.write_str(&delivery.partial_error()),
+            Self::Failed(failure, delivery) => (Some(failure.to_string()), delivery),
+            Self::Withheld(delivery) => (delivery.withheld_error(), delivery),
+            Self::Removed(delivery) => (None, delivery),
+        };
+        let words: Vec<String> = why.into_iter().chain(delivery.removed_error()).collect();
+        formatter.write_str(&words.join("; "))
     }
 }
 
@@ -753,18 +801,22 @@ impl Pipeline {
         let Some((
             _,
             Some(Failure {
-                rejection: Some(rejection),
+                cause: FailureCause::Refused(rejection),
                 ..
             }),
         )) = self.graph_ruling(job_id)
         else {
             return false;
         };
-        metrics::failed(rejection.reason().as_str());
+        metrics::failed(metrics::FailedFor::Refused(rejection.reason()));
         self.metrics
-            .note_extraction_rejection(rejection.reason().as_str());
-        self.transition_postprocessing_status(job_id, JobStatus::Extracting, None);
-        self.fail_job_on_extraction_error(job_id, ExtractionError::rejected(rejection));
+            .note_extraction_rejection(rejection.reason().counted_as());
+        self.transition_postprocessing_status(
+            job_id,
+            JobStatus::Extracting,
+            crate::pipeline::RuntimeRow::Kept,
+        );
+        self.fail_job_on_extraction_error(job_id, ExtractionError::Refused(rejection));
         true
     }
 
@@ -779,7 +831,7 @@ impl Pipeline {
             return false;
         };
         self.enter_short_stage(job_id, Some(PipelineFailureStage::Repair));
-        self.fail_job(job_id, failure.message);
+        self.fail_job(job_id, JobFailure::of(failure.code(), &failure));
         true
     }
 
@@ -789,15 +841,15 @@ impl Pipeline {
     fn enter_short_stage(&mut self, job_id: JobId, stage: Option<PipelineFailureStage>) {
         let stalled = match stage {
             Some(PipelineFailureStage::Repair) => {
-                metrics::failed("repair_impossible");
+                metrics::failed(metrics::FailedFor::RepairImpossible);
                 JobStatus::Repairing
             }
             _ => {
-                metrics::failed("nothing_whole");
+                metrics::failed(metrics::FailedFor::NothingWhole);
                 JobStatus::Extracting
             }
         };
-        self.transition_postprocessing_status(job_id, stalled, None);
+        self.transition_postprocessing_status(job_id, stalled, crate::pipeline::RuntimeRow::Kept);
     }
 
     // What the root's recovery objects can say of a graph job now, read
@@ -835,8 +887,8 @@ impl Pipeline {
 
     // The terminal record of the job's delivery, from the census of its
     // root namespace at the last gate before the payload leaves. Returns the
-    // operator-facing failure message when the census refuses the delivery.
-    pub fn reconcile_terminal_delivery(&mut self, job_id: JobId) -> Result<(), String> {
+    // files the census refuses the delivery for.
+    pub fn reconcile_terminal_delivery(&mut self, job_id: JobId) -> Result<(), Undelivered> {
         let (Some(job), Some(state)) = (self.graph_jobs.get(&job_id), self.jobs.get(&job_id))
         else {
             return Ok(());
@@ -901,22 +953,15 @@ impl Pipeline {
         let delivery = self.graph_delivery(job_id).unwrap_or_default();
         let refused = claims::refused(&census, &delivery);
         if !refused.is_empty() {
-            let missing_bytes: u64 = refused.iter().map(|row| row.declared_bytes).sum();
-            let names = refused
-                .iter()
-                .map(|row| row.name.as_str())
-                .collect::<Vec<_>>()
-                .join(", ");
-            let message = format!(
-                "{} payload file(s) were never delivered and no verification, repair or discard \
-                 accounts for them ({missing_bytes} declared bytes): {names}",
-                refused.len()
-            );
+            let undelivered = Undelivered {
+                names: refused.iter().map(|row| row.name.clone()).collect(),
+                declared_bytes: refused.iter().map(|row| row.declared_bytes).sum(),
+            };
             self.semantic_terminal_causes.insert(
                 job_id,
                 crate::jobs::SemanticTerminalCause::MissingArticlesOrLowHealth,
             );
-            return Err(message);
+            return Err(undelivered);
         }
 
         // An unnamed file that never arrived beside a set extracted whole,
@@ -1031,7 +1076,7 @@ impl Pipeline {
         let state = self.jobs.get(&job_id)?;
         let given_up = self.given_up.get(&job_id);
         let files = &state.spec.files;
-        Some(delivery_of(
+        let (mut delivery, failure) = delivery_of(
             job,
             Posted {
                 files: files.len() as u32,
@@ -1041,7 +1086,7 @@ impl Pipeline {
                         .is_none_or(|file| file.role.counts_toward_health())
                 },
                 // A posted file the feed gave up every byte of that the
-                // post declared for it.
+                // post declared for it, lost or abandoned.
                 lost: &|member| {
                     let file = files.get(member.0 as usize)?;
                     let declared: u64 = file
@@ -1057,10 +1102,11 @@ impl Pipeline {
                     .post_probes
                     .dead
                     .get(&job_id)
-                    .cloned()
                     .map(Failure::post_given_up),
             },
-        ))
+        );
+        delivery.articles_lost = given_up.is_some_and(|given_up| given_up.missing_bytes() > 0);
+        Some((delivery, failure))
     }
 
     // Whether a graph job that delivered nothing whole failed for its post:
@@ -1120,7 +1166,7 @@ impl Pipeline {
     fn graph_failure_from_feed(&self, job_id: JobId) -> bool {
         self.graph_ruling(job_id)
             .and_then(|(_, failure)| failure)
-            .is_some_and(|failure| failure.from_feed)
+            .is_some_and(|failure| failure.from_feed())
     }
 
     pub fn graph_delivery(&self, job_id: JobId) -> Option<Delivery> {
@@ -1131,9 +1177,12 @@ impl Pipeline {
     // stage that left it short, and the error a recovery object that could
     // not rebuild what it found words, or else what was withheld. `None`
     // once the job has gone.
-    pub fn graph_shortfall(&self, job_id: JobId) -> Option<(PipelineFailureStage, Option<String>)> {
+    pub fn graph_shortfall(
+        &self,
+        job_id: JobId,
+    ) -> Option<(PipelineFailureStage, Option<JobFailure>)> {
         self.graph_delivered_verdict(job_id)
-            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall_message))
+            .map(|verdict| (verdict.shortfall_stage, verdict.shortfall))
     }
 
     // What a graph job's delivery came to, as its row keeps it from the
@@ -1147,7 +1196,7 @@ impl Pipeline {
         Some(crate::post_processing::model::DeliveredVerdict {
             partial,
             shortfall_stage: delivery.shortfall_stage(failure.as_ref()),
-            shortfall_message: shortfall_message(&delivery, failure.as_ref()),
+            shortfall: Shortfall::of(&delivery, failure.as_ref()).map(|why| why.failure()),
             recovery_verified: self.graph_recovery_verified(job_id),
             unpacked: self.graph_unpacked(job_id),
         })
@@ -1227,8 +1276,8 @@ impl Pipeline {
         }
         if let Err(error) =
             self.db
-                .try_queue_job_write(job_id, "save_active_job_root_phase", move |db| {
-                    db.save_active_job_root_phase(job_id, phase.as_str())
+                .try_queue_job_write(job_id, WriteLabel::SaveActiveJobRootPhase, move |db| {
+                    db.save_active_job_root_phase(job_id, phase)
                 })
         {
             warn!(job_id = job_id.0, error = %error, "could not queue the root phase write");
@@ -1331,12 +1380,13 @@ impl Pipeline {
                     });
                 }
                 Note::GivenBack(given_back) => {
+                    let reason = crate::pipeline::graph::checkpoint::give_up_reason(given_back.why);
+                    self.note_demotion_support_fact(job_id, reason);
                     self.emit_job_event(PipelineEvent::ArchiveDemoted {
                         job_id,
                         member: given_back.member,
                         container: given_back.container,
-                        reason: crate::pipeline::graph::checkpoint::why_name(given_back.why)
-                            .to_owned(),
+                        reason,
                     });
                 }
                 // The queue fetches it again as first dispatched.
@@ -1405,9 +1455,7 @@ pub fn stage_events(
         {
             events.push(PipelineEvent::RepairFailed {
                 job_id,
-                error: format!(
-                    "not repairable: {damaged} damaged slices, only {reachable} recovery blocks reachable"
-                ),
+                fault: NotRepairable { damaged, reachable },
                 ended_at_ms: repair_ended_at,
             });
         }

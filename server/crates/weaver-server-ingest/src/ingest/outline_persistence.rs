@@ -7,6 +7,7 @@
 // the job's other active rows when it leaves.
 //
 use std::collections::HashMap;
+use weaver_server_db::persistence::WriteLabel;
 
 use rayon::prelude::*;
 
@@ -100,7 +101,7 @@ impl JobsOutlinePersistenceInternalQueries for SqlDatabase {
         let datastore = self.datastore();
         let head = OutlineHead::of(self.encryption_key(), outline)?;
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&datastore, "write_job_outline", |tx| {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteJobOutline, |tx| {
                 let head = head.clone();
                 Box::pin(async move { write_outline_tx(tx, job_id, &head).await })
             })

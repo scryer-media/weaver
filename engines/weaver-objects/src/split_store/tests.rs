@@ -3,7 +3,7 @@
 
 use weaver_graph::{
     Budget, ByteRange, Delivery, Emit, Extent, Kind, Located, MemberId, Object, ObjectId,
-    Placement, Provenance, Seek, VolumeIndex,
+    Placement, Provenance, Seek, VolumeIndex, Why,
 };
 
 const MEMBER: MemberId = MemberId(0);
@@ -923,4 +923,73 @@ fn its_facts_restore_the_set_as_it_stood() {
             range: ByteRange::at(100, 10),
         }]
     );
+}
+
+const REFUSED: Emit = Emit::Refuse(Why::Unsupported);
+
+// A length that puts a later piece, or the piece's own end, past what a
+// position can say refuses the set, and is not taken: what was placed reads
+// back from where it sits.
+#[test]
+fn a_length_past_any_position_refuses_the_set() {
+    for first in [u64::MAX, 1 << 63] {
+        let mut object = set(&["vessel.bin.001", "vessel.bin.002"]);
+        assert_eq!(sized(&mut *object, 0, first), [REFUSED], "{first}");
+    }
+    for first in [1, 10, 1 << 62] {
+        let mut object = set(&["vessel.bin.001", "vessel.bin.002"]);
+        assert!(!sized(&mut *object, 0, first).contains(&REFUSED), "{first}");
+        assert_eq!(sized(&mut *object, 1, u64::MAX), [REFUSED], "{first}");
+    }
+    let mut object = set(&["vessel.bin.001", "vessel.bin.002"]);
+    sized(&mut *object, 0, 10);
+    assert_eq!(placed(&deliver(&mut *object, 1, 0, b"abcd")), [(10, 4)]);
+    assert_eq!(sized(&mut *object, 1, u64::MAX), [REFUSED]);
+    assert_eq!(sized(&mut *object, 0, u64::MAX), [REFUSED]);
+    assert_eq!(
+        locate(&*object, 1, ByteRange::new(0, 4)),
+        [Placement::Member {
+            member: MEMBER,
+            range: ByteRange::new(10, 14),
+        }]
+    );
+}
+
+// Lengths known as the pieces are bound say it at the next word about the
+// set, whichever that is.
+#[test]
+fn pieces_bound_past_any_position_refuse_the_set_at_the_next_word() {
+    let vast = || {
+        let mut object = crate::build(Kind::Split, ObjectId(0), Budget::default()).unwrap();
+        object.bound(VolumeIndex(0), "vessel.bin.001", &[], Some(1 << 62));
+        object.bound(VolumeIndex(1), "vessel.bin.002", &[], Some(u64::MAX));
+        object
+    };
+    let mut object = vast();
+    let out = deliver(&mut *object, 1, 0, b"ab");
+    assert!(placed(&out).is_empty(), "{out:?}");
+    assert_eq!(out.last(), Some(&REFUSED));
+    let mut extents = Vec::new();
+    assert_eq!(
+        object.extent(MEMBER, ByteRange::new(0, u64::MAX), &mut extents),
+        Located::NotYet
+    );
+    let mut out = Vec::new();
+    vast().volume_closed(VolumeIndex(1), &mut out);
+    assert_eq!(out, [REFUSED]);
+    let mut out = Vec::new();
+    vast().quiet(&crate::testing::Quiet(Vec::new()), &mut out);
+    assert_eq!(out, [REFUSED]);
+}
+
+// A piece that declared nothing takes bytes as far as a position in the
+// member can say, and holds what lies past it.
+#[test]
+fn a_piece_with_no_length_places_nothing_past_the_last_position() {
+    let mut object = set(&["vessel.bin.001", "vessel.bin.002"]);
+    sized(&mut *object, 0, 100);
+    let out = deliver(&mut *object, 1, u64::MAX - 102, b"abcd");
+    assert_eq!(placed(&out), [(u64::MAX - 2, 2)]);
+    let out = deliver(&mut *object, 1, u64::MAX - 50, b"abcd");
+    assert_eq!(out, [Emit::Pending]);
 }

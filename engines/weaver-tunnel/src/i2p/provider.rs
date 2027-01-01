@@ -21,27 +21,27 @@ use std::{
 
 use tokio::{
     io::{AsyncBufReadExt, AsyncRead, AsyncWrite, ReadBuf},
-    sync::{Mutex, mpsc, oneshot, watch},
+    sync::{Mutex, watch},
     task::{AbortHandle, JoinHandle},
     time::{Duration, Instant},
 };
 
 use super::{
     I2pSessionOptions,
-    codec::{Destination, DestinationHash, random_bytes, strip_suffix_ignore_case},
+    codec::{DestHash, Destination, strip_suffix_ignore_case},
     sam::{self, Connection, SamError},
 };
+use crate::i2p::B32Host;
 use crate::{
-    TunnelError, TunnelProvider, TunnelStream,
+    HopFault, ReadMark, TunnelError, TunnelProvider, TunnelStream,
     bridge::ConnectionOutcome,
     endpoint::{DatagramSocket, EndpointTransport},
     pipe::{
-        DialPath, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity, PortForwarding,
+        DialError, DialPath, Dialed, DialedStream, Inbound, InboundListener, PeerIdentity,
+        PortForwarding,
     },
 };
-
-/// The longest `.i2p` name dialled or looked up.
-pub const MAX_NAME: usize = 255;
+use weaver_i2p_proto::session::{Fault, Lost, NoSessionCause, RouterFault};
 
 /// A host of this many characters or more is a whole destination in I2P
 /// base64, sent as it is; a shorter one is a name the router resolves. 516
@@ -49,11 +49,7 @@ pub const MAX_NAME: usize = 255;
 /// libtorrent's `http_connection` and `torrent` test.
 pub const FULL_DESTINATION: usize = 516;
 
-// Lookups waiting their turn on the control connection.
-const LOOKUP_QUEUE: usize = 64;
-
-// What an I2P leg's failures say of the bridge and the session, which
-// `fault::classify` reads back.
+// What an I2P leg's failures say of the bridge and the session.
 pub(crate) const BRIDGE_UNREACHABLE: &str = "the SAM bridge could not be reached";
 pub(crate) const SESSION_FAILED: &str = "the I2P session failed";
 pub(crate) const SESSION_CREATING: &str = "the router is still building the I2P session's tunnels";
@@ -76,10 +72,6 @@ pub const ACCEPT_RETRY_FIRST: Duration = Duration::from_secs(1);
 pub struct LocalSession {
     pub generation: u64,
     pub destination: Destination,
-    /// Whether the session was asked for with the post-quantum hybrid
-    /// encryption type first. A router without it leaves it out unsaid, so
-    /// this is what was asked, not what the router uses.
-    pub hybrid_requested: bool,
 }
 
 /// Where a leg's session stands.
@@ -108,11 +100,36 @@ pub struct I2pTunnelProvider {
     shared: Arc<Shared>,
 }
 
+// The session a leg holds, or what became of the last one.
+enum Current {
+    NotOpened,
+    Up(Arc<Session>),
+    Ended,
+}
+
+impl Current {
+    // The session, which is now ended; None when none was up.
+    fn end(&mut self) -> Option<Arc<Session>> {
+        match std::mem::replace(self, Self::Ended) {
+            Self::Up(session) => Some(session),
+            Self::Ended => None,
+            Self::NotOpened => {
+                *self = Self::NotOpened;
+                None
+            }
+        }
+    }
+}
+
+fn no_session(cause: NoSessionCause) -> DialError {
+    DialError::I2p(Fault::NoSession(cause))
+}
+
 struct Shared {
     bridge: SamBridge,
     options: I2pSessionOptions,
     transport: Arc<dyn EndpointTransport>,
-    current: SyncMutex<Option<Arc<Session>>>,
+    current: SyncMutex<Current>,
     // Guards every move into and out of `Creating`.
     life: SyncMutex<Life>,
     state: watch::Sender<SessionState>,
@@ -170,10 +187,8 @@ enum Attempt {
 
 struct Session {
     generation: u64,
-    hybrid: bool,
     id: String,
     me: Destination,
-    lookups: mpsc::Sender<Lookup>,
     // Closed when the control connection ends.
     gone: watch::Receiver<()>,
     control: AbortHandle,
@@ -196,84 +211,35 @@ impl Drop for Session {
     }
 }
 
-struct Lookup {
-    name: String,
-    reply: oneshot::Sender<Result<Destination, SamError>>,
-}
-
-// What `error` says, without the engine's own prefix.
-fn cause(error: &TunnelError) -> String {
-    match error {
-        TunnelError::Engine(text) => text.clone(),
-        error => error.to_string(),
-    }
-}
-
 fn lock<T>(mutex: &SyncMutex<T>) -> std::sync::MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-// `host` as a name the router resolves: lowercase, ending in `.i2p`,
-// letters, digits, `-` and `.` only. Anything else is refused before a byte
-// is sent, so nothing but an I2P name ever leaves through this leg.
-fn checked_name(host: &str, port: u16) -> Result<String, TunnelError> {
-    let refused = |detail: &str| TunnelError::Dial {
-        host: host.into(),
-        port,
-        detail: detail.into(),
-    };
-    let Some(label) = strip_suffix_ignore_case(host, ".i2p") else {
-        return Err(refused("only .i2p names are reached through I2P"));
-    };
-    if label.is_empty() || host.len() > MAX_NAME {
-        return Err(refused("not an I2P name"));
-    }
-    if !host
-        .bytes()
-        .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'.')
-    {
-        return Err(refused("not an I2P name"));
-    }
-    Ok(host.to_ascii_lowercase())
 }
 
 // What an I2P leg answers a caller asking it for datagrams: SAM streams
 // are all it carries.
 pub(crate) fn no_datagrams() -> TunnelError {
-    TunnelError::Configuration("an I2P leg carries no datagrams".into())
+    HopFault::I2pNoDatagrams.configuration()
 }
 
-// `host` as an error names it: a whole destination by what it is, never by
-// its base64.
+// `host` as an error or a log names it. A named I2P host is a name the
+// operator gave, shown as given. A destination, whole in base64 or as the
+// hash its `.b32.i2p` name encodes, is shown only by what it is.
 pub(crate) fn shown(host: &str) -> String {
-    let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
-    if bare.len() < FULL_DESTINATION {
-        host.into()
+    let host_part = host.strip_suffix('.').unwrap_or(host);
+    let destination = strip_suffix_ignore_case(host_part, ".b32.i2p").is_some()
+        || strip_suffix_ignore_case(host_part, ".i2p")
+            .unwrap_or(host_part)
+            .len()
+            >= FULL_DESTINATION;
+    if destination {
+        DESTINATION_SHOWN.into()
     } else {
-        "an I2P destination".into()
+        host.into()
     }
 }
 
-// What STREAM CONNECT names for `host`: a whole destination, bare or with
-// `.i2p` after it, as its base64; anything shorter as a checked name. Nothing
-// else is dialled.
-fn connect_target(host: &str, port: u16) -> Result<String, TunnelError> {
-    let bare = strip_suffix_ignore_case(host, ".i2p").unwrap_or(host);
-    if bare.len() < FULL_DESTINATION {
-        return checked_name(host, port);
-    }
-    let refused = |detail: String| TunnelError::Dial {
-        host: shown(host),
-        port,
-        detail,
-    };
-    if bare.len() > sam::MAX_COMMAND {
-        return Err(refused("not an I2P destination".into()));
-    }
-    Destination::from_base64(bare)
-        .map(|destination| destination.as_base64().to_owned())
-        .map_err(|error| refused(error.to_string()))
-}
+// What an error says in place of a destination.
+pub(crate) const DESTINATION_SHOWN: &str = "an I2P destination";
 
 impl I2pTunnelProvider {
     /// A leg that reaches `bridge` through `transport`: the hop beneath it,
@@ -288,7 +254,7 @@ impl I2pTunnelProvider {
                 bridge,
                 options,
                 transport,
-                current: SyncMutex::new(None),
+                current: SyncMutex::new(Current::NotOpened),
                 life: SyncMutex::new(Life::default()),
                 state: watch::Sender::new(SessionState::Down),
                 generations: AtomicU64::new(0),
@@ -300,12 +266,14 @@ impl I2pTunnelProvider {
     }
 
     /// The session's own destination, while it is up.
+    #[cfg(any(test, feature = "test-support"))]
     pub fn local_destination(&self) -> Option<Destination> {
         self.shared.live().ok().map(|session| session.me.clone())
     }
 
     /// The hash of the session's own destination, while it is up.
-    pub fn local_hash(&self) -> Option<DestinationHash> {
+    #[cfg(any(test, feature = "test-support"))]
+    pub fn local_hash(&self) -> Option<DestHash> {
         self.local_destination().map(|me| me.hash())
     }
 
@@ -315,36 +283,46 @@ impl I2pTunnelProvider {
         self.shared.state.subscribe()
     }
 
-    /// Until the session up now ends; at once when none is up. A caller
-    /// that keeps the leg up prepares it again after this.
-    pub async fn session_ended(&self) {
+    /// Until the session up now ends; at once when none is up.
+    #[cfg(test)]
+    pub(crate) async fn session_ended(&self) {
         if let Ok(session) = self.shared.live() {
             session.closed().await;
         }
     }
 
-    /// Looks `host`, a `.i2p` or `.b32.i2p` name, up at the router, on the
-    /// control connection, one lookup at a time. Nothing is cached. Dials do
-    /// not use this: they name the host to the router in STREAM CONNECT.
-    pub async fn lookup(&self, host: &str) -> Result<Destination, TunnelError> {
-        self.shared.lookup(&checked_name(host, 0)?, 0).await
+    // `host` is a `.i2p` or `.b32.i2p` name, opened through the leg as its
+    // consumers open peers: a `.b32.i2p` name by its hash, any other name
+    // sent in STREAM CONNECT for the router to find. It never reaches a
+    // resolver, and a host that is not an I2P name is refused before the
+    // session is asked for.
+    //
+    // A dial on a leg with no session brings one up first, as any tunnel's
+    // first dial does.
+    async fn open_host(&self, host: &str) -> Result<I2pStream, TunnelError> {
+        let peer = super::Peer::of_host(host)
+            .checked()
+            .map_err(super::leg::opened_by_host)?;
+        self.shared.prepare().await?;
+        self.open_stream(peer)
+            .await
+            .map_err(super::leg::opened_by_host)
     }
 
-    /// Opens a stream to `destination`.
-    pub async fn connect(
-        &self,
-        destination: &Destination,
-    ) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        self.shared.connect(destination.as_base64(), 0).await
-    }
-
-    /// Opens a stream to the destination whose hash is `hash`, by its
-    /// `.b32.i2p` name, which the router resolves.
-    pub async fn connect_hash(
-        &self,
-        hash: DestinationHash,
-    ) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        self.shared.connect(&hash.b32_host(), 0).await
+    /// Opens a stream to `peer`. SAM 3.1 streams carry no port.
+    pub(super) async fn open_stream(&self, peer: super::Peer<'_>) -> Result<I2pStream, DialError> {
+        match peer {
+            super::Peer::Hash(hash) => self.shared.connect(&hash.b32_host()).await,
+            super::Peer::Destination(destination) => {
+                self.shared.connect(destination.as_base64()).await
+            }
+            // The router looks the name up in STREAM CONNECT.
+            super::Peer::Name(name) => {
+                weaver_i2p_proto::session::check_name(name)
+                    .map_err(|fault| DialError::I2p(Fault::Name(fault)))?;
+                self.shared.connect(&name.to_ascii_lowercase()).await
+            }
+        }
     }
 }
 
@@ -358,49 +336,49 @@ impl Shared {
 
     // A failure of the bridge itself, or of the session on it.
     fn bridge_error(&self, error: SamError) -> TunnelError {
-        TunnelError::Engine(format!("{}: {SESSION_FAILED}: {error}", self.describe()))
-    }
-
-    // A failure to reach `host` through a working bridge: the destination's,
-    // when the bridge says the peer or name could not be reached.
-    fn stream_error(&self, host: &str, port: u16, error: SamError) -> TunnelError {
-        if error.is_unreachable() {
-            TunnelError::Dial {
-                host: shown(host),
-                port,
-                detail: error.to_string(),
-            }
-        } else {
-            self.bridge_error(error)
+        HopFault::I2pSessionFailed {
+            leg: self.describe(),
+            fault: error.fault(),
         }
+        .engine()
     }
 
     fn not_up(&self) -> TunnelError {
-        TunnelError::Engine(format!(
-            "{}: {SESSION_FAILED}: it is not up",
-            self.describe()
-        ))
+        HopFault::I2pSessionNotUp {
+            leg: self.describe(),
+        }
+        .engine()
     }
 
     fn shut_down(&self) -> TunnelError {
-        TunnelError::Engine(format!(
-            "{}: the I2P session was shut down",
-            self.describe()
-        ))
+        HopFault::I2pSessionShutDown {
+            leg: self.describe(),
+        }
+        .engine()
     }
 
     // The session, while its control connection lives. Fails closed: with
-    // none, nothing is dialled, accepted or looked up until `prepare`.
+    // none, nothing is dialled or accepted until `prepare`.
     fn live(&self) -> Result<Arc<Session>, TunnelError> {
-        let mut current = lock(&self.current);
-        match current.as_ref() {
-            Some(session) if !session.is_gone() => Ok(session.clone()),
-            Some(_) => {
-                *current = None;
-                Err(self.not_up())
-            }
-            None => Err(self.not_up()),
+        self.session().map_err(|_| self.not_up())
+    }
+
+    // The live session, or why there is none.
+    fn session(&self) -> Result<Arc<Session>, NoSessionCause> {
+        if self.shut.load(Ordering::Acquire) {
+            return Err(NoSessionCause::Shut);
         }
+        let mut current = lock(&self.current);
+        let gone = match &*current {
+            Current::Up(session) if !session.is_gone() => return Ok(session.clone()),
+            Current::Up(_) => true,
+            Current::Ended => false,
+            Current::NotOpened => return Err(NoSessionCause::NotOpened),
+        };
+        if gone {
+            current.end();
+        }
+        Err(NoSessionCause::Ended)
     }
 
     // Until a session is up. Waits on the state, never on a timer.
@@ -417,24 +395,32 @@ impl Shared {
         }
     }
 
-    // A bridge connection past its HELLO.
-    async fn open(&self) -> Result<Connection, TunnelError> {
-        let opened = self
+    // A bridge connection past its HELLO, and the read mark of the stream
+    // it reaches the bridge by, which a STREAM CONNECT or ACCEPT on it
+    // makes the I2P stream's own.
+    async fn open(&self) -> Result<(Connection, Option<ReadMark>), Opening> {
+        let (opened, mark) = self
             .transport
-            .connect(&self.bridge.host, self.bridge.port)
+            .connect_marked(&self.bridge.host, self.bridge.port)
             .await
-            .map_err(|error| {
-                TunnelError::Engine(format!(
-                    "{}: {BRIDGE_UNREACHABLE}: {}",
-                    self.describe(),
-                    cause(&error)
-                ))
-            })?;
+            .map_err(Opening::Unreachable)?;
         let mut conn = sam::connection(opened.stream);
         sam::exchange(&mut conn, sam::HELLO, ("HELLO", "REPLY"))
             .await
-            .map_err(|error| self.bridge_error(error))?;
-        Ok(conn)
+            .map_err(Opening::Hello)?;
+        Ok((conn, mark))
+    }
+
+    // What a failed open says in the words the session's state reads.
+    fn opening(&self, failure: Opening) -> TunnelError {
+        match failure {
+            Opening::Unreachable(error) => HopFault::I2pBridgeUnreachable {
+                leg: self.describe(),
+                source: Some(Box::new(error)),
+            }
+            .engine(),
+            Opening::Hello(error) => self.bridge_error(error),
+        }
     }
 
     // Brings a session up, or waits on the one being created. Every caller
@@ -464,14 +450,12 @@ impl Shared {
                     if let Some(at) = life.retry_at
                         && Instant::now() < at
                     {
-                        let last = life.last.as_ref().map_or_else(
-                            || format!("{}: {SESSION_FAILED}", self.describe()),
-                            cause,
-                        );
-                        return Err(TunnelError::Engine(format!(
-                            "{last}; the next attempt is in {}s",
-                            at.saturating_duration_since(Instant::now()).as_secs()
-                        )));
+                        return Err(HopFault::I2pRetryLater {
+                            leg: self.describe(),
+                            last: life.last.clone().map(Box::new),
+                            seconds: at.saturating_duration_since(Instant::now()).as_secs(),
+                        }
+                        .engine());
                     }
                     let creating = tokio::spawn(self.clone().create());
                     life.creating = Some(creating.abort_handle());
@@ -505,9 +489,8 @@ impl Shared {
                 let up = LocalSession {
                     generation: session.generation,
                     destination: session.me.clone(),
-                    hybrid_requested: session.hybrid,
                 };
-                *lock(&self.current) = Some(session);
+                *lock(&self.current) = Current::Up(session);
                 self.state.send_replace(SessionState::Up(up));
             }
             // Shut down while it came up: it goes with the leg.
@@ -531,12 +514,14 @@ impl Shared {
     // DESTINATION is the session's private keys. It is not read, kept or
     // logged; the public destination is asked for next.
     async fn create_session(&self, hybrid: bool) -> Result<(Connection, String), Attempt> {
-        let mut conn = self.open().await.map_err(Attempt::Open)?;
         // libtorrent's session id: 20 random bytes in hex.
-        let id: String = random_bytes::<20>()
-            .iter()
-            .map(|byte| format!("{byte:02x}"))
-            .collect();
+        let mut bytes = [0; 20];
+        getrandom::fill(&mut bytes).map_err(|_| Attempt::Open(HopFault::Random.engine()))?;
+        let (mut conn, _) = self
+            .open()
+            .await
+            .map_err(|failure| Attempt::Open(self.opening(failure)))?;
+        let id: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
         sam::exchange(
             &mut conn,
             &sam::session_create(&id, &self.options, hybrid),
@@ -557,7 +542,7 @@ impl Shared {
     async fn establish(&self) -> Result<Arc<Session>, TunnelError> {
         let generation = self.generations.fetch_add(1, Ordering::AcqRel) + 1;
         let hybrid = !self.hybrid_refused.load(Ordering::Acquire);
-        let (created, hybrid) = match self.create_session(hybrid).await {
+        let created = match self.create_session(hybrid).await {
             // A bridge that answers the hybrid list with an error, or closes
             // the connection in answer to it as a Java router does for a
             // type it does not have, is asked once more without it, on a new
@@ -565,32 +550,28 @@ impl Shared {
             // second ask is a failure.
             Err(Attempt::Sam(SamError::Refused(_) | SamError::Closed)) if hybrid => {
                 self.hybrid_refused.store(true, Ordering::Release);
-                (self.create_session(false).await, false)
+                self.create_session(false).await
             }
-            created => (created, hybrid),
+            created => created,
         };
         let (mut conn, id) = created.map_err(|attempt| match attempt {
             Attempt::Open(error) => error,
             Attempt::Sam(error) => self.bridge_error(error),
         })?;
-        let me = lookup_on(&mut conn, "ME")
+        let me = own_destination(&mut conn)
             .await
             .map_err(|error| self.bridge_error(error))?;
         let (alive, gone) = watch::channel(());
-        let (lookups, requests) = mpsc::channel(LOOKUP_QUEUE);
         let ended = Ended {
             state: self.state.clone(),
             generation,
             me: me.hash(),
         };
-        let control =
-            tokio::spawn(control(conn, requests, alive, ended, self.describe())).abort_handle();
+        let control = tokio::spawn(control(conn, alive, ended, self.describe())).abort_handle();
         Ok(Arc::new(Session {
             generation,
-            hybrid,
             id,
             me,
-            lookups,
             gone,
             control,
         }))
@@ -599,7 +580,8 @@ impl Shared {
     // Ends the session: the control connection closes, and with it the
     // session at the router and every stream and accept it held.
     fn close(&self) {
-        if let Some(session) = lock(&self.current).take() {
+        let ended = lock(&self.current).end();
+        if let Some(session) = ended {
             session.control.abort();
             take_down(&self.state, session.generation);
         }
@@ -616,59 +598,32 @@ impl Shared {
         self.state.send_replace(SessionState::Down);
     }
 
-    async fn lookup(&self, name: &str, port: u16) -> Result<Destination, TunnelError> {
-        let session = self.live()?;
-        let (reply, answer) = oneshot::channel();
-        let request = Lookup {
-            name: name.to_owned(),
-            reply,
-        };
-        session
-            .lookups
-            .send(request)
-            .await
-            .map_err(|_| self.not_up())?;
-        let destination = answer
-            .await
-            .map_err(|_| self.not_up())?
-            .map_err(|error| self.stream_error(name, port, error))?;
-        // A `.b32.i2p` name is the hash of its destination: an answer that
-        // does not hash to it is not that destination.
-        if let Some(expected) = DestinationHash::from_b32_host(name)
-            && destination.hash() != expected
-        {
-            return Err(self.bridge_error(SamError::Malformed));
-        }
-        Ok(destination)
-    }
-
     // STREAM CONNECT on a bridge connection of its own; after the OK the
     // connection is the stream. `target` is a whole destination or a name
     // the router resolves. Each dial has its own connection and waits on
     // no other.
-    async fn connect(&self, target: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let session = self.live()?;
+    async fn connect(&self, target: &str) -> Result<I2pStream, DialError> {
+        let session = self.session().map_err(no_session)?;
         // A command past the cap is refused before a connection is opened.
         let command = sam::stream_connect(&session.id, target);
         if command.len() > sam::MAX_COMMAND {
-            return Err(TunnelError::Dial {
-                host: shown(target),
-                port,
-                detail: SamError::CommandTooLong.to_string(),
-            });
+            return Err(DialError::I2p(SamError::CommandTooLong.fault()));
         }
         let opened = async {
-            let mut conn = self.open().await?;
+            let (mut conn, mark) = self.open().await.map_err(|failure| match failure {
+                Opening::Unreachable(_) => DialError::I2p(Fault::Router(RouterFault::Unreachable)),
+                Opening::Hello(error) => DialError::I2p(error.fault()),
+            })?;
             sam::exchange(&mut conn, &command, ("STREAM", "STATUS"))
                 .await
-                .map_err(|error| self.stream_error(target, port, error))?;
-            Ok::<_, TunnelError>(conn)
+                .map_err(|error| DialError::I2p(error.open_fault()))?;
+            Ok::<_, DialError>((conn, mark))
         };
-        let conn = tokio::select! {
+        let (conn, mark) = tokio::select! {
             opened = opened => opened?,
-            () = session.closed() => return Err(self.not_up()),
+            () = session.closed() => return Err(DialError::I2p(Fault::Lost(Lost::Closed))),
         };
-        Ok(Box::new(I2pStream::new(conn, self.users.clone())))
+        Ok(I2pStream::new(conn, mark, self.users.clone()))
     }
 
     // STREAM ACCEPT on a bridge connection of its own, then the wait for a
@@ -676,7 +631,10 @@ impl Shared {
     async fn accept(&self) -> Result<(I2pStream, Destination), AcceptFailure> {
         let session = self.up().await.map_err(AcceptFailure::Session)?;
         let waited = async {
-            let mut conn = self.open().await.map_err(AcceptFailure::Bridge)?;
+            let (mut conn, mark) = self
+                .open()
+                .await
+                .map_err(|failure| AcceptFailure::Bridge(self.opening(failure)))?;
             let bridge = |error| AcceptFailure::Bridge(self.bridge_error(error));
             sam::exchange(
                 &mut conn,
@@ -690,13 +648,21 @@ impl Shared {
                 SamError::Destination(_) => AcceptFailure::Peer(error),
                 error => bridge(error),
             })?;
-            Ok((I2pStream::new(conn, self.users.clone()), peer))
+            Ok((I2pStream::new(conn, mark, self.users.clone()), peer))
         };
         tokio::select! {
             accepted = waited => accepted,
             () = session.closed() => Err(AcceptFailure::Session(self.not_up())),
         }
     }
+}
+
+// Why a bridge connection did not get past its HELLO.
+enum Opening {
+    // The route to the bridge failed.
+    Unreachable(TunnelError),
+    // The bridge answered HELLO with a failure.
+    Hello(SamError),
 }
 
 enum AcceptFailure {
@@ -709,8 +675,9 @@ enum AcceptFailure {
     Peer(SamError),
 }
 
-async fn lookup_on(conn: &mut Connection, name: &str) -> Result<Destination, SamError> {
-    let reply = sam::exchange(conn, &sam::naming_lookup(name), ("NAMING", "REPLY")).await?;
+// The session's own destination, asked of the bridge.
+async fn own_destination(conn: &mut Connection) -> Result<Destination, SamError> {
+    let reply = sam::exchange(conn, sam::NAMING_LOOKUP_ME, ("NAMING", "REPLY")).await?;
     match reply.value() {
         Some(value) if !value.is_empty() => Ok(Destination::from_base64(value)?),
         _ => Err(SamError::Malformed),
@@ -734,7 +701,7 @@ fn take_down(state: &watch::Sender<SessionState>, generation: u64) {
 struct Ended {
     state: watch::Sender<SessionState>,
     generation: u64,
-    me: DestinationHash,
+    me: DestHash,
 }
 
 impl Drop for Ended {
@@ -743,61 +710,47 @@ impl Drop for Ended {
     }
 }
 
-// The control connection: it answers lookups one at a time, as libtorrent
-// queues them on its SAM socket, and the session lives while it does.
-// Between lookups the bridge has nothing to say, so an end, an error or an
-// unasked line all end the session. A lookup the bridge refuses leaves it
-// in step; any other failure ends it.
-async fn control(
-    mut conn: Connection,
-    mut requests: mpsc::Receiver<Lookup>,
-    _alive: watch::Sender<()>,
-    ended: Ended,
-    bridge: String,
-) {
-    let me = ended.me;
-    loop {
-        tokio::select! {
-            request = requests.recv() => {
-                let Some(Lookup { name, reply }) = request else {
-                    return;
-                };
-                let answer = lookup_on(&mut conn, &name).await;
-                let broken = matches!(&answer, Err(error) if !error.is_refusal());
-                let _ = reply.send(answer);
-                if broken {
-                    tracing::info!(%bridge, destination = ?me, "I2P session ended: a lookup broke its control connection");
-                    return;
-                }
-            }
-            _ = conn.fill_buf() => {
-                tracing::info!(%bridge, destination = ?me, "I2P session ended: its control connection closed");
-                return;
-            }
-        }
-    }
+// The control connection, which the session lives as long as. The bridge has
+// nothing to say on it once the session is up, so an end, an error or an
+// unasked line ends the session.
+async fn control(mut conn: Connection, _alive: watch::Sender<()>, ended: Ended, bridge: String) {
+    let _ = conn.fill_buf().await;
+    tracing::info!(%bridge, destination = ?ended.me, "I2P session ended: its control connection closed");
 }
 
 // A bridge connection after its reply line: the bytes the reply's read
 // took past that line, then the connection itself. Reads go straight to the
 // connection once those are given out, so the stream adds no copy and no
 // buffer of its own.
-struct I2pStream {
+pub(super) struct I2pStream {
     early: Box<[u8]>,
     at: usize,
     inner: Box<dyn TunnelStream>,
+    // The bridge connection's read mark: after STREAM CONNECT or ACCEPT
+    // the connection carries the stream's bytes as they are, so its mark
+    // is the stream's.
+    mark: Option<ReadMark>,
     // Keeps the session from being retired while the stream is open.
     _user: Arc<()>,
 }
 
 impl I2pStream {
-    fn new(conn: Connection, user: Arc<()>) -> Self {
+    fn new(conn: Connection, mark: Option<ReadMark>, user: Arc<()>) -> Self {
         Self {
             early: conn.buffer().into(),
             at: 0,
             inner: conn.into_inner(),
+            mark,
             _user: user,
         }
+    }
+
+    /// The stream's read mark, when its bridge connection has one. The
+    /// bytes read past the reply line are given out before the connection
+    /// is read, whatever the mark, so a mark never waits on bytes the
+    /// stream already holds.
+    pub(crate) fn read_mark(&self) -> Option<ReadMark> {
+        self.mark.clone()
     }
 }
 
@@ -872,25 +825,33 @@ impl TunnelProvider for I2pTunnelProvider {
     async fn shutdown(&self) {
         self.shared.shutdown();
     }
-    // `host` is a whole destination in base64 (with or without `.i2p`
-    // after it) or a `.i2p` or `.b32.i2p` name, sent as it is in STREAM
-    // CONNECT for the router to resolve; it never reaches a resolver. SAM
-    // 3.1 streams carry no port, so `port` is not sent, as libtorrent's
-    // `i2p_stream::async_connect` ignores its endpoint.
-    //
-    // A dial on a leg with no session brings one up first, as any tunnel's
-    // first dial does.
-    async fn dial(&self, host: &str, port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
-        let target = connect_target(host, port)?;
-        self.shared.prepare().await?;
-        self.shared.connect(&target, port).await
+    // SAM 3.1 streams carry no port, so the port is not sent, as
+    // libtorrent's `i2p_stream::async_connect` ignores its endpoint.
+    async fn dial(&self, host: &str, _port: u16) -> Result<Box<dyn TunnelStream>, TunnelError> {
+        Ok(Box::new(self.open_host(host).await?))
+    }
+    async fn dial_marked(
+        &self,
+        host: &str,
+        _port: u16,
+        _outcome: Arc<ConnectionOutcome>,
+        _buffers: Option<crate::wireguard::TcpBuffers>,
+        _socket: &mut crate::pipe::StreamSocket,
+    ) -> Result<(Box<dyn TunnelStream>, Option<ReadMark>), TunnelError> {
+        let stream = self.open_host(host).await?;
+        let mark = stream.read_mark();
+        Ok((Box::new(stream), mark))
     }
     fn kind(&self) -> Option<crate::metrics::TunnelKind> {
         Some(crate::metrics::TunnelKind::I2p)
     }
     fn unready(&self) -> Option<TunnelError> {
-        (*self.shared.state.borrow() == SessionState::Creating)
-            .then(|| TunnelError::Engine(format!("{}: {SESSION_CREATING}", self.shared.describe())))
+        (*self.shared.state.borrow() == SessionState::Creating).then(|| {
+            HopFault::I2pSessionCreating {
+                leg: Some(self.shared.describe()),
+            }
+            .engine()
+        })
     }
     fn i2p(&self) -> Option<Arc<dyn super::I2pLeg>> {
         Some(Arc::new(self.clone()))
@@ -995,9 +956,9 @@ impl InboundListener for I2pListener {
             };
             let accepted = match waiting.await {
                 Ok(accepted) => accepted,
-                Err(error) => Err(AcceptFailure::Bridge(TunnelError::Engine(
-                    error.to_string(),
-                ))),
+                Err(error) => Err(AcceptFailure::Bridge(
+                    HopFault::Above(Box::new(error)).engine(),
+                )),
             };
             pending.task = None;
             match accepted {
@@ -1005,6 +966,7 @@ impl InboundListener for I2pListener {
                     // The next accept waits before this stream is handed on.
                     pending.failures = 0;
                     pending.task = Some(self.spawn_accept(Duration::ZERO));
+                    let read_mark = stream.read_mark();
                     let dialed = Dialed {
                         stream: DialedStream::Tunnel(Box::new(stream)),
                         outcome: Arc::new(ConnectionOutcome::default()),
@@ -1012,6 +974,7 @@ impl InboundListener for I2pListener {
                         peer: None,
                         source: None,
                         setup: None,
+                        read_mark,
                     };
                     return Ok((dialed, Some(PeerIdentity::I2p(peer.hash()))));
                 }
@@ -1036,5 +999,72 @@ impl InboundListener for I2pListener {
                 }
             }
         }
+    }
+}
+
+#[cfg(all(test, unix))]
+mod read_mark_tests {
+    use std::os::fd::{AsRawFd, RawFd};
+
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    use super::*;
+
+    // What the socket holds that no read has taken.
+    fn unread(fd: RawFd) -> usize {
+        let mut held: libc::c_int = 0;
+        // SAFETY: `fd` is a socket the test holds open; FIONREAD writes a c_int.
+        let got = unsafe { libc::ioctl(fd, libc::FIONREAD, std::ptr::from_mut(&mut held)) };
+        assert_eq!(got, 0, "{}", std::io::Error::last_os_error());
+        usize::try_from(held).unwrap()
+    }
+
+    // The bytes the bridge sent past its reply line are the stream's
+    // first, given out from memory whatever the mark: a mark set for the
+    // whole frame while they are held does not wait on the socket, which
+    // holds none of them. The reader's next mark, lowered by what it took,
+    // is the one the socket waits on.
+    #[tokio::test]
+    async fn bytes_held_past_the_reply_are_read_whatever_the_mark() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (ours, theirs) = tokio::join!(
+            crate::test_support::loopback::connect(addr),
+            listener.accept()
+        );
+        let (ours, mut theirs) = (ours.unwrap(), theirs.unwrap().0);
+        let fd = ours.as_raw_fd();
+        let (stream, mark) = crate::marked(ours);
+        let early: Vec<u8> = (0..100).collect();
+        let reply = b"STREAM STATUS RESULT=OK\n";
+        theirs
+            .write_all(&[&reply[..], &early].concat())
+            .await
+            .unwrap();
+        while unread(fd) < reply.len() + early.len() {
+            tokio::task::yield_now().await;
+        }
+        let mut conn = sam::connection(stream);
+        sam::read_line(&mut conn).await.unwrap();
+        assert_eq!(conn.buffer(), &early[..], "the reply's read took the rest");
+        assert_eq!(unread(fd), 0);
+
+        let mut stream = I2pStream::new(conn, mark, Arc::new(()));
+        let mark = stream.read_mark().expect("the bridge connection's mark");
+        const FRAME: usize = 4 + 9 + 16 * 1024;
+        mark.set(FRAME);
+        let mut storage = vec![0; FRAME];
+        let mut buf = ReadBuf::new(&mut storage);
+        let mut cx = Context::from_waker(std::task::Waker::noop());
+        let polled = Pin::new(&mut stream).poll_read(&mut cx, &mut buf);
+        assert!(matches!(polled, Poll::Ready(Ok(()))), "{polled:?}");
+        assert_eq!(buf.filled(), &early[..]);
+
+        mark.set(FRAME - early.len());
+        let rest: Vec<u8> = (0..FRAME - early.len()).map(|i| (i % 251) as u8).collect();
+        theirs.write_all(&rest).await.unwrap();
+        let mut got = vec![0; rest.len()];
+        stream.read_exact(&mut got).await.unwrap();
+        assert_eq!(got, rest);
     }
 }

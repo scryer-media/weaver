@@ -10,8 +10,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use async_graphql::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute};
-use async_graphql::{Request, Response, Schema};
+use graphql_turbo::extensions::{Extension, ExtensionContext, ExtensionFactory, NextExecute};
+use graphql_turbo::parser::parse_query;
+use graphql_turbo::{BoxFuture, ErrorCode, Pos, Request, Response, Schema};
 use weaver_server_api::{MutationRoot, QueryRoot, SubscriptionRoot, WeaverSchema};
 
 // Stops every request after validation, so no resolver runs and only parse
@@ -26,15 +27,14 @@ impl ExtensionFactory for ValidateOnly {
 
 struct ValidateOnlyExtension;
 
-#[async_graphql::async_trait::async_trait]
 impl Extension for ValidateOnlyExtension {
-    async fn execute(
-        &self,
-        _ctx: &ExtensionContext<'_>,
-        _operation_name: Option<&str>,
-        _next: NextExecute<'_>,
-    ) -> Response {
-        Response::default()
+    fn execute<'a>(
+        &'a self,
+        _ctx: &'a ExtensionContext<'_>,
+        _operation_name: Option<&'a str>,
+        _next: NextExecute<'a>,
+    ) -> BoxFuture<'a, Response> {
+        Box::pin(std::future::ready(Response::default()))
     }
 }
 
@@ -77,18 +77,41 @@ fn validating_schema() -> WeaverSchema {
     ))
     .extension(ValidateOnly)
     .finish()
+    .unwrap()
 }
 
+// Where `document` declares each variable a request has to send.
+fn required_variables(document: &str) -> Vec<Pos> {
+    let Ok(document) = parse_query(document) else {
+        return Vec::new();
+    };
+    document
+        .operations
+        .iter()
+        .flat_map(|(_, operation)| &operation.node.variable_definitions)
+        .filter(|variable| {
+            !variable.node.var_type.node.nullable && variable.node.default_value.is_none()
+        })
+        .map(|variable| variable.pos)
+        .collect()
+}
+
+// Why the schema refuses `request`, whose variables are left out. The library
+// looks at them once the document has passed, and says of the first one that
+// is missing that its declaration was given no value: that is no failure here.
 async fn failures(schema: &WeaverSchema, request: Request) -> Option<String> {
+    let required = required_variables(&request.query);
     let response = schema.execute(request).await;
-    (!response.errors.is_empty()).then(|| {
-        response
-            .errors
-            .iter()
-            .map(|error| error.message.as_str())
-            .collect::<Vec<_>>()
-            .join("; ")
-    })
+    let refused: Vec<&str> = response
+        .errors
+        .iter()
+        .filter(|error| {
+            error.code != Some(ErrorCode::BadUserInput)
+                || !error.locations().iter().any(|at| required.contains(at))
+        })
+        .map(|error| error.message.as_str())
+        .collect();
+    (!refused.is_empty()).then(|| refused.join("; "))
 }
 
 #[tokio::test]
@@ -155,12 +178,14 @@ async fn the_check_passes_served_documents_and_fails_unknown_fields() {
         .await,
         None
     );
-    assert!(
-        failures(
-            &schema,
-            Request::new("query Fixture { notAFieldWeaverServes }")
-        )
-        .await
-        .is_some()
-    );
+    for refused in [
+        "query Fixture { notAFieldWeaverServes }",
+        "mutation Fixture { pauseJob(id: \"one\") }",
+        "mutation Fixture($id: Int!) { pauseJob(id: $id, unknown: true) }",
+    ] {
+        assert!(
+            failures(&schema, Request::new(refused)).await.is_some(),
+            "{refused}"
+        );
+    }
 }

@@ -6,23 +6,31 @@
 //! its `taskID` the job's id.
 
 use std::path::PathBuf;
+use weaver_server_core::posting::store::UploadErrorCode;
 
 use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use serde_json::{Map, Value, json};
+use weaver_json::{Map, Value, json};
+use weaver_server_api::posting::SourceRefusal;
 use weaver_server_core::auth::CallerScope;
 use weaver_server_core::posting::store::{
     MAX_TORRENT_TASKS, StoreError, TorrentJobFormat, TorrentTexts, UploadJobRow, UploadKind,
     UploadStatus, UploadTorrentRow,
 };
 use weaver_server_core::torrent_create::{
-    CreateError, TorrentCreateError, TorrentCreateService, TorrentFormat, TorrentRequest, codes,
+    CreateError, TorrentCode, TorrentCreateError, TorrentCreateService, TorrentFormat,
+    TorrentRequest, code_of,
 };
 use weaver_server_core::torrents::{
     redacted_tracker_url, web_seed_without_secrets, without_web_seed_secrets,
 };
 
-use super::{Params, TorrentFacadeContext, internal, ok, percent_decoded, require, text};
+use super::answer::{Answer, Feature};
+use super::{
+    Params, TorrentCreatorAction, TorrentFacadeContext, internal, ok, percent_decoded, require,
+    text,
+};
+use crate::http::json_response::JsonResponse;
 
 /// qBittorrent's text for a task whose .torrent was made but whose seeding
 /// could not be added (`TorrentCreationTask`).
@@ -30,19 +38,18 @@ const SEEDING_FAILED: &str = "Failed to start seeding.";
 
 pub(super) async fn torrent_creator(
     ctx: &TorrentFacadeContext,
-    action: &str,
+    action: TorrentCreatorAction,
     params: &Params,
     scope: CallerScope,
 ) -> Response {
     let Some(creator) = ctx.inner.torrent_create.as_ref() else {
-        return super::unavailable("Torrent creation");
+        return super::unavailable(Feature::TorrentCreation);
     };
     match action {
-        "addTask" => add_task(ctx, creator, params, scope).await,
-        "status" => status(creator, params, scope).await,
-        "torrentFile" => torrent_file(creator, params, scope).await,
-        "deleteTask" => delete_task(creator, params).await,
-        _ => ctx.api().no_action(),
+        TorrentCreatorAction::AddTask => add_task(ctx, creator, params, scope).await,
+        TorrentCreatorAction::Status => status(creator, params, scope).await,
+        TorrentCreatorAction::TorrentFile => torrent_file(creator, params, scope).await,
+        TorrentCreatorAction::DeleteTask => delete_task(creator, params).await,
     }
 }
 
@@ -82,7 +89,7 @@ async fn add_task(
         .get("torrentFilePath")
         .is_some_and(|path| !path.trim().is_empty())
     {
-        return text(StatusCode::BAD_REQUEST, "torrentFilePath is not supported");
+        return Answer::CreatorFilePath.response();
     }
     let raw = params.get("sourcePath").unwrap_or_default();
     let (source, missing) = match weaver_server_api::posting::placed_torrent_source(
@@ -95,10 +102,18 @@ async fn add_task(
         Ok(source) => (source, None),
         // Inside the allowed folders, a missing source is found by the run,
         // as qBittorrent's is.
-        Err(("SOURCE_MISSING", message)) => (PathBuf::from(raw.trim()), Some(message)),
-        Err(("FORBIDDEN", message)) => return text(StatusCode::FORBIDDEN, message),
-        Err(("INTERNAL", message)) => return internal(message),
-        Err((_, message)) => return text(StatusCode::BAD_REQUEST, message),
+        Err(refusal @ SourceRefusal::Missing) => {
+            (PathBuf::from(raw.trim()), Some(refusal.message()))
+        }
+        Err(refusal @ (SourceRefusal::Outside | SourceRefusal::AllowedFolder)) => {
+            return text(StatusCode::FORBIDDEN, refusal.message());
+        }
+        Err(refusal @ SourceRefusal::CheckFailed) => return internal(refusal.message()),
+        Err(
+            refusal @ (SourceRefusal::NotPlain
+            | SourceRefusal::NoFolder
+            | SourceRefusal::MissingOutside),
+        ) => return text(StatusCode::BAD_REQUEST, refusal.message()),
     };
     let mut request = TorrentRequest::new(source);
     request.format = match params.get("format").map(str::to_ascii_lowercase).as_deref() {
@@ -128,24 +143,21 @@ async fn add_task(
         .map(str::to_owned);
     let created = match missing {
         Some(message) => {
-            let error = (
-                codes::TORRENT_SOURCE_UNREADABLE.to_owned(),
-                message.to_owned(),
-            );
+            let error = (TorrentCode::SourceUnreadable, message.to_owned());
             creator.create_failed(request, error).await
         }
         None => match creator.create(request.clone()).await {
             // What qBittorrent's task finds only once it runs is a failed
             // task here too, kept as any failed job is.
             Err(TorrentCreateError::Refused(error)) if found_by_the_run(&error) => {
-                let error = (codes::of(&error).to_owned(), error.to_string());
+                let error = (code_of(&error), error.to_string());
                 creator.create_failed(request, error).await
             }
             created => created,
         },
     };
     match created {
-        Ok(row) => axum::Json(json!({ "taskID": row.id.to_string() })).into_response(),
+        Ok(row) => JsonResponse(json!({ "taskID": row.id.to_string() })).into_response(),
         Err(error) => refused(error),
     }
 }
@@ -167,7 +179,7 @@ fn found_by_the_run(error: &CreateError) -> bool {
 // failed task. Weaver keeps such a job created.
 fn seeding_failed(row: &UploadJobRow) -> bool {
     row.status == UploadStatus::Created
-        && row.error_code.as_deref() == Some(codes::TORRENT_SEED_FAILED)
+        && row.error_code == Some(UploadErrorCode::Torrent(TorrentCode::SeedFailed))
 }
 
 fn refused(error: TorrentCreateError) -> Response {
@@ -238,7 +250,7 @@ async fn status(creator: &TorrentCreateService, params: &Params, scope: CallerSc
             Some(task(&row, &torrent, &texts, hashed, scope))
         })
         .collect();
-    axum::Json(Value::Array(tasks)).into_response()
+    JsonResponse(Value::Array(tasks)).into_response()
 }
 
 fn task(
@@ -263,25 +275,25 @@ fn task(
         _ => "Queued",
     };
     let mut task = Map::new();
-    task.insert("taskID".into(), json!(row.id.to_string()));
-    task.insert("sourcePath".into(), json!(options.source_path));
+    task.insert("taskID", json!(row.id.to_string()));
+    task.insert("sourcePath", json!(options.source_path));
     // As asked (0 for automatic) until the .torrent is made, as
     // qBittorrent's task reports its parameters; then the size it has.
     let piece_size = match row.status {
         UploadStatus::Created => options.piece_length,
         _ => options.requested_piece_length,
     };
-    task.insert("pieceSize".into(), json!(piece_size));
-    task.insert("ignoreDotfiles".into(), json!(options.ignore_dotfiles));
-    task.insert("private".into(), json!(options.private));
-    task.insert("timeAdded".into(), json!(row.created_at / 1000));
-    task.insert("format".into(), json!(format));
-    task.insert("status".into(), json!(state));
+    task.insert("pieceSize", json!(piece_size));
+    task.insert("ignoreDotfiles", json!(options.ignore_dotfiles));
+    task.insert("private", json!(options.private));
+    task.insert("timeAdded", json!(row.created_at / 1000));
+    task.insert("format", json!(format));
+    task.insert("status", json!(state));
     if let Some(comment) = texts.comment.as_deref().filter(|text| !text.is_empty()) {
-        task.insert("comment".into(), json!(comment));
+        task.insert("comment", json!(comment));
     }
     if let Some(source) = texts.source.as_deref().filter(|text| !text.is_empty()) {
-        task.insert("source".into(), json!(source));
+        task.insert("source", json!(source));
     }
     if !texts.trackers.is_empty() {
         // Tiers as qBittorrent keeps them: an empty entry between two.
@@ -295,7 +307,7 @@ fn task(
                 false => redacted_tracker_url(url),
             }));
         }
-        task.insert("trackers".into(), json!(trackers));
+        task.insert("trackers", json!(trackers));
     }
     if !texts.web_seeds.is_empty() {
         let seeds: Vec<String> = match scope.is_admin() {
@@ -306,29 +318,29 @@ fn task(
                 .filter_map(|url| web_seed_without_secrets(url))
                 .collect(),
         };
-        task.insert("urlSeeds".into(), json!(seeds));
+        task.insert("urlSeeds", json!(seeds));
     }
     if let Some(started) = row.started_at {
-        task.insert("timeStarted".into(), json!(started / 1000));
+        task.insert("timeStarted", json!(started / 1000));
     }
     if let Some(settled) = row.settled_at {
-        task.insert("timeFinished".into(), json!(settled / 1000));
+        task.insert("timeFinished", json!(settled / 1000));
     }
     match row.status {
         UploadStatus::Created if seeding_failed => {
-            task.insert("errorMessage".into(), json!(SEEDING_FAILED));
+            task.insert("errorMessage", json!(SEEDING_FAILED));
         }
         UploadStatus::Failed | UploadStatus::Cancelled => {
             let message = row
                 .error_text
                 .clone()
                 .unwrap_or_else(|| "Torrent creation was cancelled.".to_owned());
-            task.insert("errorMessage".into(), json!(message));
+            task.insert("errorMessage", json!(message));
         }
         UploadStatus::Preparing => {
             let total = options.total_pieces.max(1);
             let percent = hashed.unwrap_or(0).saturating_mul(100) / total;
-            task.insert("progress".into(), json!(percent.min(100)));
+            task.insert("progress", json!(percent.min(100)));
         }
         _ => {}
     }
@@ -359,13 +371,10 @@ async fn torrent_file(
     match row.status {
         UploadStatus::Created if !seeding_failed(&row) => {}
         UploadStatus::Created | UploadStatus::Failed | UploadStatus::Cancelled => {
-            return text(StatusCode::CONFLICT, "Torrent creation failed.");
+            return Answer::CreationFailed.response();
         }
         _ => {
-            return text(
-                StatusCode::CONFLICT,
-                "Torrent creation is still unfinished.",
-            );
+            return Answer::CreationUnfinished.response();
         }
     }
     let (name, bytes) = match creator.torrent_file(id).await {
@@ -378,7 +387,7 @@ async fn torrent_file(
         let read = tokio::task::spawn_blocking(move || without_web_seed_secrets(&bytes));
         match read.await.ok().flatten() {
             Some(bytes) => bytes::Bytes::from(bytes),
-            None => return text(StatusCode::CONFLICT, "the .torrent could not be read"),
+            None => return Answer::CreationUnread.response(),
         }
     };
     let name: String = name

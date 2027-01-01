@@ -1,0 +1,5 @@
+# Write. Removes one linked app and its tokens. Needs the operator's yes. Scope: ADMIN.
+# Variables: {"grantId": 4}
+mutation RevokeConnectedApp($grantId: Int!) {
+  revokeOauthApp(grantId: $grantId)
+}

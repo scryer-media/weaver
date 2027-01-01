@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 use weaver_server_composition::{JobId, JobStatus};
 use weaver_server_pipeline::DownloadQueue;
 use weaver_server_pipeline::pipeline::{
-    diagnostics::PipelineDiagnostics,
+    diagnostics::{CheckpointStanding, PipelineDiagnostics},
     tests::{
         dispatch_fixture::{DispatchFixture, checkpoint::restored_with_parked_retries},
         segmented_job_spec,
@@ -161,7 +161,9 @@ async fn checkpoint_teardown_refunds_before_clearing_and_leaves_no_activity() {
             done.unwrap();
         } else {
             pipeline.job_mut(HOT).status = JobStatus::Failed {
-                error: "removed".into(),
+                error: weaver_server_pipeline::jobs::job_failure::JobFailure::unclassified(
+                    "removed",
+                ),
             };
             pipeline.purge_terminal_runtime(HOT);
         }
@@ -325,8 +327,8 @@ async fn checkpoint_progress_diagnostics_track_staggered_retries_and_cancel() {
         Some(DispatchFixture::durable_lead_limit() + 2 * 1024 * 1024)
     );
     assert_eq!(
-        job.checkpoint_admission.as_deref(),
-        Some("progress_article")
+        job.checkpoint_admission,
+        Some(CheckpointStanding::ProgressArticle.into())
     );
     assert_eq!(job.infrastructure_retries_timed, Some(2));
     assert_eq!(job.infrastructure_retries_indefinite, Some(130));

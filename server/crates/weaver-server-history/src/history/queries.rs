@@ -4,8 +4,11 @@
 use super::model::{HistoryFilter, HistoryOrder, HistoryOrderKey};
 use weaver_server_db::persistence::{
     StateError,
-    sql_runtime::{SqlArg, SqlEngine, SqlRuntime, StoreDatastore, max_rows_for_engine},
+    sql_runtime::{
+        SqlArg, SqlEngine, SqlRuntime, StoreDatastore, contains_pattern, max_rows_for_engine,
+    },
 };
+use weaver_server_jobs::jobs::model::HistoryStatus;
 
 // The attribute filters match public pairs only, and a job once however
 // many times its list holds the pair. `public = 1` is written as the
@@ -103,7 +106,10 @@ pub fn append_history_row_filter_predicates(
             sql,
             args,
             "h.status",
-            statuses.iter().cloned().map(SqlArg::Text).collect(),
+            statuses
+                .iter()
+                .map(|status| SqlArg::Text(status.as_str().to_owned()))
+                .collect(),
         );
     }
     if let Some(status_not_in) = &filter.status_not_in {
@@ -111,7 +117,10 @@ pub fn append_history_row_filter_predicates(
             sql,
             args,
             "h.status",
-            status_not_in.iter().cloned().map(SqlArg::Text).collect(),
+            status_not_in
+                .iter()
+                .map(|status| SqlArg::Text(status.as_str().to_owned()))
+                .collect(),
         );
     }
     if let Some(item_ids) = &filter.item_ids {
@@ -156,7 +165,7 @@ pub fn append_history_row_filter_predicates(
         }
     }
     if let Some(since) = filter.completed_since {
-        sql.push_str(" AND h.completed_at >= {} AND LOWER(h.status) <> 'paused'");
+        sql.push_str(" AND h.completed_at >= {}");
         args.push(SqlArg::I64(since));
     }
     if let Some(categories) = &filter.categories_any {
@@ -181,13 +190,13 @@ pub fn append_history_row_filter_predicates(
         match engine {
             SqlEngine::Sqlite => {
                 sql.push_str(" AND h.search_key LIKE {} ESCAPE '\\'");
-                args.push(SqlArg::Text(history_like_pattern(&needle)));
+                args.push(SqlArg::Text(contains_pattern(&needle)));
             }
             SqlEngine::Postgres => {
                 sql.push_str(
                     " AND (h.search_key LIKE {} ESCAPE '\\' OR weaver_history_fuzzy({}, h.search_key))",
                 );
-                args.push(SqlArg::Text(history_like_pattern(&needle)));
+                args.push(SqlArg::Text(contains_pattern(&needle)));
                 args.push(SqlArg::Text(needle));
             }
         }
@@ -197,20 +206,6 @@ pub fn append_history_row_filter_predicates(
     }
 }
 
-// The LIKE pattern that finds `needle` anywhere in a name.
-fn history_like_pattern(needle: &str) -> String {
-    let mut pattern = String::with_capacity(needle.len() + 2);
-    pattern.push('%');
-    for c in needle.chars() {
-        if matches!(c, '%' | '_' | '\\') {
-            pattern.push('\\');
-        }
-        pattern.push(c);
-    }
-    pattern.push('%');
-    pattern
-}
-
 // ASCII upper and lower case, for Postgres's `translate`. SQLite's LOWER
 // folds ASCII letters alone, so both engines fold exactly these, and the
 // `C` collation makes Postgres compare bytes as SQLite does.
@@ -218,7 +213,7 @@ const PG_ASCII_UPPER: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
 const PG_ASCII_LOWER: &str = "abcdefghijklmnopqrstuvwxyz";
 
 // The expression `key` orders rows by. Each is the expression of its history
-// index in migration 86, or 87 for the name, character for character, so the
+// index in migration 86, 87 for the name or 200 for the state, character for character, so the
 // index serves it. The name is the full release name.
 fn history_order_expression(key: HistoryOrderKey, engine: SqlEngine) -> String {
     let fold = |column: &str| match engine {
@@ -233,15 +228,7 @@ fn history_order_expression(key: HistoryOrderKey, engine: SqlEngine) -> String {
         HistoryOrderKey::Health => "h.health".to_string(),
         HistoryOrderKey::Name => fold("h.release_name"),
         HistoryOrderKey::Category => fold("COALESCE(h.category, '')"),
-        HistoryOrderKey::State => {
-            let status = match engine {
-                SqlEngine::Sqlite => "LOWER(h.status)".to_string(),
-                SqlEngine::Postgres => {
-                    format!("translate(h.status, '{PG_ASCII_UPPER}', '{PG_ASCII_LOWER}')")
-                }
-            };
-            format!("(CASE {status} WHEN 'complete' THEN 0 WHEN 'paused' THEN 2 ELSE 1 END)")
-        }
+        HistoryOrderKey::State => "(CASE h.status WHEN 'complete' THEN 0 ELSE 1 END)".to_string(),
     }
 }
 
@@ -443,12 +430,54 @@ pub fn append_history_pagination(sql: &mut String, args: &mut Vec<SqlArg>, filte
 // row.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HistoryFileState {
+    pub protocol: weaver_server_jobs::jobs::model::Protocol,
     pub output_dir: Option<String>,
     pub archived_at: Option<i64>,
     // How many files the folder held when the entry was archived, and their
     // bytes; set by an archive that recorded the folder.
     pub archived_file_count: Option<u64>,
     pub archived_file_bytes: Option<u64>,
+    // Where its files were sent; `None` when they stayed on this machine.
+    pub output_share: Option<weaver_server_jobs::jobs::share_send::OutputShare>,
+}
+
+// Which of the files a job put on its share a read is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SentFiles {
+    All,
+    // Without those the job left not whole.
+    Whole,
+}
+
+// A page of the files a job put on its share: a range of the primary key, in
+// its order.
+pub fn sent_files_sql(
+    job_id: u64,
+    which: SentFiles,
+    from: u64,
+    limit: usize,
+) -> (String, Vec<SqlArg>) {
+    let whole = match which {
+        SentFiles::All => "",
+        SentFiles::Whole => {
+            " AND NOT EXISTS (
+                 SELECT 1 FROM job_history_incomplete_files
+                  WHERE job_history_incomplete_files.job_id = job_sent_files.job_id
+                    AND job_history_incomplete_files.path = job_sent_files.rel_path)"
+        }
+    };
+    (
+        format!(
+            "SELECT ordinal, rel_path, size_bytes FROM job_sent_files
+              WHERE job_id = {{}} AND ordinal >= {{}}{whole}
+              ORDER BY ordinal LIMIT {{}}"
+        ),
+        vec![
+            SqlArg::I64(job_id as i64),
+            SqlArg::I64(i64::try_from(from).unwrap_or(i64::MAX)),
+            SqlArg::I64(i64::try_from(limit).unwrap_or(i64::MAX)),
+        ],
+    )
 }
 
 // The archived-files page read: a range of the primary key, in its order.
@@ -469,12 +498,12 @@ pub fn archived_history_files_sql(job_id: u64, from: u64, limit: usize) -> (Stri
 // The scheduled retention read: ids of one status only, newest first, a
 // range of the status index, paged on `(completed_at, job_id)`.
 pub fn history_status_ids_sql(
-    status: &str,
+    status: HistoryStatus,
     after: Option<(i64, u64)>,
     limit: usize,
 ) -> (String, Vec<SqlArg>) {
     let mut sql = String::from("SELECT job_id, completed_at FROM job_history WHERE status = {}");
-    let mut args = vec![SqlArg::Text(status.to_owned())];
+    let mut args = vec![SqlArg::Text(status.as_str().to_owned())];
     if let Some((completed_at, job_id)) = after {
         // The upper bound keeps the read a range of the index.
         sql.push_str(" AND completed_at <= {} AND (completed_at < {} OR job_id < {})");

@@ -3,8 +3,8 @@
 
 use bytes::Bytes;
 
-use crate::error::NntpError;
 use crate::types::{MultiLineResponse, Response, StatusCode};
+use crate::{error::NntpError, response_fault::ResponseFault};
 
 // Parse a single-line NNTP response string into a `Response`.
 //
@@ -13,33 +13,31 @@ use crate::types::{MultiLineResponse, Response, StatusCode};
 pub fn parse_response(line: &str) -> Result<Response, NntpError> {
     let bytes = line.as_bytes();
     if bytes.len() < 3 {
-        return Err(NntpError::MalformedResponse(format!(
-            "response too short: {line:?}"
-        )));
+        return Err(ResponseFault::TooShort {
+            line: line.to_owned(),
+        }
+        .into());
     }
 
     let code_bytes = &bytes[..3];
     if !code_bytes.iter().all(u8::is_ascii_digit) {
         let prefix = line.chars().take(3).collect::<String>();
-        return Err(NntpError::MalformedResponse(format!(
-            "invalid status code: {prefix:?}"
-        )));
+        return Err(ResponseFault::NotACode { prefix }.into());
     }
     let code_val = ((code_bytes[0] - b'0') as u16 * 100)
         + ((code_bytes[1] - b'0') as u16 * 10)
         + (code_bytes[2] - b'0') as u16;
 
-    let code = StatusCode::from_u16(code_val).ok_or_else(|| {
-        NntpError::MalformedResponse(format!("status code out of range: {code_val}"))
-    })?;
+    let code = StatusCode::from_u16(code_val).ok_or(ResponseFault::CodeOutOfRange(code_val))?;
 
     let message = match bytes.get(3) {
         None => "",
         Some(b' ') => line.get(4..).unwrap_or(""),
         Some(_) => {
-            return Err(NntpError::MalformedResponse(format!(
-                "expected space after status code: {line:?}"
-            )));
+            return Err(ResponseFault::NoSpaceAfterCode {
+                line: line.to_owned(),
+            }
+            .into());
         }
     };
 

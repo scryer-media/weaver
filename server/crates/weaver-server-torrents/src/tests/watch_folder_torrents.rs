@@ -15,6 +15,9 @@ use weaver_server_settings::categories::CategoryConfig;
 
 fn category(name: &str) -> CategoryConfig {
     CategoryConfig {
+        share_dest: None,
+        incomplete: Default::default(),
+        content_layout: None,
         upload_cap: Default::default(),
         seeding: None,
         torrent_route: false,
@@ -205,10 +208,10 @@ async fn a_magnet_file_waits_for_the_torrent_client_and_is_taken_on_a_route_that
     let report = rig.scan().await;
     assert!(source.exists(), "{report:?}");
     assert!(
-        report
-            .transient_errors
-            .iter()
-            .any(|issue| issue.reason.contains("the torrent client is not running")),
+        report.transient_errors.iter().any(|issue| issue
+            .reason
+            .to_string()
+            .contains("the torrent client is not running")),
         "{report:?}"
     );
 

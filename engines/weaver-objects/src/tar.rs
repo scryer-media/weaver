@@ -5,9 +5,10 @@
 // arrive. A tar is a walk: each entry's headers say how long its data is,
 // and the next entry starts after that data's padding, so the object reads
 // its headers in order from the front and never seeks. An entry's data maps
-// straight through to its member; headers, padding, the two zero blocks that
-// end the archive and whatever follows them are envelope, kept by the object
-// so it can hand them back. Tar carries no checksum over data, so nothing is
+// straight through to its member; headers, padding and the two zero blocks
+// that end the archive are envelope, kept by the object so it can hand them
+// back. Whatever follows the end blocks is envelope too, but nothing of the
+// archive: it stays with the owner, and none of it is kept here. Tar carries no checksum over data, so nothing is
 // verified; a header's own checksum is the only failure it can see, and it
 // speaks of the walk, never of the volume's bytes.
 //
@@ -23,7 +24,7 @@ mod tests;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Coverage, Delivery, Durable, Emit, Evidenced, Extent, Facts, Kind, Located,
+    Budget, ByteRange, Coverage, Delivery, Durable, Emit, Evidenced, Extent, Facts, Kind, Located,
     MemberId, Object, Placement, Provenance, Pull, Seek, Standing, VolumeIndex, Why,
 };
 
@@ -86,6 +87,20 @@ struct End {
     crc: u32,
 }
 
+// Where the walk stands with bytes past an end it read, which it did not
+// keep, once a repair changed what it read that end from.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+enum Reopened {
+    #[default]
+    Never,
+    // The end blocks are not what they were read as, and the bytes past the
+    // first of them are asked for again. The end stands until they come, so
+    // the owner finds them where it put them.
+    Asked,
+    // The walk goes on past where the end was, on bytes that come again.
+    Walking,
+}
+
 // Its facts are the whole of it: the walk so far, the headers it kept and
 // what it said.
 #[derive(Default, Serialize, Deserialize)]
@@ -102,6 +117,16 @@ pub struct Tar {
     reached: u64,
     lost: Lost,
     gone: bool,
+    // Facts written before it was kept hold none.
+    #[serde(default)]
+    reopened: Reopened,
+    // How far the entry at the cursor was read: read again from its start
+    // where facts bring none.
+    #[serde(skip)]
+    chain: Option<header::Chain>,
+    // What the entries walked may number.
+    #[serde(skip)]
+    budget: Budget,
     // Moves whenever the walk changes what `locate` reads: the records, the
     // cursor, what it waits on, the end and the length.
     #[serde(skip)]
@@ -134,6 +159,12 @@ impl Tar {
         Self::default()
     }
 
+    // Held to what `budget` grants.
+    pub fn within(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
+    }
+
     fn give_up(&mut self, why: Why, out: &mut Vec<Emit>) {
         self.gone = true;
         out.push(Emit::Refuse(why));
@@ -146,7 +177,7 @@ impl Tar {
     // Read entries from the cursor for as long as their headers are in.
     fn walk(&mut self, out: &mut Vec<Emit>) {
         while self.end.is_none() && !self.gone {
-            match header::read(&self.kept, self.cursor) {
+            match header::read(&self.kept, self.cursor, &mut self.chain) {
                 Read::Wait(range) => return self.wait(range, out),
                 Read::Damaged(block) => {
                     return self.wait(ByteRange::new(self.cursor, block.end), out);
@@ -158,7 +189,8 @@ impl Tar {
                         range,
                         crc: self.crc_of(range),
                     });
-                    return self.want_tail();
+                    self.reopened = Reopened::Never;
+                    return;
                 }
                 Read::Entry(entry) => self.record(entry, out),
                 Read::Unsupported => return self.give_up(Why::Unsupported, out),
@@ -179,7 +211,7 @@ impl Tar {
 
     fn record(&mut self, entry: header::Entry, out: &mut Vec<Emit>) {
         let bounds = entry.data.checked_add(entry.size).and_then(|data_end| {
-            let end = entry.data.checked_add(header::padded(entry.size))?;
+            let end = entry.data.checked_add(header::padded(entry.size)?)?;
             Some((ByteRange::new(entry.data, data_end), end))
         });
         let Some((data, end)) = bounds else {
@@ -188,6 +220,10 @@ impl Tar {
         let carries = entry.body == Body::File;
         if !carries && data.len() > ENVELOPE_LIMIT {
             return self.give_up(Why::Unsupported, out);
+        }
+        let entries = self.records.len() as u64 + 1;
+        if let Some(why) = self.budget.over_entries(entries) {
+            return self.give_up(why, out);
         }
         if !carries {
             self.kept.want(data);
@@ -234,14 +270,15 @@ impl Tar {
         member
     }
 
-    // Once the end is read and the volume's length known, everything after
-    // the end is envelope too.
-    fn want_tail(&mut self) {
-        if let (Some(end), Some(length)) = (&self.end, self.length)
-            && length > end.range.end
-        {
-            self.kept.want(ByteRange::new(end.range.end, length));
-        }
+    // What arrived past the first end block: the second, which is an
+    // entry's data where the first is found to be its header, and all that
+    // followed the two.
+    fn past_the_end(&self) -> Option<ByteRange> {
+        let end = self.end.as_ref()?.range;
+        Some(ByteRange::new(
+            (end.start + header::BLOCK).min(end.end),
+            self.reached.max(end.end),
+        ))
     }
 
     // Repaired bytes changed headers the walk already read: everything said
@@ -262,9 +299,24 @@ impl Tar {
             && end.range.intersect(range).is_some()
             && self.crc_of(end.range) != end.crc
         {
-            self.end = None;
-            self.placed.moved();
+            let past = self.past_the_end();
+            if self.reopened != Reopened::Asked
+                && let Some(range) = past
+            {
+                self.reopened = Reopened::Asked;
+                out.push(Emit::Again {
+                    volume: VOLUME,
+                    range,
+                });
+            }
         }
+    }
+
+    // The end is none: the walk goes on from where it was read.
+    fn reopen(&mut self) {
+        self.end = None;
+        self.reopened = Reopened::Walking;
+        self.placed.moved();
     }
 
     fn rewind(&mut self, index: usize, out: &mut Vec<Emit>) {
@@ -282,7 +334,9 @@ impl Tar {
             .filter(|record| record.member.is_some())
             .count();
         self.members.truncate(kept);
-        self.end = None;
+        if self.end.take().is_some() {
+            self.reopened = Reopened::Walking;
+        }
         self.ahead = None;
         self.placed.moved();
     }
@@ -340,14 +394,25 @@ impl Tar {
     // A walk that cannot reach the end once nothing more arrives: it waits on
     // a header whose own checksum fails, or the volume ends inside what the
     // walk needs. Both speak of what the tar reads out, never of the
-    // volume's bytes, so the walk marks nothing in the volume.
+    // volume's bytes, so the walk marks nothing in the volume. A walk that
+    // went on past an end it had read, and stopped short of another, cannot
+    // reach one either: the bytes it needs there arrived and were not kept.
     fn short(&self) -> Option<Why> {
+        if self.reopened == Reopened::Asked {
+            return Some(Why::Unrepairable);
+        }
         if self.end.is_some() {
             return None;
         }
-        let header = matches!(header::read(&self.kept, self.cursor), Read::Damaged(_));
+        let header = matches!(
+            header::read(&self.kept, self.cursor, &mut self.chain.clone()),
+            Read::Damaged(_)
+        );
         let length = self.length.unwrap_or(self.reached);
-        (header || self.missing_tail(length).is_some()).then_some(Why::Unrepairable)
+        let unread = self.reopened == Reopened::Walking
+            && self.cursor < length
+            && !header::is_zero_block(&self.kept, self.cursor);
+        (header || unread || self.missing_tail(length).is_some()).then_some(Why::Unrepairable)
     }
 
     // What the walk still needs when nothing more can arrive: the tail of an
@@ -390,15 +455,18 @@ impl Object for Tar {
         let range = delivery.range();
         self.reached = self.reached.max(range.end);
         // Reading a header can make the walk want more of this very delivery:
-        // the next header, an extension's data.
+        // the next header, an extension's data. What was wanted before is
+        // taken once; each look after takes only what the last one wanted.
+        let mut part = range;
         loop {
             let generation = self.kept.generation();
-            if self
-                .kept
-                .absorb(range, delivery.bytes, delivery.provenance)
-                .is_some()
-            {
-                self.rewind_if_changed(range, out);
+            let bytes = &delivery.bytes
+                [(part.start - range.start) as usize..(part.end - range.start) as usize];
+            if let Some(at) = self.kept.absorb(part, bytes, delivery.provenance) {
+                if self.chain.as_ref().is_some_and(|chain| chain.read_past(at)) {
+                    self.chain = None;
+                }
+                self.rewind_if_changed(part, out);
             }
             self.walk(out);
             if self.gone {
@@ -407,6 +475,10 @@ impl Object for Tar {
             if self.kept.generation() == generation {
                 break;
             }
+            let Some(wanted) = self.kept.wanted_in(range) else {
+                break;
+            };
+            part = wanted;
         }
         self.route(range, delivery.bytes, delivery.provenance, out);
     }
@@ -451,6 +523,26 @@ impl Object for Tar {
         crate::said::unposted(&placements, &mut self.members, |out| {
             (&mut out.coverage, &mut out.closed)
         });
+        if self.reopened == Reopened::Asked
+            && self
+                .past_the_end()
+                .is_some_and(|past| past.intersect(range).is_some())
+        {
+            self.reopen();
+        }
+    }
+
+    // What an end that no longer stands asked for is asked for again: the
+    // bytes past it are in no facts.
+    fn restored(&mut self, out: &mut Vec<Emit>) {
+        if self.reopened == Reopened::Asked
+            && let Some(range) = self.past_the_end()
+        {
+            out.push(Emit::Again {
+                volume: VOLUME,
+                range,
+            });
+        }
     }
 
     fn placement(&self) -> Option<u64> {
@@ -532,9 +624,9 @@ impl Object for Tar {
         }
         self.length = Some(length);
         self.placed.moved();
-        self.want_tail();
     }
 
+    // Not what follows the end blocks: the owner has it.
     fn envelope(&self, envelope: u32, range: ByteRange) -> Option<Bytes> {
         if envelope != ENVELOPE {
             return None;

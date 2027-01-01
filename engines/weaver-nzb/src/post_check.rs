@@ -13,7 +13,7 @@ use crate::writer::{SEGMENT_BYTES_LIMIT, write_nzb};
 pub struct PostedFile {
     pub name: String,
     pub size: u64,
-    pub article_size: u64,
+    pub cut: PostedCut,
     // The whole file's CRC32 and blake3.
     pub crc32: u32,
     pub blake3: [u8; 32],
@@ -22,6 +22,15 @@ pub struct PostedFile {
     pub par2_blake3_pin: Option<[u8; 32]>,
     // `parts[i]` is part `i + 1`.
     pub parts: Vec<PostedPart>,
+}
+
+// How a posted file was cut into parts.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum PostedCut {
+    // Every part but the last holds `article_size` bytes.
+    Fixed { article_size: u64 },
+    // `part_sizes[i]` bytes in part `i + 1`.
+    Listed { part_sizes: Vec<u64> },
 }
 
 // One part of a posted file.
@@ -228,7 +237,7 @@ pub fn par2_pin_tags(pins: &[(&str, [u8; 32])]) -> Vec<(String, String)> {
 
 // A file's name as a hash entry carries it: trimmed as the parser trims a
 // meta value.
-fn hash_name(name: &str) -> &str {
+pub fn hash_name(name: &str) -> &str {
     name.trim()
 }
 
@@ -291,6 +300,11 @@ pub enum SizeProblem {
     PartCount {
         expected: u64,
         found: usize,
+    },
+    // The listed part sizes do not add up to the file's size.
+    PartSizes {
+        expected: u64,
+        found: u64,
     },
     EncodedBytes {
         part: u32,
@@ -745,23 +759,43 @@ fn check_file(
         });
     }
 
-    // (6) The sizes agree: size = full parts * article size + the last part.
+    // (6) The sizes agree: the file is as many parts as its cut makes, and
+    // the parts add up to it.
     let size_fault = |problem| NzbCheckFault::Sizes {
         file: index,
         name: name(),
         problem,
     };
-    if posted.size == 0 {
-        faults.push(size_fault(SizeProblem::ZeroSize));
-    } else if posted.article_size == 0 {
-        faults.push(size_fault(SizeProblem::ZeroArticleSize));
-    } else {
-        let expected = posted.size.div_ceil(posted.article_size);
-        if u64::try_from(posted.parts.len()).unwrap_or(u64::MAX) != expected {
-            faults.push(size_fault(SizeProblem::PartCount {
+    let part_count_fault = |expected: u64| {
+        (u64::try_from(posted.parts.len()).unwrap_or(u64::MAX) != expected).then(|| {
+            size_fault(SizeProblem::PartCount {
                 expected,
                 found: posted.parts.len(),
-            }));
+            })
+        })
+    };
+    if posted.size == 0 {
+        faults.push(size_fault(SizeProblem::ZeroSize));
+    } else {
+        match &posted.cut {
+            PostedCut::Fixed { article_size: 0 } => {
+                faults.push(size_fault(SizeProblem::ZeroArticleSize));
+            }
+            PostedCut::Fixed { article_size } => {
+                faults.extend(part_count_fault(posted.size.div_ceil(*article_size)));
+            }
+            PostedCut::Listed { part_sizes } => {
+                faults.extend(part_count_fault(
+                    u64::try_from(part_sizes.len()).unwrap_or(u64::MAX),
+                ));
+                let found: u64 = part_sizes.iter().sum();
+                if found != posted.size {
+                    faults.push(size_fault(SizeProblem::PartSizes {
+                        expected: posted.size,
+                        found,
+                    }));
+                }
+            }
         }
     }
 

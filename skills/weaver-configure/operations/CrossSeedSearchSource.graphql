@@ -1,0 +1,19 @@
+# Read. One source searched for cross-seeds, with the whole request it is sent.
+# Null when there is none of this id. The secret is never returned; hasSecret
+# says whether one is stored. Scope: ADMIN.
+# Variables: {"id": 1}
+query CrossSeedSearchSource($id: Int!) {
+  crossSeedSearchSource(id: $id) {
+    id
+    name
+    enabled
+    method
+    url
+    headers {
+      name
+      value
+    }
+    body
+    hasSecret
+  }
+}

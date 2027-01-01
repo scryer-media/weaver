@@ -6,6 +6,7 @@ use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdm
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::proxies::ProxiesPersistenceQueries;
+use weaver_server_db::persistence::WriteLabel;
 use weaver_tunnel::{TunnelProvider, pipe::Purpose};
 
 fn proxy() -> ProxyProfile {
@@ -56,7 +57,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
     .unwrap();
     let mut initial = runtime.configuration.read().unwrap().clone();
     for id in 1..=3 {
-        initial.consumers.insert(Consumer::Server(id).key());
+        initial.consumers.insert(Consumer::Server(id));
     }
     initial.profiles.insert(1, proxy());
     initial.pools.insert(
@@ -69,9 +70,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
             enabled: true,
         },
     );
-    initial
-        .policies
-        .insert(Consumer::Server(1).key(), pool_policy());
+    initial.policies.insert(Consumer::Server(1), pool_policy());
     runtime.apply_configuration(initial.clone()).unwrap();
     let routes: Vec<_> = (1..=3)
         .map(|id| {
@@ -84,12 +83,12 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
         .iter()
         .map(|route| route.legs.read().unwrap()[0].stage.clone())
         .collect();
-    let pool = runtime.pools.lock().unwrap()[&(7, 0)].clone();
+    let pool = runtime.pools.lock().unwrap()[&POOL_ON_SYSTEM].clone();
     let mut next = initial;
     next.pools.get_mut(&7).unwrap().enabled = false;
-    next.consumers.remove(&Consumer::Server(2).key());
+    next.consumers.remove(&Consumer::Server(2));
     next.policies.insert(
-        Consumer::Server(3).key(),
+        Consumer::Server(3),
         RoutingPolicy {
             proxy_ids: vec![999],
             allow_direct: false,
@@ -115,7 +114,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
                 .unwrap()
         ));
     }
-    next.policies.remove(&Consumer::Server(3).key());
+    next.policies.remove(&Consumer::Server(3));
     runtime.apply_configuration(next).unwrap();
     assert!(pool.snapshot().1.is_empty());
     assert!(
@@ -129,7 +128,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
 // A configuration whose server 1 routes through pool 7, holding `members`.
 fn server_pool(runtime: &NetworkRuntime, members: Vec<u32>) -> Configuration {
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Server(1));
     for id in &members {
         config
             .profiles
@@ -146,9 +145,7 @@ fn server_pool(runtime: &NetworkRuntime, members: Vec<u32>) -> Configuration {
             enabled: true,
         },
     );
-    config
-        .policies
-        .insert(Consumer::Server(1).key(), pool_policy());
+    config.policies.insert(Consumer::Server(1), pool_policy());
     config
 }
 
@@ -162,9 +159,16 @@ fn first_stage(route: &LiveNetworkRoute) -> Arc<Revocable> {
     route.legs.read().unwrap()[0].stage.clone()
 }
 
+// Pool 7 on the System egress.
+const POOL_ON_SYSTEM: PoolKey = PoolKey {
+    pool: 7,
+    egress: SYSTEM_EGRESS_ID,
+    tenant: SessionTenant::Torrents,
+};
+
 // Pool 7 running on the System egress.
 fn running_pool(runtime: &NetworkRuntime) -> Arc<PoolStage> {
-    runtime.pools.lock().unwrap()[&(7, 0)].clone()
+    runtime.pools.lock().unwrap()[&POOL_ON_SYSTEM].clone()
 }
 
 fn member_ids(pool: &PoolStage) -> Vec<u32> {
@@ -238,9 +242,9 @@ async fn a_member_edit_lifts_a_pool_legs_block_and_keeps_its_stage() {
     route.weighted.report_external(
         0,
         &old,
-        Some(&DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "trust rejected".into(),
-        ))),
+        Some(&DialError::Fatal(
+            weaver_tunnel::HopFault::Above("trust rejected".into()).engine(),
+        )),
     );
     assert!(matches!(health(&route), LegHealthState::Blocked(_)));
     config.profiles.get_mut(&1).unwrap().revision += 1;
@@ -277,8 +281,8 @@ async fn pool_legs_stand_through_member_edits_until_the_pool_is_disabled() {
         },
     );
     for consumer in [torrent, server] {
-        config.consumers.insert(consumer.key());
-        config.policies.insert(consumer.key(), pool_policy());
+        config.consumers.insert(consumer);
+        config.policies.insert(consumer, pool_policy());
     }
     runtime.apply_configuration(config.clone()).unwrap();
     let stage = |consumer| first_stage(&runtime.route(consumer, 5, timeout).unwrap());
@@ -348,8 +352,8 @@ async fn a_member_removed_from_a_server_pool_is_recalled_alone() {
     assert_eq!(member_ids(&pool), vec![1, 3]);
     assert_eq!(pins[0].stale(), None);
     assert_eq!(
-        pins[1].stale().as_deref(),
-        Some("proxy 2 is no longer a member of pool 7")
+        pins[1].stale(),
+        Some(weaver_tunnel::Skip::NotAMember { proxy: 2, pool: 7 })
     );
     assert_eq!(pins[2].stale(), None);
     runtime.shutdown().await;
@@ -375,7 +379,10 @@ async fn a_member_edited_in_a_server_pool_is_renewed_alone() {
     assert!(Arc::ptr_eq(&first_stage(&route), &stage));
     assert!(!stage.is_revoked());
     assert_eq!(first.stale(), None);
-    assert_eq!(second.stale().as_deref(), Some("proxy 2 changed in pool 7"));
+    assert_eq!(
+        second.stale(),
+        Some(weaver_tunnel::Skip::MemberReplaced { proxy: 2, pool: 7 })
+    );
     runtime.shutdown().await;
 }
 
@@ -487,7 +494,7 @@ async fn a_server_pool_leg_moved_to_another_egress_is_rebuilt() {
 
     let mut moved = pool_policy();
     moved.legs[0].egress_id = 2;
-    config.policies.insert(Consumer::Server(1).key(), moved);
+    config.policies.insert(Consumer::Server(1), moved);
     runtime.apply_configuration(config).unwrap();
     assert!(!Arc::ptr_eq(&first_stage(&route), &stage));
     assert!(stage.is_revoked());
@@ -499,6 +506,9 @@ async fn unused_session_is_kept_until_live_streams_allow_retirement() {
     struct Busy(std::sync::Arc<std::sync::atomic::AtomicBool>);
     #[async_trait::async_trait]
     impl Dialer for Busy {
+        fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+            None
+        }
         async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
             unreachable!()
         }
@@ -522,9 +532,15 @@ async fn unused_session_is_kept_until_live_streams_allow_retirement() {
         .sessions
         .lock()
         .unwrap()
-        .insert("fixture".into(), Arc::new(Busy(idle.clone())));
+        .insert(session_key(1), Arc::new(Busy(idle.clone())));
     runtime.retire_unused_sessions().await;
-    assert!(runtime.sessions.lock().unwrap().contains_key("fixture"));
+    assert!(
+        runtime
+            .sessions
+            .lock()
+            .unwrap()
+            .contains_key(&session_key(1))
+    );
     idle.store(true, std::sync::atomic::Ordering::SeqCst);
     runtime.retire_unused_sessions().await;
     assert!(runtime.sessions.lock().unwrap().is_empty());
@@ -543,13 +559,27 @@ async fn probe_of_a_saved_profile_shares_the_live_session() {
     runtime.apply_configuration(config.clone()).unwrap();
     let bottom = NetworkRuntime::bottom(&config, SYSTEM_EGRESS_ID, Duration::from_secs(1)).unwrap();
     let live = runtime
-        .hop(&config, 1, bottom.clone(), bottom.clone(), &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom.clone(),
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
 
     // The probe reuses the session that already holds the budget.
     let isolated = runtime.isolated_probe_runtime();
     let probed = isolated
-        .hop(&config, 1, bottom.clone(), bottom.clone(), &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom.clone(),
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
     assert!(Arc::ptr_eq(&live, &probed));
     isolated.shutdown().await;
@@ -561,7 +591,14 @@ async fn probe_of_a_saved_profile_shares_the_live_session() {
     // An edited profile is a different session and is built afresh.
     config.profiles.get_mut(&1).unwrap().revision += 1;
     let edited = isolated
-        .hop(&config, 1, bottom.clone(), bottom, &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom,
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
     assert!(!Arc::ptr_eq(&live, &edited));
     runtime.shutdown().await;
@@ -572,7 +609,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
     let db = Database::open_in_memory().unwrap();
     let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Rss(1).key());
+    config.consumers.insert(Consumer::Rss(1));
     for (id, host) in [(1, "first.invalid"), (2, "second.invalid")] {
         let mut profile = proxy();
         profile.id = id;
@@ -581,7 +618,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
         config.profiles.insert(id, profile);
     }
     config.policies.insert(
-        Consumer::Rss(1).key(),
+        Consumer::Rss(1),
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: 0,
@@ -605,7 +642,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
     let health = || route.weighted.allocations()[0].health.clone();
     let refused = |proxy| DialError::Hop {
         proxy,
-        source: weaver_tunnel::TunnelError::Engine("refused".into()),
+        source: weaver_tunnel::HopFault::Above("refused".into()).engine(),
     };
     let unreachable = || DialError::Egress(std::io::Error::other("no route to host"));
 
@@ -646,10 +683,13 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
 struct FatalMember;
 #[async_trait::async_trait]
 impl Dialer for FatalMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn prepare(&self) -> Result<(), DialError> {
-        Err(DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-            "host key changed".into(),
-        )))
+        Err(DialError::Fatal(
+            weaver_tunnel::HopFault::Above("host key changed".into()).engine(),
+        ))
     }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         panic!("a blocked member is never dialed")
@@ -666,6 +706,9 @@ impl Dialer for FatalMember {
 struct UnreachableMember;
 #[async_trait::async_trait]
 impl Dialer for UnreachableMember {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(&self, _: &Target) -> Result<Dialed, DialError> {
         Err(DialError::Egress(std::io::Error::other("no route to host")))
     }
@@ -677,13 +720,24 @@ impl Dialer for UnreachableMember {
     }
 }
 
+// A session of proxy 1 on the system egress, at `revision`.
+fn session_key(revision: u64) -> SessionKey {
+    SessionKey {
+        egress: SYSTEM_EGRESS_ID,
+        binding: Default::default(),
+        proxies: vec![(1, Some(revision))],
+        built_in_epoch: None,
+        tenant: SessionTenant::Torrents,
+    }
+}
+
 // A feed route of one leg, "pool 7, then direct", whose pool members are
 // `members` in place of real proxy sessions.
 fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc<ConsumerRoute>) {
     let db = Database::open_in_memory().unwrap();
     let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Rss(1).key());
+    config.consumers.insert(Consumer::Rss(1));
     let ids: Vec<u32> = (1..=members.len() as u32).collect();
     let bottom = NetworkRuntime::bottom(&config, 0, Duration::from_secs(1)).unwrap();
     for (id, member) in ids.iter().zip(members) {
@@ -692,12 +746,15 @@ fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc
         profile.name = format!("fixture-{id}");
         profile.kind = ProxyKind::Ssh;
         profile.revision = u64::from(*id);
-        let revisions = vec![(*id, Some(profile.revision))];
+        let key = SessionKey {
+            egress: bottom.id(),
+            binding: bottom.binding().clone(),
+            proxies: vec![(*id, Some(profile.revision))],
+            built_in_epoch: None,
+            tenant: SessionTenant::Torrents,
+        };
         config.profiles.insert(*id, profile);
-        runtime.sessions.lock().unwrap().insert(
-            format!("{}:{:?}:{revisions:?}", bottom.id(), bottom.binding()),
-            member,
-        );
+        runtime.sessions.lock().unwrap().insert(key, member);
     }
     config.pools.insert(
         7,
@@ -710,7 +767,7 @@ fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc
         },
     );
     config.policies.insert(
-        Consumer::Rss(1).key(),
+        Consumer::Rss(1),
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: 0,
@@ -766,9 +823,9 @@ async fn a_feed_pool_with_every_member_blocked_fails_its_leg_instead_of_going_di
 
     // The first fetch's last member reports the fatal error, which cools the
     // pool rung; the leg itself waits for its fallback.
-    first[1].report(Some(&DialError::Fatal(weaver_tunnel::TunnelError::Engine(
-        "all pool members are blocked".into(),
-    ))));
+    first[1].report(Some(&DialError::Fatal(
+        weaver_tunnel::HopFault::Above("all pool members are blocked".into()).engine(),
+    )));
     assert_eq!(health(), LegHealthState::Up);
 
     // Every member blocked, the rung cooling or not: one attempt, which fails
@@ -841,12 +898,12 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
     .unwrap();
     let consumer = Consumer::Server(3);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config
         .consumer_labels
         .push((consumer, "news.invalid".into(), 3));
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![
                 RouteLeg {
@@ -863,9 +920,8 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
             ..Default::default()
         },
     );
-    let warning =
-        "Restored egress 99 is missing; this leg is Down until its egress is repaired.".to_string();
-    config.warnings.insert((consumer.key(), 1), warning.clone());
+    let warning = LegWarnings::from(LegWarning::RestoredEgressMissing(99));
+    config.warnings.insert((consumer, 1), warning.clone());
     runtime.apply_configuration(config).unwrap();
 
     // The consumer never dialed, yet its configured legs and their egress
@@ -879,7 +935,13 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
     assert_eq!((legs[0].position, legs[0].definition.egress_id), (0, 0));
     assert_eq!(legs[0].health, LegHealthState::Up);
     assert_eq!((legs[1].position, legs[1].definition.egress_id), (1, 99));
-    assert_eq!(legs[1].health, LegHealthState::Down(warning.clone()));
+    assert_eq!(
+        legs[1].health,
+        LegHealthState::Down(LegDown::EgressMissing {
+            egress_id: 99,
+            warning: Some(warning.clone()),
+        })
+    );
 
     // Once it dials, the live route takes over with the same reason.
     let route = runtime.route(consumer, 3, Duration::from_secs(1)).unwrap();
@@ -891,7 +953,10 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
     );
     assert_eq!(
         route.weighted.allocations()[1].health,
-        LegHealthState::Down(warning)
+        LegHealthState::Down(LegDown::EgressMissing {
+            egress_id: 99,
+            warning: Some(warning),
+        })
     );
     runtime.shutdown().await;
 }
@@ -943,9 +1008,9 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     .unwrap();
     let consumer = Consumer::Server(3);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![
                 RouteLeg {
@@ -966,7 +1031,7 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     let route = runtime.route(consumer, 4, Duration::from_secs(1)).unwrap();
     assert_ne!(
         route.weighted.allocations()[1].health,
-        LegHealthState::Down(QUOTA_REACHED.into())
+        LegHealthState::Down(LegDown::QuotaReached)
     );
 
     // The allowance is spent and the next body is turned away.
@@ -992,7 +1057,7 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     let allocations = route.weighted.allocations();
     assert_eq!(
         allocations[1].health,
-        LegHealthState::Down(QUOTA_REACHED.into())
+        LegHealthState::Down(LegDown::QuotaReached)
     );
     assert_eq!(allocations[1].target, 0);
     assert_eq!(allocations[0].health, LegHealthState::Up);
@@ -1007,7 +1072,7 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     assert!(runtime.quota_blocked_egresses().is_empty());
     assert_ne!(
         route.weighted.allocations()[1].health,
-        LegHealthState::Down(QUOTA_REACHED.into())
+        LegHealthState::Down(LegDown::QuotaReached)
     );
     runtime.shutdown().await;
 }
@@ -1209,7 +1274,14 @@ async fn a_route_seen_up_and_then_down_raises_route_down_once() {
     let bottom =
         NetworkRuntime::bottom(&config, SYSTEM_EGRESS_ID, Duration::from_secs(30)).unwrap();
     let hop = runtime
-        .hop(&config, 1, bottom.clone(), bottom, &[])
+        .hop(
+            &config,
+            1,
+            bottom.clone(),
+            bottom,
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
     let target = Target {
         host: "127.0.0.1".into(),
@@ -1233,6 +1305,7 @@ async fn a_route_seen_up_and_then_down_raises_route_down_once() {
             up: true,
             addresses: vec![InterfaceAddress {
                 address: "10.20.30.40".parse().unwrap(),
+                prefix: Some(24),
                 deprecated: false,
                 tentative: false,
             }],
@@ -1326,7 +1399,7 @@ async fn a_server_has_a_post_dialer_only_while_a_posting_route_is_saved() {
     )
     .unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Server(1));
     config.profiles.insert(2, connect_proxy(2, 9));
     runtime.apply_configuration(config.clone()).unwrap();
     let timeout = Duration::from_secs(1);
@@ -1339,8 +1412,8 @@ async fn a_server_has_a_post_dialer_only_while_a_posting_route_is_saved() {
     );
 
     let mut saved = config.clone();
-    saved.consumers.insert(Consumer::Post(1).key());
-    saved.policies.insert(Consumer::Post(1).key(), via_proxy(2));
+    saved.consumers.insert(Consumer::Post(1));
+    saved.policies.insert(Consumer::Post(1), via_proxy(2));
     runtime.apply_configuration(saved).unwrap();
     let post = runtime.nntp_post_dialer(1, 5, timeout).unwrap().unwrap();
     assert_eq!(post.direction, weaver_tunnel::pipe::NntpDirection::Upload);
@@ -1374,19 +1447,15 @@ async fn a_post_leaves_by_the_posting_route_and_not_the_download_route() {
     let download_proxy = idle_listener();
     let (posting_port, posting_proxy) = one_connect_proxy().await;
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
-    config.consumers.insert(Consumer::Post(1).key());
+    config.consumers.insert(Consumer::Server(1));
+    config.consumers.insert(Consumer::Post(1));
     config.profiles.insert(
         1,
         connect_proxy(1, download_proxy.local_addr().unwrap().port()),
     );
     config.profiles.insert(2, connect_proxy(2, posting_port));
-    config
-        .policies
-        .insert(Consumer::Server(1).key(), via_proxy(1));
-    config
-        .policies
-        .insert(Consumer::Post(1).key(), via_proxy(2));
+    config.policies.insert(Consumer::Server(1), via_proxy(1));
+    config.policies.insert(Consumer::Post(1), via_proxy(2));
     runtime.apply_configuration(config).unwrap();
 
     let post = runtime
@@ -1419,12 +1488,10 @@ async fn a_posting_route_that_is_down_fails_closed_and_is_told_down() {
     let origin = idle_listener();
     let (posting_port, posting_proxy) = one_connect_proxy().await;
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
-    config.consumers.insert(Consumer::Post(1).key());
+    config.consumers.insert(Consumer::Server(1));
+    config.consumers.insert(Consumer::Post(1));
     config.profiles.insert(2, connect_proxy(2, posting_port));
-    config
-        .policies
-        .insert(Consumer::Post(1).key(), via_proxy(2));
+    config.policies.insert(Consumer::Post(1), via_proxy(2));
     runtime.apply_configuration(config).unwrap();
     let post = runtime
         .nntp_post_dialer(1, 5, Duration::from_secs(30))
@@ -1607,7 +1674,7 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         wireguard(1, &near, "127.0.0.1".into(), near.endpoint().port()),
@@ -1617,7 +1684,7 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
         .insert(2, wireguard(2, &far, "far.vpn.test".into(), FAR_PORT));
     store_tunnel_dns(&mut config);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: 0,
@@ -1676,9 +1743,16 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
     config.profiles.insert(3, proxy_with_id(3));
     let bottom = NetworkRuntime::bottom(&config, SYSTEM_EGRESS_ID, Duration::from_secs(1)).unwrap();
     let socks = runtime
-        .hop(&config, 3, bottom.clone(), bottom.clone(), &[])
+        .hop(
+            &config,
+            3,
+            bottom.clone(),
+            bottom.clone(),
+            &[],
+            SessionTenant::Torrents,
+        )
         .unwrap();
-    let error = match runtime.hop(&config, 2, socks, bottom, &[3]) {
+    let error = match runtime.hop(&config, 2, socks, bottom, &[3], SessionTenant::Torrents) {
         Ok(_) => panic!("WireGuard over SOCKS5 must be refused"),
         Err(error) => error,
     };
@@ -1729,22 +1803,67 @@ fn wireguard_profile(
 // The port the near peer relays to the far one, inside its tunnel.
 const FAR_PORT: u16 = 51820;
 
-// Two peers, the far one reachable only through the near one, which also
-// resolves `far.vpn.test` to it.
-async fn stacked_peers() -> (
+// The keys of a client and of the two stacked peers it reaches.
+struct StackedKeys {
+    client: [u8; 32],
+    near: [u8; 32],
+    far: [u8; 32],
+}
+
+impl StackedKeys {
+    // Keys no other test holds. A WireGuard session claims its key pair for
+    // the whole process, and a probe is lent the tunnel of a session that
+    // holds its pair: a test on keys of its own is never lent another test's
+    // tunnel, which leads to that test's peers.
+    fn own() -> Self {
+        let key = || {
+            let mut key = [0; 32];
+            getrandom::fill(&mut key).expect("random test key");
+            key
+        };
+        Self {
+            client: key(),
+            near: key(),
+            far: key(),
+        }
+    }
+
+    // `profile` signed in with this client key.
+    fn as_client(&self, mut profile: ProxyProfile) -> ProxyProfile {
+        use base64::Engine;
+        profile.secrets.private_key =
+            Some(base64::engine::general_purpose::STANDARD.encode(self.client));
+        profile
+    }
+}
+
+// Two peers on `keys`, the far one reachable only through the near one,
+// which also resolves `far.vpn.test` to it.
+async fn stacked_peers_keyed(
+    keys: &StackedKeys,
+) -> (
     weaver_tunnel::test_support::WireGuardTestPeer,
     weaver_tunnel::test_support::WireGuardTestPeer,
 ) {
+    use base64::Engine;
     use weaver_tunnel::test_support::{
-        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions, test_key,
+        TEST_PEER_ADDRESS, WireGuardTestPeer, WireGuardTestPeerOptions,
     };
+    let client_public_key: [u8; 32] = base64::engine::general_purpose::STANDARD
+        .decode(weaver_tunnel::public_key_of(&keys.client))
+        .expect("public key")
+        .try_into()
+        .expect("32-byte public key");
     let far = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
-        private_key: test_key(31),
+        private_key: keys.far,
+        client_public_key,
         body: "beyond the second tunnel".into(),
         ..WireGuardTestPeerOptions::default()
     })
     .await;
     let near = WireGuardTestPeer::start_with(WireGuardTestPeerOptions {
+        private_key: keys.near,
+        client_public_key,
         names: HashMap::from([("far.vpn.test".into(), vec![TEST_PEER_ADDRESS.into()])]),
         udp_forward: Some((FAR_PORT, far.endpoint())),
         body: "the near peer".into(),
@@ -1824,7 +1943,8 @@ async fn fetch_through(stage: &Arc<dyn Dialer>) -> Result<String, DialError> {
 // that session; ending the draft must leave it running for the live route.
 #[tokio::test]
 async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_running() {
-    let (near, far) = stacked_peers().await;
+    let keys = StackedKeys::own();
+    let (near, far) = stacked_peers_keyed(&keys).await;
     let runtime = NetworkRuntime::new(
         Database::open_in_memory().unwrap(),
         tokio::runtime::Handle::current(),
@@ -1832,18 +1952,23 @@ async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_runni
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
-        wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
+        keys.as_client(wireguard_profile(
+            1,
+            &near,
+            "127.0.0.1".into(),
+            near.endpoint().port(),
+        )),
     );
     config.profiles.insert(
         2,
-        wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT),
+        keys.as_client(wireguard_profile(2, &far, "far.vpn.test".into(), FAR_PORT)),
     );
     config
         .policies
-        .insert(consumer.key(), wireguard_ladder(Rung::Proxy { id: 1 }));
+        .insert(consumer, wireguard_ladder(Rung::Proxy { id: 1 }));
     runtime.apply_configuration(config).unwrap();
     let route = runtime
         .route(consumer, 1, Duration::from_secs(300))
@@ -1931,7 +2056,7 @@ async fn a_wireguard_chain_downloads_four_concurrent_bulk_streams() {
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
@@ -1944,7 +2069,7 @@ async fn a_wireguard_chain_downloads_four_concurrent_bulk_streams() {
     assert_eq!(config.profiles[&2].mtu, 1280);
     store_tunnel_dns(&mut config);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         on_tunnel_dns(wireguard_ladder(Rung::Chain { ids: vec![1, 2] })),
     );
     // The server's connections are its share of the far tunnel's sockets.
@@ -2033,7 +2158,7 @@ async fn a_three_hop_wireguard_chain_sizes_each_tunnel_from_its_carrier() {
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
@@ -2048,7 +2173,7 @@ async fn a_three_hop_wireguard_chain_sizes_each_tunnel_from_its_carrier() {
     );
     store_tunnel_dns(&mut config);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         on_tunnel_dns(wireguard_ladder(Rung::Chain { ids: vec![1, 2, 3] })),
     );
     runtime.apply_configuration(config.clone()).unwrap();
@@ -2068,7 +2193,14 @@ async fn a_three_hop_wireguard_chain_sizes_each_tunnel_from_its_carrier() {
     for (index, expected) in [1280, 1216, 1152].into_iter().enumerate() {
         assert_eq!(config.profiles[&ids[index]].mtu, 1280);
         carrier = runtime
-            .hop(&config, ids[index], carrier, bottom.clone(), &ids[..index])
+            .hop(
+                &config,
+                ids[index],
+                carrier,
+                bottom.clone(),
+                &ids[..index],
+                SessionTenant::Torrents,
+            )
             .unwrap();
         assert_eq!(tunnel_mtu(carrier.clone()).await, Some(expected));
     }
@@ -2098,7 +2230,8 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         ("far.vpn.test".to_string(), 1420, 1280, 1280),
         (TEST_PEER_ADDRESS.to_string(), 1420, 1420, 1360),
     ] {
-        let (near, far) = stacked_peers().await;
+        let keys = StackedKeys::own();
+        let (near, far) = stacked_peers_keyed(&keys).await;
         let runtime = NetworkRuntime::new(
             Database::open_in_memory().unwrap(),
             tokio::runtime::Handle::current(),
@@ -2107,20 +2240,26 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         let direct = Consumer::Server(1);
         let stacked = Consumer::Server(2);
         let mut config = runtime.configuration.read().unwrap().clone();
-        config.consumers.insert(direct.key());
+        config.consumers.insert(direct);
         config.profiles.insert(
             1,
-            wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
+            keys.as_client(wireguard_profile(
+                1,
+                &near,
+                "127.0.0.1".into(),
+                near.endpoint().port(),
+            )),
         );
-        config
-            .profiles
-            .insert(2, wireguard_profile(2, &far, upper_host.clone(), FAR_PORT));
+        config.profiles.insert(
+            2,
+            keys.as_client(wireguard_profile(2, &far, upper_host.clone(), FAR_PORT)),
+        );
         assert_eq!(config.profiles[&1].mtu, 1280);
         config.profiles.get_mut(&1).unwrap().mtu = lower_mtu;
         config.profiles.get_mut(&2).unwrap().mtu = upper_mtu;
         store_tunnel_dns(&mut config);
         config.policies.insert(
-            direct.key(),
+            direct,
             on_tunnel_dns(wireguard_ladder(Rung::Proxy { id: 1 })),
         );
         runtime.apply_configuration(config.clone()).unwrap();
@@ -2139,6 +2278,7 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
                     inner.unwrap_or(bottom.clone()),
                     bottom,
                     prefix,
+                    SessionTenant::Torrents,
                 )
                 .unwrap()
         };
@@ -2146,9 +2286,9 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         assert_eq!(tunnel_mtu(alone.clone()).await, Some(lower_mtu));
         let first_stage = route.legs.read().unwrap()[0].stage.clone();
 
-        config.consumers.insert(stacked.key());
+        config.consumers.insert(stacked);
         config.policies.insert(
-            stacked.key(),
+            stacked,
             on_tunnel_dns(wireguard_ladder(Rung::Chain { ids: vec![1, 2] })),
         );
         runtime.apply_configuration(config.clone()).unwrap();
@@ -2173,8 +2313,8 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
             "{upper_host}"
         );
 
-        config.policies.remove(&stacked.key());
-        config.consumers.remove(&stacked.key());
+        config.policies.remove(&stacked);
+        config.consumers.remove(&stacked);
         runtime.apply_configuration(config.clone()).unwrap();
         runtime.retire_unused_sessions().await;
         let again = session(&runtime, &[1], None);
@@ -2253,6 +2393,9 @@ mod via;
 #[path = "network_i2p_tests.rs"]
 mod i2p;
 
+#[path = "i2p_list_tests.rs"]
+mod i2p_list;
+
 // Torrent scopes whose routes resolve to one leg share its session, so they
 // share its stage: it outlives the removal of one scope and goes with the
 // last. Servers on one leg each keep their own.
@@ -2273,7 +2416,7 @@ async fn torrent_scopes_on_one_leg_keep_its_stage_until_the_last_goes() {
         Consumer::Server(1),
         Consumer::Server(2),
     ] {
-        config.consumers.insert(consumer.key());
+        config.consumers.insert(consumer);
     }
     runtime.apply_configuration(config.clone()).unwrap();
     let tv_leg = runtime.torrent_leg(tv, 0, 1, timeout).unwrap();
@@ -2291,7 +2434,7 @@ async fn torrent_scopes_on_one_leg_keep_its_stage_until_the_last_goes() {
     };
     assert!(!Arc::ptr_eq(&server_stage(1), &server_stage(2)));
 
-    config.consumers.remove(&Consumer::Torrent(tv).key());
+    config.consumers.remove(&Consumer::Torrent(tv));
     runtime.apply_configuration(config.clone()).unwrap();
     assert!(!film_leg.stage.is_revoked());
     assert!(Arc::ptr_eq(
@@ -2299,7 +2442,7 @@ async fn torrent_scopes_on_one_leg_keep_its_stage_until_the_last_goes() {
         &runtime.torrent_leg(film, 0, 1, timeout).unwrap().stage
     ));
 
-    config.consumers.remove(&Consumer::Torrent(film).key());
+    config.consumers.remove(&Consumer::Torrent(film));
     runtime.apply_configuration(config).unwrap();
     assert!(film_leg.stage.is_revoked());
     runtime.shutdown().await;
@@ -2352,10 +2495,10 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
         (Consumer::Server(2), 2),
         (torrent, 1),
     ] {
-        config.consumers.insert(consumer.key());
+        config.consumers.insert(consumer);
         config
             .policies
-            .insert(consumer.key(), wireguard_ladder(Rung::Proxy { id: proxy }));
+            .insert(consumer, wireguard_ladder(Rung::Proxy { id: proxy }));
     }
     let budget = |config: &mut Configuration, connections: u16| {
         config.socket_ledger = config.ledger(&HashMap::from([(1, connections), (2, 10)]));
@@ -2392,7 +2535,8 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
             .read()
             .unwrap()[0]
             .warning
-            .clone()
+            .as_ref()
+            .map(ToString::to_string)
     };
     assert_eq!(warning(&runtime, torrent), None);
 
@@ -2466,8 +2610,8 @@ async fn a_pool_only_torrents_run_through_opens_no_member_ahead() {
             enabled: true,
         },
     );
-    config.consumers.insert(torrent.key());
-    config.policies.insert(torrent.key(), pool_policy());
+    config.consumers.insert(torrent);
+    config.policies.insert(torrent, pool_policy());
     runtime.apply_configuration(config.clone()).unwrap();
     runtime.route(torrent, 5, timeout).unwrap();
     assert_eq!(running_pool(&runtime).warmings(), 0);
@@ -2476,10 +2620,8 @@ async fn a_pool_only_torrents_run_through_opens_no_member_ahead() {
     runtime.apply_configuration(config.clone()).unwrap();
     assert_eq!(running_pool(&runtime).warmings(), 0);
 
-    config.consumers.insert(Consumer::Server(1).key());
-    config
-        .policies
-        .insert(Consumer::Server(1).key(), pool_policy());
+    config.consumers.insert(Consumer::Server(1));
+    config.policies.insert(Consumer::Server(1), pool_policy());
     runtime.apply_configuration(config).unwrap();
     server_route(&runtime);
     assert_eq!(running_pool(&runtime).warmings(), 2);
@@ -2506,7 +2648,7 @@ impl TunnelProvider for Recorded {
         _: u16,
     ) -> Result<Box<dyn weaver_tunnel::TunnelStream>, weaver_tunnel::TunnelError> {
         self.record("dial");
-        Err(weaver_tunnel::TunnelError::Engine("nothing answers".into()))
+        Err(weaver_tunnel::HopFault::Above("nothing answers".into()).engine())
     }
     fn describe(&self) -> String {
         self.name.into()
@@ -2573,7 +2715,16 @@ fn probe_target() -> Target {
 // A live session with the identity, up.
 async fn live_session(runtime: &NetworkRuntime, config: &Configuration) -> Arc<dyn Dialer> {
     let bottom = NetworkRuntime::bottom(config, SYSTEM_EGRESS_ID, Duration::from_secs(1)).unwrap();
-    let live = runtime.hop(config, 1, bottom.clone(), bottom, &[]).unwrap();
+    let live = runtime
+        .hop(
+            config,
+            1,
+            bottom.clone(),
+            bottom,
+            &[],
+            SessionTenant::Torrents,
+        )
+        .unwrap();
     live.prepare().await.unwrap();
     live
 }
@@ -2753,10 +2904,10 @@ fn server_test_runtime(active: Option<u16>) -> (Arc<NetworkRuntime>, Arc<Mutex<V
     );
     if let Some(connections) = active {
         let server = Consumer::Server(1);
-        config.consumers.insert(server.key());
+        config.consumers.insert(server);
         config
             .policies
-            .insert(server.key(), wireguard_ladder(Rung::Proxy { id: 1 }));
+            .insert(server, wireguard_ladder(Rung::Proxy { id: 1 }));
         config.socket_ledger = config.ledger(&HashMap::from([(1, connections)]));
     }
     runtime.apply_configuration(config).unwrap();
@@ -2910,7 +3061,7 @@ async fn a_list_whose_stored_servers_cannot_be_read_resolves_nothing_and_says_wh
     let store = db.datastore();
     let id = list.id;
     db.run_sql_blocking(async move {
-        SqlRuntime::run_in_transaction(&store, "unreadable_dns_list", |tx| {
+        SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
             Box::pin(async move {
                 tx.execute(
                     "UPDATE dns_server_lists SET servers = {} WHERE id = {}",
@@ -2928,9 +3079,9 @@ async fn a_list_whose_stored_servers_cannot_be_read_resolves_nothing_and_says_wh
     let runtime = NetworkRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
     {
         let config = runtime.configuration.read().unwrap();
-        let warning = config.warnings.get(&(consumer.key(), 0)).unwrap();
+        let warning = config.warnings.get(&(consumer, 0)).unwrap();
         assert!(
-            warning.contains(&format!(
+            warning.to_string().contains(&format!(
                 "the stored servers of DNS server list {id} cannot be read ("
             )),
             "{warning}"
@@ -3044,7 +3195,7 @@ fn proxy_name_slots(runtime: &NetworkRuntime, proxy: u32) -> Vec<Arc<NamesSlot>>
         .unwrap()
         .slots
         .iter()
-        .filter(|((owner, _), _)| *owner == proxy_name_owner(proxy))
+        .filter(|((owner, _), _)| *owner == NamesOwner::Proxy(proxy))
         .map(|(_, slot)| slot.clone())
         .collect()
 }
@@ -3072,10 +3223,8 @@ async fn routes_on_different_profiles_share_a_session_named_by_the_proxys_profil
     let mut listed = wireguard_ladder(Rung::Proxy { id: 1 });
     listed.dns_profile_id = Some(LISTED);
     for (server, policy) in [(1, wireguard_ladder(Rung::Proxy { id: 1 })), (2, listed)] {
-        config.consumers.insert(Consumer::Server(server).key());
-        config
-            .policies
-            .insert(Consumer::Server(server).key(), policy);
+        config.consumers.insert(Consumer::Server(server));
+        config.policies.insert(Consumer::Server(server), policy);
     }
     runtime.apply_configuration(config).unwrap();
     for server in [1, 2] {
@@ -3106,11 +3255,10 @@ async fn a_proxy_moved_to_a_name_profile_keeps_its_session_and_stops_asking_the_
     let mut config = runtime.configuration.read().unwrap().clone();
     config.profiles.insert(1, named_wireguard(1));
     store_name_dns(&mut config);
-    config.consumers.insert(Consumer::Server(1).key());
-    config.policies.insert(
-        Consumer::Server(1).key(),
-        wireguard_ladder(Rung::Proxy { id: 1 }),
-    );
+    config.consumers.insert(Consumer::Server(1));
+    config
+        .policies
+        .insert(Consumer::Server(1), wireguard_ladder(Rung::Proxy { id: 1 }));
     runtime.apply_configuration(config.clone()).unwrap();
     let route = server_route(&runtime);
     let stage = first_stage(&route);
@@ -3166,9 +3314,9 @@ async fn each_hop_of_a_chain_names_its_address_by_its_own_proxy() {
         },
     );
     store_name_dns(&mut config);
-    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Server(1));
     config.policies.insert(
-        Consumer::Server(1).key(),
+        Consumer::Server(1),
         wireguard_ladder(Rung::Chain { ids: vec![1, 2] }),
     );
     runtime.apply_configuration(config).unwrap();
@@ -3210,7 +3358,7 @@ async fn two_sessions_on_one_path_are_one_tunnels_bytes() {
     };
     let path: SessionPath = (0, vec![1]);
     let mut held = Vec::new();
-    for (key, streams) in [("1:old", 2), ("1:new", 3)] {
+    for (key, streams) in [(session_key(1), 2), (session_key(2), 3)] {
         let sockets = Arc::new(SessionSockets::new(
             budget,
             Arc::new(super::SplitDivider::InForce),
@@ -3232,7 +3380,7 @@ async fn two_sessions_on_one_path_are_one_tunnels_bytes() {
             .session_sockets
             .lock()
             .unwrap()
-            .insert(key.into(), (path.clone(), sockets, task));
+            .insert(key, (path.clone(), sockets, task));
     }
     let sessions: Vec<_> = runtime
         .session_sockets

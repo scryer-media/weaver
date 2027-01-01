@@ -19,12 +19,12 @@ use super::rar::{posts as rar_posts, with_par2};
 use super::rar_rev::lz_four;
 use super::restart::{Down, run_restarting_at};
 use super::streams;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
 use crate::pipeline::tests::direct_store::scenarios::sevenz_store::{
     Entry, build_7z_shaped, split_volumes,
 };
 use crate::pipeline::tests::direct_store::single_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 use weaver_server_pipeline::pipeline::tests::engines::loans::stored_zip;
 
 const MEMBER: &str = "beacon.bin";

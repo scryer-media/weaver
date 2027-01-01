@@ -356,7 +356,8 @@ impl DispatchFixture {
         spec: JobSpec,
         elsewhere: PathBuf,
     ) {
-        let intermediate = std::mem::replace(&mut self.0.intermediate_dir, elsewhere);
+        let intermediate =
+            std::mem::replace(&mut self.0.intermediate_dir, Location::local(elsewhere));
         self.add_job(id, spec).await;
         self.0.intermediate_dir = intermediate;
     }

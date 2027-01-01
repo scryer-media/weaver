@@ -10,6 +10,10 @@ use std::collections::VecDeque;
 
 const BUFFER: usize = 1600;
 const ACK_DELAY: Duration = Duration::from_millis(20);
+// Acknowledgements held for a caller that takes several packets before it
+// sends. Past either bound the next one also answers for the packet before.
+const HELD_ACKS: usize = 64;
+const HELD_ACK_BYTES: usize = 16 * 1024;
 
 pub(super) struct Piece {
     sid: u16,
@@ -46,6 +50,9 @@ pub(super) struct Receiver {
     duplicate: Option<Tsn>,
     first: bool,
     update: bool,
+    // SACK packets already due when a later packet arrived, oldest first.
+    acks: VecDeque<Box<[u8]>>,
+    ack_bytes: usize,
 }
 
 impl Receiver {
@@ -60,6 +67,8 @@ impl Receiver {
                 .flatten()
                 .map(|p| p.bytes.len())
                 .sum::<usize>()
+            + self.acks.capacity() * size_of::<Box<[u8]>>()
+            + self.ack_bytes
     }
 
     pub fn new() -> Self {
@@ -77,6 +86,8 @@ impl Receiver {
             duplicate: None,
             first: true,
             update: false,
+            acks: VecDeque::new(),
+            ack_bytes: 0,
         }
     }
 
@@ -166,6 +177,34 @@ impl Receiver {
 
     pub fn acknowledge(&mut self, now: Instant) {
         self.deadline = Some(now);
+    }
+
+    /// Before another packet is taken, set aside the SACK already due for
+    /// the ones before it. The sender then sees one for at least every
+    /// second packet, and one for each gap or duplicate (RFC 9260 section
+    /// 6.2), however many packets the caller takes before it sends. Called
+    /// once per packet, so no packet ever yields two.
+    pub fn hold_due(&mut self, now: Instant, limit: usize, header: Header) {
+        if self.deadline.is_none_or(|d| d > now)
+            || self.acks.len() >= HELD_ACKS
+            || self.ack_bytes >= HELD_ACK_BYTES
+        {
+            return;
+        }
+        let mut out = [0; MTU];
+        let n = self.sack(&mut out[..limit], header);
+        self.ack_bytes += n;
+        self.acks.push_back(out[..n].into());
+    }
+
+    /// The oldest SACK set aside.
+    pub fn held_ack(&mut self) -> Option<Box<[u8]>> {
+        let ack = self.acks.pop_front()?;
+        self.ack_bytes -= ack.len();
+        if self.acks.is_empty() {
+            self.acks = VecDeque::new();
+        }
+        Some(ack)
     }
 
     pub fn due(&self, now: Instant) -> bool {

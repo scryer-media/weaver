@@ -4,6 +4,8 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use weaver_server_disk::store::{Cause, Disk, DiskError, EntryKind, Location};
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirectoryBrowseEntry {
     pub name: String,
@@ -20,40 +22,77 @@ pub struct DirectoryBrowseListing {
     pub files: Vec<DirectoryBrowseEntry>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+// Why a folder was not made.
+#[derive(Debug)]
 pub enum CreateDirectoryError {
-    InvalidInput(&'static str),
-    Conflict(String),
-    Internal(String),
+    NameEmpty,
+    NameDots,
+    NameHasSeparator,
+    // The folder already there.
+    Exists(String),
+    // The folder to make it in.
+    Parent(FolderFault),
+    NotMade(DiskError),
+    // The folder was made, and what is in it could not be read.
+    Listing(BrowseDirectoryError),
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+impl fmt::Display for CreateDirectoryError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::NameEmpty => f.write_str("folder name must not be empty"),
+            Self::NameDots => f.write_str("folder name must not be '.' or '..'"),
+            Self::NameHasSeparator => f.write_str("folder name must not contain path separators"),
+            Self::Exists(name) => write!(f, "folder '{name}' already exists"),
+            Self::Parent(fault) => fault.fmt(f),
+            Self::NotMade(error) => write!(f, "failed to create directory: {error}"),
+            Self::Listing(error) => error.fmt(f),
+        }
+    }
+}
+
+// Why a folder could not be listed. The first four are the asked path's own.
+#[derive(Debug)]
 pub enum BrowseDirectoryError {
-    InvalidInput(String),
-    Internal(String),
+    NotAbsolute,
+    NotADirectory,
+    Missing,
+    NotReadable,
+    Folder(FolderFault),
+    Unlisted(DiskError),
 }
 
 impl fmt::Display for BrowseDirectoryError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            BrowseDirectoryError::InvalidInput(message)
-            | BrowseDirectoryError::Internal(message) => f.write_str(message),
+            Self::NotAbsolute => f.write_str("path must be absolute"),
+            Self::NotADirectory => f.write_str("Path is not a directory"),
+            Self::Missing => f.write_str("Directory does not exist"),
+            Self::NotReadable => f.write_str("Directory is not readable"),
+            Self::Folder(fault) => fault.fmt(f),
+            Self::Unlisted(error) => write!(f, "failed to read directory: {error}"),
         }
     }
 }
 
-impl From<String> for BrowseDirectoryError {
-    fn from(message: String) -> Self {
-        if message == "Directory is not readable" {
-            Self::InvalidInput(message)
-        } else {
-            Self::Internal(message)
+// What is at a path that is to be a folder.
+#[derive(Debug)]
+pub enum FolderFault {
+    Metadata(DiskError),
+    NotADirectory,
+}
+
+impl fmt::Display for FolderFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Metadata(error) => write!(f, "failed to read directory metadata: {error}"),
+            Self::NotADirectory => f.write_str("path is not a directory"),
         }
     }
 }
 
 pub fn browse_directories(
-    path: &Path,
+    path: &Location,
     include_files: bool,
 ) -> Result<DirectoryBrowseListing, BrowseDirectoryError> {
     browse_from_places(path, include_files, &starting_places())
@@ -102,15 +141,18 @@ fn starting_places() -> std::sync::Arc<[HostVolume]> {
 // it does without them: a place grants no access, it only names a folder
 // the host already offers, and the folders above it show nothing but it.
 fn browse_from_places(
-    path: &Path,
+    path: &Location,
     include_files: bool,
     places: &[HostVolume],
 ) -> Result<DirectoryBrowseListing, BrowseDirectoryError> {
-    let root = path == Path::new("/");
-    let above_a_place = path.is_absolute()
-        && places
-            .iter()
-            .any(|place| place.path != path && place.path.starts_with(path));
+    let here = path.local_path();
+    let root = here == Some(Path::new("/"));
+    let above_a_place = here.is_some_and(|here| {
+        here.is_absolute()
+            && places
+                .iter()
+                .any(|place| place.path != here && place.path.starts_with(here))
+    });
     if (root && !places.is_empty()) || above_a_place {
         let mut entries: Vec<DirectoryBrowseEntry> = places
             .iter()
@@ -121,93 +163,73 @@ fn browse_from_places(
             .collect();
         entries.sort_by(by_name);
         return Ok(DirectoryBrowseListing {
-            current_path: path.to_string_lossy().into_owned(),
+            current_path: path.to_string(),
             parent_path: (!root).then(|| "/".to_string()),
             entries,
             files: Vec::new(),
         });
     }
-    let path = requested_directory(path)?;
-    let mut listing =
-        directory_listing_for_path(&path, include_files).map_err(BrowseDirectoryError::from)?;
-    if places.iter().any(|place| place.path == path) {
+    requested_directory(path)?;
+    let mut listing = directory_listing_for_path(path, include_files)?;
+    if places.iter().any(|place| here == Some(&place.path)) {
         listing.parent_path = Some("/".to_string());
     }
     Ok(listing)
 }
 
 pub fn create_directory(
-    path: &Path,
+    path: &Location,
     name: &str,
 ) -> Result<DirectoryBrowseListing, CreateDirectoryError> {
-    let parent = existing_directory(path).map_err(CreateDirectoryError::Internal)?;
+    existing_directory(path).map_err(CreateDirectoryError::Parent)?;
     let folder_name = name.trim();
 
     if folder_name.is_empty() {
-        return Err(CreateDirectoryError::InvalidInput(
-            "folder name must not be empty",
-        ));
+        return Err(CreateDirectoryError::NameEmpty);
     }
     if folder_name == "." || folder_name == ".." {
-        return Err(CreateDirectoryError::InvalidInput(
-            "folder name must not be '.' or '..'",
-        ));
+        return Err(CreateDirectoryError::NameDots);
     }
     if folder_name.contains('/') || folder_name.contains('\\') {
-        return Err(CreateDirectoryError::InvalidInput(
-            "folder name must not contain path separators",
-        ));
+        return Err(CreateDirectoryError::NameHasSeparator);
     }
 
-    let target = parent.join(folder_name);
-    match std::fs::create_dir(&target) {
+    let target = path.join(folder_name);
+    match Disk::local().create_dir_blocking(&target) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            return Err(CreateDirectoryError::Conflict(format!(
-                "folder '{folder_name}' already exists"
-            )));
+        Err(error) if error.cause() == Cause::Exists => {
+            return Err(CreateDirectoryError::Exists(folder_name.to_owned()));
         }
         Err(error) => {
-            return Err(CreateDirectoryError::Internal(format!(
-                "failed to create directory: {error}"
-            )));
+            return Err(CreateDirectoryError::NotMade(error));
         }
     }
 
-    directory_listing_for_path(&target, false).map_err(CreateDirectoryError::Internal)
+    directory_listing_for_path(&target, false).map_err(CreateDirectoryError::Listing)
 }
 
-fn requested_directory(path: &Path) -> Result<PathBuf, BrowseDirectoryError> {
-    if !path.is_absolute() {
-        return Err(BrowseDirectoryError::InvalidInput(
-            "path must be absolute".to_string(),
-        ));
+fn requested_directory(path: &Location) -> Result<(), BrowseDirectoryError> {
+    if path.local_path().is_some_and(|here| !here.is_absolute()) {
+        return Err(BrowseDirectoryError::NotAbsolute);
     }
 
-    match std::fs::metadata(path) {
-        Ok(metadata) if metadata.is_dir() => Ok(path.to_path_buf()),
-        Ok(_) => Err(BrowseDirectoryError::InvalidInput(
-            "Path is not a directory".to_string(),
-        )),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Err(
-            BrowseDirectoryError::InvalidInput("Directory does not exist".to_string()),
-        ),
-        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => Err(
-            BrowseDirectoryError::InvalidInput("Directory is not readable".to_string()),
-        ),
-        Err(error) => Err(BrowseDirectoryError::Internal(format!(
-            "failed to read directory metadata: {error}"
-        ))),
+    match Disk::local().stat_blocking(path) {
+        Ok(stat) if stat.is_folder() => Ok(()),
+        Ok(_) => Err(BrowseDirectoryError::NotADirectory),
+        Err(error) if error.cause() == Cause::NotFound => Err(BrowseDirectoryError::Missing),
+        Err(error) if error.cause() == Cause::Permission => Err(BrowseDirectoryError::NotReadable),
+        Err(error) => Err(BrowseDirectoryError::Folder(FolderFault::Metadata(error))),
     }
 }
 
-fn existing_directory(path: &Path) -> Result<PathBuf, String> {
-    let metadata = std::fs::metadata(path)
-        .map_err(|error| format!("failed to read directory metadata: {error}"))?;
-    if !metadata.is_dir() {
-        return Err("path is not a directory".to_string());
+fn existing_directory(path: &Location) -> Result<(), FolderFault> {
+    let stat = Disk::local()
+        .stat_blocking(path)
+        .map_err(FolderFault::Metadata)?;
+    if !stat.is_folder() {
+        return Err(FolderFault::NotADirectory);
     }
-    Ok(path.to_path_buf())
+    Ok(())
 }
 
 fn by_name(left: &DirectoryBrowseEntry, right: &DirectoryBrowseEntry) -> std::cmp::Ordering {
@@ -218,47 +240,50 @@ fn by_name(left: &DirectoryBrowseEntry, right: &DirectoryBrowseEntry) -> std::cm
 }
 
 fn directory_listing_for_path(
-    path: &Path,
+    path: &Location,
     include_files: bool,
-) -> Result<DirectoryBrowseListing, String> {
-    let path = existing_directory(path)?;
+) -> Result<DirectoryBrowseListing, BrowseDirectoryError> {
+    existing_directory(path).map_err(BrowseDirectoryError::Folder)?;
 
     let mut entries = Vec::new();
     let mut files = Vec::new();
-    let children = std::fs::read_dir(&path).map_err(|error| {
-        if error.kind() == std::io::ErrorKind::PermissionDenied {
-            "Directory is not readable".to_string()
-        } else {
-            format!("failed to read directory: {error}")
-        }
-    })?;
+    let disk = Disk::local();
+    let children = disk
+        .list_blocking(path)
+        .map_err(|error| match error.cause() {
+            Cause::Permission => BrowseDirectoryError::NotReadable,
+            _ => BrowseDirectoryError::Unlisted(error),
+        })?;
     for entry in children.filter_map(|entry| entry.ok()) {
-        let entry_path = entry.path();
+        let entry_path = path.join(entry.name());
         // Judged through the link, so a link to a directory is a directory and
-        // a link to a file is a file.
-        let Ok(metadata) = std::fs::metadata(&entry_path) else {
-            continue;
+        // a link to a file is a file. A share's links lead nowhere, and its
+        // listing said the rest.
+        let kind = match entry.told() {
+            Some(told) => told.kind,
+            None => match disk.stat_blocking(&entry.at()) {
+                Ok(found) => found.kind,
+                Err(_) => continue,
+            },
         };
-        let listed = if metadata.is_dir() {
-            &mut entries
-        } else if include_files && metadata.is_file() {
-            &mut files
-        } else {
-            continue;
+        let listed = match kind {
+            EntryKind::Folder => &mut entries,
+            EntryKind::File if include_files => &mut files,
+            EntryKind::File | EntryKind::Link | EntryKind::Other => continue,
         };
         listed.push(DirectoryBrowseEntry {
-            name: entry.file_name().to_string_lossy().into_owned(),
-            path: entry_path.to_string_lossy().into_owned(),
+            name: entry.name().to_string_lossy().into_owned(),
+            path: entry_path.to_string(),
         });
     }
 
     entries.sort_by(by_name);
     files.sort_by(by_name);
 
-    let current_path = path.to_string_lossy().into_owned();
-    let parent_path = PathBuf::from(&path)
+    let current_path = path.to_string();
+    let parent_path = path
         .parent()
-        .map(|parent| parent.to_string_lossy().into_owned())
+        .map(|parent| parent.to_string())
         .filter(|parent| parent != &current_path);
 
     Ok(DirectoryBrowseListing {
@@ -277,7 +302,8 @@ mod tests {
     fn create_directory_creates_folder_and_returns_created_listing() {
         let tempdir = tempfile::TempDir::new().expect("temp dir");
 
-        let listing = create_directory(tempdir.path(), "alpha").expect("folder should be created");
+        let listing = create_directory(&Location::local(tempdir.path()), "alpha")
+            .expect("folder should be created");
 
         // Annotated because two `typed-path` versions in the graph make a bare
         // `as_ref()` ambiguous here.
@@ -293,28 +319,33 @@ mod tests {
     fn create_directory_rejects_path_separators() {
         let tempdir = tempfile::TempDir::new().expect("temp dir");
 
-        let error = create_directory(tempdir.path(), "nested/child")
+        let error = create_directory(&Location::local(tempdir.path()), "nested/child")
             .expect_err("nested paths should be rejected");
 
+        assert!(matches!(error, CreateDirectoryError::NameHasSeparator));
         assert_eq!(
-            error,
-            CreateDirectoryError::InvalidInput("folder name must not contain path separators")
+            error.to_string(),
+            "folder name must not contain path separators"
         );
     }
 
     #[test]
     fn without_places_the_root_is_the_filesystems() {
         let tempdir = tempfile::TempDir::new().expect("temp dir");
-        let listing = browse_from_places(tempdir.path(), false, &[]).expect("listing");
+        let listing =
+            browse_from_places(&Location::local(tempdir.path()), false, &[]).expect("listing");
         assert_eq!(
             listing,
-            directory_listing_for_path(tempdir.path(), false).expect("listing")
+            directory_listing_for_path(&Location::local(tempdir.path()), false).expect("listing")
         );
         // `/`, or a drive's root on Windows.
         let top = tempdir.path().ancestors().last().expect("a root");
-        let root = browse_from_places(top, false, &[]).expect("root");
+        let root = browse_from_places(&Location::local(top), false, &[]).expect("root");
         assert_eq!(root.current_path, top.to_string_lossy());
-        assert_eq!(root, directory_listing_for_path(top, false).unwrap());
+        assert_eq!(
+            root,
+            directory_listing_for_path(&Location::local(top), false).unwrap()
+        );
     }
 
     #[test]
@@ -332,21 +363,26 @@ mod tests {
                 label: "Internal storage".to_string(),
             },
         ];
-        let root = browse_from_places(Path::new("/"), true, &places).expect("root");
+        let root =
+            browse_from_places(&Location::local(Path::new("/")), true, &places).expect("root");
         assert_eq!(root.current_path, "/");
         assert_eq!(root.parent_path, None);
         assert_eq!(names(&root.entries), ["Internal storage", "SD card"]);
         assert_eq!(root.entries[0].path, first.path().to_string_lossy());
         assert!(root.files.is_empty());
 
-        let place = browse_from_places(first.path(), false, &places).expect("place");
+        let place =
+            browse_from_places(&Location::local(first.path()), false, &places).expect("place");
         assert_eq!(place.parent_path.as_deref(), Some("/"));
         assert_eq!(names(&place.entries), ["Downloads"]);
 
         // Below a place, browsing is the filesystem's, parent and all.
         let inner = first.path().join("Downloads");
-        let below = browse_from_places(&inner, false, &places).expect("below");
-        assert_eq!(below, directory_listing_for_path(&inner, false).unwrap());
+        let below = browse_from_places(&Location::local(&inner), false, &places).expect("below");
+        assert_eq!(
+            below,
+            directory_listing_for_path(&Location::local(&inner), false).unwrap()
+        );
     }
 
     #[test]
@@ -365,7 +401,8 @@ mod tests {
             tempdir.path().join("storage/emulated/0/Android/"),
             tempdir.path().to_path_buf(),
         ] {
-            let listing = browse_from_places(&above, true, &places).expect("above");
+            let listing =
+                browse_from_places(&Location::local(&above), true, &places).expect("above");
             assert_eq!(listing.current_path, above.to_string_lossy());
             assert_eq!(listing.parent_path.as_deref(), Some("/"));
             assert_eq!(names(&listing.entries), ["Internal storage"]);
@@ -375,19 +412,16 @@ mod tests {
         // Not above a place: the filesystem's answer, as without places.
         let other = tempdir.path().join("other");
         assert_eq!(
-            browse_from_places(&other, false, &places).expect("other"),
-            directory_listing_for_path(&other, false).expect("other")
+            browse_from_places(&Location::local(&other), false, &places).expect("other"),
+            directory_listing_for_path(&Location::local(&other), false).expect("other")
         );
         let missing = tempdir.path().join("storage/elsewhere");
-        assert_eq!(
-            browse_from_places(&missing, false, &places),
-            Err(BrowseDirectoryError::InvalidInput(
-                "Directory does not exist".to_string()
-            ))
-        );
+        let refused = browse_from_places(&Location::local(&missing), false, &places).unwrap_err();
+        assert!(matches!(refused, BrowseDirectoryError::Missing));
+        assert_eq!(refused.to_string(), "Directory does not exist");
         // A name that only shares a prefix with a place is not above it.
         let prefix = tempdir.path().join("stor");
-        assert!(browse_from_places(&prefix, false, &places).is_err());
+        assert!(browse_from_places(&Location::local(&prefix), false, &places).is_err());
     }
 
     #[test]
@@ -398,13 +432,12 @@ mod tests {
             path: missing.clone(),
             label: "Gone".to_string(),
         }];
-        assert_eq!(
-            browse_from_places(&missing, false, &places),
-            Err(BrowseDirectoryError::InvalidInput(
-                "Directory does not exist".to_string()
-            ))
+        let refused = browse_from_places(&Location::local(&missing), false, &places).unwrap_err();
+        assert!(matches!(refused, BrowseDirectoryError::Missing));
+        assert_eq!(refused.to_string(), "Directory does not exist");
+        assert!(
+            browse_from_places(&Location::local(Path::new("relative")), false, &places).is_err()
         );
-        assert!(browse_from_places(Path::new("relative"), false, &places).is_err());
     }
 
     fn names(entries: &[DirectoryBrowseEntry]) -> Vec<&str> {
@@ -427,11 +460,13 @@ mod tests {
     fn files_are_listed_only_when_asked_for() {
         let tempdir = mixed_directory();
 
-        let folders_only = browse_directories(tempdir.path(), false).expect("listing");
+        let folders_only =
+            browse_directories(&Location::local(tempdir.path()), false).expect("listing");
         assert_eq!(names(&folders_only.entries), ["alpha", "Zulu"]);
         assert!(folders_only.files.is_empty());
 
-        let with_files = browse_directories(tempdir.path(), true).expect("listing");
+        let with_files =
+            browse_directories(&Location::local(tempdir.path()), true).expect("listing");
         assert_eq!(with_files.entries, folders_only.entries);
         assert_eq!(
             names(&with_files.files),
@@ -451,7 +486,7 @@ mod tests {
         std::os::unix::fs::symlink(root.join("alpha"), root.join("link-to-folder")).unwrap();
         std::os::unix::fs::symlink(root.join("gone"), root.join("link-to-nothing")).unwrap();
 
-        let listing = browse_directories(root, true).expect("listing");
+        let listing = browse_directories(&Location::local(root), true).expect("listing");
 
         assert_eq!(names(&listing.entries), ["alpha", "link-to-folder", "Zulu"]);
         assert_eq!(

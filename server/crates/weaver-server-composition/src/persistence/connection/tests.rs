@@ -9,6 +9,7 @@ use crate::history::cache::HistoryCacheQueries;
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::history::queries::HistoryQueries;
 use crate::history::timeline::HistoryTimelineQueries;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
@@ -30,13 +31,19 @@ use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
+use weaver_server_base::security::CallerScope;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::NoRoom;
+use weaver_server_db::persistence::store_fault::StoreFault;
+use weaver_server_disk::store::Location;
+use weaver_server_history::history::event_kind::StoredEventKind;
 use weaver_server_settings::categories::queries::CategoriesQueries;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRuntime, StoreDatastore};
 use crate::rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenItemRow};
@@ -49,7 +56,7 @@ fn fetch_i64(db: &Database, sql: &'static str, args: Vec<SqlArg>) -> i64 {
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(datastore.read_exec(), sql, &args)
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
         row.i64_at(0)
     })
     .unwrap()
@@ -60,7 +67,7 @@ fn fetch_text(db: &Database, sql: &'static str, args: Vec<SqlArg>) -> String {
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(datastore.read_exec(), sql, &args)
             .await?
-            .ok_or_else(|| StateError::Database(format!("query returned no rows: {sql}")))?;
+            .ok_or_else(|| StateError::Database(sqlx::Error::RowNotFound.into()))?;
         row.text("value")
     })
     .unwrap()
@@ -94,14 +101,14 @@ fn postgres_sample_job(job_id: weaver_server_base::jobs::ids::JobId) -> ActiveJo
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: PathBuf::from(format!("/tmp/postgres-{}", job_id.0)),
+        output_dir: Location::local(PathBuf::from(format!("/tmp/postgres-{}", job_id.0))),
         created_at: 1_700_000_000 + job_id.0,
         category: Some("postgres".to_string()),
         metadata: vec![("engine".to_string(), "postgres".to_string())],
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -112,11 +119,14 @@ fn postgres_sample_job(job_id: weaver_server_base::jobs::ids::JobId) -> ActiveJo
 
 fn postgres_sample_history(job_id: weaver_server_base::jobs::ids::JobId) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: job_id.0,
         job_hash: Some(vec![0xA5; 32]),
         name: format!("postgres-{}", job_id.0),
-        status: "complete".to_string(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 123,
         downloaded_bytes: 123,
@@ -1073,7 +1083,7 @@ fn assert_json_arg_binds_as_text(db: &Database) {
         "CREATE TABLE json_text_probe (id INTEGER PRIMARY KEY, value TEXT NOT NULL)",
         vec![],
     );
-    let value = serde_json::json!({
+    let value = weaver_json::json!({
         "kind": "probe",
         "nested": [true, null, 7],
     });
@@ -1129,7 +1139,7 @@ fn open_applies_sqlite_file_pragmas() {
     let db = Database::open(&temp.path().join("weaver.db")).unwrap();
 
     let cache_size = fetch_i64(&db, "PRAGMA cache_size", vec![]);
-    assert_eq!(cache_size, -65536);
+    assert_eq!(cache_size, -2048);
 
     let mmap_size = fetch_i64(&db, "PRAGMA mmap_size", vec![]);
     assert_eq!(mmap_size, 16 * 1024 * 1024);
@@ -1236,10 +1246,10 @@ async fn writer_queue_write_and_events_execute_in_enqueue_order() {
 
     // Enqueue: Write(0), InsertJobEvents(1), Write(2), InsertJobEvents(3), Write(4).
     for i in 0..5u64 {
-        let kind = format!("K{i}");
+        let kind = StoredEventKind::of_stored(format!("K{i}"));
         if i.is_multiple_of(2) {
-            db.try_queue_write("order_probe", move |db| {
-                db.insert_job_event(job_id, i as i64, &kind, "w", None)
+            db.try_queue_write(WriteLabel::Test, move |db| {
+                db.insert_job_event(job_id, i as i64, kind, "w", None)
             })
             .unwrap();
         } else {
@@ -1261,7 +1271,7 @@ async fn writer_queue_write_and_events_execute_in_enqueue_order() {
         .get_job_events(job_id)
         .unwrap()
         .into_iter()
-        .map(|event| event.kind)
+        .map(|event| event.kind.as_str().to_string())
         .collect();
     assert_eq!(
         kinds,
@@ -1284,7 +1294,7 @@ async fn flush_write_queue_completes_after_queued_generic_write_runs() {
     let db = Database::open_in_memory().unwrap();
     let ran = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let ran_op = ran.clone();
-    db.try_queue_write("flush_probe", move |_db| {
+    db.try_queue_write(WriteLabel::Test, move |_db| {
         ran_op.store(true, std::sync::atomic::Ordering::SeqCst);
         Ok(())
     })
@@ -1310,7 +1320,7 @@ async fn try_queue_write_full_queue_resend_is_covered_by_flush() {
     // backs up and try_send starts returning Full.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(release_rx);
-    db.try_queue_write("gate", move |_db| {
+    db.try_queue_write(WriteLabel::Test, move |_db| {
         let _ = release_rx.lock().unwrap().recv();
         Ok(())
     })
@@ -1320,9 +1330,9 @@ async fn try_queue_write_full_queue_resend_is_covered_by_flush() {
     // through the Full re-send path while the consumer is gated.
     let total = 400usize;
     for i in 0..total {
-        let kind = format!("R{i:04}");
-        db.try_queue_write("overflow", move |db| {
-            db.insert_job_event(job_id, i as i64, &kind, "r", None)
+        let kind = StoredEventKind::of_stored(format!("R{i:04}"));
+        db.try_queue_write(WriteLabel::Test, move |db| {
+            db.insert_job_event(job_id, i as i64, kind, "r", None)
         })
         .unwrap();
     }
@@ -1358,7 +1368,7 @@ async fn a_write_never_overtakes_the_writes_waiting_for_room_in_a_full_queue() {
     // fills and the rest wait for room.
     let (release_tx, release_rx) = std::sync::mpsc::channel::<()>();
     let release_rx = std::sync::Mutex::new(release_rx);
-    db.try_queue_write("gate", move |_db| {
+    db.try_queue_write(WriteLabel::Test, move |_db| {
         let _ = release_rx.lock().unwrap().recv();
         Ok(())
     })
@@ -1369,7 +1379,7 @@ async fn a_write_never_overtakes_the_writes_waiting_for_room_in_a_full_queue() {
         let order = order.clone();
         let first_ran = (i == 0).then(|| first_ran_tx.clone());
         let seen = (i + 1 == total).then(|| seen_by_last.clone());
-        db.try_queue_write("waiting", move |db| {
+        db.try_queue_write(WriteLabel::Test, move |db| {
             order.lock().unwrap().push(i);
             if let Some(seen) = seen {
                 *seen.lock().unwrap() = Some((
@@ -1390,7 +1400,7 @@ async fn a_write_never_overtakes_the_writes_waiting_for_room_in_a_full_queue() {
     release_tx.send(()).unwrap();
     first_ran_rx.recv().unwrap();
     let late = order.clone();
-    db.try_queue_write("late", move |_db| {
+    db.try_queue_write(WriteLabel::Test, move |_db| {
         late.lock().unwrap().push(total);
         Ok(())
     })
@@ -1401,7 +1411,7 @@ async fn a_write_never_overtakes_the_writes_waiting_for_room_in_a_full_queue() {
     db.queue_job_events(vec![JobEvent {
         job_id: job_id.0,
         timestamp: 1,
-        kind: "late".to_string(),
+        kind: StoredEventKind::of_stored("late"),
         message: "queued behind the waiting writes".to_string(),
         file_id: None,
     }])
@@ -1457,7 +1467,7 @@ fn lane_write(
     QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::Write {
-            label: "lane_probe",
+            label: crate::persistence::WriteLabel::Test,
             lane,
             op: Box::new(op),
             committed: None,
@@ -1610,11 +1620,10 @@ async fn postgres_lanes_commit_an_archive_after_its_jobs_earlier_writes() {
     tx.send(QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::ArchiveJob {
-            incomplete_files: None,
+            left: Default::default(),
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
-            failure_kind: None,
             committed: Some(committed_tx),
         },
     })
@@ -1954,11 +1963,10 @@ async fn postgres_lanes_run_attribution_alongside_job_writes_but_before_the_arch
     tx.send(QueuedWrite {
         queued_at: Instant::now(),
         command: DbWriteCommand::ArchiveJob {
-            incomplete_files: None,
+            left: Default::default(),
             job_id,
             history: Box::new(postgres_sample_history(job_id)),
             typed_terminal_cause: None,
-            failure_kind: None,
             committed: Some(committed_tx),
         },
     })
@@ -2115,7 +2123,7 @@ async fn postgres_bulk_hot_paths_when_configured() {
         .map(|index| JobEvent {
             job_id: job_id.0,
             timestamp: 1000 + index,
-            kind: format!("EVENT_{index:03}"),
+            kind: StoredEventKind::of_stored(format!("EVENT_{index:03}")),
             message: format!("message {index}"),
             file_id: Some(format!("{}:{index}", job_id.0)),
         })
@@ -2273,7 +2281,7 @@ async fn postgres_converted_autocommit_ops_roundtrip_when_configured() {
 
     // --- insert_api_key (execute_returning) -------------------------------
     let api_key_id = db
-        .insert_api_key("converted-ops", &[0x5a; 32], "integration")
+        .insert_api_key("converted-ops", &[0x5a; 32], CallerScope::Control)
         .unwrap();
     assert!(api_key_id > 0);
     assert_eq!(
@@ -2457,20 +2465,23 @@ async fn postgres_job_lane_writes_keep_order_and_archive_last_when_configured() 
         for job_id in jobs {
             db.try_queue_job_write(
                 weaver_server_base::jobs::ids::JobId(job_id),
-                "lane_order",
-                move |db| db.insert_job_event(job_id, step, &format!("S{step:02}"), "lane", None),
+                WriteLabel::Test,
+                move |db| {
+                    db.insert_job_event(
+                        job_id,
+                        step,
+                        StoredEventKind::of_stored(format!("S{step:02}")),
+                        "lane",
+                        None,
+                    )
+                },
             )
             .unwrap();
         }
     }
     let job_id = weaver_server_base::jobs::ids::JobId(jobs[0]);
     let committed = db
-        .try_queue_archive_job_with_terminal_cause(
-            job_id,
-            postgres_sample_history(job_id),
-            None,
-            None,
-        )
+        .try_queue_archive_job_with_terminal_cause(job_id, postgres_sample_history(job_id), None)
         .unwrap();
     committed.await.unwrap();
     assert!(db.get_job_history(job_id.0).unwrap().is_some());
@@ -2487,7 +2498,7 @@ async fn postgres_job_lane_writes_keep_order_and_archive_last_when_configured() 
             .get_job_events(job_id)
             .unwrap()
             .into_iter()
-            .map(|event| event.kind)
+            .map(|event| event.kind.as_str().to_string())
             .collect();
         assert_eq!(kinds, expected, "job {job_id} writes applied out of order");
     }
@@ -2509,7 +2520,7 @@ async fn postgres_job_lane_writes_keep_order_and_archive_last_when_configured() 
 async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
     use super::ArchiveNews::{Kept, LetGo, More};
     use std::sync::atomic::Ordering;
-    let no_room = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let no_room = || crate::StateError::OutOfSpace(NoRoom::Full);
     let refuse = |error| super::ARCHIVE_REFUSED.lock().unwrap().push_back(error);
     let written = || super::ARCHIVES_WRITTEN.load(Ordering::Relaxed);
     let db = Database::open_in_memory().unwrap();
@@ -2528,7 +2539,6 @@ async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
             db.try_queue_archive_job_with_terminal_cause(
                 job_id,
                 postgres_sample_history(job_id),
-                None,
                 None,
             )
             .unwrap(),
@@ -2554,7 +2564,9 @@ async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
     done(1).await.unwrap();
 
     // 803 fails for another reason and is lost; 804 is written.
-    refuse(crate::StateError::Database("the row is malformed".into()));
+    refuse(crate::StateError::Database(StoreFault::injected(
+        "the row is malformed",
+    )));
     db.retry_kept_archives(1);
     db.flush_write_queue().await.unwrap();
     assert_eq!(db.kept_archive_jobs(), [jobs[0], jobs[4]]);
@@ -2600,8 +2612,8 @@ async fn kept_archives_are_tried_again_in_order_a_capped_pass_at_a_time() {
 // disk-full state is not kept, and neither is any other failure anywhere.
 #[test]
 fn an_archive_postgres_has_no_room_for_is_not_kept() {
-    let no_room = crate::StateError::OutOfSpace("sqlstate=53100; could not extend file".into());
-    let other = crate::StateError::Database("the row is malformed".into());
+    let no_room = crate::StateError::OutOfSpace(NoRoom::Full);
+    let other = crate::StateError::Database(StoreFault::injected("the row is malformed"));
     let postgres = DatabaseTarget::PostgresUrl("postgres://localhost/weaver".into());
     let sqlite = DatabaseTarget::SqlitePath(PathBuf::from("/config/weaver.db"));
     assert!(super::keeps_archive(&sqlite, &no_room));
@@ -2735,7 +2747,7 @@ async fn postgres_runtime_smoke_when_configured() {
 
     let mut db = Database::open_target(DatabaseTarget::PostgresUrl(target_url)).unwrap();
     // The config below carries server/RSS passwords; storing secrets requires an
-    // encryption key (see encryption::maybe_encrypt), so provide an ephemeral one
+    // encryption key (see encryption::encrypt_secret_for_write), so provide an ephemeral one
     // exactly as the runtime setup does.
     db.set_encryption_key(crate::persistence::encryption::EncryptionKey::generate());
     assert_json_arg_binds_as_text(&db);
@@ -2812,12 +2824,15 @@ async fn postgres_runtime_smoke_when_configured() {
                 limit_bytes: 20_000_000,
                 period: crate::servers::ServerDownloadQuotaPeriod::Weekly,
                 reset_time_minutes_local: 120,
-                weekly_reset_weekday: QuotaWeekday::Thu,
+                weekly_reset_weekday: Weekday::Thu,
                 monthly_reset_day: 10,
             },
             tls_ca_cert: Some(PathBuf::from("/tmp/ca.pem")),
         }],
         categories: vec![CategoryConfig {
+            share_dest: None,
+            incomplete: Default::default(),
+            content_layout: None,
             upload_cap: Default::default(),
             seeding: None,
             torrent_route: false,
@@ -2954,6 +2969,7 @@ async fn postgres_runtime_smoke_when_configured() {
         last_polled_at: Some(100),
         last_success_at: Some(90),
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     db.insert_rss_feed(&rss_feed).unwrap();
@@ -3008,7 +3024,7 @@ async fn postgres_runtime_smoke_when_configured() {
     assert_eq!(db.reserve_next_job_id().unwrap().0, 10_000);
 
     let api_key_id = db
-        .insert_api_key("integration", &[0x31_u8; 32], "integration")
+        .insert_api_key("integration", &[0x31_u8; 32], CallerScope::Control)
         .unwrap();
     assert!(api_key_id > 0);
 
@@ -3021,14 +3037,14 @@ async fn postgres_runtime_smoke_when_configured() {
             br#"<?xml version="1.0"?><nzb xmlns="http://www.newzbin.com/DTD/2003/nzb"/>"#,
         )
         .unwrap(),
-        output_dir: PathBuf::from("/tmp/postgres-smoke"),
+        output_dir: Location::local(PathBuf::from("/tmp/postgres-smoke")),
         created_at: 1_700_000_000,
         category: Some("smoke".to_string()),
         metadata: vec![("engine".to_string(), "postgres".to_string())],
-        status: "queued",
-        download_state: "queued",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Queued,
+        download_state: crate::jobs::model::DownloadState::Queued,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -3041,11 +3057,14 @@ async fn postgres_runtime_smoke_when_configured() {
     db.archive_job(
         job_id,
         &JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: job_id.0,
             job_hash: Some(vec![0xA5; 32]),
             name: "postgres-smoke".to_string(),
-            status: "complete".to_string(),
+            status: HistoryStatus::Complete,
+            failure_cause: None,
             error_message: None,
             total_bytes: 123,
             downloaded_bytes: 123,
@@ -3434,6 +3453,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -3460,11 +3480,14 @@ async fn postgres_post_processing_roundtrip_when_configured() {
 
     let job_id = 4242;
     db.insert_job_history(&crate::history::JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: "postgres roundtrip".into(),
-        status: "complete".into(),
+        status: HistoryStatus::Complete,
+        failure_cause: None,
         error_message: None,
         total_bytes: 1,
         downloaded_bytes: 1,
@@ -3497,6 +3520,7 @@ async fn postgres_post_processing_roundtrip_when_configured() {
         output_truncated: true,
         error_message: None,
         finished_at_epoch_ms: 3,
+        confinement: Default::default(),
     }];
     db.save_job_post_processing_results(
         job_id,
@@ -3543,7 +3567,11 @@ fn sqlite_storage_facts_read_a_scratch_database() {
 
     let sizes = db.sqlite_file_sizes().expect("a SQLite database has files");
     let main_len = std::fs::metadata(&path).unwrap().len();
-    assert_eq!(sizes.database_file, SqliteFileSize::Present(main_len));
+    assert!(
+        matches!(sizes.database_file, SqliteFileSize::Present(len) if len == main_len),
+        "{:?}",
+        sizes.database_file
+    );
     assert!(main_len > 0);
     for (name, file) in [("wal", &sizes.wal_file), ("shm", &sizes.shm_file)] {
         assert!(
@@ -3552,14 +3580,15 @@ fn sqlite_storage_facts_read_a_scratch_database() {
         );
     }
     let facts = db.sqlite_page_facts().expect("a SQLite database has pages");
-    let page_size = facts.page_size.clone().unwrap();
+    let page_size = facts.page_size.unwrap();
     assert!(
         page_size.is_power_of_two() && page_size >= 512,
         "{page_size}"
     );
-    assert!(facts.page_count.clone().unwrap() > 0);
-    assert!(facts.freelist_count.clone().unwrap() <= facts.page_count.clone().unwrap());
-    assert_eq!(facts.journal_mode.as_deref(), Ok("wal"));
+    let page_count = facts.page_count.unwrap();
+    assert!(page_count > 0);
+    assert!(facts.freelist_count.unwrap() <= page_count);
+    assert_eq!(facts.journal_mode.unwrap(), "wal");
     db.close().unwrap();
 }
 
@@ -3571,7 +3600,7 @@ fn sqlite_storage_facts_read_a_scratch_database() {
 #[tokio::test]
 async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
     use super::ArchiveNews::{Kept, LetGo};
-    let no_room = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let no_room = || crate::StateError::OutOfSpace(NoRoom::Full);
     let refuse = |error| super::ARCHIVE_REFUSED.lock().unwrap().push_back(error);
     let db = Database::open_in_memory().unwrap();
     let news = Arc::new(Mutex::new(Vec::new()));
@@ -3585,12 +3614,12 @@ async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
     db.create_active_job(&postgres_sample_job(nzb)).unwrap();
     refuse(no_room());
     let mut nzb_written = db
-        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None, None)
+        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None)
         .unwrap();
     refuse(no_room());
     let mut row = postgres_sample_history(torrent);
     row.protocol = crate::jobs::Protocol::Torrent;
-    let status = crate::jobs::model::CopiedHistoryStatus::of_stored(row.status.clone());
+    let status = crate::jobs::model::CopiedHistoryStatus::from(row.status);
     let (mut torrent_written, torrent_kept) = db
         .queue_torrent_history(torrent, row, status, true, Vec::new(), None)
         .unwrap();
@@ -3614,7 +3643,7 @@ async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
     for job_id in [nzb, torrent] {
         assert_eq!(
             db.get_job_history(job_id.0).unwrap().unwrap().status,
-            "complete"
+            HistoryStatus::Complete
         );
     }
 }
@@ -3626,7 +3655,7 @@ async fn a_torrent_history_row_is_kept_and_written_as_an_nzb_archive_is() {
 #[tokio::test]
 async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     use super::ArchiveNews::{Kept, LetGo};
-    let no_room = || crate::StateError::OutOfSpace("database or disk is full".into());
+    let no_room = || crate::StateError::OutOfSpace(NoRoom::Full);
     let refuse = |error| super::ARCHIVE_REFUSED.lock().unwrap().push_back(error);
     let db = Database::open_in_memory().unwrap();
     let news = Arc::new(Mutex::new(Vec::new()));
@@ -3640,17 +3669,17 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     db.create_active_job(&postgres_sample_job(nzb)).unwrap();
     refuse(no_room());
     let _nzb_written = db
-        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None, None)
+        .try_queue_archive_job_with_terminal_cause(nzb, postgres_sample_history(nzb), None)
         .unwrap();
     let mut first = postgres_sample_history(torrent);
     first.protocol = crate::jobs::Protocol::Torrent;
-    first.status = "partial".to_string();
+    first.status = HistoryStatus::Partial;
     refuse(no_room());
     let (older, _) = db
         .queue_torrent_history(
             torrent,
             first.clone(),
-            crate::jobs::model::HistoryStatus::Partial.into(),
+            HistoryStatus::Partial.into(),
             false,
             Vec::new(),
             None,
@@ -3660,12 +3689,12 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     assert_eq!(told(), [Kept(nzb), Kept(torrent)]);
 
     let mut newer = first;
-    newer.status = "cancelled".to_string();
+    newer.status = HistoryStatus::Cancelled;
     let (written, _) = db
         .queue_torrent_history(
             torrent,
             newer,
-            crate::jobs::model::HistoryStatus::Cancelled.into(),
+            HistoryStatus::Cancelled.into(),
             true,
             Vec::new(),
             None,
@@ -3683,7 +3712,7 @@ async fn a_newer_torrent_history_row_lets_go_the_one_kept() {
     assert_eq!(db.kept_archive_jobs(), [nzb]);
     assert_eq!(
         db.get_job_history(torrent.0).unwrap().unwrap().status,
-        "cancelled"
+        HistoryStatus::Cancelled
     );
 }
 
@@ -3698,10 +3727,12 @@ async fn a_key_set_after_open_reaches_queued_writes() {
     let committed = db
         .try_queue_job_write_committed(
             weaver_server_base::jobs::ids::JobId(1),
-            "reads_the_key",
+            WriteLabel::Test,
             |db| match db.encryption_key() {
                 Some(_) => Ok(()),
-                None => Err(StateError::Database("no key on the writer".to_owned())),
+                None => Err(StateError::Database(StoreFault::injected(
+                    "no key on the writer",
+                ))),
             },
         )
         .unwrap();

@@ -3,7 +3,14 @@
 
 import type { ReactNode } from "react";
 import type { Translate } from "@/lib/context/translate-context";
-import type { Egress, RouteProblem } from "@/lib/networking";
+import type {
+  Egress,
+  EgressHealth,
+  LegState,
+  PoolMemberFlowState,
+  RouteProblem,
+  RungState,
+} from "@/lib/networking";
 import { refusalKey } from "@/lib/refusal";
 import { cn } from "@/lib/utils";
 import { Square } from "../../components/chrome";
@@ -30,8 +37,23 @@ export const TONE_COLOR: Record<NetworkTone, string> = {
   idle: WV.idle,
 };
 
-export function stateTone(state: string): NetworkTone {
-  switch (state.toUpperCase()) {
+/**
+ * Every state the flow's boxes and lines stand in: what the daemon reports of
+ * an egress, a leg, a rung or a pool's member, and what this page works out
+ * from them.
+ */
+export type FlowState =
+  | EgressHealth
+  | LegState
+  | RungState
+  | PoolMemberFlowState
+  | "ACTIVE"
+  | "READY"
+  | "HOLD"
+  | "UNREACHED";
+
+export function stateTone(state: FlowState): NetworkTone {
+  switch (state) {
     case "UP":
     case "ACTIVE":
     case "PINNED":
@@ -48,18 +70,27 @@ export function stateTone(state: string): NetworkTone {
     case "FAILING":
     case "BLOCKED":
       return "bad";
-    default:
+    case "UNKNOWN":
+    case "IDLE":
+    case "OPENING":
+    case "STANDBY":
+    case "DISABLED":
+    case "HOLDOFF":
+    case "LEADER":
+    case "UNMEASURED":
+    case "HEALTHY":
+    case "UNREACHED":
       return "idle";
   }
 }
 
-export function stateColor(state: string): string {
+export function stateColor(state: FlowState): string {
   return TONE_COLOR[stateTone(state)];
 }
 
-/** The word for a state; one the daemon adds later still reads as itself. */
-export function stateLabel(t: Translate, state: string): string {
-  switch (state.toUpperCase()) {
+/** The word for a state; one this page has none for is told as unknown. */
+export function stateLabel(t: Translate, state: FlowState): string {
+  switch (state) {
     case "UP":
       return t("next.networking.state.up");
     case "DOWN":
@@ -94,10 +125,16 @@ export function stateLabel(t: Translate, state: string): string {
       return t("next.networking.state.disabled");
     case "UNREACHED":
       return t("next.networking.state.unreached");
-    default: {
-      const words = state.toLowerCase().replace(/_/g, " ");
-      return words.charAt(0).toUpperCase() + words.slice(1);
-    }
+    case "OPENING":
+      return t("next.networking.state.opening");
+    case "HOLDOFF":
+      return t("next.networking.state.holdoff");
+    case "LEADER":
+      return t("next.networking.state.leader");
+    case "HEALTHY":
+      return t("next.networking.state.healthy");
+    case "HOLD":
+      return t("next.networking.state.hold");
   }
 }
 
@@ -163,17 +200,18 @@ export function StatusMark({
   className,
   testId,
 }: {
-  state: string;
   /** The word, when the caller already has it. */
   label: string;
-  tone?: NetworkTone;
   /** Quieter text after the word: a count, a reason. */
   detail?: ReactNode;
   /** Let a long detail run onto more lines instead of cutting it off. */
   wrap?: boolean;
   className?: string;
   testId?: string;
-}) {
+} & (
+  | { state: FlowState; tone?: undefined }
+  | { tone: NetworkTone; state?: undefined }
+)) {
   return (
     <span
       data-testid={testId}
@@ -184,7 +222,7 @@ export function StatusMark({
       )}
     >
       <Square
-        color={TONE_COLOR[tone ?? stateTone(state)]}
+        color={TONE_COLOR[tone === undefined ? stateTone(state) : tone]}
         className={wrap ? "mt-[6px]" : undefined}
       />
       <span className="flex-none font-wv-mono text-[12px] leading-[1.5] text-wv-fg">
@@ -201,26 +239,6 @@ export function StatusMark({
         </span>
       )}
     </span>
-  );
-}
-
-/** A sentence of guidance under a section header. */
-export function Hint({
-  children,
-  className,
-}: {
-  children: ReactNode;
-  className?: string;
-}) {
-  return (
-    <p
-      className={cn(
-        "border-b border-wv-hairline px-4 py-3 text-[12.5px] leading-[1.5] text-pretty text-wv-muted wv-touch:hidden sm:px-6",
-        className,
-      )}
-    >
-      {children}
-    </p>
   );
 }
 

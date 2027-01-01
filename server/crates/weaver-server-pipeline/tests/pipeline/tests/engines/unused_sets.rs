@@ -16,7 +16,7 @@ fn unused(events: &[PipelineEvent]) -> Vec<String> {
                 job_id,
                 set,
                 reason,
-            } if *job_id == JOB => Some(recovery_set_unused_message(set, reason)),
+            } if *job_id == JOB => Some(recovery_set_unused_message(set, *reason)),
             _ => None,
         })
         .collect()

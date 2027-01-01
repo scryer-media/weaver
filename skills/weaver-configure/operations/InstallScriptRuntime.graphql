@@ -1,0 +1,15 @@
+# Write. Downloads and installs a Python or Go toolchain for scripts.
+# Answers at once; read ScriptRuntimes until state is INSTALLED or FAILED.
+# line is one of its `offered`; left out, the newest stable version. Contacts the download host. Needs the operator's yes.
+# Scope: ADMIN.
+# Variables: {"runtime": "PYTHON", "line": {"major": 3, "minor": 13}}
+mutation InstallScriptRuntime(
+  $runtime: ScriptRuntimeName!
+  $line: ScriptRuntimeLineInput
+) {
+  installScriptRuntime(runtime: $runtime, line: $line) {
+    runtime
+    state
+    version
+  }
+}

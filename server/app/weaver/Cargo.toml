@@ -15,6 +15,22 @@ name = "weaver-tray"
 path = "src/tray.rs"
 
 [features]
+default = ["cross-seed", "rss", "search", "i2p-browsing"]
+# Cross-seeding. A build without it (`cargo build -p weaver
+# --no-default-features`) cannot make a cross-seed, search for one or have
+# either turned on, whatever its settings hold; the cross-seeds it is started
+# with run on.
+cross-seed = []
+# RSS feeds. A build without it polls and previews no feed and changes none;
+# those stored are kept as they are.
+rss = []
+# Search sources. A build without it asks none anything, changes none and
+# cannot have the search for cross-seeds turned on; cross-seeding goes on
+# without them.
+search = []
+# Browsing I2P sites. A build without it runs no browser proxy, fetches no
+# address book and changes neither; what is stored is kept as it is.
+i2p-browsing = []
 # e2e builds only (`cargo build --profile e2e -p weaver --features
 # e2e-local-trackers`): a torrent's trackers may be announced to at local
 # addresses. It refuses to build without debug assertions, so no release
@@ -23,6 +39,7 @@ e2e-local-trackers = ["weaver-server-core/e2e-local-trackers"]
 
 [dependencies]
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false }
+weaver-server-disk = { path = "../../crates/weaver-server-disk" }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }
@@ -33,10 +50,16 @@ unrar-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 weaver-server-api = { path = "../../crates/weaver-server-api", default-features = false }
+weaver-server-api-core = { path = "../../crates/weaver-server-api-core" }
+weaver-server-api-types = { path = "../../crates/weaver-server-api-types" }
+weaver-server-import = { path = "../../crates/weaver-server-import" }
+weaver-server-import-torrents = { path = "../../crates/weaver-server-import-torrents" }
+weaver-server-rules-jobs = { path = "../../crates/weaver-server-rules-jobs" }
+weaver-server-rules-store = { path = "../../crates/weaver-server-rules-store" }
 # The tray resolves the running `.app` bundle with the shared classifier, and
 # the Windows upgrade helper runs from a copy of this binary. Pinned to the same
 # signed tag the server core uses, so one version lands in the lock file.
-application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.4" }
+application-updater = { git = "https://github.com/scryer-media/application-updater", tag = "v0.1.6" }
 tokio = { workspace = true }
 tracing = { workspace = true }
 weaver-log-throttle = { workspace = true }
@@ -46,30 +69,36 @@ toml = { workspace = true }
 dotenvy = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
+weaver-json = { workspace = true }
 rmp-serde = { workspace = true, default-features = false }
 bytes = { workspace = true }
 base64 = { workspace = true }
 chrono = { workspace = true }
-axum = { workspace = true, features = ["multipart"] }
+axum = { workspace = true, features = ["multipart", "ws"] }
 tower-http = { workspace = true, default-features = false }
-async-graphql = { workspace = true }
-async-graphql-axum = { workspace = true, default-features = false }
-# The MCP endpoint, and its confirmation tokens: random bytes from aws-lc-rs,
-# kept only as BLAKE3 digests.
+graphql-turbo = { workspace = true }
+# MCP confirmation tokens use OS randomness and are kept only as BLAKE3 digests.
 rmcp = { workspace = true }
-aws-lc-rs = { workspace = true }
+getrandom = { workspace = true }
 blake3 = { workspace = true }
 reqwest = { workspace = true }
 quick-xml = { workspace = true, default-features = false }
+# Rewrites the pages of I2P sites as they stream, so that they load and link
+# through Weaver alone, in the encoding each page names.
+lol_html = { workspace = true }
+encoding_rs = { workspace = true }
+url = { workspace = true }
 # The diagnostics filter: one automaton over its stand-in table, and the
 # SHA-256 fingerprint a provider's pinned TLS certificate is written as.
 aho-corasick = { workspace = true }
 # The MCP log search's size-limited pattern.
 regex = { workspace = true }
 sha2 = { workspace = true }
+# The desktop app's proof that the server on its port is the one it started.
+aws-lc-rs = { workspace = true }
 libc = { workspace = true }
 rayon = { workspace = true, default-features = false }
-rust-embed = { workspace = true, default-features = false }
+rust-embed = { workspace = true, default-features = false, features = ["include-exclude"] }
 mime_guess = { workspace = true }
 tokio-util = { workspace = true, features = ["io"] }
 zstd = { workspace = true }
@@ -85,14 +114,35 @@ tempfile = { workspace = true }
 embed-resource = "3.0.12"
 
 [dev-dependencies]
+async-trait = { workspace = true }
+# The route tests read the matched route.
+axum = { workspace = true, features = ["matched-path"] }
+# The library's own HTTP answer, which Weaver's is compared with.
+graphql-turbo-axum = { workspace = true }
+weaver-server-oidc = { path = "../../crates/weaver-server-oidc" }
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false, features = ["test-support"] }
 tower = { workspace = true, default-features = false }
+# The piece hashes of the torrents the tests make.
+sha1 = { workspace = true }
 # `test-util` for the paused clocks in this crate's own tests, which must not
 # compile only when another workspace member's dev-dependencies are built too.
 tokio = { workspace = true, features = ["test-util"] }
 # A real client for the GraphQL socket tests: an upgrade only happens on a live
 # connection, never through a one-shot router call.
 tokio-tungstenite = { version = "0.30", default-features = false, features = ["connect"] }
+
+# The GraphQL library's JSON engine, by the conditions of `weaver-json`.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+graphql-turbo = { workspace = true, features = ["sonic-rs"] }
+
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+graphql-turbo = { workspace = true, features = ["serde_json"] }
+
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dev-dependencies]
+graphql-turbo-axum = { workspace = true, features = ["sonic-rs"] }
+
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dev-dependencies]
+graphql-turbo-axum = { workspace = true, features = ["serde_json"] }
 
 # Every target but Windows allocates through jemalloc; see
 # `allocator_jemalloc`. jemalloc fixes its page size at compile time, so the
@@ -269,3 +319,7 @@ objc2-web-kit = { version = "0.3", default-features = false, features = [
     "WKWebViewConfiguration",
     "WKWindowFeatures",
 ] }
+
+# The direct JSON lint names itself in `cfg(dylint_lib)` when it runs.
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(dylint_lib, values(any()))"] }

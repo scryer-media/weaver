@@ -228,7 +228,7 @@ fn assert_fits(text: &str) {
 }
 
 fn assert_redacted(report: &TorrentReport) {
-    for form in [report.to_text(), report.to_json()] {
+    for form in [report.to_text(), report.to_json().unwrap()] {
         for secret in [
             PASSKEY,
             "passkey",
@@ -530,7 +530,7 @@ fn piece_hashes_that_do_not_match_the_lengths_are_flagged() {
         listed: 40
     }));
     assert!(report.red_flags.contains(&RedFlag::DoesNotLoad {
-        reason: "piece_hash_count"
+        reason: LoadError::PieceHashCount
     }));
     assert!(!report.shape.unwrap().loads);
 }
@@ -641,7 +641,7 @@ fn the_json_is_schema_versioned() {
     let report = V1::new(&[("a.mkv", 40_000)])
         .report()
         .with_weaver_version("9.9.9");
-    let json: serde_json::Value = serde_json::from_str(&report.to_json()).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.to_json().unwrap()).unwrap();
     assert_eq!(json["identity"]["schema_version"], REPORT_SCHEMA_VERSION);
     assert_eq!(json["identity"]["weaver_version"], "9.9.9");
     assert_eq!(json["identity"]["source"], "metainfo");

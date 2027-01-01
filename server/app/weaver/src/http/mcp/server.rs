@@ -7,7 +7,7 @@
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use async_graphql::Response as GraphQLResponse;
+use graphql_turbo::Response as GraphQLResponse;
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ContentBlock, Implementation,
     InitializeResult, ListToolsResult, PaginatedRequestParams, ServerCapabilities, ServerConfig,
@@ -23,7 +23,8 @@ use super::catalog::Catalog;
 use super::confirm::Confirmations;
 use super::tools::{self, ToolContext};
 use crate::http::diagnostics::DiagnosticsSources;
-use crate::http::graphql::refusal;
+use crate::http::mcp::reason::ToolReason;
+use weaver_server_api::refusal_code::RefusalCode;
 
 const INSTRUCTIONS: &str = "Calls act with the API key's scope (READ, CONTROL or ADMIN). \
 list_operations, then describe_operation for variables, then run_query or run_mutation. \
@@ -88,7 +89,7 @@ impl ServerHandler for WeaverMcpServer {
         let Some(entry) = tools::find(&request.name) else {
             return Err(ErrorData::invalid_params(
                 "unknown tool",
-                Some(json!({"reason": refusal::MCP_TOOL_UNKNOWN})),
+                Some(json!({"reason": ToolReason::ToolUnknown.as_str()})),
             ));
         };
         let arguments = tools::Arguments::new(request.arguments, entry.accepts)?;
@@ -183,10 +184,8 @@ pub(crate) fn graphql_value(response: GraphQLResponse) -> (Value, bool) {
         .into_iter()
         .map(|error| {
             let mut entry = Map::new();
-            let mut facts = error
-                .extensions
-                .as_ref()
-                .and_then(|extensions| serde_json::to_value(extensions).ok())
+            let mut facts = serde_json::to_value(error.extensions())
+                .ok()
                 .and_then(|value| match value {
                     Value::Object(map) => Some(map),
                     _ => None,
@@ -195,18 +194,18 @@ pub(crate) fn graphql_value(response: GraphQLResponse) -> (Value, bool) {
             let code = facts
                 .remove("code")
                 .filter(Value::is_string)
-                .unwrap_or_else(|| json!(refusal::MCP_GRAPHQL_ERROR));
+                .unwrap_or_else(|| json!(RefusalCode::McpGraphqlError.as_str()));
             entry.insert("code".into(), code);
             if let Some(reason) = facts.remove("reason").filter(Value::is_string) {
                 entry.insert("reason".into(), reason);
             }
-            entry.insert("message".into(), Value::String(error.message));
-            if !error.path.is_empty() {
+            if !error.path().is_empty() {
                 entry.insert(
                     "path".into(),
-                    serde_json::to_value(&error.path).unwrap_or(Value::Null),
+                    serde_json::to_value(error.path()).unwrap_or(Value::Null),
                 );
             }
+            entry.insert("message".into(), Value::String(error.message));
             for (key, value) in facts {
                 entry.entry(key).or_insert(value);
             }

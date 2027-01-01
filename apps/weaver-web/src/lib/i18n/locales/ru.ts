@@ -21,6 +21,24 @@ const ru: LocaleDictionary = {
   "applicationUpgrade.install": "Установить v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver не может обновить эту установку из приложения ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "обновления в приложении отключены",
+  "applicationUpgrade.eligibility.managed_by_docker": "она работает в Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "ею управляет Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "ею управляет диспетчер Windows",
+  "applicationUpgrade.eligibility.managed_by_winget": "ею управляет WinGet",
+  "applicationUpgrade.eligibility.eligible": "её можно обновить",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "структура её папки не поддерживается",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "её папка недоступна для записи",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS запускает приложение из временной копии",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "приложение находится на томе только для чтения",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "приложение запущено не через значок в строке меню",
   "applicationUpgrade.failed": "Не удалось обновить до v{{version}}: {{error}}",
   "applicationUpgrade.githubUnavailable":
     "GitHub временно недоступен. Попробуйте обновить позже.",
@@ -56,6 +74,7 @@ const ru: LocaleDictionary = {
   "status.postProcessing": "Постобработка",
   "status.awaitingQueueScripts": "Ожидание скриптов очереди",
   "status.moving": "Перемещение",
+  "status.sending": "Отправка на ресурс",
   "status.complete": "Завершено",
   "status.failed": "Ошибка",
   "status.paused": "Приостановлено",
@@ -65,6 +84,7 @@ const ru: LocaleDictionary = {
   "phase.repairing": "Восстановление",
   "phase.extracting": "Распаковка",
   "phase.moving": "Перемещение",
+  "phase.sending": "Отправка на ресурс",
 
   // Actions
   "action.pause": "Приостановить",

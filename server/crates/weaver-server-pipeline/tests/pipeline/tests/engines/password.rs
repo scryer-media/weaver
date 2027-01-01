@@ -13,12 +13,13 @@ use super::archive_scenario_fixtures::password::{
 use super::harness::{ARTICLE, Outcome, Scenario, par2_set, run, run_holding};
 use super::rar::{posts, with_par2};
 use super::restart::{Down, run_restarting_at};
-use crate::history::HistoryFailureKind;
-use crate::jobs::model::JobStatus;
+use crate::jobs::ArchivePasswordSource;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::protected_sealed_rar4_store_set;
 use crate::pipeline::tests::direct_store::scenarios::{
     HeaderCheck, encrypted_rar4_store_set, encrypted_store_set, header_encrypted_store_set,
 };
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FIXTURE_SECRET: &str = "testpass123";
 
@@ -33,7 +34,7 @@ fn fixture(name: &str) -> Vec<(String, Vec<u8>)> {
 }
 
 fn assert_fixture_member(outcome: &Outcome, archive: &str) {
-    let oracle: serde_json::Value = serde_json::from_str(include_str!(concat!(
+    let oracle: weaver_json::Value = weaver_json::from_str(include_str!(concat!(
         env!("CARGO_MANIFEST_DIR"),
         "/../weaver-server-core/tests/fixtures/extraction_profiles/expected.json"
     )))
@@ -114,8 +115,8 @@ async fn pw_summary_names_the_settings_list_and_holds_no_password() {
     };
     assert!(node.encrypted && node.password_needed, "{node:?}");
     assert_eq!(
-        node.password_source.as_deref(),
-        Some("settings"),
+        node.password_source,
+        Some(ArchivePasswordSource::Settings.into()),
         "{node:?}"
     );
 }
@@ -136,8 +137,8 @@ fn assert_fails_for_the_password(outcome: &Outcome) {
         outcome.failure
     );
     assert_eq!(
-        outcome.failure_kind,
-        Some(HistoryFailureKind::Password),
+        outcome.failure_cause,
+        Some(JobFailureCode::PasswordRequired),
         "{:?}",
         outcome.failure
     );

@@ -69,6 +69,10 @@ enum Setting {
 }
 
 // What the step makes of one proxy: its DNS, and its config rewritten.
+#[cfg_attr(
+    dylint_lib = "direct_json",
+    allow(direct_json, reason = "a released migration stays as it shipped")
+)]
 fn upgraded(raw: &str) -> Option<(Setting, String)> {
     let mut document: Value = serde_json::from_str(raw).ok()?;
     let object = document.as_object_mut()?;
@@ -247,6 +251,10 @@ pub async fn dns_profiles_from_proxies(conn: &mut SqlConn<'_>) -> Result<(), Sta
         if setting == Setting::System || profiles.contains_key(&setting) {
             continue;
         }
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a released migration stays as it shipped")
+        )]
         let name: String = config
             .as_deref()
             .and_then(|config| serde_json::from_str::<Value>(config).ok())
@@ -352,6 +360,10 @@ pub async fn dns_profiles_from_proxies(conn: &mut SqlConn<'_>) -> Result<(), Sta
         .into_iter()
         .filter_map(|row| {
             let id = u32::try_from(row.i64("id").ok()?).ok()?;
+            #[cfg_attr(
+                dylint_lib = "direct_json",
+                allow(direct_json, reason = "a released migration stays as it shipped")
+            )]
             let members: Vec<u32> = serde_json::from_str(&row.text("member_ids").ok()?).ok()?;
             Some((id, members))
         })
@@ -363,6 +375,10 @@ pub async fn dns_profiles_from_proxies(conn: &mut SqlConn<'_>) -> Result<(), Sta
         .await?
     {
         let consumer = row.text("consumer")?;
+        #[cfg_attr(
+            dylint_lib = "direct_json",
+            allow(direct_json, reason = "a released migration stays as it shipped")
+        )]
         let Ok(policy) = serde_json::from_str::<Value>(&row.text("policy")?) else {
             continue;
         };

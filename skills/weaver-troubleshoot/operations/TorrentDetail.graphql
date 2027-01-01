@@ -10,7 +10,8 @@ query TorrentDetail($id: Int!) {
     stateDetail
     routeReason
     routeKey
-    routeConsumer
+    routeConsumerKind
+    routeConsumerId
     private
     progress
     totalBytes
@@ -44,6 +45,7 @@ query TorrentDetail($id: Int!) {
       status
       updating
       message
+      i2pCause
       fails
       seeders
       leechers

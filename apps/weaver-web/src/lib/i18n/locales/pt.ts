@@ -21,6 +21,25 @@ const pt: LocaleDictionary = {
   "applicationUpgrade.install": "Instalar a v{{version}}",
   "applicationUpgrade.notEligible":
     "O Weaver não pode atualizar esta instalação pelo aplicativo ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "as atualizações na aplicação estão desativadas",
+  "applicationUpgrade.eligibility.managed_by_docker": "é executada no Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "é gerida pelo Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "é gerida por um supervisor do Windows",
+  "applicationUpgrade.eligibility.managed_by_winget": "é gerida pelo WinGet",
+  "applicationUpgrade.eligibility.eligible": "pode ser atualizada",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "a estrutura da pasta não é suportada",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "não é possível escrever na pasta",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "o macOS executa a aplicação a partir de uma cópia temporária",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "a aplicação está num volume só de leitura",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "a aplicação não foi iniciada a partir do ícone na barra de menus",
   "applicationUpgrade.failed":
     "A atualização para a v{{version}} falhou: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -58,6 +77,7 @@ const pt: LocaleDictionary = {
   "status.postProcessing": "Pós-processamento",
   "status.awaitingQueueScripts": "Aguardando os scripts de fila",
   "status.moving": "Movendo",
+  "status.sending": "Enviando para o compartilhamento",
   "status.complete": "Concluído",
   "status.failed": "Falhou",
   "status.paused": "Pausado",
@@ -67,6 +87,7 @@ const pt: LocaleDictionary = {
   "phase.repairing": "Reparando",
   "phase.extracting": "Extraindo",
   "phase.moving": "Movendo",
+  "phase.sending": "Enviando para o compartilhamento",
 
   // Actions
   "action.pause": "Pausar",
@@ -90,7 +111,8 @@ const pt: LocaleDictionary = {
   "upload.priorityHigh": "Alta",
   "upload.removeFile": "Remover Arquivo",
   "upload.rejected": "O envio foi rejeitado pelo servidor.",
-  "upload.stageExpired": "Staged upload expired. Re-add the file.",
+  "upload.stageExpired":
+    "O envio preparado expirou. Adicione o arquivo novamente.",
 
   // Jobs page
   "jobs.egressQuotaBadge": "Cota de saída",

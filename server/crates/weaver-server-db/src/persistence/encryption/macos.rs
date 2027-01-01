@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::keystore::KeyStore;
+use super::fault::{CredentialStoreAct, KeyStoreFault};
+use super::keystore::{KeySource, KeyStore};
 
 const SERVICE: &str = if cfg!(debug_assertions) {
     "media.weaver.app.dev"
@@ -28,18 +29,25 @@ impl MacOSKeychain {
         Self { service, account }
     }
 
-    fn keychain() -> Result<security_framework::os::macos::keychain::SecKeychain, String> {
+    fn keychain() -> Result<security_framework::os::macos::keychain::SecKeychain, KeyStoreFault> {
         security_framework::os::macos::keychain::SecKeychain::default()
-            .map_err(|e| format!("failed to open the default macOS Keychain: {e}"))
+            .map_err(|e| failed(CredentialStoreAct::Open, e))
+    }
+}
+
+fn failed(act: CredentialStoreAct, error: security_framework::base::Error) -> KeyStoreFault {
+    KeyStoreFault::Keychain {
+        act,
+        error: Box::new(error),
     }
 }
 
 impl KeyStore for MacOSKeychain {
-    fn get_key(&self) -> Result<Option<String>, String> {
+    fn get_key(&self) -> Result<Option<String>, KeyStoreFault> {
         match Self::keychain()?.find_generic_password(&self.service, &self.account) {
             Ok((password, _item)) => {
                 let key = String::from_utf8(password.as_ref().to_vec())
-                    .map_err(|e| format!("keychain entry is not valid UTF-8: {e}"))?;
+                    .map_err(KeyStoreFault::KeychainNotText)?;
                 let trimmed = key.trim().to_string();
                 if trimmed.is_empty() {
                     Ok(None)
@@ -48,11 +56,11 @@ impl KeyStore for MacOSKeychain {
                 }
             }
             Err(e) if e.code() == security_framework_sys::base::errSecItemNotFound => Ok(None),
-            Err(e) => Err(format!("macOS Keychain error: {e}")),
+            Err(e) => Err(failed(CredentialStoreAct::Any, e)),
         }
     }
 
-    fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, String> {
+    fn create_key_if_absent(&self, key: &str) -> Result<Option<String>, KeyStoreFault> {
         if let Some(existing) = self.get_key()? {
             return Ok(Some(existing));
         }
@@ -63,27 +71,25 @@ impl KeyStore for MacOSKeychain {
             Err(e) if e.code() == security_framework_sys::base::errSecDuplicateItem => self
                 .get_key()?
                 .map(Some)
-                .ok_or_else(|| "macOS Keychain entry appeared concurrently but is empty".into()),
-            Err(e) => Err(format!("failed to store key in the macOS Keychain: {e}")),
+                .ok_or(KeyStoreFault::KeychainEmpty),
+            Err(e) => Err(failed(CredentialStoreAct::Store, e)),
         }
     }
 
-    fn replace_key(&self, key: &str) -> Result<bool, String> {
+    fn replace_key(&self, key: &str) -> Result<bool, KeyStoreFault> {
         let keychain = Self::keychain()?;
         match keychain.find_generic_password(&self.service, &self.account) {
             Ok((_password, mut item)) => item
                 .set_password(key.as_bytes())
                 .map(|()| true)
-                .map_err(|error| format!("failed to replace key in macOS Keychain: {error}")),
+                .map_err(|error| failed(CredentialStoreAct::Replace, error)),
             Err(error) if error.code() == security_framework_sys::base::errSecItemNotFound => {
                 keychain
                     .add_generic_password(&self.service, &self.account, key.as_bytes())
                     .map(|()| true)
-                    .map_err(|error| {
-                        format!("failed to store restored key in macOS Keychain: {error}")
-                    })
+                    .map_err(|error| failed(CredentialStoreAct::StoreRestored, error))
             }
-            Err(error) => Err(format!("macOS Keychain error: {error}")),
+            Err(error) => Err(failed(CredentialStoreAct::Any, error)),
         }
     }
 
@@ -91,19 +97,19 @@ impl KeyStore for MacOSKeychain {
         true
     }
 
-    fn delete_key(&self) -> Result<(), String> {
+    fn delete_key(&self) -> Result<(), KeyStoreFault> {
         match Self::keychain()?.find_generic_password(&self.service, &self.account) {
             Ok((_password, item)) => {
                 item.delete();
                 Ok(())
             }
             Err(e) if e.code() == security_framework_sys::base::errSecItemNotFound => Ok(()),
-            Err(e) => Err(format!("failed to delete key from macOS Keychain: {e}")),
+            Err(e) => Err(failed(CredentialStoreAct::Delete, e)),
         }
     }
 
-    fn name(&self) -> &'static str {
-        "macOS Keychain"
+    fn name(&self) -> KeySource {
+        KeySource::MacosKeychain
     }
 }
 

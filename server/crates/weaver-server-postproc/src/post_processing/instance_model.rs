@@ -9,6 +9,7 @@ use super::secrets::SecretRef;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::store_fault::ConflictFault;
 use weaver_server_net::bandwidth::Weekday;
 
 // The one thing that starts an instance.
@@ -19,6 +20,8 @@ pub enum InstanceTrigger {
     Scan,
     Schedule,
     Feed,
+    // Nothing starts it: a rule names it for one job, by id.
+    Rule,
 }
 
 impl InstanceTrigger {
@@ -29,10 +32,12 @@ impl InstanceTrigger {
             Self::Scan => ScriptKind::Scan,
             Self::Schedule => ScriptKind::Scheduler,
             Self::Feed => ScriptKind::Feed,
+            Self::Rule => ScriptKind::Rule,
         }
     }
 
-    // Whether `event` is one this trigger starts on.
+    // Whether `event` is one this trigger starts on. A rule's run is handed
+    // the instance it names, so not even that starts one.
     pub fn starts_on(self, event: &ScriptEventLabel) -> bool {
         match (self, event) {
             (Self::PostProcessing, ScriptEventLabel::PostProcessing)
@@ -57,6 +62,7 @@ impl InstanceTrigger {
             Self::Scan => ("scan", ""),
             Self::Schedule => ("schedule", ""),
             Self::Feed => ("feed", ""),
+            Self::Rule => ("rule", ""),
         }
     }
 
@@ -70,6 +76,7 @@ impl InstanceTrigger {
             "scan" => Some(Self::Scan),
             "schedule" => Some(Self::Schedule),
             "feed" => Some(Self::Feed),
+            "rule" => Some(Self::Rule),
             _ => None,
         }
     }
@@ -331,6 +338,14 @@ pub enum ScriptInstanceError {
     // the instance holds none under that name to keep.
     #[error("input \"{0}\" is marked secret but was given no value, and none is saved for it")]
     NoOwnSecret(String),
+    // A plain input names a secret there is none of.
+    #[error("input \"{input}\" names a secret that does not exist: \"{name}\"")]
+    SecretUnknown { input: String, name: String },
+    // A plain input names one whose value cannot be put in a text.
+    #[error(
+        "input \"{input}\" names a secret that is too long, holds a control character or does not open: \"{name}\""
+    )]
+    SecretInvalid { input: String, name: String },
     #[error("script job does not exist")]
     NotFound,
     #[error(transparent)]
@@ -345,9 +360,7 @@ pub async fn set_feed_scripts_tx(
     let mut seen = std::collections::BTreeSet::new();
     for id in ids {
         if !seen.insert(id) {
-            return Err(StateError::Conflict(
-                "a script job can be attached to a feed once".into(),
-            ));
+            return Err(StateError::from(ConflictFault::ScriptAttachedTwice));
         }
         let row = tx
             .fetch_optional(
@@ -357,11 +370,9 @@ pub async fn set_feed_scripts_tx(
                 )],
             )
             .await?
-            .ok_or_else(|| StateError::Conflict("script job not found".into()))?;
+            .ok_or_else(|| StateError::from(ConflictFault::ScriptNotFound))?;
         if row.text("trigger_kind")? != "feed" {
-            return Err(StateError::Conflict(
-                "only a feed script job can be attached to a feed".into(),
-            ));
+            return Err(StateError::from(ConflictFault::ScriptNotForFeeds));
         }
     }
     tx.execute(

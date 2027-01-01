@@ -4,6 +4,7 @@
 package weaver
 
 import (
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -25,12 +26,23 @@ func TestFeedVerdictOracleDerivesLostBoundsFromPostedSizes(t *testing.T) {
 	}
 }
 
+// storedFeedVerdict is a verdict as Weaver stores one that abandons the file
+// at index alone.
+func storedFeedVerdict(index int) restartFeedVerdict {
+	var verdict restartFeedVerdict
+	stored := fmt.Sprintf(`{"version":2,"stop":{"kind":"health","health":500,"critical":850,"sampled":null},"abandoned":{"%d":[]}}`, index)
+	if err := json.Unmarshal([]byte(stored), &verdict); err != nil {
+		panic(err)
+	}
+	return verdict
+}
+
 func TestFeedVerdictRequiresPersistedLossWithoutBacking(t *testing.T) {
 	for _, index := range []int{0, 1} {
 		for _, bad := range []string{"", "verdict", "wrong file", "member", "wrong name", "backing", "owned", "coverage", "bounds", "verified", "damaged"} {
 			t.Run(fmt.Sprintf("%d/%s", index, bad), func(t *testing.T) {
 				length := uint64(12)
-				verdict := restartFeedVerdict{Version: 1, Reason: "missing", AbandonedFiles: []int{index}}
+				verdict := storedFeedVerdict(index)
 				proof := checkpointEvidence{
 					Members:  []checkpointMember{{FileIndex: index, OutputName: "broken.mkv"}},
 					Coverage: []fileCoverageRow{{FileIndex: index, Length: &length, Coverage: fileCoverage{Runs: []fileCoverageRun{{Start: 0, End: 12, Provenance: "lost"}}}}},
@@ -39,7 +51,7 @@ func TestFeedVerdictRequiresPersistedLossWithoutBacking(t *testing.T) {
 				case "verdict":
 					verdict = restartFeedVerdict{}
 				case "wrong file":
-					verdict.AbandonedFiles = []int{1 - index}
+					verdict = storedFeedVerdict(1 - index)
 				case "wrong name":
 					proof.Members[0].OutputName = "survivor.mkv"
 				case "member":

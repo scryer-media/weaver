@@ -68,10 +68,7 @@ pub fn encode_peers(
         return Ok(None);
     }
     if peers.len() > MAX_SAVED_PEERS {
-        return Err(StateError::Database(format!(
-            "a torrent saves at most {MAX_SAVED_PEERS} peers, not {}",
-            peers.len()
-        )));
+        return Err(super::row_fault::TorrentRowFault::TooManyPeers(peers.len()).into());
     }
     let found: HashSet<&SocketAddr> = found.iter().collect();
     let mut value = Vec::with_capacity(1 + RECORD * peers.len());

@@ -4,16 +4,22 @@
 use super::*;
 use crate::rss::RssPersistenceQueries;
 use crate::rss::RssQueries;
+use crate::settings::model::{CrossSeeding, CrossSeedingState};
 use std::time::Duration;
+mod announcing;
+mod matching;
 mod proxy_body;
 mod proxy_routing;
+mod searching;
+mod secrets;
 
 use super::test_fixture::{
-    build_service, build_service_with_security, route_feeds, sample_nzb_bytes,
+    build_service, build_service_with, build_service_with_security, route_feeds, sample_nzb_bytes,
+    switch_cross_seeding,
 };
 
 use std::io::Write;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
 use axum::Router;
@@ -27,6 +33,79 @@ use tempfile::TempDir;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
 use weaver_server_base::security::RuntimeSecurityConfig;
+
+// A Usenet job that finished with one file of `total` bytes, kept for a
+// cross-seed under `name`.
+fn finished_job(db: &Database, id: u64, name: &str, total: u64) {
+    use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
+    use weaver_server_composition::persistence::sql_runtime::{SqlArg, SqlRuntime};
+    db.insert_job_history(&crate::JobHistoryRow {
+        output_share: None,
+        failure: None,
+        job_id: id,
+        job_hash: None,
+        name: name.to_owned(),
+        status: crate::jobs::model::HistoryStatus::Complete,
+        failure_cause: None,
+        error_message: None,
+        total_bytes: total,
+        downloaded_bytes: total,
+        optional_recovery_bytes: 0,
+        optional_recovery_downloaded_bytes: 0,
+        failed_bytes: 0,
+        health: 1000,
+        category: None,
+        output_dir: Some("/data/job".to_owned()),
+        nzb_path: None,
+        created_at: 1,
+        completed_at: 2,
+        metadata: Default::default(),
+        server_attribution: None,
+        archived_at: None,
+        protocol: crate::jobs::Protocol::Nzb,
+    })
+    .unwrap();
+    let datastore = db.datastore();
+    let (id, total) = (SqlArg::I64(id as i64), SqlArg::I64(total as i64));
+    let [whole, bare] = crate::torrents::title_key::title_args(name, None);
+    db.run_sql_blocking(async move {
+        let job = [id.clone(), whole, bare, total.clone()];
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "INSERT INTO cross_seed_usenet_jobs \
+                    (job_id, title_key, title_key_bare, total_length) \
+             VALUES ({}, {}, {}, {})",
+            &job,
+        )
+        .await?;
+        SqlRuntime::execute(
+            datastore.write_exec(),
+            "INSERT INTO cross_seed_usenet_files (job_id, file_index, rel_path, length) \
+             VALUES ({}, 0, 'one.bin', {})",
+            &[id, total],
+        )
+        .await
+    })
+    .unwrap();
+}
+
+// Takes what is kept of finished jobs away whole, so any read of it fails.
+fn no_finished_jobs(db: &Database) {
+    use weaver_server_composition::persistence::sql_runtime::SqlRuntime;
+    for table in ["cross_seed_usenet_files", "cross_seed_usenet_jobs"] {
+        let (datastore, sql) = (db.datastore(), format!("DROP TABLE {table}"));
+        db.run_sql_blocking(
+            async move { SqlRuntime::execute(datastore.write_exec(), &sql, &[]).await },
+        )
+        .unwrap();
+    }
+}
+
+async fn with_finished_jobs(service: &RssService, on: bool) {
+    let torrent = &mut service.inner.config.write().await.torrent;
+    torrent.enabled = true;
+    torrent.cross_seed_usenet_jobs = on;
+}
 
 #[derive(Clone)]
 struct TestHttpState {
@@ -121,6 +200,28 @@ fn feed_item_text_keeps_every_piece_around_its_references() {
     );
 }
 
+// Every failed read has a cause by code, and a feed's report gives it.
+#[test]
+fn a_feed_that_was_not_read_reports_its_cause() {
+    let status = || {
+        RssServiceError::Http(FeedUnfetched::Status {
+            feed_id: 1,
+            status: StatusCode::NOT_FOUND,
+        })
+    };
+    assert_eq!(status().fetch_fault(), FeedFetchFault::HttpStatus);
+    assert_eq!(
+        RssServiceError::Http(FeedUnfetched::NoRoute).fetch_fault(),
+        FeedFetchFault::NoRoute
+    );
+    assert_eq!(RssFeedSyncReport::default().fault(), None);
+    let report = RssFeedSyncReport {
+        errors: vec![SyncFault::Feed(Arc::new(status()))],
+        ..Default::default()
+    };
+    assert_eq!(report.fault(), Some(FeedFetchFault::HttpStatus));
+}
+
 #[test]
 fn first_matching_rule_wins() {
     let item = FeedItem {
@@ -133,7 +234,7 @@ fn first_matching_rule_wins() {
         display_url: None,
         declared: None,
     };
-    let rules = compile_rules(vec![
+    let rules = vec![
         RssRuleRow {
             id: 1,
             feed_id: 1,
@@ -160,7 +261,8 @@ fn first_matching_rule_wins() {
             category_override: None,
             metadata: vec![],
         },
-    ]);
+    ];
+    let rules = compile_rules(rules, CrossSeedingState::On);
     let decision = evaluate_item(&rules, &item).unwrap();
     assert_eq!(decision.row.action, RssRuleAction::Reject);
 }
@@ -199,6 +301,7 @@ fn an_items_attributes_are_held_to_the_bounds() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     let rule = |template: Vec<(String, String)>| RssRuleRow {
@@ -355,6 +458,7 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -380,7 +484,11 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
     assert_eq!(report.items_submitted, 1);
     assert_eq!(report.errors.len(), 1);
     assert!(
-        report.errors[0].starts_with("the item's attributes are refused"),
+        matches!(&report.errors[0], SyncFault::Item(fault)
+            if matches!(**fault, ItemFault::Attributes(_)))
+            && report.errors[0]
+                .to_string()
+                .starts_with("the item's attributes are refused"),
         "{:?}",
         report.errors
     );
@@ -398,6 +506,104 @@ async fn an_item_past_the_attribute_bounds_fails_alone() {
     );
 
     server_task.abort();
+}
+
+// With cross-seeding off, or in a build without it, a rule that would make one
+// is as a rule that is off: the next in order decides the item, in a preview
+// and in a sync.
+#[tokio::test]
+async fn a_match_rule_is_as_one_that_is_off_unless_cross_seeding_is_on() {
+    use RssRuleAction::{Accept, Match, Reject};
+    use RssSeenDecision::{Accepted, Error, Rejected, Submitted};
+
+    for (built, enabled, rules, previewed, synced) in [
+        (
+            CrossSeeding::LeftOut,
+            true,
+            [Match, Accept],
+            Accepted,
+            Submitted,
+        ),
+        (
+            CrossSeeding::LeftOut,
+            true,
+            [Match, Reject],
+            Rejected,
+            Rejected,
+        ),
+        (
+            CrossSeeding::Built,
+            false,
+            [Match, Accept],
+            Accepted,
+            Submitted,
+        ),
+        (
+            CrossSeeding::Built,
+            false,
+            [Match, Reject],
+            Rejected,
+            Rejected,
+        ),
+        // The rule that matches decides, though this queue takes no torrents:
+        // the rule after it is not asked.
+        (CrossSeeding::Built, true, [Match, Accept], Accepted, Error),
+        (CrossSeeding::Built, true, [Match, Reject], Accepted, Error),
+    ] {
+        let temp = TempDir::new().unwrap();
+        let state = TestHttpState {
+            feed_body: sample_rss_feed("guid-1", "Silver Horizon 01", "/download.nzb"),
+            nzb_body: sample_nzb_bytes(),
+            etag: None,
+            require_auth: false,
+            feed_hold: None,
+            feed_requests: Arc::new(AtomicUsize::new(0)),
+            nzb_requests: Arc::new(AtomicUsize::new(0)),
+            auth_failures: Arc::new(AtomicUsize::new(0)),
+            conditional_hits: Arc::new(AtomicUsize::new(0)),
+        };
+        let (base_url, server) = start_test_server(state.clone()).await;
+        let mut db = Database::open_in_memory().unwrap();
+        db.set_cross_seeding(built);
+        db.insert_rss_feed(&RssFeedRow {
+            url: format!("{base_url}/feed"),
+            ..scheduled_feed(1, None)
+        })
+        .unwrap();
+        for (order, action) in (0..).zip(rules) {
+            db.insert_rss_rule(&RssRuleRow {
+                id: order + 1,
+                feed_id: 1,
+                sort_order: order as i32,
+                enabled: true,
+                action,
+                title_regex: None,
+                item_categories: vec![],
+                min_size_bytes: None,
+                max_size_bytes: None,
+                category_override: None,
+                metadata: vec![],
+            })
+            .unwrap();
+        }
+        let service = build_service(temp.path(), db.clone());
+        switch_cross_seeding(&service, enabled).await;
+        let decided = |rows: Vec<crate::RssSeenItemRow>| -> Vec<_> {
+            rows.into_iter().map(|row| row.decision).collect()
+        };
+        let preview = service.preview_feed(1).await.unwrap();
+        assert_eq!(
+            decided(preview),
+            [previewed],
+            "{built:?} {enabled} {rules:?}"
+        );
+        service.run_all_sync().await.unwrap();
+        let seen = db.list_rss_seen_items(Some(1), None).unwrap();
+        let fetched = usize::from(synced == Submitted);
+        assert_eq!(decided(seen), [synced], "{built:?} {enabled} {rules:?}");
+        assert_eq!(state.nzb_requests.load(Ordering::SeqCst), fetched);
+        server.abort();
+    }
 }
 
 #[tokio::test]
@@ -437,6 +643,7 @@ async fn run_sync_submits_matching_items_and_dedupes_across_restart() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     };
     db.insert_rss_feed(&feed).unwrap();
@@ -516,6 +723,7 @@ async fn run_sync_uses_conditional_get_and_basic_auth() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -579,6 +787,7 @@ async fn failed_fetch_is_marked_seen_and_not_retried_immediately() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -691,9 +900,33 @@ async fn a_failed_feed_fetch_logs_one_warning_per_poll() {
             .as_deref()
             .is_some_and(|error| error.contains("HTTP 404"))
     );
+    // The site answered, with a status that is no success.
+    assert_eq!(row.last_fault, Some(FeedFetchFault::HttpStatus));
     assert_eq!(row.consecutive_failures, 1);
     assert_eq!(db.get_rss_feed(2).unwrap().unwrap().last_error, None);
     server_task.abort();
+}
+
+// A feed on I2P whose route does not end there is not asked for, and the
+// poll stores that cause.
+#[tokio::test]
+async fn a_poll_the_route_refuses_stores_its_cause() {
+    let temp = TempDir::new().unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let mut feed = scheduled_feed(1, None);
+    feed.url = "http://site.i2p/feed".into();
+    db.insert_rss_feed(&feed).unwrap();
+
+    let service = build_service(temp.path(), db.clone());
+    service.run_all_sync().await.unwrap();
+
+    let row = db.get_rss_feed(1).unwrap().unwrap();
+    assert_eq!(
+        row.last_fault,
+        Some(crate::rss::FeedFetchFault::I2pHostOffI2p)
+    );
+    assert!(row.last_error.is_some());
+    assert_eq!(row.consecutive_failures, 1);
 }
 
 #[tokio::test]
@@ -730,6 +963,7 @@ async fn background_due_sync_skips_when_manual_sync_is_active() {
         last_polled_at: Some(unix_now_secs() - 10),
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -847,6 +1081,7 @@ fn basic_auth_feed(url: String) -> RssFeedRow {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     }
 }
@@ -1062,7 +1297,8 @@ async fn assert_oversized_feed_is_rejected(mode: OversizedFeedBodyMode) {
     assert_eq!(report.items_submitted, 0);
     assert_eq!(report.errors.len(), 1);
     assert!(
-        report.errors[0].contains("response exceeds"),
+        matches!(report.errors[0], SyncFault::OfFeed { .. })
+            && report.errors[0].to_string().contains("response exceeds"),
         "unexpected poll error for {mode:?}: {:?}",
         report.errors,
     );
@@ -1191,6 +1427,7 @@ async fn pause_all_holds_regular_rss_but_not_manual_fetch() {
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
         scripts: Vec::new(),
     })
@@ -1224,6 +1461,7 @@ fn scheduled_feed(id: u32, last_polled_at: Option<i64>) -> RssFeedRow {
         last_polled_at,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
         scripts: Vec::new(),
     }
@@ -1231,6 +1469,7 @@ fn scheduled_feed(id: u32, last_polled_at: Option<i64>) -> RssFeedRow {
 
 #[tokio::test(start_paused = true)]
 async fn due_sync_uses_a_cached_schedule_until_the_actual_deadline() {
+    crate::rss::service::test_clock::held_from_start();
     let temp = TempDir::new().unwrap();
     let db = Database::open_in_memory().unwrap();
     let service = build_service(temp.path(), db.clone());
@@ -1283,6 +1522,7 @@ async fn due_sync_uses_a_cached_schedule_until_the_actual_deadline() {
 
 #[tokio::test(start_paused = true)]
 async fn a_feed_without_a_route_waits_for_the_runtime_reload() {
+    crate::rss::service::test_clock::held_from_start();
     let temp = TempDir::new().unwrap();
     let db = Database::open_in_memory().unwrap();
     let service = build_service(temp.path(), db.clone());
@@ -1376,6 +1616,7 @@ async fn a_poll_during_a_route_reload_records_nothing_and_runs_when_it_ends() {
 
 #[tokio::test(start_paused = true)]
 async fn a_scheduled_pause_parks_the_due_timer_until_resume() {
+    crate::rss::service::test_clock::held_from_start();
     let temp = TempDir::new().unwrap();
     let db = Database::open_in_memory().unwrap();
     let service = build_service(temp.path(), db.clone());
@@ -1478,6 +1719,7 @@ async fn a_new_feeds_first_sweep_leaves_its_items_for_the_rule_added_after_it() 
         last_polled_at: None,
         last_success_at: None,
         last_error: None,
+        last_fault: None,
         consecutive_failures: 0,
     })
     .unwrap();
@@ -1516,4 +1758,78 @@ async fn a_new_feeds_first_sweep_leaves_its_items_for_the_rule_added_after_it() 
     assert_eq!((again.items_new, again.items_submitted), (0, 0));
     assert_eq!(state.nzb_requests.load(Ordering::SeqCst), 1);
     server_task.abort();
+}
+
+// What a feed's sync, its preview and its report say of each cause.
+#[test]
+fn an_rss_fault_reads_as_its_cause_says() {
+    use crate::post_processing::feed::FeedScriptFault;
+    use reqwest::StatusCode;
+    let gone = || crate::StateError::Database(crate::persistence::StoreFault::injected("closed"));
+    let bad = reqwest::Url::parse("http://[").unwrap_err();
+    for (error, words) in [
+        (
+            RssServiceError::Parse(FeedUnread::Script(Box::new(
+                FeedScriptFault::RewrittenTooLarge,
+            ))),
+            "feed parse error: rewritten RSS feed exceeds size limit".to_owned(),
+        ),
+        (
+            RssServiceError::Parse(FeedUnread::Script(Box::new(FeedScriptFault::Incomplete {
+                script: "rank.py".to_owned(),
+                status: crate::post_processing::model::ScriptStatus::TimedOut,
+            }))),
+            "feed parse error: feed script rank.py did not complete: timed_out".to_owned(),
+        ),
+        (
+            RssServiceError::Http(FeedUnfetched::PreviewStatus(StatusCode::NOT_FOUND)),
+            "HTTP error: feed returned HTTP 404 Not Found".to_owned(),
+        ),
+        (
+            RssServiceError::Http(FeedUnfetched::Status {
+                feed_id: 7,
+                status: StatusCode::BAD_GATEWAY,
+            }),
+            "HTTP error: feed 7 returned HTTP 502 Bad Gateway".to_owned(),
+        ),
+        (
+            RssServiceError::Http(FeedUnfetched::NoRoute),
+            "HTTP error: RSS request has no route".to_owned(),
+        ),
+        (
+            RssServiceError::from(RequestFault::Url(bad)),
+            format!("HTTP error: {bad}"),
+        ),
+        (gone().into(), format!("HTTP error: {}", gone())),
+    ] {
+        assert_eq!(error.to_string(), words);
+    }
+    for (fault, words) in [
+        (
+            ItemFault::Unlinked,
+            "accepted item has no download URL".to_owned(),
+        ),
+        (
+            ItemFault::Attributes(AttributeLimit::Count),
+            format!(
+                "the item's attributes are refused: {}",
+                AttributeLimit::Count
+            ),
+        ),
+        (
+            ItemFault::Cancelled,
+            "scheduled RSS sync cancelled".to_owned(),
+        ),
+        (
+            ItemFault::Fetch(RssServiceError::Http(FeedUnfetched::NoRoute)),
+            "failed to fetch item: HTTP error: RSS request has no route".to_owned(),
+        ),
+        (
+            ItemFault::Status(StatusCode::FORBIDDEN),
+            "failed to fetch item: HTTP 403 Forbidden".to_owned(),
+        ),
+        (ItemFault::Seal(gone()), gone().to_string()),
+    ] {
+        assert_eq!(fault.to_string(), words);
+    }
 }

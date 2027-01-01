@@ -25,13 +25,19 @@ use weaver_server_core::auth::{
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::jobs::ids::JobId;
-use weaver_server_core::operations::metrics::PipelineMetrics;
+use weaver_server_core::jobs::model::HistoryStatus;
+use weaver_server_core::operations::metrics::{ExtractionRejectionClass, PipelineMetrics};
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::model::{Config, SharedConfig};
 use weaver_server_core::{
     JobInfo, JobStatus, MetricsSnapshot, Par3MetricsSnapshot, SharedPipelineState,
 };
 
+use weaver_server_core::jobs::duplicate::{
+    DuplicateAdmissionMetric, DuplicateAdmissionStatus, SemanticDuplicateLifecycleEvent,
+    SemanticDuplicateLifecycleMetric, SubmissionOrigin,
+};
+use weaver_server_core::operations::disk::{StorageKind, StorageRoot};
 use weaver_server_core::operations::instrumentation as instr;
 
 fn auth_test_router(db: Database, auth_cache: LoginAuthCache) -> Router {
@@ -91,12 +97,21 @@ fn login_body(username: &str, password: &str) -> Body {
 }
 
 fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
+    job_files_test_router(db, handle, None)
+}
+
+// `job_nzb_test_router` of a server that runs `torrents`.
+fn job_files_test_router(
+    db: Database,
+    handle: SchedulerHandle,
+    torrents: Option<weaver_server_core::torrents::service::TorrentService>,
+) -> Router {
     let auth_cache = LoginAuthCache::default();
     let api_key_cache = ApiKeyCache::default();
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key("session-token"),
         id: 9_998,
-        scope: "admin".to_string(),
+        scope: CallerScope::Admin,
     });
     let session_token = SessionToken(Arc::new("browser-session-token".to_string()));
     let request_auth = RequestAuthContext {
@@ -105,6 +120,7 @@ fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
         api_key_cache: api_key_cache.clone(),
         session_token: session_token.clone(),
         security: Arc::new(weaver_server_core::security::RuntimeSecurityConfig::default()),
+        oauth: Default::default(),
     };
 
     Router::new()
@@ -117,6 +133,7 @@ fn job_nzb_test_router(db: Database, handle: SchedulerHandle) -> Router {
             post(jobs::job_output_file_download_handler),
         )
         .layer(super::compression_layer())
+        .layer(Extension(jobs::JobTorrents(torrents)))
         .layer(Extension(handle))
         .layer(Extension(db))
         .layer(Extension(auth_cache))
@@ -149,23 +166,39 @@ fn drone_metadata(drone_id: &str) -> Vec<(String, String)> {
 
 fn nzbget_history_row(
     job_id: u64,
-    status: &str,
+    status: HistoryStatus,
     completed_at: i64,
     metadata: Option<Vec<(String, String)>>,
 ) -> weaver_server_core::JobHistoryRow {
     weaver_server_core::JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id,
         job_hash: None,
         name: format!("History.Release.{job_id}"),
-        status: status.to_string(),
-        error_message: (status == "failed").then(|| "article failures".to_string()),
+        status,
+        failure_cause: (status == HistoryStatus::Failed)
+            .then(|| weaver_server_core::jobs::job_failure::JobFailureCode::MissingArticles.into()),
+        error_message: (status == HistoryStatus::Failed).then(|| "article failures".to_string()),
         total_bytes: 456,
-        downloaded_bytes: if status == "complete" { 456 } else { 100 },
+        downloaded_bytes: if status == HistoryStatus::Complete {
+            456
+        } else {
+            100
+        },
         optional_recovery_bytes: 0,
         optional_recovery_downloaded_bytes: 0,
-        failed_bytes: if status == "failed" { 356 } else { 0 },
-        health: if status == "failed" { 100 } else { 1000 },
+        failed_bytes: if status == HistoryStatus::Failed {
+            356
+        } else {
+            0
+        },
+        health: if status == HistoryStatus::Failed {
+            100
+        } else {
+            1000
+        },
         category: Some("tv".into()),
         output_dir: Some(format!("/downloads/tv/History.Release.{job_id}")),
         nzb_path: None,
@@ -271,7 +304,7 @@ fn nzbget_test_router_with_base_url(
     api_key_cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key("session-token"),
         id: 9_999,
-        scope: "admin".to_string(),
+        scope: CallerScope::Admin,
     });
     let rss = weaver_server_api::RssService::new(handle.clone(), config.clone(), db.clone());
     let watch_folder = weaver_server_core::watch_folder::WatchFolderService::new(
@@ -327,12 +360,12 @@ async fn post_nzbget_xmlrpc(app: Router, body: &str, auth_value: &str) -> (Statu
     (status, String::from_utf8(body.to_vec()).unwrap())
 }
 
-fn api_key_cache(raw_key: &str, scope: &str) -> ApiKeyCache {
+fn api_key_cache(raw_key: &str, scope: CallerScope) -> ApiKeyCache {
     let cache = ApiKeyCache::default();
     cache.upsert(ApiKeyAuthRow {
         key_hash: hash_api_key(raw_key),
         id: 42,
-        scope: scope.to_string(),
+        scope,
     });
     cache
 }
@@ -416,6 +449,9 @@ fn nzbget_test_job(
     metadata: Vec<(String, String)>,
 ) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -438,6 +474,8 @@ fn nzbget_test_job(
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 2,
         completed_files: 1,
@@ -450,6 +488,7 @@ fn nzbget_test_job(
         category: Some("tv".into()),
         metadata: metadata.into(),
         output_dir: Some("/downloads/tv/Silver.Horizon".into()),
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -549,6 +588,7 @@ async fn auth_status_payload(app: Router) -> serde_json::Value {
         .unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     let body = to_bytes(response.into_body(), usize::MAX).await.unwrap();
+    crate::http::json_response::tests::written_as_before(&body);
     serde_json::from_slice(&body).unwrap()
 }
 
@@ -886,6 +926,9 @@ fn populated_metrics_snapshot() -> MetricsSnapshot {
 
 fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: weaver_server_core::Protocol::Nzb,
         job_id: JobId(job_id),
         job_hash: None,
@@ -904,6 +947,8 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 2,
         health: 999,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: Vec::new(),
         total_files: 0,
         completed_files: 0,
@@ -916,6 +961,7 @@ fn sample_job(job_id: u64, name: &str, status: JobStatus) -> JobInfo {
         category: Some("tv".into()),
         metadata: Default::default(),
         output_dir: None,
+        failure_cause: None,
         error: None,
         download_wait_reason: None,
         download_retry_at_epoch_ms: None,
@@ -1016,8 +1062,7 @@ fn sample_script_runs() -> weaver_server_core::post_processing::run_metrics::Scr
 
 fn sample_schedules() -> weaver_server_core::bandwidth::schedule_metrics::ScheduleMetricsSnapshot {
     use weaver_server_core::bandwidth::schedule_metrics::{
-        ActionKind, ActionOutcome, Evaluator, HoldReason, ReplayReason, RuleMetrics,
-        ScheduleMetricsSnapshot,
+        ActionKind, ActionOutcome, Evaluator, ReplayReason, RuleMetrics, ScheduleMetricsSnapshot,
     };
     ScheduleMetricsSnapshot {
         evaluations: 120,
@@ -1047,7 +1092,7 @@ fn sample_schedules() -> weaver_server_core::bandwidth::schedule_metrics::Schedu
             .collect(),
         replays: ReplayReason::ALL.into_iter().map(|r| (r, 1)).collect(),
         clock_jumps: Evaluator::ALL.into_iter().map(|e| (e, 1)).collect(),
-        hold: Some(HoldReason::ActionFailed),
+        hold: Some(weaver_server_core::jobs::control::ScheduleHoldReason::ActionFailed),
         rules_by_action: ActionKind::ALL.into_iter().map(|a| (a, 1, 1)).collect(),
         rules: vec![RuleMetrics {
             id: "night-limit".into(),
@@ -1069,7 +1114,7 @@ fn sample_network() -> weaver_server_core::proxies::network_metrics::NetworkMetr
     NetworkMetricsSnapshot {
         legs: vec![
             LegMetrics {
-                consumer: "server:7".into(),
+                consumer: weaver_server_core::proxies::Consumer::Server(7),
                 position: 0,
                 egress_id: 2,
                 live: true,
@@ -1083,7 +1128,7 @@ fn sample_network() -> weaver_server_core::proxies::network_metrics::NetworkMetr
                 rungs: RungStateLabel::ALL.to_vec(),
             },
             LegMetrics {
-                consumer: "server:7".into(),
+                consumer: weaver_server_core::proxies::Consumer::Server(7),
                 position: 1,
                 egress_id: 0,
                 live: false,
@@ -1193,6 +1238,26 @@ fn sample_dns() -> weaver_server_core::proxies::network_metrics::tunnel::DnsMetr
         wires: WireKind::ALL.into_iter().zip([7, 5, 3]).collect(),
         trust: TrustOutcome::ALL.into_iter().zip([9, 6, 8, 1]).collect(),
         dnssec_queries: 11,
+    }
+}
+
+fn sample_i2p_browsing()
+-> weaver_server_core::proxies::network_metrics::tunnel::BrowsingMetricsSnapshot {
+    use weaver_server_core::proxies::network_metrics::tunnel::{
+        BrowsingAnswer, BrowsingBytes, BrowsingMetricsSnapshot, BrowsingRefusal, BrowsingRequest,
+        BrowsingStream,
+    };
+    BrowsingMetricsSnapshot {
+        accepted: 9,
+        open: 2,
+        requests: BrowsingRequest::ALL.into_iter().zip([7, 5]).collect(),
+        streams: BrowsingStream::ALL.into_iter().zip([8, 4, 2]).collect(),
+        answers: vec![
+            (BrowsingAnswer::Opened, 8, 9000),
+            (BrowsingAnswer::Reused, 4, 1200),
+        ],
+        refusals: BrowsingRefusal::ALL.into_iter().map(|r| (r, 3)).collect(),
+        bytes: BrowsingBytes::ALL.into_iter().zip([10, 2048]).collect(),
     }
 }
 
@@ -1354,7 +1419,7 @@ fn sample_server_metrics() -> instr::ServerMetricsSnapshot {
             .flat_map(|outcome| {
                 [true, false].into_iter().map(move |recovery| {
                     instr::ServerAttemptCount {
-                        outcome: outcome.as_str(),
+                        outcome: *outcome,
                         recovery,
                         // Distinct per cell so a mis-keyed label shows up as a
                         // wrong value rather than a coincidental match.
@@ -1372,36 +1437,36 @@ fn sample_server_metrics() -> instr::ServerMetricsSnapshot {
 fn sample_job_lifecycle() -> instr::JobLifecycleMetricsSnapshot {
     instr::JobLifecycleMetricsSnapshot {
         submitted: vec![instr::JobSubmissionCount {
-            origin: "api",
+            origin: SubmissionOrigin::Api,
             category: "tv".to_string(),
             count: 5,
         }],
         finished: vec![instr::JobFinishCount {
-            result: "complete",
+            result: instr::JobResultKind::Complete,
             category: "tv".to_string(),
             count: 4,
         }],
         job_duration: instr::JobResultKind::ALL
             .iter()
-            .map(|result| (result.as_str(), sample_histogram()))
+            .map(|result| (*result, sample_histogram()))
             .collect(),
         stage_duration: instr::JobStageKind::ALL
             .iter()
-            .map(|stage| (stage.as_str(), sample_histogram()))
+            .map(|stage| (*stage, sample_histogram()))
             .collect(),
         verifications: instr::VerificationOutcomeKind::ALL
             .iter()
-            .map(|outcome| (outcome.as_str(), 3u64))
+            .map(|outcome| (*outcome, 3u64))
             .collect(),
         repairs: instr::StageOutcomeKind::ALL
             .iter()
-            .map(|outcome| (outcome.as_str(), 2u64))
+            .map(|outcome| (*outcome, 2u64))
             .collect(),
         repair_slices_repaired_total: 17,
         jobs_repaired_total: 0,
         extractions: instr::StageOutcomeKind::ALL
             .iter()
-            .map(|outcome| (outcome.as_str(), 1u64))
+            .map(|outcome| (*outcome, 1u64))
             .collect(),
         files_missing_total: 6,
         missing_segments_total: 61,
@@ -1419,7 +1484,7 @@ fn sample_pipeline_histograms() -> instr::PipelineHistogramsSnapshot {
 
 fn sample_db_runtime() -> instr::DbRuntimeMetricsSnapshot {
     instr::DbRuntimeMetricsSnapshot {
-        engine: "sqlite",
+        engine: weaver_server_core::persistence::sql_runtime::SqlEngine::Sqlite,
         concurrency: 1,
         in_flight: 2,
         blocked_submissions_total: 9,
@@ -1457,13 +1522,13 @@ fn sample_process_metrics() -> instr::ProcessMetricsSnapshot {
 fn sample_disk_space() -> Vec<instr::DiskSpaceSnapshot> {
     vec![
         instr::DiskSpaceSnapshot {
-            role: "data",
+            role: StorageRoot::Data,
             path: "/var/lib/weaver".to_string(),
             total_bytes: 1_000_000,
             available_bytes: 400_000,
         },
         instr::DiskSpaceSnapshot {
-            role: "complete",
+            role: StorageRoot::Complete,
             path: "/var/lib/weaver/complete".to_string(),
             total_bytes: 2_000_000,
             available_bytes: 50_000,
@@ -1475,7 +1540,7 @@ fn sample_volumes() -> Vec<instr::VolumeSnapshot> {
     vec![
         instr::VolumeSnapshot {
             label: "/mnt/nas".to_string(),
-            kind: "network",
+            kind: StorageKind::Network,
             device: Some(41),
             written_bytes: 8_000_000,
             write_nanos: 2_500_000_000,
@@ -1543,7 +1608,7 @@ fn sample_volumes() -> Vec<instr::VolumeSnapshot> {
         // no buffer limits yet.
         instr::VolumeSnapshot {
             label: "/mnt/scratch".to_string(),
-            kind: "unknown",
+            kind: StorageKind::Unknown,
             device: None,
             written_bytes: 0,
             write_nanos: 0,
@@ -1745,10 +1810,31 @@ fn sample_dht_counts() -> weaver_server_core::torrents::metrics::dht::DhtSnapsho
     dht
 }
 
+fn sample_i2p_dht() -> weaver_server_core::torrents::metrics::i2p_dht::I2pDhtSnapshot {
+    use weaver_server_core::torrents::metrics::dht::DhtQuery;
+    use weaver_server_core::torrents::metrics::i2p_dht::{
+        I2pDhtBindFailed, I2pDhtDropped, I2pDhtSnapshot,
+    };
+
+    let mut i2p_dht = I2pDhtSnapshot {
+        nodes: 12,
+        lookups: 13,
+        peers_found: 14,
+        ..I2pDhtSnapshot::default()
+    };
+    i2p_dht.sent[DhtQuery::GetPeers as usize] = 15;
+    i2p_dht.answered[DhtQuery::Ping as usize] = 16;
+    i2p_dht.received[DhtQuery::AnnouncePeer as usize] = 17;
+    i2p_dht.dropped[I2pDhtDropped::RawQuery as usize] = 18;
+    i2p_dht.bind_failed[I2pDhtBindFailed::PortTaken as usize] = 19;
+    i2p_dht
+}
+
 fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMetrics {
     use weaver_server_core::torrents::metrics::{
-        FetchOutcome, Published, SeedingGoal, SeedingSeries, SessionSeries, TorrentEvent,
-        TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason, UtpStatsSnapshot,
+        FetchOutcome, PeerSendTotals, Published, SeedingGoal, SeedingSeries, SendTime,
+        SessionSeries, TorrentEvent, TorrentMetrics, TorrentSeries, TrackerSeries, UtpCloseReason,
+        UtpStatsSnapshot,
     };
     use weaver_server_core::torrents::metrics::{
         SetupRole, WebRtcFamily, WebRtcMetric, WebRtcPool,
@@ -1771,6 +1857,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         }),
         downloaded_bytes: 5000,
         uploaded_bytes: 12_500,
+        start: Default::default(),
         hash_failed_bytes: 1024,
         redundant_bytes: 16,
         active_seconds: 900,
@@ -1782,7 +1869,12 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         peers_established: 6,
         peers_connecting: 2,
         peer_seeders: 1,
-        leg: Some(("torrent:category:3".into(), 1)),
+        leg: Some((
+            weaver_server_core::proxies::Consumer::Torrent(
+                weaver_server_core::proxies::TorrentScope::Category(3),
+            ),
+            1,
+        )),
         fetch: None,
         seeding: SeedingSeries {
             goals: vec![
@@ -1828,6 +1920,7 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         pieces: None,
         downloaded_bytes: 0,
         uploaded_bytes: 0,
+        start: Default::default(),
         hash_failed_bytes: 0,
         redundant_bytes: 0,
         active_seconds: 12,
@@ -1933,9 +2026,23 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
             ("utp", "v6", [0, 0, 0, 0, 0, 0]),
         ],
         dht: Some((150, 20, 6)),
+        peer_sends: PeerSendTotals {
+            granted: 110,
+            capped: 111,
+            failed: 112,
+            asked: std::num::NonZeroU32::new(16_777_216),
+            smallest: Some(4_194_304),
+            largest: Some(16_777_216),
+            time: Some(SendTime {
+                busy: std::time::Duration::from_millis(2_500),
+                send_buffer: std::time::Duration::from_millis(1_500),
+                receive_window: std::time::Duration::from_millis(500),
+            }),
+        },
         swarm: sample_swarm(),
         trackers: sample_trackers(),
         dht_counts: sample_dht_counts(),
+        i2p_dht: Some(sample_i2p_dht()),
         webrtc: vec![
             (WebRtcMetric::Event("offers_sent"), 4),
             (WebRtcMetric::Open, 2),
@@ -2148,13 +2255,30 @@ fn fully_populated_render() -> String {
     let jobs = vec![sample_job(42, "Silver Horizon", JobStatus::Downloading)];
     let server_health = vec![sample_server_health()];
     let transfers = vec![sample_transfer_snapshot()];
-    let duplicates = [("api", "accepted", 3u64)];
-    let lifecycle = [("promoted", 2u64)];
-    let rejections = [("unsafe_path", 1u64), ("ratio", 2u64)];
+    let duplicates = [DuplicateAdmissionMetric {
+        origin: SubmissionOrigin::Api,
+        status: DuplicateAdmissionStatus::Accepted,
+        count: 3,
+    }];
+    let lifecycle = [SemanticDuplicateLifecycleMetric {
+        event: SemanticDuplicateLifecycleEvent::Promote,
+        count: 2,
+    }];
+    let rejections = [
+        (ExtractionRejectionClass::ContentPolicy, 1u64),
+        (ExtractionRejectionClass::Ratio, 2u64),
+    ];
     let post_processing = sample_post_processing_metrics();
     let script_runs = sample_script_runs();
     let schedules = sample_schedules();
     let network = sample_network();
+    let i2p = i2p_router_metrics::sample_i2p();
+    let i2p_events = [(
+        weaver_server_core::proxies::network_metrics::i2p::events::Role::Serving,
+        std::sync::Arc::new(
+            weaver_server_core::proxies::network_metrics::i2p::events::Events::new(),
+        ),
+    )];
     let tunnel = sample_tunnel();
     let dns = sample_dns();
     let speed_tests = sample_speed_tests();
@@ -2163,6 +2287,7 @@ fn fully_populated_render() -> String {
 
     let mut input = metrics::PrometheusRenderInput::new(&snapshot, &block);
     input.jobs = &jobs;
+    input.lane_held_articles = &[(JobId(42), 3)];
     input.server_health = &server_health;
     input.server_transfers = &transfers;
     input.egress_transfers = &transfers;
@@ -2173,8 +2298,12 @@ fn fully_populated_render() -> String {
     input.script_runs = Some(&script_runs);
     input.schedules = Some(&schedules);
     input.network = Some(&network);
+    input.i2p = Some(&i2p);
+    input.i2p_events = &i2p_events;
     input.tunnel = Some(&tunnel);
     input.dns = Some(&dns);
+    let i2p_browsing = sample_i2p_browsing();
+    input.i2p_browsing = Some(&i2p_browsing);
     input.speed_tests = Some(&speed_tests);
     input.torrents = Some(&torrents);
     // The fixture's seeding torrent has series of its own only under `All`.
@@ -2210,16 +2339,26 @@ fn compress_request_body(encoding: &str, payload: &[u8]) -> Vec<u8> {
     }
 }
 
+mod announce_tests;
+mod device_session;
 mod graphql_handler_tests;
 mod graphql_socket_tests;
+mod i2p_router_metrics;
+mod i2p_site_held;
 mod nzbget_history_ended_rows;
 mod nzbget_history_parse_cache;
 mod nzbget_version_uses_jsonrpc;
+pub(in crate::http) mod oauth_linking;
+mod oidc_sign_in;
+mod other_devices;
 mod refusal_tests;
 mod renders_prometheus_metrics_for;
 mod restart_handler_tests;
 mod setup_handler_tests;
+mod sign_in_steps;
 mod torrent_graphql;
+mod torrent_import_tests;
+mod torrent_output_files;
 mod upload_nzb_tests;
 mod upload_torrent_tests;
 
@@ -2244,6 +2383,7 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         api_key_cache: ApiKeyCache::default(),
         session_token: SessionToken(Arc::new("fixture-process-token".to_string())),
         security,
+        oauth: Default::default(),
     };
     let router = Router::new()
         .route("/api/backup/create", post(backup::backup_create_handler))
@@ -2277,7 +2417,7 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
     db.insert_api_key(
         "fixture-readonly",
         &hash_api_key("fixture-readonly-key"),
-        "readonly",
+        CallerScope::Read,
     )
     .unwrap();
     let readonly = router
@@ -2308,6 +2448,7 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
         created_at: now - 3_600,
         expires_at: now + 3_600,
         revoked_at: None,
+        sign_in: weaver_server_core::auth::SignInMethod::Password,
     })
     .unwrap();
     let expired = router
@@ -2318,4 +2459,43 @@ async fn stored_backup_create_challenges_only_expired_administrators() {
     let payload: serde_json::Value =
         serde_json::from_slice(&to_bytes(expired.into_body(), usize::MAX).await.unwrap()).unwrap();
     assert_eq!(payload["code"], "REAUTH_REQUIRED");
+}
+
+// The code `createApiKey` is refused with for the browser that holds `cookie`,
+// and none when the key is made.
+async fn key_refused(
+    db: &Database,
+    security: &RuntimeSecurityConfig,
+    cookie: &str,
+) -> Option<String> {
+    let schema =
+        weaver_server_api::context::apply_graphql_query_guards(graphql_turbo::Schema::build(
+            weaver_server_api::QueryRoot::default(),
+            weaver_server_api::MutationRoot::default(),
+            weaver_server_api::SubscriptionRoot::default(),
+        ))
+        .data(db.clone())
+        .data(security.clone())
+        .data(ApiKeyCache::default())
+        .finish()
+        .unwrap();
+    let request = graphql_turbo::Request::new(
+        r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#,
+    )
+    .data(CallerScope::Admin)
+    .data(weaver_server_api_core::auth::CallerIdentity::Jwt(
+        session_hash(cookie),
+    ));
+    let response = schema.execute(request).await;
+    response
+        .errors
+        .first()
+        .map(|error| match error.extensions().get("code") {
+            Some(graphql_turbo::Value::String(code)) => code.clone(),
+            other => panic!("a code, not {other:?}"),
+        })
+}
+
+fn session_hash(cookie: &str) -> [u8; 32] {
+    hash_api_key(cookie.strip_prefix("weaver_session=").unwrap())
 }

@@ -6,23 +6,19 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_no_errors};
-use async_graphql::Value;
+use graphql_turbo::Value;
 
 // The first error's sentence and its `extensions.code`.
-fn refusal(resp: &async_graphql::Response) -> (String, Option<String>) {
+fn refusal(resp: &graphql_turbo::Response) -> (String, Option<String>) {
     let error = resp.errors.first().expect("an error");
-    let code = error
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"))
-        .and_then(|code| match code {
-            Value::String(code) => Some(code.clone()),
-            _ => None,
-        });
+    let code = error.extensions().get("code").and_then(|code| match code {
+        Value::String(code) => Some(code.clone()),
+        _ => None,
+    });
     (error.message.clone(), code)
 }
 
-fn assert_refusal(resp: &async_graphql::Response, message: &str, code: &str) {
+fn assert_refusal(resp: &graphql_turbo::Response, message: &str, code: &str) {
     assert_eq!(refusal(resp), (message.to_string(), Some(code.to_string())));
 }
 
@@ -195,14 +191,8 @@ async fn an_open_bind_under_strict_security_is_strict_security() {
 }
 
 // The first error's `extensions.code` and `extensions.reason`.
-fn bound(resp: &async_graphql::Response) -> (Option<Value>, Option<Value>) {
-    let extensions = resp
-        .errors
-        .first()
-        .expect("an error")
-        .extensions
-        .as_ref()
-        .expect("extensions");
+fn bound(resp: &graphql_turbo::Response) -> (Option<Value>, Option<Value>) {
+    let extensions = resp.errors.first().expect("an error").extensions();
     (
         extensions.get("code").cloned(),
         extensions.get("reason").cloned(),

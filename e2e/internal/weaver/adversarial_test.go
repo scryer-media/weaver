@@ -131,7 +131,7 @@ func TestEveryAdversarialScenarioCarriesAValidContract(t *testing.T) {
 		if !strings.HasPrefix(tc.Scenario.Slug, "adv-") {
 			t.Errorf("%s carries an adversarial object outside the adv- namespace", tc.Scenario.Slug)
 		}
-		if tc.Spec.Outcome == "failed" && tc.Spec.ErrorContains == "" && tc.Spec.FailureKind == "" {
+		if tc.Spec.Outcome == "failed" && tc.Spec.ErrorContains == "" && tc.Spec.FailureCause == "" {
 			t.Errorf("%s fails without naming the verdict it expects", tc.Scenario.Slug)
 		}
 		if tc.Spec.RejectionMetric != "" && tc.Spec.BudgetRefusals == 0 {
@@ -223,7 +223,7 @@ func TestParseAdversarialSpec(t *testing.T) {
 	for _, raw := range []string{
 		`{"adversarial":{"group":"loose","outcome":"failed"}}`,
 		`{"adversarial":{"group":"default","outcome":"hangs"}}`,
-		`{"adversarial":{"group":"default","outcome":"success","failureKind":"unpack"}}`,
+		`{"adversarial":{"group":"default","outcome":"success","failureCause":"extraction_limit"}}`,
 		`{"adversarial":{"group":"default","outcome":"success","escapePaths":["tmp/x"]}}`,
 	} {
 		if _, _, err := parseAdversarialSpec([]byte(raw)); err == nil {

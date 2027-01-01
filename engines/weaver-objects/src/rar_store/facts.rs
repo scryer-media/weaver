@@ -26,8 +26,8 @@ use unrar_rs::{
     MemberKeying, RarVolumeFacts, RarVolumeHeaderEncryption, RarVolumeMemberEncryptionFacts,
 };
 use weaver_graph::{
-    ByteRange, Coverage, Durable, Facts, Give, Kind, Object, RestoreError, Sealed, Take,
-    VolumeIndex,
+    ByteRange, Coverage, Durable, Facts, Give, Kind, Object, PartsFault, RestoreError, Sealed,
+    Take, VolumeIndex,
 };
 
 use super::walk::Block;
@@ -35,6 +35,7 @@ use super::{Entry, Lock, Out, Piece, RarStore, Volume};
 use crate::crypt::{Chain, Padding};
 use crate::kept::Kept;
 use crate::runs::{CrcRuns, KeptRun};
+use crate::span_end;
 
 #[derive(Serialize, Deserialize)]
 pub(super) struct StoreFacts<V = Sealed<VolumeFacts>> {
@@ -205,13 +206,13 @@ impl Durable for StoreFacts {
     // 5: each member's CRC runs and its parts'.
     const VERSION: u16 = 5;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.volumes
             .iter()
             .try_for_each(|volume| take.sealed(volume))
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.volumes
             .iter_mut()
             .try_for_each(|volume| give.sealed(volume))
@@ -231,11 +232,11 @@ struct Four(StoreFacts);
 impl Durable for Four {
     const VERSION: u16 = 4;
 
-    fn parts(&self, take: &mut Take) -> Result<(), String> {
+    fn parts(&self, take: &mut Take) -> Result<(), PartsFault> {
         self.0.parts(take)
     }
 
-    fn restore_parts(&mut self, give: &mut Give) -> Result<(), String> {
+    fn restore_parts(&mut self, give: &mut Give) -> Result<(), PartsFault> {
         self.0.restore_parts(give)
     }
 
@@ -387,15 +388,21 @@ pub(super) fn restored(facts: &Facts) -> Result<RarStore, RestoreError> {
         volume.closed = found.closed;
         volume.kept = found.kept;
         volume.front = found.front;
-        volume.walk.blocks = found.headers.as_ref().map_or_else(Vec::new, |headers| {
-            headers
-                .members
-                .iter()
-                .map(|member| Block {
-                    data: ByteRange::at(member.data_offset, member.data_size),
+        volume.walk.blocks = found
+            .headers
+            .iter()
+            .flat_map(|headers| &headers.members)
+            .map(|member| {
+                let end = span_end(member.data_offset, member.data_size)?;
+                Some(Block {
+                    data: ByteRange::new(member.data_offset, end),
                 })
-                .collect()
-        });
+            })
+            .collect::<Option<_>>()
+            .ok_or(RestoreError::Impossible {
+                kind: Kind::RarStore,
+                reason: "a member whose data ends past any position",
+            })?;
         volume.walk.restore(found.headers);
         volume.walk.ended = found.ended;
         volume.walk.locked = found.locked;
@@ -812,5 +819,29 @@ mod cache_tests {
         assert_eq!(decoded.entries[0].name, "payload.bin");
         assert!(decoded.volumes[0].get().kept.verified(prefix));
         assert!(restore(&repaired).is_ok());
+    }
+
+    // Kept headers whose data ends past any position are no state the store
+    // was ever in.
+    #[test]
+    fn kept_headers_whose_data_ends_past_any_position_are_refused() {
+        let bytes = include_bytes!("tests/rar-facts-v3.msgpack");
+        let mut facts = Facts {
+            kind: Kind::RarStore,
+            version: 3,
+            bytes: bytes.to_vec(),
+            parts: Vec::new(),
+        };
+        let mut kept: StoreFacts<VolumeFacts> = facts.read(Kind::RarStore).unwrap();
+        let headers = kept.volumes[0].headers.as_mut().unwrap();
+        headers.members[0].data_size = u64::MAX;
+        facts.bytes = Facts::of(Kind::RarStore, &kept).bytes;
+        assert!(matches!(
+            restored(&facts),
+            Err(RestoreError::Impossible {
+                kind: Kind::RarStore,
+                ..
+            })
+        ));
     }
 }

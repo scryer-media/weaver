@@ -1,0 +1,263 @@
+{
+  "active": {
+    "message": "Aktiv"
+  },
+  "addPaused": {
+    "message": "Lägg till pausad"
+  },
+  "added": {
+    "message": "Tillagd"
+  },
+  "address": {
+    "message": "Weaver-adress"
+  },
+  "addressMismatch": {
+    "message": "Weaver använder en annan adress"
+  },
+  "alreadyAdded": {
+    "message": "Redan tillagd"
+  },
+  "ask": {
+    "message": "Fråga…"
+  },
+  "askFirst": {
+    "message": "Fråga före sändning"
+  },
+  "back": {
+    "message": "Tillbaka"
+  },
+  "browsing": {
+    "message": "I2P-surfning"
+  },
+  "browsingOff": {
+    "message": "Av i Weaver"
+  },
+  "cancel": {
+    "message": "Avbryt"
+  },
+  "cancelled": {
+    "message": "Avbruten"
+  },
+  "catchClicks": {
+    "message": "Skicka klick på .i2p-webbplatser till Weaver"
+  },
+  "catching": {
+    "message": "Fångst av klick"
+  },
+  "catchingNotLinked": {
+    "message": "Inte länkad"
+  },
+  "catchingSwitchedOff": {
+    "message": "Avstängd"
+  },
+  "category": {
+    "message": "Kategori"
+  },
+  "controlledElsewhere": {
+    "message": "Proxyn styrs från annat håll"
+  },
+  "duplicateBlocked": {
+    "message": "Dubblett blockerad"
+  },
+  "edit": {
+    "message": "Redigera"
+  },
+  "extDescription": {
+    "message": "I2P-webbplatser och nedladdningar via din Weaver"
+  },
+  "failed": {
+    "message": "Misslyckades"
+  },
+  "fetchFailed": {
+    "message": "Kunde inte hämtas"
+  },
+  "fetching": {
+    "message": "Hämtar"
+  },
+  "finished": {
+    "message": "Klar"
+  },
+  "forbidden": {
+    "message": "Tillåts inte av Weaver"
+  },
+  "host": {
+    "message": "Värd"
+  },
+  "interrupted": {
+    "message": "Avbruten"
+  },
+  "invalid": {
+    "message": "Inte giltigt"
+  },
+  "limit": {
+    "message": "Gräns"
+  },
+  "link": {
+    "message": "Koppla"
+  },
+  "linkEnded": {
+    "message": "Weaver avslutade länkningen"
+  },
+  "linked": {
+    "message": "Länkad"
+  },
+  "linksOnPage": {
+    "message": "Länkar på den här sidan"
+  },
+  "loading": {
+    "message": "Läser in"
+  },
+  "loginRefused": {
+    "message": "Inloggning nekad"
+  },
+  "newPassword": {
+    "message": "Nytt lösenord"
+  },
+  "newPasswordConfirm": {
+    "message": "Det nuvarande lösenordet slutar fungera."
+  },
+  "noAnswer": {
+    "message": "Kan inte nås"
+  },
+  "noLimit": {
+    "message": "Ingen gräns"
+  },
+  "noLinks": {
+    "message": "Inga länkar"
+  },
+  "noRecent": {
+    "message": "Inget skickat"
+  },
+  "none": {
+    "message": "Ingen"
+  },
+  "notADownload": {
+    "message": "Inte en torrent eller NZB"
+  },
+  "notALink": {
+    "message": "Inte en nedladdningslänk"
+  },
+  "notConfigured": {
+    "message": "Inte konfigurerad"
+  },
+  "notLinked": {
+    "message": "Inte länkad till en Weaver"
+  },
+  "notListening": {
+    "message": "Lyssnar inte"
+  },
+  "notPausable": {
+    "message": "En NZB kan inte läggas till pausad"
+  },
+  "notWeaver": {
+    "message": "Ingen Weaver på den här adressen"
+  },
+  "notifyEnds": {
+    "message": "Meddela när en hämtning blir klar eller misslyckas"
+  },
+  "off": {
+    "message": "Av"
+  },
+  "on": {
+    "message": "På"
+  },
+  "options": {
+    "message": "Inställningar"
+  },
+  "otherDevicesOff": {
+    "message": "Andra enheter är av i Weaver"
+  },
+  "pageUnreadable": {
+    "message": "Sidan kan inte läsas"
+  },
+  "password": {
+    "message": "Lösenord"
+  },
+  "pauseAll": {
+    "message": "Pausa Weaver"
+  },
+  "pauseFor": {
+    "message": "Pausa i"
+  },
+  "paused": {
+    "message": "Pausad"
+  },
+  "permissionDenied": {
+    "message": "Åtkomst till webbplatsen tillåts inte"
+  },
+  "port": {
+    "message": "Port"
+  },
+  "queued": {
+    "message": "Köade"
+  },
+  "recent": {
+    "message": "Senaste"
+  },
+  "redirectedAway": {
+    "message": "Omdirigerad till en annan webbplats"
+  },
+  "refused": {
+    "message": "Nekad"
+  },
+  "required": {
+    "message": "Krävs"
+  },
+  "resumeAll": {
+    "message": "Återuppta alla"
+  },
+  "resumesAt": {
+    "message": "Återupptas"
+  },
+  "save": {
+    "message": "Spara"
+  },
+  "saved": {
+    "message": "Sparat"
+  },
+  "send": {
+    "message": "Skicka"
+  },
+  "sendAll": {
+    "message": "Skicka alla"
+  },
+  "sendPaused": {
+    "message": "Skicka pausad"
+  },
+  "sendTab": {
+    "message": "Skicka den här fliken"
+  },
+  "sendToWeaver": {
+    "message": "Skicka till Weaver"
+  },
+  "sending": {
+    "message": "Skickar"
+  },
+  "siteRefused": {
+    "message": "Nekad av webbplatsen"
+  },
+  "speed": {
+    "message": "Hastighet"
+  },
+  "timedOut": {
+    "message": "Tidsgränsen nåddes"
+  },
+  "tooLarge": {
+    "message": "För stort"
+  },
+  "tooMany": {
+    "message": "För många på en gång"
+  },
+  "torrentsOff": {
+    "message": "Torrenter är av i Weaver"
+  },
+  "unlink": {
+    "message": "Koppla bort"
+  },
+  "unlinkedHereOnly": {
+    "message": "Bortkopplad endast här"
+  },
+  "username": {
+    "message": "Användarnamn"
+  }
+}

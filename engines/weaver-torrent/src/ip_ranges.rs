@@ -171,7 +171,7 @@ impl IpRanges {
     pub async fn load_from_url(clients: &dyn crate::HttpClients, url: &str) -> Result<Self> {
         let parsed_url = Url::parse(url).context("failed to parse URL")?;
 
-        if parsed_url.scheme() == "file" {
+        if weaver_model::UrlScheme::of(parsed_url.scheme()) == weaver_model::UrlScheme::File {
             let path = parsed_url
                 .to_file_path()
                 .ok()
@@ -179,18 +179,17 @@ impl IpRanges {
             return Self::load_from_file(path).await;
         }
 
-        let response = clients
-            .client(None, &crate::ClientShape::FETCH)
-            .context("error building HTTP(S) client")?
-            .get(parsed_url)
-            .send()
+        let response = crate::reply::fetch(clients, &parsed_url)
             .await
             .context("error fetching list")?;
         if !response.status().is_success() {
             anyhow::bail!("error fetching list: HTTP {}", response.status());
         }
 
-        let mut reader = StreamReader::new(response.bytes_stream().map_err(std::io::Error::other));
+        let chunks = futures::stream::try_unfold(response, |mut response| async move {
+            Ok::<_, anyhow::Error>(response.chunk().await?.map(|chunk| (chunk, response)))
+        });
+        let mut reader = StreamReader::new(Box::pin(chunks.map_err(std::io::Error::other)));
         let bl = Self::create_from_stream(&mut reader).await?;
         Ok(bl)
     }

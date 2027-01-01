@@ -587,8 +587,7 @@ test("the route editor has no speed test of its own: the speed test page runs ev
       exact: true,
     });
     await editor.waitFor();
-    // A server's route splits its connections, and says so above the legs and on each one.
-    await editor.getByText(/^Split up to 20 connections/).waitFor();
+    // A server's route splits its connections, and says so on each leg.
     await editor
       .getByText(/^Target: /)
       .first()
@@ -709,6 +708,32 @@ test("Default outbound is tested for bandwidth only, and its run is named for it
       .locator('main [data-row-id="2"]')
       .filter({ hasText: "Default outbound" })
       .waitFor();
+    assert.equal(errors.length, 0, errors.join("\n"));
+  } finally {
+    await page.close();
+  }
+});
+
+test("the test opens on the first route that is not blocked, and a blocked route reads as blocked", async () => {
+  const { page, errors } = await open("?blocked", "Speed test");
+  try {
+    await page.getByTestId("flow-leg-1-IDLE").waitFor();
+    assert.equal(
+      await page
+        .getByRole("button", { name: "Route", exact: true })
+        .textContent(),
+      "news.fixture.invalid",
+    );
+    await page.getByRole("button", { name: "Route", exact: true }).click();
+    await page
+      .getByRole("menuitemradio", { name: "Default outbound", exact: true })
+      .click();
+    await page.getByTestId("flow-leg-1-IDLE").waitFor({ state: "detached" });
+    assert.equal(await page.getByTestId("flow-leg-0-BLOCKED").count(), 1);
+    assert.equal(
+      await page.getByText("share moved", { exact: true }).count(),
+      0,
+    );
     assert.equal(errors.length, 0, errors.join("\n"));
   } finally {
     await page.close();

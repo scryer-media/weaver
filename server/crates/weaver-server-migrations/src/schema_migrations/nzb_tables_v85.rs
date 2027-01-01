@@ -29,6 +29,7 @@
 // reads its stored NZB once more and stores the outline it reads.
 
 use std::collections::BTreeMap;
+use weaver_server_db::persistence::store_fault::StoreTask;
 
 use sqlx::SqlitePool;
 use weaver_server_db::persistence::StateError;
@@ -95,12 +96,16 @@ pub async fn move_nzbs_in_committed_batches(pool: &SqlitePool) -> Result<(), Sta
 
 // A move that runs before its migration's transaction, a batch at a time,
 // each batch committed: this migration's NZBs, migration 159's history
-// attributes and migration 160's duplicate candidates' attributes.
+// attributes, migration 160's duplicate candidates' attributes, the causes of
+// older failures (see `failure_causes_v200`) and the older kinds of event
+// (see `event_kinds_v200`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum CommittedBatches {
     Nzbs(NzbSource),
     HistoryAttributes,
     CandidateAttributes,
+    FailureCauses,
+    EventKinds,
 }
 
 #[expect(
@@ -116,7 +121,7 @@ pub async fn run_committed_batches(
         let mut tx = pool
             .begin()
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(error.into()))?;
         let conn = &mut SqlConn::Sqlite(&mut tx);
         let moved = match batches {
             CommittedBatches::Nzbs(source) => {
@@ -136,10 +141,22 @@ pub async fn run_committed_batches(
                 };
                 super::candidate_attributes_v160::move_page(conn, from).await?
             }
+            // The migration has not renamed the column yet.
+            CommittedBatches::FailureCauses => {
+                super::failure_causes_v200::code_history_page(
+                    conn,
+                    "failure_kind",
+                    after.unwrap_or(i64::MIN),
+                )
+                .await?
+            }
+            CommittedBatches::EventKinds => {
+                super::event_kinds_v200::rename_page(conn, after.unwrap_or(i64::MIN)).await?
+            }
         };
         tx.commit()
             .await
-            .map_err(|error| StateError::Database(error.to_string()))?;
+            .map_err(|error| StateError::Database(error.into()))?;
         match moved {
             Some(last) => after = Some(last),
             None => return Ok(()),
@@ -245,7 +262,7 @@ async fn compress_outlines(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
             if row.i64("file_index")? != files.len() as i64 {
                 continue;
             }
-            let Ok(groups) = serde_json::from_str(&row.text("groups")?) else {
+            let Ok(groups) = weaver_json::from_str(&row.text("groups")?) else {
                 tracing::warn!(
                     job_id,
                     "a job's stored NZB outline could not be read and was not kept"
@@ -269,7 +286,7 @@ async fn compress_outlines(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
                 .collect::<Result<Vec<_>, StateError>>()
         })
         .await
-        .map_err(|error| StateError::Database(format!("outline compression failed: {error}")))??;
+        .map_err(|error| StateError::task_ended(StoreTask::OutlineCompression, error))??;
         if blobs.is_empty() {
             continue;
         }

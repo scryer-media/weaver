@@ -5,21 +5,25 @@
 // the tree and the namespace writer to its files, and the assembly writes
 // nothing.
 
-use crate::history::nzbget_state::HistoryNzbgetStateQueries;
 use crate::history::queries::HistoryQueries;
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use weaver_server_db::persistence::StateError;
+use weaver_server_db::persistence::WriteLabel;
+use weaver_server_db::persistence::store_fault::StoreFault;
+use weaver_server_disk::store::Location;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_graph::{ByteRange, Kind, MemberId, Provenance};
 
 use super::*;
-use crate::history::HistoryFailureKind;
+use crate::jobs::job_failure::JobFailureCode;
 use crate::jobs::model::JobStatus;
 use crate::pipeline::PipelineEvent;
 use crate::pipeline::download::queue::DownloadQueue;
 use crate::pipeline::graph::engine::echo::{Echoes, HEADER, SIGNATURE};
-use crate::pipeline::graph::engine::{Heard, Said};
+use crate::pipeline::graph::engine::{CheckpointFault, Heard, Said};
 use crate::pipeline::graph::root::phase::RootPhase;
 use crate::pipeline::graph::status::{Delivered, Delivery};
 use crate::pipeline::tests::engines::harness::{
@@ -32,15 +36,17 @@ use crate::pipeline::{
     DecodeResult, DecodedChunk, Pipeline, SegmentEncoding, SegmentSource, SegmentTerminalState,
     YencLayoutAssertions,
 };
+use crate::torrents::usenet_sources::UsenetSourceQueries;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 
-// A file delivered under the name it wanted.
-fn delivered(name: &str, depth: u32, whole: bool) -> Delivered {
+// A file of `length` bytes delivered under the name it wanted.
+fn delivered(name: &str, depth: u32, whole: bool, length: usize) -> Delivered {
     Delivered {
         name: name.to_string(),
         from: name.to_string(),
         depth,
         whole,
+        length: Some(length as u64),
         crc32: None,
     }
 }
@@ -60,7 +66,7 @@ async fn graph_job(
     .await;
     assert!(pipeline.graph_jobs.contains_key(&job_id));
     let working_dir = pipeline.jobs[&job_id].working_dir.clone();
-    (pipeline, working_dir)
+    (pipeline, working_dir.into_local().unwrap())
 }
 
 // Article `ordinal` of file `index` as the decoder hands it over, one
@@ -176,7 +182,7 @@ fn member_file(pipeline: &Pipeline, job_id: JobId, member: u32) -> Option<PathBu
         .member_files()
         .into_iter()
         .find(|(id, _)| *id == MemberId(member))
-        .map(|(_, path)| path)
+        .map(|(_, path)| path.into_local().unwrap())
 }
 
 // The assembly never saw a byte of the file.
@@ -356,14 +362,15 @@ async fn a_failed_release_starts_with_no_graph_handle_open() {
     *crate::pipeline::health::BEFORE_FAILED_RELEASE
         .lock()
         .unwrap() = Some(Box::new(
-        move |dir: &std::path::Path, graph: Option<&job::GraphJob>| {
-            *heard.lock().unwrap() = Some((
-                dir.to_path_buf(),
-                graph.map(|graph| graph.writer().open_files()),
-            ));
+        move |dir: &weaver_server_disk::store::Location, graph: Option<&job::GraphJob>| {
+            *heard.lock().unwrap() =
+                Some((dir.clone(), graph.map(|graph| graph.writer().open_files())));
         },
     ));
-    pipeline.fail_job(job_id, "the post failed it".to_string());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("the post failed it"),
+    );
     let (dir, open) = seen
         .lock()
         .unwrap()
@@ -375,6 +382,50 @@ async fn a_failed_release_starts_with_no_graph_handle_open() {
 
     let released = pipeline.failed_release_rx.recv().await.unwrap();
     pipeline.handle_failed_job_released(released);
+    retire_pipeline_database(pipeline).await;
+}
+
+// A failed job whose staged file finds its name taken in the working
+// directory keeps both, and says so among its events.
+#[tokio::test]
+async fn a_failed_job_says_what_of_its_delivery_stays_staged() {
+    use weaver_server_base::events::model::StagedLeft;
+    let temp_dir = tempfile::tempdir().unwrap();
+    let job_id = JobId(92_041);
+    let data = payload(2 * ARTICLE, 6);
+    let posts = vec![Post::plain("lantern.bin", data)];
+    let (mut pipeline, working_dir) = graph_job(&temp_dir, job_id, &posts).await;
+    let staging = temp_dir.path().join("staged");
+    std::fs::create_dir_all(&staging).unwrap();
+    std::fs::create_dir_all(&working_dir).unwrap();
+    std::fs::write(staging.join("extra.bin"), b"staged").unwrap();
+    std::fs::write(working_dir.join("extra.bin"), b"worked").unwrap();
+    pipeline.jobs.get_mut(&job_id).unwrap().staging_dir =
+        Some(weaver_server_disk::store::Location::local(&staging));
+    let mut events = pipeline.event_tx.subscribe();
+
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("the post failed it"),
+    );
+    let released = pipeline.failed_release_rx.recv().await.unwrap();
+    pipeline.handle_failed_job_released(released);
+
+    let mut said = Vec::new();
+    while let Ok(event) = events.try_recv() {
+        match event {
+            PipelineEvent::StagedDeliveryLeft { job_id: id, left } if id == job_id => {
+                said.push(left);
+            }
+            _ => {}
+        }
+    }
+    assert_eq!(said, [StagedLeft::NamesTaken { entries: 1 }]);
+    assert_eq!(std::fs::read(staging.join("extra.bin")).unwrap(), b"staged");
+    assert_eq!(
+        std::fs::read(working_dir.join("extra.bin")).unwrap(),
+        b"worked"
+    );
     retire_pipeline_database(pipeline).await;
 }
 
@@ -602,7 +653,7 @@ async fn a_hex_named_member_bound_by_its_prefix_is_renamed_and_its_file_moves() 
     let (entered, waiting) = tokio::sync::oneshot::channel();
     pipeline
         .db
-        .try_queue_write("hold_member_rename_checkpoint", move |_| {
+        .try_queue_write(WriteLabel::Test, move |_| {
             let _ = entered.send(());
             let _ = held.recv();
             Ok(())
@@ -855,7 +906,9 @@ async fn a_checkpoint_error_queued_before_resume_cannot_pause_the_resumed_job() 
         heard: Heard::CheckpointBlocked {
             control: control.clone(),
             revision,
-            error: "fixture storage failure".into(),
+            fault: CheckpointFault::Write(Arc::new(StateError::Database(StoreFault::injected(
+                "fixture storage failure",
+            )))),
         },
     };
     pipeline.graph_run_said(error(revision));
@@ -883,8 +936,8 @@ async fn a_blocked_checkpoint_of_a_job_outside_the_pipeline_goes_to_it() {
     struct Blocked(std::sync::Mutex<Vec<String>>);
     impl Hears for Blocked {
         fn said(&self, said: Said, _slots: usize) {
-            if let Heard::CheckpointBlocked { error, .. } = said.heard {
-                self.0.lock().unwrap().push(error);
+            if let Heard::CheckpointBlocked { fault, .. } = said.heard {
+                self.0.lock().unwrap().push(fault.to_string());
             }
         }
 
@@ -905,10 +958,15 @@ async fn a_blocked_checkpoint_of_a_job_outside_the_pipeline_goes_to_it() {
         heard: Heard::CheckpointBlocked {
             control: Default::default(),
             revision: 0,
-            error: "fixture storage failure".into(),
+            fault: CheckpointFault::Write(Arc::new(StateError::Database(StoreFault::injected(
+                "fixture storage failure",
+            )))),
         },
     });
-    assert_eq!(*heard.0.lock().unwrap(), ["fixture storage failure"]);
+    assert_eq!(
+        *heard.0.lock().unwrap(),
+        ["database error: fixture storage failure"]
+    );
     assert!(!pipeline.jobs.contains_key(&outside));
     pipeline.graph_outside.leave(outside.0);
     retire_pipeline_database(pipeline).await;
@@ -973,7 +1031,9 @@ async fn a_graph_job_kept_across_a_pause_holds_its_extraction_clock() {
         heard: Heard::CheckpointBlocked {
             control: control.clone(),
             revision,
-            error: "fixture storage failure".into(),
+            fault: CheckpointFault::Write(Arc::new(StateError::Database(StoreFault::injected(
+                "fixture storage failure",
+            )))),
         },
     });
     assert_eq!(pipeline.jobs[&job_id].status, JobStatus::Paused);
@@ -1081,7 +1141,7 @@ async fn a_closed_checkpoint_writer_pauses_with_an_actionable_error() {
     let (sent, received) = tokio::sync::oneshot::channel();
     pipeline
         .db
-        .try_queue_write("capture_detached_writer", move |db| {
+        .try_queue_write(WriteLabel::Test, move |db| {
             assert!(sent.send(db.clone()).is_ok());
             Ok(())
         })
@@ -1092,13 +1152,10 @@ async fn a_closed_checkpoint_writer_pauses_with_an_actionable_error() {
         let said = pipeline.graph_runs.recv().await.unwrap();
         pipeline.graph_run_said(said);
     }
-    assert!(
-        pipeline.jobs[&job_id]
-            .failure_error
-            .as_deref()
-            .unwrap()
-            .contains("Checkpoint could not be persisted")
-    );
+    assert!(matches!(
+        pipeline.jobs[&job_id].failure_error,
+        Some(crate::jobs::hold::JobFault::CheckpointUnwritten(_))
+    ));
     assert!(working_dir.exists());
     pipeline.db = db;
     retire_pipeline_database(pipeline).await;
@@ -1209,7 +1266,10 @@ async fn repair_only_retirement(cancel: bool) {
             _ => panic!("expected cancellation archive reply"),
         }
     } else {
-        pipeline.fail_job(job_id, "namespace move collision".into());
+        pipeline.fail_job(
+            job_id,
+            crate::jobs::job_failure::JobFailure::unclassified("namespace move collision"),
+        );
     }
     assert!(
         pipeline.retiring_graph_jobs.contains_key(&job_id),
@@ -1255,7 +1315,11 @@ async fn repeated_failure_keeps_worker_ownership_and_releases_once() {
     echo_engines(&mut pipeline, job_id, 1);
     decode(&mut pipeline, job_id, &posts, 0, 0, true).await;
     assert!(pipeline.graph_jobs[&job_id].awaits_mail());
-    pipeline.transition_postprocessing_status(job_id, JobStatus::Extracting, None);
+    pipeline.transition_postprocessing_status(
+        job_id,
+        JobStatus::Extracting,
+        crate::pipeline::RuntimeRow::Kept,
+    );
     assert_eq!(
         pipeline
             .metrics
@@ -1263,8 +1327,14 @@ async fn repeated_failure_keeps_worker_ownership_and_releases_once() {
             .load(std::sync::atomic::Ordering::Relaxed),
         1
     );
-    pipeline.fail_job(job_id, "first failure".into());
-    pipeline.fail_job(job_id, "late failure".into());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("first failure"),
+    );
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("late failure"),
+    );
     assert_eq!(
         pipeline
             .metrics
@@ -1275,10 +1345,10 @@ async fn repeated_failure_keeps_worker_ownership_and_releases_once() {
     assert!(pipeline.pending_graph_terminals.contains_key(&job_id));
     assert!(!pipeline.releasing_failed_jobs.contains(&job_id));
     assert!(working_dir.exists());
-    assert_eq!(
-        pipeline.jobs[&job_id].failure_error.as_deref(),
-        Some("first failure")
-    );
+    assert!(matches!(
+        &pipeline.jobs[&job_id].failure_error,
+        Some(crate::jobs::hold::JobFault::Failed(failure)) if failure == &crate::jobs::job_failure::JobFailure::unclassified("first failure")
+    ));
     let retired = &pipeline.retiring_graph_jobs[&job_id];
     let node = retired.tree().engines()[0];
     let generation = retired.runs().generation(node).unwrap();
@@ -1295,7 +1365,10 @@ async fn repeated_failure_keeps_worker_ownership_and_releases_once() {
     }
     assert!(!pipeline.pending_graph_terminals.contains_key(&job_id));
     assert!(pipeline.releasing_failed_jobs.contains(&job_id));
-    pipeline.fail_job(job_id, "cleanup raced".into());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("cleanup raced"),
+    );
     crate::pipeline::tests::settle_failed_releases(&mut pipeline).await;
     assert!(!pipeline.releasing_failed_jobs.contains(&job_id));
     assert!(pipeline.failed_release_rx.try_recv().is_err());
@@ -1371,7 +1444,7 @@ async fn shutdown_hears_cancelled_graph_workers_before_finishing_cancellation() 
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        crate::jobs::model::HistoryStatus::Cancelled
     );
     let mut cancelled = 0;
     while let Ok(event) = events.try_recv() {
@@ -1405,7 +1478,10 @@ async fn cancel_held_failure(ack_before_archive: bool) {
         }));
     decode(&mut pipeline, job_id, &posts, 0, 0, true).await;
     gate.started().await;
-    pipeline.fail_job(job_id, "failure before operator cancellation".into());
+    pipeline.fail_job(
+        job_id,
+        crate::jobs::job_failure::JobFailure::unclassified("failure before operator cancellation"),
+    );
     pipeline.report_all_for_test();
     let handle =
         crate::SchedulerHandle::new(pipeline.event_tx.clone(), pipeline.shared_state.clone());
@@ -1471,7 +1547,7 @@ async fn cancel_held_failure(ack_before_archive: bool) {
             .unwrap()
             .unwrap()
             .status,
-        "cancelled"
+        crate::jobs::model::HistoryStatus::Cancelled
     );
     handle.redownload_job(job_id).await.unwrap();
     pipeline.apply_queue_intents().await;
@@ -1519,6 +1595,17 @@ async fn an_archive_handed_to_its_engine_writes_what_the_engine_read() {
 // unpack.
 #[tokio::test]
 async fn a_delivery_with_a_damaged_member_settles_to_partial() {
+    settles_to_partial(false).await;
+}
+
+// With cross-seeds of finished jobs on, the same delivery keeps its whole
+// files for one, each with its length, in the write that records it.
+#[tokio::test]
+async fn a_delivery_keeps_its_whole_files_for_a_cross_seed() {
+    settles_to_partial(true).await;
+}
+
+async fn settles_to_partial(cross_seeds: bool) {
     let temp_dir = tempfile::tempdir().unwrap();
     let job_id = JobId(92_009);
     let bodies = [payload(2 * ARTICLE + 9, 11), payload(ARTICLE - 3, 12)];
@@ -1536,6 +1623,11 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
     decode_all(&mut pipeline, job_id, &posts, 0).await;
     decode_all(&mut pipeline, job_id, &posts, 1).await;
     drain_runs(&mut pipeline, job_id).await;
+    {
+        let torrent = &mut pipeline.config.write().await.torrent;
+        torrent.enabled = true;
+        torrent.cross_seed_usenet_jobs = cross_seeds;
+    }
 
     assert_eq!(
         pipeline.graph_delivery(job_id),
@@ -1549,11 +1641,12 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
             unmade: Vec::new(),
             removed: Vec::new(),
             files: vec![
-                delivered("echo-0.mkv", 1, true),
-                delivered("echo-1.mkv", 1, true),
-                delivered("lantern.dat", 0, false),
+                delivered("echo-0.mkv", 1, true, bodies[0].len()),
+                delivered("echo-1.mkv", 1, true, bodies[1].len()),
+                delivered("lantern.dat", 0, false, 2 * ARTICLE),
             ],
             password_given: false,
+            articles_lost: false,
         })
     );
     assert_eq!(
@@ -1604,11 +1697,18 @@ async fn a_delivery_with_a_damaged_member_settles_to_partial() {
         listed,
         std::collections::HashSet::from(["lantern.dat".to_string()])
     );
-    let states = pipeline.db.nzbget_history_states(&[job_id.0]).unwrap();
-    assert_eq!(
-        states[&job_id.0].failure_kind,
-        Some(HistoryFailureKind::Unpack)
-    );
+    let row = pipeline.db.get_job_history(job_id.0).unwrap().unwrap();
+    assert_eq!(row.failure_code(), Some(JobFailureCode::FilesDamaged));
+    let kept = pipeline.db.usenet_source(job_id).unwrap();
+    let kept = kept.map(|source| {
+        let files = source.files.into_iter();
+        files
+            .map(|file| (file.path, file.length))
+            .collect::<Vec<_>>()
+    });
+    let whole = [("echo-0.mkv", &bodies[0]), ("echo-1.mkv", &bodies[1])]
+        .map(|(name, body)| (name.to_string(), body.len() as u64));
+    assert_eq!(kept, cross_seeds.then(|| whole.to_vec()));
     retire_pipeline_database(pipeline).await;
 }
 
@@ -1669,11 +1769,8 @@ async fn a_partial_delivery_restarted_after_its_move_stays_partial() {
         (row.status.as_str(), row.error_message.as_deref()),
         ("partial", Some("delivered in part; damaged: lantern.dat"))
     );
-    let states = restored.db.nzbget_history_states(&[job_id.0]).unwrap();
-    assert_eq!(
-        states[&job_id.0].failure_kind,
-        Some(HistoryFailureKind::Unpack)
-    );
+    let row = restored.db.get_job_history(job_id.0).unwrap().unwrap();
+    assert_eq!(row.failure_code(), Some(JobFailureCode::FilesDamaged));
     retire_pipeline_database(restored).await;
 }
 
@@ -2047,7 +2144,7 @@ async fn a_restart_parks_the_volume_again_from_the_objects_wants() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2110,7 +2207,7 @@ async fn a_restart_reads_a_recovery_volume_after_the_restore_and_writes_nothing(
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2185,7 +2282,7 @@ async fn a_restart_fetches_again_what_a_recovery_volume_cannot_read_back() {
             paused_resume_status: None,
             paused_resume_download_state: None,
             paused_resume_post_state: None,
-            working_dir,
+            working_dir: Location::local(working_dir),
             restart: None,
         })
         .await
@@ -2320,7 +2417,7 @@ async fn a_declared_size_below_a_later_part_delivers_or_fails_by_its_bytes() {
             false => (JobStatus::Complete, Vec::new()),
             true => (
                 JobStatus::Failed {
-                    error: String::new(),
+                    error: crate::jobs::job_failure::JobFailure::unclassified(""),
                 },
                 vec![(
                     MemberId(0),
@@ -2442,9 +2539,13 @@ async fn a_graph_job_renamed_halfway_keeps_its_working_folder() {
     let (mut pipeline, dir) = graph_job(&temp_dir, job_id, &posts).await;
     // The add path stamps the marker with the job id; the harness leaves it
     // empty, which would refuse any move for a reason other than the graph.
-    crate::jobs::working_dir::stamp_working_dir(&pipeline.intermediate_dir, &dir, job_id)
-        .await
-        .unwrap();
+    crate::jobs::working_dir::stamp_working_dir(
+        &pipeline.intermediate_dir,
+        &Location::local(&dir),
+        job_id,
+    )
+    .await
+    .unwrap();
     for ordinal in 0..2 {
         decode(&mut pipeline, job_id, &posts, 0, ordinal, true).await;
     }

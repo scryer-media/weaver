@@ -108,6 +108,14 @@ export function PwaProvider({ children }: { children: ReactNode }) {
 
     const handleControllerChange = () => {
       if (!reloadingRef.current) {
+        // The first worker took this page over after it had loaded: what
+        // the page fetched without it is handed over to be kept.
+        navigator.serviceWorker.controller?.postMessage({
+          type: "KEEP_LOADED",
+          urls: performance
+            .getEntriesByType("resource")
+            .map((entry) => entry.name),
+        });
         return;
       }
       window.location.reload();

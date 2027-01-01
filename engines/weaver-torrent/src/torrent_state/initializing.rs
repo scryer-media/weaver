@@ -289,11 +289,15 @@ impl TorrentStateInitializing {
     /// state and waits its turn to (libtorrent's torrent waiting for an
     /// `active_checking` slot is in `checking_files` already); one that
     /// starts from a checkpoint or from saved pieces that hold up does not.
+    /// A check that trusts nothing saved has no saved state to be past: it
+    /// is one from its start (libtorrent `torrent::force_recheck` sets
+    /// `checking_files` itself).
     pub(crate) fn is_reading_pieces(&self) -> bool {
-        matches!(
-            self.check.load(Ordering::Acquire),
-            CHECK_WAITING | CHECK_READING
-        )
+        match self.check.load(Ordering::Acquire) {
+            CHECK_WAITING | CHECK_READING => true,
+            CHECK_STARTED => self.full_check,
+            _ => false,
+        }
     }
 
     async fn validate_fastresume(
@@ -346,13 +350,12 @@ impl TorrentStateInitializing {
                 }
 
                 // For all the remaining pieces we claim we have, validate them with decreasing probability.
-                let queue = queue
-                    .iter_ones()
-                    .sample(&mut rand::rng(), MAX_FASTRESUME_CHECKS);
+                let mut rng = crate::random::system();
+                let queue = queue.iter_ones().sample(&mut rng, MAX_FASTRESUME_CHECKS);
 
                 for (tmp_id, piece_id) in queue.into_iter().enumerate() {
                     let denom: u32 = (tmp_id + 1).min(50).try_into().unwrap();
-                    if rand::rng().random_ratio(1, denom) {
+                    if rng.random_ratio(1, denom) {
                         to_validate.set(piece_id, true);
                     }
                 }
@@ -731,7 +734,7 @@ impl TorrentStateInitializing {
         let paused = TorrentStatePaused {
             shared: self.shared.clone(),
             metadata: self.metadata.clone(),
-            files: self.files.take()?,
+            files: self.files.take()?.into(),
             chunk_tracker,
             streams: Arc::new(Default::default()),
             // The list stays here until the state changes; see
@@ -1183,6 +1186,47 @@ mod tests {
             go.send(())?;
             handle.wait_until_initialized().await?;
             assert!(matches!(handle.stats().state, TorrentStatsState::Paused));
+            session.stop().await;
+            Ok(())
+        }
+
+        // A check of every piece has no saved state to read first, so it
+        // reads as checking from its start, before it waits its turn: one
+        // asked for, and begun, never reads as a torrent reading its resume
+        // data.
+        #[tokio::test(flavor = "multi_thread")]
+        async fn a_check_of_every_piece_reads_as_checking_from_its_start() -> anyhow::Result<()> {
+            let name = "every_piece_reads_as_checking";
+            let t = TestTorrent::new(name, 8 * 1024, 1024).await?;
+            let out = TempDir::with_prefix(name)?;
+            let session =
+                Session::new_with_opts(out.path().into(), isolated_session_opts(false)).await?;
+            let handle = session
+                .add_torrent(
+                    AddTorrent::from_bytes(t.torrent.clone()),
+                    Some(AddTorrentOptions {
+                        storage_factory: Some(MemoryStorageFactory::default().clone_box()),
+                        paused: true,
+                        ..Default::default()
+                    }),
+                )
+                .await?
+                .into_handle()
+                .context("expected a handle")?;
+            handle.wait_until_initialized().await?;
+            session.forget_for_recheck(&handle).await?;
+            let check = handle
+                .with_state(|state| match state {
+                    crate::ManagedTorrentState::Initializing(init) => Some(init.clone()),
+                    _ => None,
+                })
+                .context("the torrent is not left to check")?;
+            assert!(check.try_start_check());
+            assert!(matches!(
+                handle.stats().state,
+                TorrentStatsState::Initializing { checking: true, .. }
+            ));
+            check.finish_check();
             session.stop().await;
             Ok(())
         }
@@ -1957,12 +2001,20 @@ mod tests {
             door.forgets_fail.store(true, Ordering::Release);
             door.open();
             let refused = forgetting.await?.unwrap_err();
-            assert!(
-                format!("{refused:#}").contains("the pieces are not forgotten"),
-                "{refused:#}"
+            // The storage's own error, with what was being done, and the
+            // one the torrent says it stopped on.
+            let crate::RunFault::NotForgotten(refused) = refused else {
+                panic!("{refused:?}");
+            };
+            assert_eq!(
+                format!("{refused:#}"),
+                "the storage did not forget its pieces: the pieces are not forgotten"
             );
             assert!(
-                handle.with_state(|state| matches!(state, crate::ManagedTorrentState::Error(_))),
+                handle.with_state(|state| matches!(
+                    state,
+                    crate::ManagedTorrentState::Error(error) if Arc::ptr_eq(error, &refused)
+                )),
                 "the torrent is not in error"
             );
             assert!(matches!(handle.stats().state, TorrentStatsState::Error));

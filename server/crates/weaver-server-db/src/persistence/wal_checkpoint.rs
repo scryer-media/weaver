@@ -42,6 +42,7 @@
 // one each. After the read ends, the next request copies the backlog and the
 // write after that checkpoint restarts the WAL.
 
+use crate::persistence::store_fault::{CheckpointConnectionFault, OpenFault};
 use std::ffi::{c_char, c_int, c_void};
 use std::path::PathBuf;
 use std::sync::Mutex;
@@ -52,6 +53,7 @@ use std::time::{Duration, Instant};
 use sqlx::sqlite::{SqliteConnectOptions, SqliteConnection};
 use sqlx::{ConnectOptions, Connection};
 use tokio::sync::{Notify, watch};
+use weaver_server_disk::store::{Disk, Location};
 
 use crate::persistence::StateError;
 use weaver_server_base::operations::instrumentation::{
@@ -469,7 +471,7 @@ impl WalCheckpointer {
                 {
                     Ok(runtime) => runtime,
                     Err(error) => {
-                        let _ = ready_tx.send(Err(error.to_string()));
+                        let _ = ready_tx.send(Err(CheckpointConnectionFault::Runtime(error)));
                         return;
                     }
                 };
@@ -480,24 +482,20 @@ impl WalCheckpointer {
                             run(signal, connection, &wal_path).await;
                         }
                         Err(error) => {
-                            let _ = ready_tx.send(Err(error.to_string()));
+                            let _ = ready_tx.send(Err(CheckpointConnectionFault::Connect(error)));
                         }
                     }
                 });
                 // No write can wait on a task that is gone.
                 signal.completed.send_replace(u64::MAX);
             })
-            .map_err(|error| {
-                StateError::Database(format!("cannot start the WAL checkpoint task: {error}"))
-            })?;
-        let ready = ready_rx.await.unwrap_or_else(|_| {
-            Err("the WAL checkpoint task stopped before it opened".to_string())
-        });
+            .map_err(OpenFault::CheckpointTask)?;
+        let ready = ready_rx
+            .await
+            .unwrap_or(Err(CheckpointConnectionFault::Stopped));
         if let Err(error) = ready {
             let _ = thread.join();
-            return Err(StateError::Database(format!(
-                "cannot open the WAL checkpoint connection: {error}"
-            )));
+            return Err(OpenFault::CheckpointConnection(error).into());
         }
         Ok(Self {
             signal,
@@ -645,8 +643,8 @@ fn record_pass(
     metrics
         .copied_frames
         .store(u64::from(copied), Ordering::Relaxed);
-    if let Ok(file) = std::fs::metadata(wal_path) {
-        metrics.wal_bytes.store(file.len(), Ordering::Relaxed);
+    if let Ok(file) = Disk::local().stat_blocking(&Location::local(wal_path)) {
+        metrics.wal_bytes.store(file.len, Ordering::Relaxed);
     }
     if elapsed >= SLOW_PASS {
         tracing::warn!(

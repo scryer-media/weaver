@@ -48,13 +48,18 @@ impl PeerStates {
     /// The connection to `handle` opens: whether its first bitfield shows
     /// the super-seed view, `on` read once. A peer shown it is owed every
     /// piece when super-seeding ends before its first two are handed; one
-    /// shown what we have is never written it again.
+    /// shown what we have is never written it again. From here on the peer
+    /// is told of each piece we complete ([`Self::announce_have`]), so what
+    /// we have is read after this.
     pub fn first_bitfield(&self, handle: PeerHandle, on: impl Fn() -> bool) -> bool {
         let _held = self.super_seeding.lock();
         let on = on();
-        if on {
-            self.with_live_mut(handle, "first_bitfield", |live| live.super_seed_shown());
-        }
+        self.with_live_mut(handle, "first_bitfield", |live| {
+            live.open();
+            if on {
+                live.super_seed_shown();
+            }
+        });
         on
     }
 
@@ -125,7 +130,7 @@ impl PeerStates {
         replace: Option<ValidPieceIndex>,
         lengths: &Lengths,
     ) {
-        let Some(new) = self.super_seed_pick(handle, lengths, &mut rand::rng()) else {
+        let Some(new) = self.super_seed_pick(handle, lengths, &mut crate::random::system()) else {
             return;
         };
         self.with_live_mut(handle, "super_seed", |live| {
@@ -163,7 +168,7 @@ impl PeerStates {
                         while handed.next_if(|&h| h < index).is_some() {}
                         let is_handed = handed.next_if_eq(&index).is_some();
                         while handed.next_if_eq(&index).is_some() {}
-                        if live.bitfield.get(piece.get_usize()).is_some_and(|b| *b) {
+                        if live.pieces.has(piece.get_usize()) {
                             return None;
                         }
                         let rank = if is_handed {

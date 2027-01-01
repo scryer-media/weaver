@@ -8,8 +8,10 @@ pub use weaver_server_composition::jobs::*;
 
 pub mod class;
 pub mod handle;
+pub mod hold;
 pub mod model;
 pub mod service;
+pub mod unread;
 
 pub use class::{
     AddRefusal, ByProtocol, ClassIntake, ClassRate, ClassRates, JobClass, JobClasses, Owed,

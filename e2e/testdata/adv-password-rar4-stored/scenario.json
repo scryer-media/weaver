@@ -12,7 +12,7 @@
   "adversarial": {
     "group": "default",
     "outcome": "failed",
-    "failureKind": "password",
+    "failureCause": "password_required",
     "submissions": [
       {
         "label": "absent",

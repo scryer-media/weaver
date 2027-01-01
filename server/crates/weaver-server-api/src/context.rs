@@ -1,38 +1,90 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 
-use async_graphql::{Schema, SchemaBuilder};
+use graphql_turbo::extensions::{Extension, ExtensionContext, ExtensionFactory, NextValidation};
+use graphql_turbo::{
+    BoxFuture, ErrorCode, IntWidth, Schema, SchemaBuilder, SchemaError, ServerError,
+    ValidationResult,
+};
 use weaver_nntp::pool::NntpPool;
+use weaver_server_api_core::auth::guards::ScriptRunOperations;
 use weaver_server_core::Database;
-use weaver_server_core::auth::ApiKeyCache;
+use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
+use weaver_server_core::rss::RssService;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::watch_folder::WatchFolderService;
 
-use crate::auth::LoginAuthCache;
 use crate::jobs::replay::QueueEventReplay;
 use crate::jobs::staging::StagedUploadManager;
-use crate::rss::RssService;
 use crate::schema::{MutationRoot, QueryRoot, SubscriptionRoot};
+
+pub use weaver_server_api_core::context::SystemRuntimeContext;
 
 pub type WeaverSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 pub const GRAPHQL_MAX_COMPLEXITY: usize = 512;
 pub const GRAPHQL_MAX_DEPTH: usize = 16;
 
-#[derive(Clone)]
-pub struct SystemRuntimeContext {
-    pub profile: Arc<RwLock<weaver_server_core::runtime::system_profile::SystemProfile>>,
-    pub started_at: std::time::Instant,
+// What one request may take, as released. The library's own defaults are lower
+// and would refuse requests that Weaver answers.
+const GRAPHQL_MAX_SELECTIONS: usize = 250_000;
+const GRAPHQL_MAX_INPUT_VALUES: usize = 10_000_000;
+const GRAPHQL_MAX_EXECUTION_ERRORS: usize = 100_000;
+const GRAPHQL_MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
+
+// The released answer for a document the schema refuses is a message with no
+// code, and released Scryer clients tell an older schema by that. Every other
+// code is sent as it is.
+struct UncodedRefusedDocuments;
+
+impl ExtensionFactory for UncodedRefusedDocuments {
+    fn create(&self) -> Arc<dyn Extension> {
+        Arc::new(Self)
+    }
+}
+
+impl Extension for UncodedRefusedDocuments {
+    fn validation<'a>(
+        &'a self,
+        ctx: &'a ExtensionContext<'_>,
+        next: NextValidation<'a>,
+    ) -> BoxFuture<'a, Result<ValidationResult, Vec<ServerError>>> {
+        Box::pin(async move {
+            next.run(ctx).await.map_err(|mut errors| {
+                for error in &mut errors {
+                    if matches!(error.code, Some(ErrorCode::ValidationFailed)) {
+                        error.code = None;
+                    }
+                }
+                errors
+            })
+        })
+    }
+
+    // So no field pays for a hook that does nothing.
+    fn has_resolve(&self) -> bool {
+        false
+    }
 }
 
 pub fn apply_graphql_query_guards<Query, Mutation, Subscription>(
     builder: SchemaBuilder<Query, Mutation, Subscription>,
 ) -> SchemaBuilder<Query, Mutation, Subscription> {
+    // An `Int` holds 64 bits: byte counts and ids are released as `Int`.
     let builder = builder
+        .int_width(IntWidth::Bits64)
+        .extension(UncodedRefusedDocuments)
+        .extension(ScriptRunOperations)
         .limit_complexity(GRAPHQL_MAX_COMPLEXITY)
-        .limit_depth(GRAPHQL_MAX_DEPTH);
+        .limit_depth(GRAPHQL_MAX_DEPTH)
+        .limit_selections(GRAPHQL_MAX_SELECTIONS)
+        // What a document holds was bounded only as the values it brings.
+        .limit_document_items(GRAPHQL_MAX_INPUT_VALUES)
+        .limit_input_values(GRAPHQL_MAX_INPUT_VALUES)
+        .limit_execution_errors(GRAPHQL_MAX_EXECUTION_ERRORS)
+        .limit_response_bytes(GRAPHQL_MAX_RESPONSE_BYTES);
 
     if std::env::var("WEAVER_E2E_MODE").as_deref() == Ok("1") {
         builder
@@ -89,26 +141,37 @@ pub struct SchemaContext {
     // Linked VPN provider accounts. `None` where no account can be linked
     // (tests).
     pub vpn_accounts: Option<weaver_server_core::vpn_accounts::VpnAccountsService>,
+    // The toolchains Weaver installs for scripts. `None` where there are none
+    // (tests).
+    pub script_runtimes: Option<weaver_server_core::script_runtimes::ScriptRuntimes>,
     // The posting service, built whether posting is on or off; `None` where
     // there is none (tests). Off, it reads one `EXISTS` and runs nothing.
     pub posting: Option<weaver_server_core::posting::PostingService>,
     // The torrent creation service; `None` where there is none (tests).
     pub torrent_create: Option<weaver_server_core::torrent_create::TorrentCreateService>,
+    // The operator's rules; `None` where there are none (tests).
+    pub rules: Option<Arc<weaver_server_rules_jobs::Rules>>,
+    // Signing in with an OpenID Connect provider; `None` where there is none
+    // (tests).
+    pub oidc_sign_in: Option<weaver_server_core::auth::oidc_sign_in::OidcSignIn>,
+    // The webhooks, sent for as long as this is held. `None` where none are
+    // (tests).
+    pub webhooks: Option<Arc<crate::webhooks::WebhookService>>,
 }
 
 // Render the GraphQL SDL for the public API without constructing any runtime
 // state. The release gate exports this into `api/graphql/schema.graphql` and
 // diffs it against the previous release, so it must stay free of database,
-// scheduler, or network dependencies. The query guards applied in
-// [`build_schema`] only bound complexity/depth and introspection, none of
-// which change the emitted SDL.
-pub fn export_schema_sdl() -> String {
-    let sdl = Schema::build(
+// scheduler, or network dependencies. It takes the query guards that
+// [`build_schema`] takes, whose width of `Int` the check of the schema's
+// defaults goes by.
+pub fn export_schema_sdl() -> Result<String, SchemaError> {
+    let sdl = apply_graphql_query_guards(Schema::build(
         QueryRoot::default(),
         MutationRoot::default(),
         SubscriptionRoot::default(),
-    )
-    .finish()
+    ))
+    .finish()?
     .sdl();
     let had_trailing_newline = sdl.ends_with('\n');
     let mut normalized = sdl
@@ -119,10 +182,10 @@ pub fn export_schema_sdl() -> String {
     if had_trailing_newline {
         normalized.push('\n');
     }
-    normalized
+    Ok(normalized)
 }
 
-pub fn build_schema(context: SchemaContext) -> WeaverSchema {
+pub fn build_schema(context: SchemaContext) -> Result<WeaverSchema, SchemaError> {
     let backup = crate::BackupService::new(
         context.handle.clone(),
         context.config.clone(),
@@ -136,7 +199,7 @@ pub fn build_schema(context: SchemaContext) -> WeaverSchema {
 pub fn build_schema_with_backup(
     context: SchemaContext,
     backup: crate::BackupService,
-) -> WeaverSchema {
+) -> Result<WeaverSchema, SchemaError> {
     let replay = QueueEventReplay::default();
     replay.spawn_producer(context.handle.clone(), context.config.clone());
     let history_delete_manager = crate::history::delete_ops::HistoryDeleteManager::new(
@@ -203,11 +266,18 @@ pub fn build_schema_with_backup(
     .data(context.nntp_pool)
     .data(context.usage_recorder)
     .data(context.vpn_accounts)
+    .data(context.script_runtimes)
+    .data(weaver_server_core::auth::oauth_server::OauthServer::default())
     .data(context.torrent_availability)
+    .data(weaver_server_core::auth::OneTimeCodes::default())
+    .data(weaver_server_core::auth::Passkeys::default())
     .data(replay)
     .data(history_delete_manager)
     .data(staged_upload_manager)
-    .data(speed_test);
+    .data(speed_test)
+    .data(weaver_server_core::auth::pairing::PairingService::default())
+    .data(crate::smb_discovery::SearchSlot::default())
+    .data(crate::proxies::I2pSitePasses::default());
     let mut schema = schema.data(post_processing_executor);
     if let Some(torrents) = context.torrents {
         schema = schema.data(torrents);
@@ -217,6 +287,15 @@ pub fn build_schema_with_backup(
     }
     if let Some(torrent_create) = context.torrent_create {
         schema = schema.data(torrent_create);
+    }
+    if let Some(rules) = context.rules {
+        schema = schema.data(rules);
+    }
+    if let Some(oidc_sign_in) = context.oidc_sign_in {
+        schema = schema.data(oidc_sign_in);
+    }
+    if let Some(webhooks) = context.webhooks {
+        schema = schema.data(webhooks);
     }
     schema.finish()
 }

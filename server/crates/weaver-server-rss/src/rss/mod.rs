@@ -6,4 +6,4 @@ pub mod persistence;
 pub mod queries;
 pub mod record;
 pub mod repository;
-pub use record::RssSeenDecision;
+pub use record::{FeedFetchFault, RssSeenDecision};

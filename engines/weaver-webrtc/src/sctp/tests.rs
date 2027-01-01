@@ -10,6 +10,9 @@
 //! | 9260 §§6-8 | TSN wrap, SACK gaps, duplicate removal, T3 | loss_and_reordering, retransmit_and_backoff |
 //! | 9260 §6.2 | window exhaustion, partial delivery | larger_than_window, tiny_pieces |
 //! | 9260 §7 | initial burst and reduction after loss | retransmit_and_backoff |
+//! | 9260 §7.2.1 | growth only while the window is full | slow_start_doubles_each_round_trip, an_unfilled_window_does_not_grow |
+//! | 9260 §7.2.2 | one packet per window | avoidance_adds_one_packet_each_round_trip |
+//! | 9260 §7.2.4 | a loss is decided once per send pass | a_gap_filled_later_in_the_same_batch_is_not_a_loss, a_gap_that_outlives_its_batch_is_one_loss |
 //! | 9260 §§3, 8 | heartbeat, unknown action bits, ABORT | controls_and_limits |
 //! | 9260 §9 | ordered shutdown, timer guard | reset_then_shutdown |
 //! | 8261 | one DTLS association, no address negotiation | pion_init_and_checksum |
@@ -616,7 +619,7 @@ fn retransmit_and_backoff() {
     }
     assert_eq!(packet(&mut a, now), dropped);
     let mut deadline = a.deadline().unwrap();
-    for _ in 0..4 {
+    for _ in 0..5 {
         a.timeout(deadline);
         assert_eq!(packet(&mut a, deadline), dropped);
         let next = a.deadline().unwrap();
@@ -649,11 +652,11 @@ fn window_probes_do_not_spend_the_loss_budget() {
     }
     put32(&mut sack, 20, 32768);
     a.receive(&mut sack, now);
+    // It is lost once more, and what follows it shows that.
     assert_eq!(packet(&mut a, now), probe);
-    now = a.deadline().unwrap();
-    a.timeout(now);
-    assert_eq!(transfer(&mut a, &mut b, now), probe);
     transfer(&mut a, &mut b, now);
+    transfer(&mut b, &mut a, now);
+    assert_eq!(transfer(&mut a, &mut b, now), probe);
     transfer(&mut b, &mut a, now);
     assert_eq!(b.read().unwrap(), "pending");
     assert!(a.tx.empty());
@@ -734,21 +737,215 @@ fn data_probe_grows_only_the_confirmed_path_and_retries_at_base_size() {
     }
 }
 
+struct Sent {
+    len: usize,
+    /// Of the first chunk.
+    tsn: Tsn,
+    lost: bool,
+}
+
+/// Send what `a` holds until all of it has arrived, 20 ms each way. `lose`
+/// is asked about every datagram from `a`.
+fn carry(
+    a: &mut Association,
+    b: &mut Association,
+    now: &mut Instant,
+    mut lose: impl FnMut(&[u8]) -> bool,
+) -> Vec<Sent> {
+    let mut sent = Vec::new();
+    let mut buf = [0; 1500];
+    while !a.tx.empty() {
+        let mut arriving = Vec::new();
+        while let Some(n) = a.transmit(&mut buf, *now) {
+            let lost = lose(&buf[..n]);
+            sent.push(Sent {
+                len: n,
+                tsn: Tsn(u32_at(&buf, 16)),
+                lost,
+            });
+            if !lost {
+                arriving.push(buf[..n].to_vec());
+            }
+        }
+        *now += Duration::from_millis(20);
+        let mut answers = Vec::new();
+        for mut datagram in arriving {
+            b.receive(&mut datagram, *now);
+            answers.extend(next_packet(b, *now));
+            while b.read().is_some() {}
+        }
+        if let Some(at) = b.deadline() {
+            *now = at.max(*now);
+            b.timeout(*now);
+        }
+        answers.extend(std::iter::from_fn(|| next_packet(b, *now)));
+        *now += Duration::from_millis(20);
+        if answers.is_empty() {
+            *now = a.deadline().unwrap().max(*now);
+            a.timeout(*now);
+        }
+        for mut answer in answers {
+            a.receive(&mut answer, *now);
+        }
+    }
+    sent
+}
+
 #[test]
-fn lost_probe_does_not_enable_large_datagrams() {
-    let now = Instant::now();
+fn a_path_that_loses_each_probe_keeps_the_base_size() {
+    let mut now = Instant::now();
     let (mut a, mut b) = pair(now, true);
-    assert!(a.write(Bytes::from(vec![1; 8192])).is_none());
+    let mut sent = Vec::new();
+    for _ in 0..3 {
+        assert!(a.write(Bytes::from(vec![1; 60 * 1024])).is_none());
+        sent.extend(carry(&mut a, &mut b, &mut now, |datagram| {
+            datagram.len() > MTU
+        }));
+    }
+    // One at a time, each chunk of one is sent again before the next.
+    let probes: Vec<_> = (0..sent.len()).filter(|&i| sent[i].len > MTU).collect();
+    assert_eq!(probes.len(), 3);
+    for (i, &probe) in probes.iter().enumerate() {
+        let end = probes.get(i + 1).copied().unwrap_or(sent.len());
+        for tsn in [sent[probe].tsn, sent[probe].tsn.next()] {
+            assert!(sent[probe + 1..end].iter().any(|sent| sent.tsn == tsn));
+        }
+    }
+    assert!(sent.len() > probes[2] + 40);
+}
+
+#[test]
+fn a_loss_during_the_first_probe_still_ends_at_the_large_size() {
+    #[derive(Clone, Copy)]
+    enum Lost {
+        /// A datagram that left before the probe.
+        Before,
+        /// The first probes themselves.
+        Probes(usize),
+    }
+    for lost in [Lost::Before, Lost::Probes(1), Lost::Probes(2)] {
+        let mut now = Instant::now();
+        let (mut a, mut b) = pair(now, true);
+        // Too little to probe with.
+        assert!(a.write(Bytes::from_static(&[1; 100])).is_none());
+        let mut first = [0; 1500];
+        let n = a.transmit(&mut first, now).unwrap();
+        assert!(n < MTU);
+        if matches!(lost, Lost::Probes(_)) {
+            b.receive(&mut first[..n], now);
+        }
+        assert!(a.write(Bytes::from(vec![2; 60 * 1024])).is_none());
+        let mut probes = 0;
+        let sent = carry(&mut a, &mut b, &mut now, |datagram| {
+            probes += usize::from(datagram.len() > MTU);
+            matches!(lost, Lost::Probes(n) if datagram.len() > MTU && probes <= n)
+        });
+        match lost {
+            // Its retransmission leaves while the probe is unanswered.
+            Lost::Before => {
+                assert_eq!(sent[0].len, 1408);
+                let tsn = sent[0].tsn.prev();
+                assert_eq!(sent.iter().filter(|sent| sent.tsn == tsn).count(), 1);
+            }
+            Lost::Probes(n) => {
+                assert_eq!(sent.iter().filter(|sent| sent.lost).count(), n);
+            }
+        }
+        assert!(sent.iter().filter(|sent| sent.len == 1408).count() > 10);
+        assert!(a.write(Bytes::from(vec![3; 8192])).is_none());
+        let mut buf = [0; 1500];
+        assert_eq!(a.transmit(&mut buf, now), Some(1408));
+    }
+}
+
+#[test]
+fn a_proven_packet_size_outlives_lost_packets() {
+    let mut now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::from(vec![1; 32 * 1024])).is_none());
+    carry(&mut a, &mut b, &mut now, |_| false);
+
+    // Each time, more large datagrams are lost together than would show a
+    // black hole one by one, and a later one arrives.
+    let mut last = None;
+    for _ in 0..4 {
+        assert!(a.write(Bytes::from(vec![2; 48 * 1024])).is_none());
+        let mut seen = 0;
+        let sent = carry(&mut a, &mut b, &mut now, |datagram| {
+            seen += 1;
+            datagram.len() == 1408 && (2..7).contains(&seen)
+        });
+        let lost: Vec<_> = sent.iter().filter(|sent| sent.lost).collect();
+        assert!(lost.len() > 3);
+        let newest = sent
+            .iter()
+            .map(|sent| sent.tsn)
+            .fold(lost[0].tsn, |a, b| if b.after(a) { b } else { a });
+        // A chunk sent again travels alone.
+        let mut fresh = sent[0].tsn.prev();
+        for &Sent { len, tsn, .. } in &sent {
+            if tsn.after(fresh) {
+                fresh = tsn;
+            } else {
+                assert!(len <= MTU);
+            }
+        }
+        assert_eq!(fresh, newest);
+        let end = sent.iter().rposition(|sent| sent.lost).unwrap();
+        assert!(sent[end + 1..].iter().any(|sent| sent.len == 1408));
+        last = Some(newest);
+    }
+    // The next datagram with enough to say is a large one at once.
+    assert!(a.write(Bytes::from(vec![3; 8192])).is_none());
     let mut buf = [0; 1500];
     assert_eq!(a.transmit(&mut buf, now), Some(1408));
-    let retry = a.deadline().unwrap();
-    a.timeout(retry);
-    assert_eq!(a.transmit(&mut buf, retry), Some(MTU));
-    b.receive(&mut buf[..MTU], retry);
-    let ack = retry + Duration::from_millis(20);
-    assert_eq!(transfer(&mut b, &mut a, ack)[12], SACK);
-    assert_eq!(a.transmit(&mut buf, ack), Some(1408 - MTU + 12));
-    assert_eq!(a.transmit(&mut buf, ack), Some(MTU));
+    assert!(Tsn(u32_at(&buf, 16)).after(last.unwrap()));
+}
+
+#[test]
+fn a_black_hole_ends_the_large_size_after_three_losses_in_a_row() {
+    let mut now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    assert!(a.write(Bytes::from(vec![1; 32 * 1024])).is_none());
+    let sent = carry(&mut a, &mut b, &mut now, |_| false);
+    assert!(sent.iter().any(|sent| sent.len == 1408));
+
+    // The path now drops every datagram above the base size.
+    let mut sent = Vec::new();
+    for _ in 0..2 {
+        assert!(a.write(Bytes::from(vec![2; 60 * 1024])).is_none());
+        sent.extend(carry(&mut a, &mut b, &mut now, |datagram| {
+            datagram.len() > MTU
+        }));
+    }
+    // One run of large datagrams between retransmissions for each loss
+    // counted, then one probe.
+    let (mut runs, mut retried) = (Vec::new(), true);
+    let mut fresh = sent[0].tsn.prev();
+    for &Sent { len, tsn, .. } in &sent {
+        if !tsn.after(fresh) {
+            retried = true;
+            continue;
+        }
+        fresh = tsn;
+        if len > MTU {
+            if std::mem::take(&mut retried) {
+                runs.push(0);
+            }
+            *runs.last_mut().unwrap() += 1;
+        }
+    }
+    assert_eq!(runs.len(), 4);
+    assert_eq!(runs[3], 1);
+    let end = sent.iter().rposition(|sent| sent.len > MTU).unwrap();
+    assert!(sent[end + 1..].len() > 10);
+
+    // The base size stands until the path changes, and is then probed.
+    let mut buf = [0; 1500];
+    assert!(a.write(Bytes::from(vec![3; 8192])).is_none());
+    assert_eq!(a.transmit(&mut buf, now), Some(MTU));
+    a.path_changed();
+    assert_eq!(a.transmit(&mut buf, now), Some(1408));
 }
 
 #[test]
@@ -759,6 +956,11 @@ fn recovery_whole_window_one_expiry() {
     assert!(a.write(payload.clone()).is_none());
     let lost: Vec<_> = std::iter::from_fn(|| next_packet(&mut a, now)).collect();
     assert_eq!(lost.len(), 10);
+    // So is the probe for it.
+    let probe = a.deadline().unwrap();
+    a.timeout(probe);
+    assert_eq!(packet(&mut a, probe), lost[9]);
+    assert!(next_packet(&mut a, probe).is_none());
     let mut at = a.deadline().unwrap();
     a.timeout(at);
     let mut recovered = 0;
@@ -778,7 +980,10 @@ fn recovery_whole_window_one_expiry() {
         }
         // Only receiver ACK deadlines may advance the clock from here.
         at = b.deadline().unwrap();
-        assert_eq!(transfer(&mut b, &mut a, at)[12], SACK);
+        while let Some(mut ack) = next_packet(&mut b, at) {
+            assert_eq!(ack[12], SACK);
+            a.receive(&mut ack, at);
+        }
     }
     let received: Vec<u8> = std::iter::from_fn(|| b.read()).flatten().collect();
     assert_eq!(received.as_slice(), payload.as_ref());
@@ -1400,9 +1605,11 @@ fn forward_preserves_received_data() {
     b.receive(&mut forward, now);
     assert_eq!(b.read().unwrap(), "onetwoend");
     assert!(b.read().is_none());
-    let ack = packet(&mut b, now);
-    assert_eq!(ack[12], SACK);
-    assert_eq!(u32_at(&ack, 16), base.plus(5).0);
+    // One for each of the five packets, the last covering all of them.
+    let acks: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+    assert_eq!(acks.len(), 5);
+    assert!(acks.iter().all(|ack| ack[12] == SACK));
+    assert_eq!(u32_at(&acks[4], 16), base.plus(5).0);
 }
 
 #[test]
@@ -1442,6 +1649,82 @@ fn invalid_sack_ranges_do_not_release_sent_data() {
     assert_eq!(packet(&mut a, now)[12], ABORT);
 }
 
+// A caller may take every packet that has arrived before it sends.
+#[test]
+fn a_batch_of_packets_is_acknowledged_two_at_a_time() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let first = a.tx.last;
+    let packets = 33;
+    for _ in 0..packets {
+        assert!(a.write(Bytes::from_static(b"x")).is_none());
+        transfer(&mut a, &mut b, now);
+    }
+    let acked: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now))
+        .map(|mut sack| {
+            assert_eq!(sack[12], SACK);
+            assert_eq!(sack.len(), 28);
+            a.receive(&mut sack, now);
+            Tsn(u32_at(&sack, 16)).offset(first)
+        })
+        .collect();
+    assert_eq!(acked, (1..=16).map(|n| 2 * n).collect::<Vec<_>>());
+    // The odd packet waits for its partner or the delay, as it would alone.
+    let due = now + Duration::from_millis(20);
+    assert_eq!(b.deadline(), Some(due));
+    assert_eq!(transfer(&mut b, &mut a, due)[12], SACK);
+    assert!(a.tx.empty());
+}
+
+#[test]
+fn a_batch_acknowledges_each_gap_and_duplicate_at_once() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let first = a.tx.last;
+    let mut sent = Vec::new();
+    for _ in 0..6 {
+        assert!(a.write(Bytes::from_static(b"x")).is_none());
+        sent.push(packet(&mut a, now));
+    }
+    // The first packet is lost, the last arrives twice.
+    let last = sent[5].clone();
+    for p in sent[1..].iter_mut().chain([&mut last.clone()]) {
+        b.receive(p, now);
+    }
+    let sacks: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+    // One for each packet, so three reports of the loss reach the sender
+    // as three (RFC 9260 section 7.2.4).
+    assert_eq!(sacks.len(), 6);
+    for (n, sack) in sacks.iter().enumerate() {
+        assert_eq!(sack[12], SACK);
+        assert_eq!(u32_at(sack, 16), first.0);
+        assert_eq!(u16_at(sack, 24), 1, "one gap block");
+        assert_eq!(u16_at(sack, 28), 2);
+        assert_eq!(usize::from(u16_at(sack, 30)), (n + 2).min(6));
+        assert_eq!(u16_at(sack, 26), u16::from(n == 5), "duplicates");
+    }
+    assert_eq!(u32_at(&sacks[5], 32), first.plus(6).0);
+}
+
+#[test]
+fn acknowledgements_held_for_a_silent_caller_are_bounded() {
+    let now = Instant::now();
+    let (mut a, mut b) = pair(now, true);
+    let mut last = Vec::new();
+    assert!(a.write(Bytes::from_static(b"x")).is_none());
+    transfer(&mut a, &mut b, now);
+    assert!(a.write(Bytes::from_static(b"x")).is_none());
+    last.extend(transfer(&mut a, &mut b, now));
+    // Every repeat is owed a SACK of its own.
+    for _ in 0..1000 {
+        b.receive(&mut last, now);
+    }
+    let sacks: Vec<_> = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+    assert_eq!(sacks.len(), 65, "the held ones and the one due now");
+    assert_eq!(u32_at(sacks.last().unwrap(), 16), a.tx.last.0);
+    assert_eq!(b.deadline(), None);
+}
+
 #[test]
 fn acknowledge_pairs_or_expire_the_delay() {
     let now = Instant::now();
@@ -1472,11 +1755,14 @@ fn retransmitted_sample_keeps_backed_off_rto() {
     let (mut a, mut b) = pair(now, true);
     a.write(Bytes::from_static(b"x"));
     packet(&mut a, now);
+    let probe = a.deadline().unwrap();
+    a.timeout(probe);
+    packet(&mut a, probe);
     let retry = a.deadline().unwrap();
     a.timeout(retry);
     transfer(&mut a, &mut b, retry);
     let backed_off = a.deadline().unwrap() - retry;
-    assert_eq!(backed_off, (retry - now) * 2);
+    assert_eq!(backed_off, (retry - probe) * 2);
     let at = b.deadline().unwrap();
     transfer(&mut b, &mut a, at);
     assert!(a.tx.empty());
@@ -1487,13 +1773,14 @@ fn retransmitted_sample_keeps_backed_off_rto() {
 
 #[test]
 fn withdrawn_last_gap() {
-    let now = Instant::now();
+    let mut now = Instant::now();
     let (mut a, b) = pair(now, true);
     let base = a.tx.last;
     for _ in 0..3 {
         assert!(a.write(Bytes::from_static(b"x")).is_none());
         packet(&mut a, now);
     }
+    now += Duration::from_millis(20);
     let mut report = [0; 32];
     put32(&mut report, 16, base.0);
     put32(&mut report, 20, 3);
@@ -1507,11 +1794,19 @@ fn withdrawn_last_gap() {
     let n = b.header.finish(&mut report, SACK, 0, 12);
     a.receive(&mut report[..n], now);
     assert!(a.write(Bytes::from_static(b"y")).is_none());
+    // The last was reported once, so the two sent before it go again. The
+    // peer's window has no room for the fourth byte.
+    for n in 1..=2 {
+        assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(n).0);
+    }
     assert!(next_packet(&mut a, now).is_none());
     put32(&mut report, 16, base.next().0);
     b.header.finish(&mut report, SACK, 0, 12);
     a.receive(&mut report[..n], now);
-    assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(4).0);
+    // The third left before a retransmission that has arrived.
+    for n in 3..=4 {
+        assert_eq!(u32_at(&packet(&mut a, now), 16), base.plus(n).0);
+    }
 }
 
 #[test]
@@ -1799,4 +2094,679 @@ fn loss_and_reordering() {
 #[ignore = "explicit, streaming 1 GiB SCTP acceptance run"]
 fn gigabyte_echo() {
     echo(1024 * 1024 * 1024);
+}
+
+/// One way bulk transfer. Packets and SACKs each cross whole flights at a
+/// time, as they reach a caller that takes all input before it sends.
+struct Bulk {
+    a: Association,
+    b: Association,
+    now: Instant,
+    sacks: VecDeque<Vec<u8>>,
+}
+
+fn data_tsn(packet: &[u8]) -> Tsn {
+    assert_eq!(packet[12], DATA);
+    Tsn(u32_at(packet, 16))
+}
+
+impl Bulk {
+    fn new() -> Self {
+        let now = Instant::now();
+        let (mut a, mut b) = pair(now, true);
+        a.grant(2 * MAX_WINDOW, MAX_WINDOW);
+        b.grant(2 * MAX_WINDOW, MAX_WINDOW);
+        // Whole flights leave at one instant here. `Line` has the pacer.
+        a.tx.unpaced();
+        // Each states its larger window.
+        while let Some(mut update) = next_packet(&mut a, now) {
+            b.receive(&mut update, now);
+        }
+        let sacks = std::iter::from_fn(|| next_packet(&mut b, now)).collect();
+        let mut bulk = Self { a, b, now, sacks };
+        bulk.acknowledged(usize::MAX);
+        bulk
+    }
+
+    /// The sender takes up to `most` of the SACKs that have arrived.
+    fn acknowledged(&mut self, most: usize) {
+        for mut sack in self.sacks.drain(..most.min(self.sacks.len())) {
+            assert_eq!(sack[12], SACK);
+            self.a.receive(&mut sack, self.now);
+        }
+    }
+
+    /// The sender, never short of data, sends at most `most` packets.
+    fn send(&mut self, most: usize) -> Vec<Vec<u8>> {
+        let mut sent = Vec::new();
+        while sent.len() < most {
+            // Whole chunks only, so that packets measure the window.
+            while self.a.tx.write_room() >= 8 * (MTU - 28) {
+                assert!(self.a.write(Bytes::from(vec![7; 8 * (MTU - 28)])).is_none());
+            }
+            let Some(p) = next_packet(&mut self.a, self.now) else {
+                break;
+            };
+            assert_eq!(p[12], DATA);
+            sent.push(p);
+        }
+        sent
+    }
+
+    /// They all arrive and are read, and the receiver's SACKs start back.
+    fn deliver(&mut self, sent: Vec<Vec<u8>>, each: bool) {
+        self.now += Duration::from_millis(10);
+        for mut p in sent {
+            self.b.receive(&mut p, self.now);
+            if each {
+                self.b.rx.acknowledge(self.now);
+            }
+        }
+        while self.b.read().is_some() {}
+        self.now += Duration::from_millis(10);
+        self.b.timeout(self.now);
+        while let Some(sack) = next_packet(&mut self.b, self.now) {
+            self.sacks.push_back(sack);
+        }
+    }
+
+    /// One round trip. Returns the packets of its flight.
+    fn round(&mut self) -> usize {
+        self.acknowledged(usize::MAX);
+        let sent = self.send(usize::MAX);
+        let n = sent.len();
+        self.deliver(sent, false);
+        n
+    }
+}
+
+#[test]
+fn slow_start_doubles_each_round_trip() {
+    // All SACKs before the first send, or some between turns of sending.
+    for (acks, turn) in [(usize::MAX, usize::MAX), (3, 4), (20, 16)] {
+        let mut bulk = Bulk::new();
+        let mut flights = Vec::new();
+        for _ in 0..4 {
+            let mut flight = Vec::new();
+            loop {
+                bulk.acknowledged(acks);
+                let sent = bulk.send(turn);
+                if sent.is_empty() && bulk.sacks.is_empty() {
+                    break;
+                }
+                flight.extend(sent);
+            }
+            flights.push(flight.len());
+            bulk.deliver(flight, true);
+        }
+        assert_eq!(flights, [10, 20, 40, 80], "{acks} SACKs, {turn} packets");
+    }
+}
+
+#[test]
+fn avoidance_adds_one_packet_each_round_trip() {
+    let mut bulk = Bulk::new();
+    for _ in 0..4 {
+        bulk.round();
+    }
+    // A loss halves the window and ends slow start.
+    bulk.acknowledged(usize::MAX);
+    let mut sent = bulk.send(usize::MAX);
+    let before = sent.len();
+    sent.remove(0);
+    bulk.deliver(sent, false);
+    for _ in 0..3 {
+        bulk.round();
+    }
+    let first = bulk.round();
+    assert!(first < before * 2 / 3, "{first} after {before}");
+    let mut last = first;
+    // Each window comes back as many SACKs of two packets, all at once.
+    for _ in 0..16 {
+        let next = bulk.round();
+        assert!((last..=last + 2).contains(&next), "{last} then {next}");
+        last = next;
+    }
+    assert!((15..=17).contains(&(last - first)), "{first} to {last}");
+}
+
+#[test]
+fn an_unfilled_window_does_not_grow() {
+    let mut bulk = Bulk::new();
+    for _ in 0..3 {
+        bulk.round();
+    }
+    bulk.acknowledged(usize::MAX);
+    let full = bulk.send(usize::MAX);
+    let window = full.len();
+    bulk.deliver(full, true);
+    // Every few packets are acknowledged before the next few leave, so the
+    // sender never reaches the end of its window again.
+    for _ in 0..200 {
+        bulk.acknowledged(usize::MAX);
+        let sent = bulk.send(4);
+        assert_eq!(sent.len(), 4);
+        bulk.deliver(sent, true);
+    }
+    bulk.acknowledged(usize::MAX);
+    let after = bulk.send(usize::MAX).len();
+    assert!(after <= 3 * window, "{window} grew to {after}");
+}
+
+#[test]
+fn a_gap_filled_later_in_the_same_batch_is_not_a_loss() {
+    let mut bulk = Bulk::new();
+    for _ in 0..4 {
+        bulk.round();
+    }
+    bulk.acknowledged(usize::MAX);
+    let mut sent = bulk.send(usize::MAX);
+    let window = sent.len();
+    let last = data_tsn(sent.last().unwrap());
+    // Two packets arrive ten places late. Every packet is acknowledged, so
+    // each of the two is reported missing far more than three times.
+    let late: Vec<_> = sent.drain(..2).collect();
+    sent.splice(10..10, late);
+    bulk.deliver(sent, true);
+    assert_eq!(bulk.sacks.len(), window);
+    bulk.acknowledged(usize::MAX);
+    let next = bulk.send(usize::MAX);
+    assert!(
+        next.iter().all(|p| data_tsn(p).after(last)),
+        "retransmitted"
+    );
+    assert!(next.len() >= window, "{window} cut to {}", next.len());
+    assert_eq!(bulk.a.retransmissions(), 0);
+}
+
+#[test]
+fn a_gap_that_outlives_its_batch_is_one_loss() {
+    let mut bulk = Bulk::new();
+    for _ in 0..4 {
+        bulk.round();
+    }
+    bulk.acknowledged(usize::MAX);
+    let mut sent = bulk.send(usize::MAX);
+    let window = sent.len();
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    let next = bulk.send(usize::MAX);
+    assert_eq!(data_tsn(&next[0]), lost);
+    assert!(next[1..].iter().all(|p| data_tsn(p).after(lost)));
+    // One cut, to half of the window it was lost from.
+    let half = window / 2;
+    assert!(
+        (half - 2..=half + 2).contains(&next.len()),
+        "{window} to {}",
+        next.len()
+    );
+    bulk.deliver(next, true);
+    for _ in 0..3 {
+        bulk.round();
+    }
+    assert_eq!(bulk.a.retransmissions(), 1);
+}
+
+impl Bulk {
+    /// A path on which only 20 ms round trips have been measured, with all
+    /// written data delivered.
+    fn settled() -> Self {
+        let mut bulk = Self::new();
+        bulk.a.path_changed();
+        for _ in 0..3 {
+            bulk.round();
+        }
+        bulk.finish();
+        bulk
+    }
+
+    fn finish(&mut self) {
+        while !self.a.tx.empty() {
+            self.acknowledged(usize::MAX);
+            let sent = self.waiting();
+            self.deliver(sent, true);
+        }
+        self.acknowledged(usize::MAX);
+    }
+
+    /// The packets that can leave now, with nothing more written.
+    fn waiting(&mut self) -> Vec<Vec<u8>> {
+        std::iter::from_fn(|| next_packet(&mut self.a, self.now)).collect()
+    }
+
+    /// Exactly `n` packets of new data.
+    fn flight(&mut self, n: usize) -> Vec<Vec<u8>> {
+        assert!(self.a.write(Bytes::from(vec![7; n * (MTU - 28)])).is_none());
+        let sent = self.waiting();
+        assert_eq!(sent.len(), n);
+        sent
+    }
+
+    fn expire(&mut self) -> Duration {
+        let from = std::mem::replace(&mut self.now, self.a.deadline().unwrap());
+        self.a.timeout(self.now);
+        self.now - from
+    }
+}
+
+fn tsns(packets: &[Vec<u8>]) -> Vec<Tsn> {
+    packets.iter().map(|p| data_tsn(p)).collect()
+}
+
+// RFC 8985 sections 7.2 to 7.4.1. The timeout would come after 200 ms.
+#[test]
+fn a_lost_end_of_a_flight_is_shown_by_one_probe() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.flight(10);
+    let lost = tsns(&sent.split_off(7));
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    let wait = bulk.expire();
+    assert_eq!(wait, Duration::from_millis(42), "two round trips");
+    let probe = bulk.waiting();
+    assert_eq!(tsns(&probe), lost[2..], "one packet, the last");
+    bulk.deliver(probe, true);
+    bulk.acknowledged(usize::MAX);
+    // Two behind one that arrived: lost when a quarter round trip is over.
+    let again = bulk.waiting();
+    assert_eq!(tsns(&again), lost[..2]);
+    bulk.deliver(again, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.a.tx.empty());
+}
+
+// RFC 8985 section 7.4.2. The peer reports a duplicate when both arrive.
+#[test]
+fn a_probe_that_repairs_the_only_loss_reduces_the_window_once() {
+    let mut windows = Vec::new();
+    for late in [false, true] {
+        let mut bulk = Bulk::settled();
+        let mut sent = bulk.flight(10);
+        let last = sent.split_off(9);
+        bulk.deliver(sent, true);
+        bulk.acknowledged(usize::MAX);
+        bulk.expire();
+        let mut probe = bulk.waiting();
+        assert_eq!(tsns(&probe), tsns(&last));
+        if late {
+            probe.splice(..0, last);
+        }
+        bulk.deliver(probe, true);
+        bulk.finish();
+        // Too little to fill the window, so it does not grow.
+        let more = bulk.flight(4);
+        bulk.deliver(more, true);
+        bulk.finish();
+        windows.push(bulk.send(usize::MAX).len());
+    }
+    let [repaired, late] = windows[..] else {
+        unreachable!()
+    };
+    assert!(
+        (late * 4 / 10..=late * 6 / 10).contains(&repaired),
+        "{repaired} against {late}"
+    );
+}
+
+#[test]
+fn a_probe_is_new_data_when_there_is_some() {
+    let mut bulk = Bulk::settled();
+    // More than a window, all of it lost.
+    let lost = bulk.send(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    bulk.expire();
+    let probe = bulk.waiting();
+    assert_eq!(probe.len(), 1, "one packet past the window");
+    assert_eq!(data_tsn(&probe[0]), data_tsn(lost.last().unwrap()).next());
+    bulk.deliver(probe, true);
+    bulk.acknowledged(usize::MAX);
+    let again = bulk.waiting();
+    assert_eq!(tsns(&again)[..lost.len()], tsns(&lost));
+}
+
+// RFC 8985 section 6.2: the retransmission is lost once a chunk sent after
+// it has arrived. The timeout is not needed.
+#[test]
+fn a_lost_retransmission_goes_again_a_round_trip_later() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.send(usize::MAX);
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    for n in 1..=3 {
+        bulk.acknowledged(usize::MAX);
+        let mut next = bulk.send(usize::MAX);
+        assert_eq!(data_tsn(&next.remove(0)), lost);
+        assert!(next.iter().all(|p| data_tsn(p).after(lost)));
+        assert_eq!(bulk.a.retransmissions(), n);
+        bulk.deliver(next, true);
+    }
+}
+
+// RFC 5681 section 4.3: the loss of a retransmission is one more reduction.
+#[test]
+fn each_loss_of_a_retransmission_reduces_the_window_once_more() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.send(usize::MAX);
+    sent.remove(0);
+    bulk.deliver(sent, true);
+    let mut flights = Vec::new();
+    for _ in 0..3 {
+        bulk.acknowledged(usize::MAX);
+        let mut next = bulk.send(usize::MAX);
+        next.remove(0);
+        flights.push(next.len());
+        bulk.deliver(next, true);
+    }
+    for pair in flights.windows(2) {
+        assert!(
+            (pair[0] * 4 / 10..=pair[0] * 6 / 10).contains(&pair[1]),
+            "{flights:?}"
+        );
+    }
+}
+
+#[test]
+fn a_path_that_reorders_is_given_a_quarter_round_trip() {
+    let mut bulk = Bulk::settled();
+    // One packet arrives late, after the SACKs of three behind it.
+    let mut sent = bulk.flight(10);
+    let late = vec![sent.remove(0)];
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    bulk.deliver(late, true);
+    bulk.finish();
+    let before = bulk.a.retransmissions();
+
+    // From then on three are not enough. This one comes within 5 ms.
+    let mut sent = bulk.flight(10);
+    let mut late = sent.remove(0);
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    assert_eq!(bulk.a.deadline(), Some(bulk.now + Duration::from_millis(5)));
+    bulk.b.receive(&mut late, bulk.now);
+    bulk.a.receive(&mut packet(&mut bulk.b, bulk.now), bulk.now);
+    assert!(bulk.a.tx.empty());
+    assert_eq!(bulk.a.retransmissions(), before);
+
+    // This one does not come, and needs no further SACK to be sent again.
+    let mut sent = bulk.flight(10);
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    bulk.acknowledged(usize::MAX);
+    assert!(bulk.waiting().is_empty());
+    assert_eq!(bulk.expire(), Duration::from_millis(5));
+    assert_eq!(tsns(&bulk.waiting()), [lost]);
+}
+
+// RFC 9260 section 7.2.4 waits for three reports of a gap. A single one that
+// shows three chunks past it is taken as the same evidence.
+#[test]
+fn one_sack_with_three_chunks_past_a_gap_is_a_loss() {
+    for past in [2, 3] {
+        let mut bulk = Bulk::settled();
+        let mut sent = bulk.flight(past + 1);
+        let lost = data_tsn(&sent.remove(0));
+        bulk.deliver(sent, true);
+        let last = bulk.sacks.pop_back().unwrap();
+        assert_eq!(
+            (u16_at(&last, 28), u16_at(&last, 30) as usize),
+            (2, past + 1)
+        );
+        bulk.sacks = VecDeque::from([last]);
+        bulk.acknowledged(usize::MAX);
+        let again = bulk.waiting();
+        if past == 3 {
+            assert_eq!(tsns(&again), [lost]);
+        } else {
+            assert!(again.is_empty());
+            assert_eq!(bulk.expire(), Duration::from_millis(5));
+            assert_eq!(tsns(&bulk.waiting()), [lost]);
+        }
+    }
+}
+
+// RFC 9260 section 8.1 counts consecutive retransmissions to a peer, and
+// starts again whenever the peer acknowledges DATA.
+#[test]
+fn many_losses_of_one_chunk_do_not_end_an_association_whose_peer_answers() {
+    let mut bulk = Bulk::settled();
+    let mut sent = bulk.send(usize::MAX);
+    let lost = data_tsn(&sent.remove(0));
+    bulk.deliver(sent, true);
+    for _ in 0..20 {
+        bulk.acknowledged(usize::MAX);
+        let mut next = bulk.send(usize::MAX);
+        assert_eq!(data_tsn(&next.remove(0)), lost);
+        assert!(!next.is_empty());
+        bulk.deliver(next, true);
+        assert_eq!(bulk.a.state(), State::Open);
+    }
+    // Four expiries in a row, and then no more than a gap block, again and
+    // again.
+    for _ in 0..4 {
+        bulk.acknowledged(usize::MAX);
+        let mut sent = bulk.send(usize::MAX);
+        for _ in 0..4 {
+            bulk.expire();
+            sent.extend(bulk.send(usize::MAX));
+        }
+        sent.retain(|p| data_tsn(p) != lost);
+        assert!(!sent.is_empty());
+        bulk.deliver(sent, true);
+        assert_eq!(bulk.a.state(), State::Open);
+    }
+}
+
+/// A path with a one way delay between two associations whose timers step a
+/// millisecond at a time, as the driver's does.
+struct Line {
+    a: Association,
+    b: Association,
+    start: Instant,
+    now: Instant,
+    delay: Duration,
+    forth: VecDeque<(Instant, Vec<u8>)>,
+    back: VecDeque<(Instant, Vec<u8>)>,
+    /// When each DATA packet left.
+    left: Vec<(Duration, Tsn)>,
+}
+
+impl Line {
+    fn new(delay: Duration) -> Self {
+        let bulk = Bulk::new();
+        let (mut a, mut b, now) = (bulk.a, bulk.b, bulk.now);
+        a.path_changed();
+        b.path_changed();
+        a.tx.paced();
+        Self {
+            a,
+            b,
+            start: now,
+            now,
+            delay,
+            forth: VecDeque::new(),
+            back: VecDeque::new(),
+            left: Vec::new(),
+        }
+    }
+
+    /// Everything that can leave now does. The writer is never short of data.
+    fn send(&mut self) {
+        loop {
+            while self.a.tx.write_room() >= MTU - 28 {
+                assert!(self.a.write(Bytes::from(vec![7; MTU - 28])).is_none());
+            }
+            let Some(p) = next_packet(&mut self.a, self.now) else {
+                break;
+            };
+            self.left.push((self.now - self.start, data_tsn(&p)));
+            self.forth.push_back((self.now + self.delay, p));
+        }
+    }
+
+    fn receive(&mut self) {
+        while self.forth.front().is_some_and(|(at, _)| *at <= self.now) {
+            let (_, mut p) = self.forth.pop_front().unwrap();
+            self.b.receive(&mut p, self.now);
+            while self.b.read().is_some() {}
+        }
+        self.b.timeout(self.now);
+        while let Some(p) = next_packet(&mut self.b, self.now) {
+            self.back.push_back((self.now + self.delay, p));
+        }
+    }
+
+    /// The first step of the timer at or after `at`.
+    fn tick(&self, at: Instant) -> Instant {
+        let step = pace::TICK.as_nanos();
+        let steps = at
+            .saturating_duration_since(self.start)
+            .as_nanos()
+            .div_ceil(step);
+        (self.start + Duration::from_nanos((steps * step) as u64)).max(self.now)
+    }
+
+    /// To the next arrival or timer, no later than `end`.
+    fn advance(&mut self, end: Instant) {
+        let arrivals = [self.forth.front(), self.back.front()];
+        let arrivals = arrivals.into_iter().flatten().map(|(at, _)| *at);
+        let timers = [self.a.deadline(), self.b.deadline()];
+        let timers = timers.into_iter().flatten().map(|at| self.tick(at));
+        self.now = arrivals.chain(timers).fold(end, Instant::min);
+    }
+
+    fn run(&mut self, time: Duration) {
+        let end = self.now + time;
+        while self.now < end {
+            self.receive();
+            while self.back.front().is_some_and(|(at, _)| *at <= self.now) {
+                let (_, mut sack) = self.back.pop_front().unwrap();
+                self.a.receive(&mut sack, self.now);
+            }
+            self.a.timeout(self.now);
+            self.send();
+            self.advance(end);
+        }
+    }
+
+    /// One SACK for all that is out, and what leaves in the `time` after it.
+    fn one_sack(&mut self, time: Duration) -> Vec<Duration> {
+        self.now = self.forth.back().unwrap().0;
+        self.receive();
+        let mut sack = self.back.pop_back().unwrap().1;
+        self.back.clear();
+        self.now += self.delay;
+        self.left.clear();
+        let from = self.now;
+        self.a.receive(&mut sack, from);
+        let end = from + time;
+        while self.now < end {
+            self.a.timeout(self.now);
+            self.send();
+            let at = self.a.deadline().map_or(end, |at| self.tick(at));
+            self.now = at.min(end);
+        }
+        let from = from - self.start;
+        self.left.iter().map(|(at, _)| *at - from).collect()
+    }
+}
+
+/// The most packets that left at one instant.
+fn burst(left: &[Duration]) -> usize {
+    left.chunk_by(|a, b| a == b).map(<[_]>::len).max().unwrap()
+}
+
+// RFC 9002 section 7.7. Only the timer wakes the sender here.
+#[test]
+fn a_window_released_by_one_sack_leaves_over_the_round_trip() {
+    let mut line = Line::new(Duration::from_millis(10));
+    line.run(Duration::from_millis(160));
+    let left = line.one_sack(Duration::from_millis(20));
+    let whole = left.len();
+    assert!(whole > 100, "{whole}");
+    // Five quarters of the window in a round trip.
+    let step = whole * 5 / 4 / 20;
+    assert!(
+        burst(&left) <= 10.max(step + 2),
+        "{} of {whole}",
+        burst(&left)
+    );
+    let last = *left.last().unwrap();
+    assert!(
+        (Duration::from_millis(13)..Duration::from_millis(20)).contains(&last),
+        "{whole} packets over {last:?}"
+    );
+}
+
+#[test]
+fn a_round_trip_under_a_timer_step_is_never_held_back() {
+    let sent = |paced: bool| {
+        let mut line = Line::new(Duration::from_micros(200));
+        if !paced {
+            line.a.tx.unpaced();
+        }
+        line.run(Duration::from_millis(8));
+        line.left
+    };
+    let paced = sent(true);
+    assert!(paced.len() > 4000, "{}", paced.len());
+    assert_eq!(paced, sent(false));
+}
+
+// RFC 9002 section 7.8: the pacer's delay is not a want of data.
+#[test]
+fn a_paced_window_grows_as_an_unpaced_one_does() {
+    let sent = |paced: bool| {
+        let mut line = Line::new(Duration::from_millis(10));
+        if !paced {
+            line.a.tx.unpaced();
+        }
+        line.run(Duration::from_millis(200));
+        line.left.len()
+    };
+    let (paced, unpaced) = (sent(true), sent(false));
+    assert!(paced * 10 >= unpaced * 8, "{paced} against {unpaced}");
+}
+
+// RFC 9260 section 7.2.4: the first retransmission is not delayed. The rest
+// are in flight packets as any other, which RFC 9002 section 7.7 paces.
+#[test]
+fn only_the_first_retransmission_does_not_wait_for_the_pacer() {
+    let mut line = Line::new(Duration::from_millis(10));
+    line.run(Duration::from_millis(160));
+    line.now = line.forth.back().unwrap().0;
+    let mut sent: Vec<_> = line.forth.drain(..).map(|(_, p)| p).collect();
+    // One SACK for the first half, and one that shows two chunks missing.
+    let mut rest = sent.split_off(sent.len() / 2);
+    let lost: Vec<_> = rest.drain(..2).map(|p| data_tsn(&p)).collect();
+    let mut sack = |packets: Vec<Vec<u8>>| {
+        for mut p in packets {
+            line.b.receive(&mut p, line.now);
+        }
+        while line.b.read().is_some() {}
+        line.b.rx.acknowledge(line.now);
+        let sacks = std::iter::from_fn(|| next_packet(&mut line.b, line.now));
+        sacks.last().unwrap()
+    };
+    let (mut half, mut gap) = (sack(sent), sack(rest));
+    line.now += line.delay;
+    let now = line.now;
+    line.left.clear();
+    line.a.receive(&mut half, now);
+    line.send();
+    // The bucket is empty.
+    assert!(line.left.len() >= 10 && line.a.tx.wake().unwrap() > now);
+    line.left.clear();
+    line.a.receive(&mut gap, now);
+    line.send();
+    assert_eq!(line.left, [(now - line.start, lost[0])]);
+    line.now = line.a.deadline().unwrap();
+    assert!(line.now > now && line.now < now + pace::TICK);
+    line.a.timeout(line.now);
+    line.send();
+    assert_eq!(line.left.len(), 2, "one packet each time");
+    assert_eq!(line.left[1].1, lost[1]);
 }

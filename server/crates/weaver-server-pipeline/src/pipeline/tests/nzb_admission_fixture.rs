@@ -85,7 +85,7 @@ pub async fn restart_and_restore(temp: &tempfile::TempDir, pipeline: Pipeline) -
     let recovered = crate::operations::recover_server_state(
         &pipeline.db,
         &temp.path().join("data"),
-        &intermediate,
+        &Location::local(&intermediate),
     )
     .await
     .unwrap();
@@ -130,7 +130,7 @@ pub fn configure_providers(pipeline: &mut Pipeline) {
 pub async fn deliver_fetch_failure(
     pipeline: &mut Pipeline,
     job_id: JobId,
-    error: &weaver_nntp::NntpError,
+    error: weaver_nntp::NntpError,
 ) {
     let work = pipeline
         .jobs

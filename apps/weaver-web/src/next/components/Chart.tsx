@@ -71,7 +71,6 @@ function pointsFor(values: readonly number[], ceiling: number): string {
  */
 export const Chart = memo(function Chart({
   title,
-  note,
   series,
   xLabels,
   formatValue,
@@ -80,7 +79,6 @@ export const Chart = memo(function Chart({
 }: {
   title: string;
   testId?: string;
-  note?: ReactNode;
   series: readonly ChartSeries[];
   /** Three labels, oldest to newest. */
   xLabels: readonly string[];
@@ -121,11 +119,6 @@ export const Chart = memo(function Chart({
       <SectionHeader
         label={title}
         // What the chart plots: the touch layout leaves the explanation out.
-        note={
-          note === undefined ? undefined : (
-            <span className="wv-touch:hidden">{note}</span>
-          )
-        }
         sticky={false}
       />
       <div className="wv-touch-card flex flex-wrap items-start gap-x-6 gap-y-5 px-4 sm:px-6 py-5">

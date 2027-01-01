@@ -68,6 +68,14 @@ pub(crate) struct End {
     pub(crate) wide: bool,
 }
 
+impl End {
+    // The most entries the directory can hold: as many as it says, and no
+    // more than its bytes have room for.
+    pub(crate) fn listed(&self) -> u64 {
+        self.entries.min(self.size / CENTRAL_LEN as u64)
+    }
+}
+
 // The end record in a volume's tail: the last signature whose comment runs
 // exactly to the end, so a signature inside a comment or inside stored data
 // is not taken for it.

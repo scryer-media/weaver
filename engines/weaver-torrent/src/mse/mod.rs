@@ -283,7 +283,7 @@ impl Keys {
 }
 
 fn random_pad() -> Vec<u8> {
-    let mut rng = rand::rng();
+    let mut rng = crate::random::system();
     let len = rng.random_range(0..=MAX_PAD);
     (0..len).map(|_| rng.random::<u8>()).collect()
 }

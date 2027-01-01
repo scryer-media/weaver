@@ -21,6 +21,25 @@ const fi: LocaleDictionary = {
   "applicationUpgrade.install": "Asenna v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver ei voi päivittää tätä asennusta sovelluksen sisältä ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "sovelluksen sisäiset päivitykset on poistettu käytöstä",
+  "applicationUpgrade.eligibility.managed_by_docker": "se toimii Dockerissa",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "sitä hallitsee Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "sitä hallitsee Windowsin valvontaohjelma",
+  "applicationUpgrade.eligibility.managed_by_winget": "sitä hallitsee WinGet",
+  "applicationUpgrade.eligibility.eligible": "sen voi päivittää",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "sen kansiorakennetta ei tueta",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "sen kansioon ei voi kirjoittaa",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS suorittaa sovellusta väliaikaisesta kopiosta",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "sovellus on vain luku -tilassa olevalla taltiolla",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "sovellusta ei käynnistetty valikkorivin kuvakkeesta",
   "applicationUpgrade.failed":
     "Päivitys versioon v{{version}} epäonnistui: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -56,6 +75,7 @@ const fi: LocaleDictionary = {
   "status.postProcessing": "Jälkikäsittely",
   "status.awaitingQueueScripts": "Odotetaan jonoskriptejä",
   "status.moving": "Siirretään",
+  "status.sending": "Lähetetään jakoon",
   "status.complete": "Valmis",
   "status.failed": "Epäonnistui",
   "status.paused": "Keskeytetty",
@@ -65,6 +85,7 @@ const fi: LocaleDictionary = {
   "phase.repairing": "Korjaus",
   "phase.extracting": "Purku",
   "phase.moving": "Siirto",
+  "phase.sending": "Lähetetään jakoon",
 
   // Actions
   "action.pause": "Keskeytä",

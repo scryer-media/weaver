@@ -9,8 +9,8 @@
 use weaver_graph::recovery::RepairOutcome;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, par2_volumes, payload, run};
-use crate::jobs::model::JobStatus;
 use crate::pipeline::graph::lines::Lines;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const MEMBER: &str = "ember.mkv";
 

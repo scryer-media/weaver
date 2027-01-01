@@ -6,10 +6,17 @@ import { test } from "node:test";
 import {
   APPEARANCE_TOKENS,
   OPEN_MAX_BYTES,
+  PENDING_MAX_BYTES,
+  PENDING_MAX_ITEMS,
   androidFormOf,
+  androidOpenPending,
+  androidOpenRefused,
   appearanceMessage,
+  parseLanAddress,
   parseOpenMessage,
+  queueOpenItems,
   sanitizeFileName,
+  takeAndroidOpen,
 } from "../src/lib/android-bridge.ts";
 
 const WEBVIEW =
@@ -43,7 +50,7 @@ test("an open message gives its links and files", () => {
       type: "open",
       items: [
         { kind: "link", uri: " magnet:?xt=urn:btih:abc " },
-        { kind: "link", uri: "https://indexer.invalid/get/1.nzb" },
+        { kind: "link", uri: "https://files.invalid/get/1.nzb" },
         { kind: "file", name: "a/Show.nzb", base64: base64("<nzb/>") },
       ],
     }),
@@ -51,7 +58,7 @@ test("an open message gives its links and files", () => {
   assert.ok(items);
   assert.deepEqual(items.slice(0, 2), [
     { kind: "link", uri: "magnet:?xt=urn:btih:abc" },
-    { kind: "link", uri: "https://indexer.invalid/get/1.nzb" },
+    { kind: "link", uri: "https://files.invalid/get/1.nzb" },
   ]);
   const file = items[2]!;
   assert.equal(file.kind, "file");
@@ -127,6 +134,33 @@ test("files that together pass the size bound are refused", () => {
   );
 });
 
+test("what waits for the Add dialog is bounded in count and bytes, and taking it makes room", () => {
+  const file = (bytes: Uint8Array) =>
+    ({ kind: "file", name: "a.nzb", bytes }) as const;
+  // One buffer shared by every item: the bound is on what the items hold.
+  const full = new Uint8Array(OPEN_MAX_BYTES);
+  for (let held = 0; held < PENDING_MAX_BYTES; held += OPEN_MAX_BYTES)
+    queueOpenItems([file(full)]);
+  const waiting = androidOpenPending();
+  assert.equal(waiting, PENDING_MAX_BYTES / OPEN_MAX_BYTES);
+  assert.equal(androidOpenRefused(), 0);
+
+  queueOpenItems([file(new Uint8Array(1))]);
+  assert.equal(androidOpenPending(), waiting);
+  assert.equal(androidOpenRefused(), 1);
+
+  assert.equal(takeAndroidOpen().files.length, waiting);
+  const small = file(new Uint8Array(1));
+  queueOpenItems(Array.from({ length: PENDING_MAX_ITEMS }, () => small));
+  assert.equal(androidOpenPending(), PENDING_MAX_ITEMS);
+  // A link counts as a file does.
+  queueOpenItems([{ kind: "link", uri: "magnet:?xt=urn:btih:a" }]);
+  assert.equal(androidOpenPending(), PENDING_MAX_ITEMS);
+  assert.equal(androidOpenRefused(), 2);
+  takeAndroidOpen();
+  assert.equal(androidOpenPending(), 0);
+});
+
 test("the appearance message carries every token as #rrggbb and the scheme", () => {
   const drawn: Record<string, string> = {};
   for (const [index, token] of Object.values(APPEARANCE_TOKENS).entries())
@@ -157,4 +191,15 @@ test("the appearance message carries every token as #rrggbb and the scheme", () 
     ),
     null,
   );
+});
+
+test("the device's address is an IPv4 address or none", () => {
+  const answer = (address: unknown) =>
+    parseLanAddress(JSON.stringify({ type: "lanAddress", id: 4, address }));
+  assert.deepEqual(answer("192.168.1.42"), { id: 4, address: "192.168.1.42" });
+  for (const other of [null, "", "192.168.1", "192.168.1.256", "evil.test", 7])
+    assert.deepEqual(answer(other), { id: 4, address: null });
+  assert.equal(parseLanAddress('{"type":"saved","id":4}'), null);
+  assert.equal(parseLanAddress('{"type":"lanAddress"}'), null);
+  assert.equal(parseLanAddress("not json"), null);
 });

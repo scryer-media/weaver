@@ -86,6 +86,10 @@ fn legacy_limit(value: &str) -> Option<i64> {
 // The saved schedules with each speed rule's limit of 0 written as no
 // limit, or `None` when nothing changes or they cannot be read.
 fn schedules_without_zero_limits(raw: &str) -> Option<String> {
+    #[cfg_attr(
+        dylint_lib = "direct_json",
+        allow(direct_json, reason = "a released migration stays as it shipped")
+    )]
     let mut rows: Vec<Value> = match serde_json::from_str(raw) {
         Ok(rows) => rows,
         Err(error) => {
@@ -178,10 +182,7 @@ pub async fn move_older_cap(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
             SqlArg::I64(cap.limit_bytes as i64),
             SqlArg::Text(cap.period.as_str().into()),
             SqlArg::I64(i64::from(cap.reset_time_minutes_local)),
-            SqlArg::Text(
-                weaver_server_net::servers::record::quota_weekday_str(cap.weekly_reset_weekday)
-                    .into(),
-            ),
+            SqlArg::Text(cap.weekly_reset_weekday.as_str().into()),
             SqlArg::I64(i64::from(cap.monthly_reset_day)),
             SqlArg::I64(SYSTEM_EGRESS_ID),
         ],

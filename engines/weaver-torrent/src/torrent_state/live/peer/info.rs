@@ -7,7 +7,7 @@ use serde::Serialize;
 
 use crate::core::{hash_id::Id20, peer_id::identify_client};
 use crate::mse::Encryption;
-use crate::peer_book::I2pHash;
+use crate::peer_book::DestHash;
 use crate::stream_connect::ConnectionKind;
 use crate::type_aliases::PeerSources;
 
@@ -45,7 +45,7 @@ pub struct PeerFlags {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum PeerAddress {
     Ip(SocketAddr),
-    I2p(I2pHash),
+    I2p(DestHash),
 }
 
 impl PeerAddress {
@@ -79,7 +79,11 @@ impl std::fmt::Display for PeerAddress {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Ip(addr) => addr.fmt(f),
-            Self::I2p(hash) => write!(f, "{}.b32.i2p", weaver_tunnel::i2p::base32_encode(&hash.0)),
+            Self::I2p(hash) => write!(
+                f,
+                "{}.b32.i2p",
+                weaver_tunnel::i2p::base32_encode(hash.as_bytes())
+            ),
         }
     }
 }
@@ -129,7 +133,7 @@ impl PeerInfo {
         optimistic: bool,
     ) -> Option<Self> {
         let live = peer.get_live()?;
-        let pieces = u32::try_from(live.bitfield.count_ones()).unwrap_or(u32::MAX);
+        let pieces = u32::try_from(live.pieces.held(total_pieces as usize)).unwrap_or(u32::MAX);
         let moved = live.this_connection(&peer.stats.counters);
         Some(Self {
             addr,

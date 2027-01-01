@@ -29,6 +29,8 @@ query QueuePage($input: QueuePageInput!) {
       failedBytes
       health
       category
+      storedCategory
+      automaticCrossSeed
       attention {
         code
         message

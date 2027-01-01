@@ -7,6 +7,7 @@
 // run is built.
 
 use std::sync::atomic::AtomicU64;
+use weaver_server_disk::store::Location;
 
 use super::disk_room::{NEVER, disk_env};
 use super::*;
@@ -19,10 +20,10 @@ use weaver_server_disk::operations::disk::{DiskSpace, StorageCapacity, StorageRo
 // What the disk reads free: room for anything these tests fetch.
 const ROOM: u64 = 1 << 40;
 
-// An announce a tracker heard: its event, "" for none, and its `left`.
+// An announce a tracker heard: what it told, and its `left`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Heard {
-    event: String,
+    event: Told,
     left: Option<u64>,
 }
 
@@ -65,7 +66,7 @@ async fn hearing_tracker(peer: std::net::SocketAddrV4) -> (String, Hearing) {
                 };
                 heard.send_modify(|heard| {
                     heard.push(Heard {
-                        event: field("event").unwrap_or_default(),
+                        event: Told::of(field("event").as_deref()),
                         left: field("left").and_then(|left| left.parse().ok()),
                     })
                 });
@@ -85,16 +86,12 @@ async fn hearing_tracker(peer: std::net::SocketAddrV4) -> (String, Hearing) {
 }
 
 // The events heard, in order.
-fn events(hearing: &Hearing) -> Vec<String> {
-    hearing
-        .borrow()
-        .iter()
-        .map(|heard| heard.event.clone())
-        .collect()
+fn events(hearing: &Hearing) -> Vec<Told> {
+    hearing.borrow().iter().map(|heard| heard.event).collect()
 }
 
 // Until the tracker has heard `event`.
-async fn heard_event_named(hearing: &mut Hearing, event: &str) {
+async fn heard_event_named(hearing: &mut Hearing, event: Told) {
     hearing
         .wait_for(|heard| heard.iter().any(|heard| heard.event == event))
         .await
@@ -136,13 +133,13 @@ async fn staged(plain: &[u8], seeding: Arc<Session>, seeds: tempfile::TempDir) -
     };
 
     let read = Arc::new(AtomicU64::new(ROOM));
-    let probe = move |_: &Path| {
+    let probe = move |_: &Location| {
         Ok(DiskSpace {
             total_bytes: 1 << 41,
             available_bytes: read.load(Ordering::Acquire),
         })
     };
-    let roots = [0, 1, 2].map(|_| seeds.path().to_path_buf());
+    let roots = [0, 1, 2].map(|_| Location::local(seeds.path()));
     let capacity = Arc::new(StorageCapacity::with_probe(roots, NEVER, Arc::new(probe)));
     for root in StorageRoot::ALL {
         capacity.wait_for_probes(root, 1);
@@ -355,8 +352,8 @@ async fn completes(service: &TorrentService, job_id: JobId) {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_magnet_run_after_its_fetch_announces_started_once_with_its_disk_looked_up() {
     let mut adds = with_tracker(false).await;
-    heard_event_named(&mut adds.hearing, "completed").await;
-    assert_eq!(events(&adds.hearing), ["started", "completed"]);
+    heard_event_named(&mut adds.hearing, Told::Completed).await;
+    assert_eq!(events(&adds.hearing), [Told::Started, Told::Completed]);
     assert_eq!(adds.hearing.borrow()[1].left, Some(0));
     adds.scene.rig.service.stop().await;
     adds.scene.seeding.stop().await;
@@ -369,14 +366,14 @@ async fn a_magnet_run_after_its_fetch_announces_started_once_with_its_disk_looke
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_magnet_held_as_its_run_joins_sends_stopped_and_starts_again_when_released() {
     let mut adds = with_tracker(true).await;
-    heard_event_named(&mut adds.hearing, "stopped").await;
-    assert_eq!(events(&adds.hearing), ["started", "stopped"]);
+    heard_event_named(&mut adds.hearing, Told::Stopped).await;
+    assert_eq!(events(&adds.hearing), [Told::Started, Told::Stopped]);
 
     adds.scene.release();
-    heard_event_named(&mut adds.hearing, "completed").await;
+    heard_event_named(&mut adds.hearing, Told::Completed).await;
     assert_eq!(
         events(&adds.hearing),
-        ["started", "stopped", "started", "completed"]
+        [Told::Started, Told::Stopped, Told::Started, Told::Completed]
     );
     assert_eq!(adds.hearing.borrow()[2].left, Some(65_536));
     adds.scene.rig.service.stop().await;
@@ -462,10 +459,63 @@ async fn following_the_routes_while_a_magnets_add_is_built_leaves_it_be() {
         ));
     }
     drop(at.gate);
-    heard_event_named(&mut at.hearing, "completed").await;
-    assert_eq!(events(&at.hearing), ["started", "completed"]);
+    heard_event_named(&mut at.hearing, Told::Completed).await;
+    assert_eq!(events(&at.hearing), [Told::Started, Told::Completed]);
     completes(service, at.job_id).await;
     service.stop().await;
+    at.scene.seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metadata_handoff_follows_new_tracker_naming_on_the_same_session() {
+    let mut at = at_gate(scene().await).await;
+    let rig = &at.scene.rig;
+    assert_eq!(
+        *rig.routes.last_naming.lock().unwrap(),
+        Some(TorrentScope::Default)
+    );
+    let rule = rig
+        .db
+        .insert_tracker_rule(
+            &TrackerRule {
+                id: 0,
+                name: "local".into(),
+                host_patterns: vec!["127.0.0.1".into()],
+                torrent_route: true,
+                ..chain().1
+            },
+            EPOCH_MS,
+        )
+        .unwrap();
+    rig.service.reload_tracker_rules().await.unwrap();
+    let scope = TorrentScope::TrackerRule(rule.id);
+    assert_eq!(
+        rig.routes.plan(scope).key,
+        rig.routes.plan(TorrentScope::Default).key
+    );
+    drop(at.gate);
+    heard_event_named(&mut at.hearing, Told::Completed).await;
+    assert_eq!(events(&at.hearing), [Told::Started, Told::Completed]);
+    assert_eq!(*rig.routes.last_naming.lock().unwrap(), Some(scope));
+    rig.service.stop().await;
+    at.scene.seeding.stop().await;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_metadata_handoff_refuses_a_down_route_even_on_an_open_session() {
+    let mut at = at_gate(scene().await).await;
+    let rig = &at.scene.rig;
+    rig.routes.set_down(Some("tunnel gone"));
+    drop(at.gate);
+    rig.service.fetches_ended(1).await;
+    heard_event_named(&mut at.hearing, Told::Stopped).await;
+    assert_eq!(events(&at.hearing), [Told::Started, Told::Stopped]);
+    assert!(in_no_session(&rig.service).await);
+    assert!(matches!(
+        rig.service.inner.live.lock().await[&at.job_id].held,
+        Some(Held::RouteDown(_))
+    ));
+    rig.service.stop().await;
     at.scene.seeding.stop().await;
 }
 
@@ -488,16 +538,57 @@ async fn a_magnet_removed_while_its_add_is_built_leaves_nothing() {
     });
     drop(at.gate);
     removing.await.unwrap().unwrap();
-    heard_event_named(&mut at.hearing, "stopped").await;
+    heard_event_named(&mut at.hearing, Told::Stopped).await;
     let heard = events(&at.hearing);
-    assert_eq!(heard.first().map(String::as_str), Some("started"));
-    assert_eq!(heard.iter().filter(|event| *event == "started").count(), 1);
-    assert_eq!(heard.last().map(String::as_str), Some("stopped"));
+    assert_eq!(heard.first(), Some(&Told::Started));
+    assert_eq!(
+        heard
+            .iter()
+            .filter(|event| **event == Told::Started)
+            .count(),
+        1
+    );
+    assert_eq!(heard.last(), Some(&Told::Stopped));
     assert!(service.torrent(job_id).await.is_none());
     assert_eq!(files_under(Path::new(&dir)), Vec::<PathBuf>::new());
     assert!(in_no_session(&service).await);
     service.stop().await;
     at.scene.seeding.stop().await;
+}
+
+// The engine keeps its fetch alive while the metadata hook is preparing
+// the store. A network edit cannot commit while those IP peers are held.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_i2p_edit_waits_for_the_metadata_hook_before_its_write_claim() {
+    use super::magnet_metadata::{edits_waiting, waits_so_far};
+    use crate::torrents::queries::TorrentsQueries;
+
+    let scene = scene().await;
+    let service = scene.rig.service.clone();
+    let (prepared, at_prepare) = tokio::sync::oneshot::channel();
+    let (release, released) = tokio::sync::oneshot::channel();
+    service.inner.holds.prepare.set(prepared, released);
+    let magnet = format!("magnet:?xt=urn:btih:{}&x.pe={}", scene.hash, scene.peer);
+    let job_id = scene.add(magnet, None, true).await;
+    at_prepare.await.unwrap();
+    let waits = waits_so_far(&service);
+    let editing = tokio::spawn({
+        let service = service.clone();
+        async move {
+            service
+                .add_trackers(job_id, vec![vec!["http://tracker.i2p/announce".into()]])
+                .await
+        }
+    });
+    edits_waiting(&service, waits + 1).await;
+    assert!(!scene.rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    assert!(!service.inner.live.lock().await[&job_id].in_unlocked_step());
+    release.send(()).unwrap();
+    editing.await.unwrap().unwrap();
+    assert!(handle_of(&service, job_id).await.is_i2p());
+    assert!(scene.rig.db.get_torrent(job_id).unwrap().unwrap().i2p);
+    service.stop().await;
+    scene.seeding.stop().await;
 }
 
 // A magnet whose metadata is kept only once its removal has begun, the
@@ -573,15 +664,15 @@ async fn a_magnet_paused_while_its_add_is_built_is_kept_paused() {
     let service = &at.scene.rig.service;
     service.pause(at.job_id).await.unwrap();
     drop(at.gate);
-    heard_event_named(&mut at.hearing, "stopped").await;
-    assert_eq!(events(&at.hearing), ["started", "stopped"]);
+    heard_event_named(&mut at.hearing, Told::Stopped).await;
+    assert_eq!(events(&at.hearing), [Told::Started, Told::Stopped]);
     assert!(joined(service, at.job_id).await.is_paused());
 
     service.resume(at.job_id).await.unwrap();
-    heard_event_named(&mut at.hearing, "completed").await;
+    heard_event_named(&mut at.hearing, Told::Completed).await;
     assert_eq!(
         events(&at.hearing),
-        ["started", "stopped", "started", "completed"]
+        [Told::Started, Told::Stopped, Told::Started, Told::Completed]
     );
     service.stop().await;
     at.scene.seeding.stop().await;
@@ -602,10 +693,10 @@ async fn a_magnet_whose_route_moves_while_its_add_is_built_runs_on_the_new_route
         Some(Resolving::Adding)
     ));
     drop(at.gate);
-    heard_event_named(&mut at.hearing, "completed").await;
+    heard_event_named(&mut at.hearing, Told::Completed).await;
     assert_eq!(
         events(&at.hearing),
-        ["started", "stopped", "started", "completed"]
+        [Told::Started, Told::Stopped, Told::Started, Told::Completed]
     );
     completes(service, at.job_id).await;
     assert_eq!(
@@ -626,8 +717,8 @@ async fn a_magnet_whose_metadata_is_refused_leaves_nothing() {
     let encoded = url.replace(':', "%3A").replace('/', "%2F");
     let magnet = format!("magnet:?xt=urn:btih:{}&tr={encoded}", scene.hash);
     let job_id = scene.add(magnet, Some(&url), false).await;
-    heard_event_named(&mut hearing, "stopped").await;
-    assert_eq!(events(&hearing), ["started", "stopped"]);
+    heard_event_named(&mut hearing, Told::Stopped).await;
+    assert_eq!(events(&hearing), [Told::Started, Told::Stopped]);
     let service = &scene.rig.service;
     while service.torrent(job_id).await.is_some() {
         tokio::task::yield_now().await;
@@ -870,8 +961,8 @@ async fn an_ssl_magnet_completes_from_the_peers_saved_at_its_add() {
     let saved = scene.rig.db.torrent_peers(job_id).unwrap().peers;
     assert!(saved.contains(&ssl_seeder), "{saved:?}");
     assert!(joined(service, job_id).await.is_ssl());
-    heard_event_named(&mut hearing, "completed").await;
-    assert_eq!(events(&hearing), ["started", "completed"]);
+    heard_event_named(&mut hearing, Told::Completed).await;
+    assert_eq!(events(&hearing), [Told::Started, Told::Completed]);
     service.stop().await;
     scene.seeding.stop().await;
 }
@@ -1069,6 +1160,18 @@ async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
         web_seeds_listed(service, job_id).await,
         [SEED_ONE, SEED_TWO]
     );
+    // Its link's own seed is the operator's now that they add it, and
+    // stays theirs when a tracker's copy names it again.
+    let theirs = [
+        (SEED_ONE.to_owned(), NamedBy::Operator),
+        (SEED_TWO.to_owned(), NamedBy::Operator),
+    ];
+    assert_eq!(pending_rows(&scene.rig.db, job_id), theirs);
+    service
+        .add_torrent_named_web_seeds(job_id, values(&[SEED_ONE]))
+        .await
+        .unwrap();
+    assert_eq!(pending_rows(&scene.rig.db, job_id), theirs);
     // A duplicate add changes nothing.
     service
         .add_web_seeds(job_id, values(&[SEED_TWO]))
@@ -1104,7 +1207,7 @@ async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
         .add_web_seeds(job_id, vec![SEED_TWO.to_owned(), long])
         .await;
     assert!(
-        matches!(&refused, Err(ActionError::Invalid(why)) if why.contains("8192")),
+        matches!(&refused, Err(ActionError::Invalid(why)) if why.to_string().contains("8192")),
         "{refused:?}"
     );
     let many: Vec<String> = (0..100)
@@ -1112,7 +1215,7 @@ async fn an_operators_web_seeds_before_a_magnets_metadata_reach_its_metainfo() {
         .collect();
     let refused = service.add_web_seeds(job_id, many).await;
     assert!(
-        matches!(&refused, Err(ActionError::Invalid(why)) if why.contains("100")),
+        matches!(&refused, Err(ActionError::Invalid(why)) if why.to_string().contains("100")),
         "{refused:?}"
     );
     assert_eq!(web_seeds_listed(service, job_id).await, [SEED_THREE]);

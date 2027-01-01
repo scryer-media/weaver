@@ -52,6 +52,8 @@ class PaletteAndTextTest {
     @Test fun logRedaction() {
         assertNull(LogRedaction.redact("""{"msg":"setup code is ABCD"}""", emptyList()))
         assertNull(LogRedaction.redact("Set-Cookie: weaver_session=x", emptyList()))
+        assertNull(LogRedaction.redact("weaver_device=x", emptyList()))
+        assertNull(LogRedaction.redact(HostChannel.PREFIX + """{"type":"device_session","token":"x"}""", emptyList()))
         assertNull(LogRedaction.redact(HostChannel.PREFIX + """{"type":"ready"}""", emptyList()))
         assertEquals("job **** done", LogRedaction.redact("job SECRET1 done", listOf("SECRET1", "ab")))
         assertEquals("plain line", LogRedaction.redact("plain line", listOf("ab")))

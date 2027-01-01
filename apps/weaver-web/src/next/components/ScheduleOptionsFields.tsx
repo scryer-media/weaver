@@ -9,6 +9,7 @@ import {
   isOneShot,
   speedKey,
   speedProblem,
+  type ScheduleActionKey,
   type ScheduleOptionsForm,
   type ScheduleTargets,
   type SpeedEntry,
@@ -43,20 +44,9 @@ export function useScheduleTargets() {
 
 interface ScheduleOptionFields {
   t: Translate;
-  action: string;
+  action: ScheduleActionKey;
   value: ScheduleOptionsForm;
   onChange: (value: ScheduleOptionsForm) => void;
-}
-
-/** What the chosen action does, for the line under the action picker. */
-export function scheduleActionHelp(
-  t: Translate,
-  action: string,
-): string | undefined {
-  if (action === "pause_all") return t("next.schedules.pauseAllHelp");
-  if (action === "pause_post_processing" || action === "resume_post_processing")
-    return t("next.schedules.postHelp");
-  return isOneShot(action) ? t("next.schedules.oneShotHelp") : undefined;
 }
 
 /** The times a rule fires at beyond its single time: every hour, or a list. */
@@ -67,7 +57,7 @@ export function scheduleTimingFields({
   onChange,
 }: ScheduleOptionFields): FieldSpec[] {
   // A speed rule takes the one time of day.
-  if (action === "speed_limit") return [];
+  if (action === "SPEED_LIMIT") return [];
   const set = (patch: Partial<ScheduleOptionsForm>) =>
     onChange({ ...value, ...patch });
   const hourly = isOneShot(action) && value.everyHourAtMinute !== null;
@@ -99,7 +89,6 @@ export function scheduleTimingFields({
       : {
           id: "times",
           label: t("next.schedules.multipleTimes"),
-          help: t("next.schedules.multipleTimesHelp"),
           control: {
             kind: "text",
             value: value.timesText,
@@ -144,7 +133,7 @@ export function scheduleActionFields({
 }): FieldSpec[] {
   const set = (patch: Partial<ScheduleOptionsForm>) =>
     onChange({ ...value, ...patch });
-  if (action === "set_server_active") {
+  if (action === "SET_SERVER_ACTIVE") {
     return [
       {
         id: "serverId",
@@ -167,7 +156,6 @@ export function scheduleActionFields({
       {
         id: "serverActive",
         label: t("next.schedules.serverEnabled"),
-        help: t("next.schedules.serverHelp"),
         control: {
           kind: "toggle",
           value: value.serverActive ?? true,
@@ -176,12 +164,11 @@ export function scheduleActionFields({
       },
     ];
   }
-  if (action === "set_quota_metering") {
+  if (action === "SET_QUOTA_METERING") {
     return [
       {
         id: "quotaMeteringEnabled",
         label: t("next.schedules.quotaCounting"),
-        help: t("next.schedules.quotaHelp"),
         control: {
           kind: "select",
           value: value.quotaMeteringEnabled ? "on" : "off",
@@ -214,7 +201,7 @@ export function scheduleActionFields({
       },
     ];
   }
-  if (action === "bandwidth_split") {
+  if (action === "BANDWIDTH_SPLIT") {
     const rows: FieldSpec[] = [
       {
         id: "splitLift",
@@ -243,7 +230,7 @@ export function scheduleActionFields({
     }
     return rows;
   }
-  if (action === "prune_history") {
+  if (action === "PRUNE_HISTORY") {
     return (
       ["pruneFailed", "pruneCompleted", "pruneCancelled"] as const
     ).flatMap((key) => {

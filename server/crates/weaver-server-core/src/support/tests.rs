@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::history::event_kind::StoredEventKind;
 use crate::history::timeline::HistoryTimelineQueries;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
+use crate::jobs::job_failure::JobFailureCode;
+use crate::jobs::model::HistoryStatus;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::repository::JobsRepositoryQueries;
 use std::path::PathBuf;
@@ -17,7 +20,7 @@ const SENTINEL: &str = "qvzsentinel";
 
 const ENVIRONMENT: ReportEnvironment = ReportEnvironment {
     weaver_version: "9.9.9",
-    datastore: "sqlite",
+    datastore: SqlEngine::Sqlite,
     os: "testos",
     arch: "testarch",
     hardware_profile: Some("balanced"),
@@ -57,14 +60,14 @@ fn active_job(id: u64) -> ActiveJob {
         nzb_hash: [0x11; 32],
         nzb_path: PathBuf::from(format!("/srv/{SENTINEL}/{id}.nzb")),
         nzb_zstd: crate::ingest::compress_nzb_bytes(&sentinel_nzb()).unwrap(),
-        output_dir: PathBuf::from(format!("/srv/{SENTINEL}/out")),
+        output_dir: Location::local(PathBuf::from(format!("/srv/{SENTINEL}/out"))),
         created_at: 1_767_000_000,
         category: Some(SENTINEL.to_string()),
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())],
-        status: "downloading",
-        download_state: "downloading",
-        post_state: "idle",
-        run_state: "active",
+        status: crate::jobs::model::ActiveStatus::Downloading,
+        download_state: crate::jobs::model::DownloadState::Downloading,
+        post_state: crate::jobs::model::PostState::Idle,
+        run_state: crate::jobs::model::RunState::Active,
         paused_resume_status: None,
         paused_resume_download_state: None,
         paused_resume_post_state: None,
@@ -78,7 +81,7 @@ fn record_events(db: &Database, job_id: u64, kinds: &[&str]) {
         db.insert_job_event(
             job_id,
             1_767_000_000 + index as i64,
-            kind,
+            StoredEventKind::of_stored(*kind),
             &format!("{SENTINEL} message for {kind}"),
             Some(SENTINEL),
         )
@@ -124,11 +127,14 @@ fn history_report_carries_the_outcome_and_no_names() {
     db.archive_job(
         JobId(7),
         &JobHistoryRow {
+            output_share: None,
+            failure: None,
             protocol: crate::jobs::Protocol::Nzb,
             job_id: 7,
             job_hash: None,
             name: SENTINEL.to_string(),
-            status: "failed".to_string(),
+            status: HistoryStatus::Failed,
+            failure_cause: Some(JobFailureCode::RepairFailed.into()),
             error_message: Some(format!("PAR2 repair failed for {SENTINEL}.part1.rar")),
             total_bytes: 2_100,
             downloaded_bytes: 1_100,
@@ -151,7 +157,7 @@ fn history_report_carries_the_outcome_and_no_names() {
     let report = build_job_support_report(&db, None, None, 7, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
 
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
     assert_eq!(job["status"], "failed");
@@ -175,6 +181,9 @@ fn history_report_carries_the_outcome_and_no_names() {
 
 fn live_info(id: u64) -> JobInfo {
     JobInfo {
+        send_wait: None,
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: JobId(id),
         job_hash: None,
@@ -193,6 +202,8 @@ fn live_info(id: u64) -> JobInfo {
         phase_progress: Vec::new(),
         failed_bytes: 0,
         health: 1000,
+        critical_health: None,
+        feed_stop: None,
         terminal_discards: vec![TerminalDiscard {
             file_index: 1,
             filename: format!("{SENTINEL}.par2"),
@@ -210,8 +221,13 @@ fn live_info(id: u64) -> JobInfo {
         category: None,
         metadata: vec![(SENTINEL.to_string(), SENTINEL.to_string())].into(),
         output_dir: Some(format!("C:\\{SENTINEL}\\out")),
+        failure_cause: None,
         error: None,
-        download_wait_reason: Some(SENTINEL.to_string()),
+        download_wait_reason: Some(crate::jobs::wait_reason::WaitReason::TorrentDetail(
+            crate::jobs::wait_reason::TorrentSays::new(
+                crate::torrents::status::TorrentDetail::said(SENTINEL),
+            ),
+        )),
         download_retry_at_epoch_ms: None,
         server_attribution: Vec::new(),
         disk_need_bytes: None,
@@ -237,7 +253,7 @@ fn live_report_reads_queue_state() {
 
     let report = build_job_support_report(&db, Some(info), None, 3, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "queue");
     assert_eq!(job["status"], "extracting");
@@ -263,7 +279,7 @@ fn missing_job_and_missing_nzb_are_distinct_errors() {
 fn standalone_analysis_has_no_job_section() {
     let report = analyze_nzb_bytes(&sentinel_nzb(), &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert!(json["job"].is_null());
     assert!(!report.text.contains("job ("));
     assert!(matches!(
@@ -273,33 +289,63 @@ fn standalone_analysis_has_no_job_section() {
 }
 
 #[test]
-fn failure_messages_reduce_to_a_cause() {
-    for (message, verdict) in [
-        ("Cancelled by user", FailureVerdict::Cancelled),
-        ("wrong password for archive", FailureVerdict::Password),
-        ("PAR3 verification incomplete", FailureVerdict::Par3),
-        ("not enough recovery blocks", FailureVerdict::Repair),
-        ("extraction of member failed", FailureVerdict::Extraction),
-        ("No space left on device", FailureVerdict::Disk),
-        ("post-processing script exited 1", FailureVerdict::Script),
-        ("CRC check failed", FailureVerdict::Checksum),
-        (
-            "articles missing on every server",
-            FailureVerdict::MissingArticles,
-        ),
-        ("something else", FailureVerdict::Other),
+fn each_failure_code_reduces_to_a_cause() {
+    for (code, verdict) in [
+        (JobFailureCode::OperatorCancelled, "cancelled"),
+        (JobFailureCode::PasswordRequired, "password"),
+        (JobFailureCode::RepairFailed, "repair"),
+        (JobFailureCode::ExtractionLimit, "extraction"),
+        (JobFailureCode::DiskFull, "disk"),
+        (JobFailureCode::ScriptsFailed, "script"),
+        (JobFailureCode::CorruptArticles, "checksum"),
+        (JobFailureCode::MissingArticles, "missing_articles"),
+        (JobFailureCode::RemovedAsDuplicate, "duplicate"),
+        (JobFailureCode::TorrentFailed, "other"),
+        (JobFailureCode::Unrecorded, "other"),
+        (JobFailureCode::TorrentMetadataMissing, "metadata"),
+        (JobFailureCode::TorrentInvalid, "metadata"),
+        (JobFailureCode::TorrentConflict, "duplicate"),
+        (JobFailureCode::TorrentFolderUnusable, "disk"),
+        (JobFailureCode::TorrentTrackerFailed, "tracker"),
+        (JobFailureCode::TorrentNoRoute, "route"),
+        (JobFailureCode::TorrentSessionFailed, "session"),
+        (JobFailureCode::SecretUnreadable, "secret"),
     ] {
-        assert_eq!(FailureVerdict::classify(message), verdict, "{message}");
+        assert_eq!(FailureVerdict::of(code).as_str(), verdict, "{code:?}");
     }
 }
 
-fn history_row(id: u64, status: &str) -> JobHistoryRow {
+// A row's cause is the code it keeps. What its message says does not count.
+#[test]
+fn a_history_row_is_judged_by_its_code_and_not_its_words() {
+    let mut row = history_row(3, HistoryStatus::Failed);
+    row.error_message = Some("wrong password for archive".to_owned());
+    assert_eq!(
+        FailureVerdict::of_history(&row),
+        Some(FailureVerdict::Other)
+    );
+    row.failure_cause = Some(JobFailureCode::DiskFull.into());
+    assert_eq!(FailureVerdict::of_history(&row), Some(FailureVerdict::Disk));
+    row.status = HistoryStatus::Cancelled;
+    assert_eq!(
+        FailureVerdict::of_history(&row),
+        Some(FailureVerdict::Cancelled)
+    );
+    let mut whole = history_row(4, HistoryStatus::Complete);
+    whole.error_message = Some("cancelled".to_owned());
+    assert_eq!(FailureVerdict::of_history(&whole), None);
+}
+
+fn history_row(id: u64, status: HistoryStatus) -> JobHistoryRow {
     JobHistoryRow {
+        output_share: None,
+        failure: None,
         protocol: crate::jobs::Protocol::Nzb,
         job_id: id,
         job_hash: None,
         name: SENTINEL.to_string(),
-        status: status.to_string(),
+        status,
+        failure_cause: None,
         error_message: None,
         total_bytes: 2_100,
         downloaded_bytes: 2_100,
@@ -325,8 +371,12 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(11)).unwrap();
     let mut facts = JobSupportFacts::default();
-    facts.note_demotion("member_checksum_mismatch", "downloading", NOW - 7_200);
-    facts.note_demotion("par2_damaged", "repairing", NOW - 60);
+    facts.note_demotion(
+        GiveUpReason::Unrepairable,
+        ActiveStatus::Downloading,
+        NOW - 7_200,
+    );
+    facts.note_demotion(GiveUpReason::Encrypted, ActiveStatus::Repairing, NOW - 60);
     facts.note_gap(GapKind::Failed, GapPosition(0, 0));
     facts.note_gap_servers([7]);
     for segment in 0..20 {
@@ -342,20 +392,20 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     assert_redacted(&live);
     assert!(
         live.text
-            .contains("demoted member_checksum_mismatch  in downloading  sets 2  2h ago"),
+            .contains("demoted unrepairable  in downloading  sets 2  2h ago"),
         "{}",
         live.text
     );
 
     // Finished: the archive copies the column onto the history row.
-    db.archive_job(JobId(11), &history_row(11, "failed"))
+    db.archive_job(JobId(11), &history_row(11, HistoryStatus::Failed))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 11, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
-    assert_eq!(job["demotion"]["reason"], "member_checksum_mismatch");
+    assert_eq!(job["demotion"]["reason"], "unrepairable");
     assert_eq!(job["demotion"]["stage"], "downloading");
     assert_eq!(job["demotion"]["sets"], 2);
     assert_eq!(job["demotion"]["age_secs"], 7_200);
@@ -387,10 +437,10 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
 fn a_job_without_facts_reports_no_demotion_or_gap_lines() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(12)).unwrap();
-    db.archive_job(JobId(12), &history_row(12, "complete"))
+    db.archive_job(JobId(12), &history_row(12, HistoryStatus::Complete))
         .unwrap();
     let report = build_job_support_report(&db, None, None, 12, &ENVIRONMENT, NOW).unwrap();
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert!(json["job"]["demotion"].is_null());
     assert!(json["job"]["gaps"].is_null());
     assert!(!report.text.contains("demoted"));
@@ -414,18 +464,75 @@ fn a_hand_edited_row_cannot_carry_names_into_the_report() {
     );
 }
 
+// The reason goes from the run that gave the archive back to the report.
+#[tokio::test]
+async fn a_job_whose_archive_is_given_back_reports_it() {
+    use weaver_server_pipeline::pipeline::tests::engines::harness::{
+        JOB, Post, Scenario, run_then,
+    };
+    use weaver_server_pipeline::pipeline::tests::engines::stream_fixtures::{prose, tar};
+
+    // The tar's header checksum does not match, so its walk is refused.
+    let mut bytes = tar(&[("lantern.mkv", prose())]);
+    bytes[0] ^= 0x5a;
+    let mut reported = None;
+    run_then(
+        &Scenario::new(vec![Post::plain("lantern.tar", bytes)]),
+        async |pipeline, _| {
+            reported = Some(
+                build_job_support_report(&pipeline.db, None, None, JOB.0, &ENVIRONMENT, NOW)
+                    .unwrap(),
+            );
+        },
+    )
+    .await;
+    let report = reported.unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
+    assert_eq!(json["job"]["source"], "history");
+    assert_eq!(
+        json["job"]["demotion"]["reason"], "unrepairable",
+        "{}",
+        report.text
+    );
+    assert_eq!(json["job"]["demotion"]["sets"], 1);
+    assert!(
+        report.text.contains("  demoted unrepairable  in "),
+        "{}",
+        report.text
+    );
+}
+
+// A row the engine before the graph wrote keeps its own reason.
+#[test]
+fn a_reason_of_the_removed_engine_is_reported_as_stored() {
+    let db = Database::open_in_memory().unwrap();
+    db.create_active_job(&active_job(15)).unwrap();
+    let raw = r#"{"d":{"r":"par2_damaged","s":"repairing","t":1767225540,"n":1}}"#;
+    db.save_active_support_facts(vec![(JobId(15), Some(raw.into()))])
+        .unwrap();
+    let report =
+        build_job_support_report(&db, Some(live_info(15)), None, 15, &ENVIRONMENT, NOW).unwrap();
+    assert!(
+        report
+            .text
+            .contains("  demoted par2_damaged  in repairing  sets 1"),
+        "{}",
+        report.text
+    );
+}
+
 // A finished job the scheduler still caches is reported from history, where
 // its NZB now lives.
 #[test]
 fn a_cached_finished_job_reports_from_history() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(14)).unwrap();
-    db.archive_job(JobId(14), &history_row(14, "failed"))
+    db.archive_job(JobId(14), &history_row(14, HistoryStatus::Failed))
         .unwrap();
     let report =
         build_job_support_report(&db, Some(live_info(14)), None, 14, &ENVIRONMENT, NOW).unwrap();
     assert_redacted(&report);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert_eq!(json["job"]["source"], "history");
     assert_eq!(json["job"]["status"], "failed");
 }
@@ -501,7 +608,7 @@ fn webtorrent_support_reports_omit_signalling_credentials() {
         );
         let report = analyze_magnet(&magnet, &ENVIRONMENT, NOW).unwrap();
         assert_torrent_redacted(&report, hash);
-        let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+        let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
         let row = &json["torrent"]["trackers"]["trackers"][0];
         assert_eq!(row["scheme"], scheme);
         assert_eq!(row["host"], "tracker.example");
@@ -514,7 +621,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
     let (metainfo, hash) = sentinel_torrent();
     let file = analyze_torrent_bytes(&metainfo, &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&file, hash);
-    let json: serde_json::Value = serde_json::from_str(&file.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&file.json).unwrap();
     assert!(json["job"].is_null());
     assert_eq!(json["torrent"]["identity"]["weaver_version"], "9.9.9");
     assert_eq!(json["torrent"]["trackers"]["private"], true);
@@ -528,7 +635,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
 
     let magnet = analyze_magnet(&sentinel_magnet(hash), &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&magnet, hash);
-    let magnet_json: serde_json::Value = serde_json::from_str(&magnet.json).unwrap();
+    let magnet_json: weaver_json::Value = weaver_json::from_str(&magnet.json).unwrap();
     assert_eq!(
         magnet_json["torrent"]["identity"]["fingerprint"],
         json["torrent"]["identity"]["fingerprint"],
@@ -548,7 +655,7 @@ fn a_torrent_file_and_its_magnet_report_without_names() {
 fn torrent_history_row(
     id: u64,
     hash: [u8; 20],
-    status: &str,
+    status: HistoryStatus,
     error: Option<&str>,
 ) -> JobHistoryRow {
     JobHistoryRow {
@@ -557,7 +664,7 @@ fn torrent_history_row(
         error_message: error.map(str::to_owned),
         output_dir: Some(format!("/srv/{SENTINEL}/out")),
         category: Some(SENTINEL.to_string()),
-        status: status.to_string(),
+        status,
         ..history_row(id, status)
     }
 }
@@ -573,7 +680,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         &torrent_history_row(
             21,
             hash,
-            "failed",
+            HistoryStatus::Failed,
             Some(&format!("tracker {SENTINEL} refused the announce")),
         ),
     )
@@ -581,11 +688,11 @@ fn a_retired_torrent_reports_from_its_history_row() {
 
     let report = build_job_support_report(&db, None, None, 21, &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&report, hash);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
     assert_eq!(job["status"], "failed");
-    assert_eq!(job["failure"], "tracker");
+    assert_eq!(job["failure"], "other");
     assert_eq!(job["output"]["kind"], "absolute");
     assert_eq!(job["category_set"], true);
     assert_eq!(job["checkpoint_in_hand"], false);
@@ -593,7 +700,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
     assert_eq!(json["torrent"]["identity"]["source"], "magnet");
     // The hash it went by is what ties the report to the file's.
     let file = analyze_torrent_bytes(&metainfo, &ENVIRONMENT, NOW).unwrap();
-    let file_json: serde_json::Value = serde_json::from_str(&file.json).unwrap();
+    let file_json: weaver_json::Value = weaver_json::from_str(&file.json).unwrap();
     assert_eq!(
         json["torrent"]["identity"]["fingerprint"],
         file_json["torrent"]["identity"]["fingerprint"],
@@ -603,7 +710,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         "{}",
         report.text
     );
-    assert!(report.text.contains("verdict tracker"), "{}", report.text);
+    assert!(report.text.contains("verdict other"), "{}", report.text);
 
     // A torrent row without its hash has nothing left to report.
     db.create_active_job(&active_job(22)).unwrap();
@@ -611,7 +718,7 @@ fn a_retired_torrent_reports_from_its_history_row() {
         JobId(22),
         &JobHistoryRow {
             job_hash: None,
-            ..torrent_history_row(22, hash, "complete", None)
+            ..torrent_history_row(22, hash, HistoryStatus::Complete, None)
         },
     )
     .unwrap();
@@ -654,11 +761,13 @@ fn held_torrent(
         unpack_end: None,
         content_ready: false,
         stated: None,
+        stop_cause: None,
         disk_need_bytes: None,
         disk_free_bytes: None,
         route_reason: Some(TorrentRouteReason::LegDown),
         paused_by: None,
         category: Some(SENTINEL.into()),
+        cross_seed: None,
         scope: TorrentScope::Category(4),
         private: true,
         forced: false,
@@ -705,6 +814,7 @@ fn held_torrent(
         completed_at_ms: None,
         storage_dir: Some(format!("/srv/{SENTINEL}")),
         files_dir: None,
+        move_to: None,
         queue_position: None,
         seeding_left: None,
         seeding_goals: Vec::new(),
@@ -724,6 +834,7 @@ fn held_torrent(
             next_announce_ms: Some(now_ms + 60_000),
             min_announce_ms: None,
             message: Some(format!("passkey {SENTINEL} not authorized")),
+            i2p_cause: None,
             seeders: Some(4),
             leechers: Some(2),
             downloaded: Some(9),
@@ -813,6 +924,7 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         }),
         downloaded_bytes: 2048,
         uploaded_bytes: 512,
+        start: Default::default(),
         hash_failed_bytes: 1024,
         redundant_bytes: 1024,
         active_seconds: 120,
@@ -824,7 +936,10 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         peers_established: 3,
         peers_connecting: 2,
         peer_seeders: 1,
-        leg: Some(("torrent:category:4".into(), 1)),
+        leg: Some((
+            crate::proxies::Consumer::Torrent(crate::proxies::TorrentScope::Category(4)),
+            1,
+        )),
         fetch: None,
         seeding: SeedingSeries {
             goals: vec![(SeedingGoal::Ratio, 2.0, 1.5)],
@@ -879,6 +994,69 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
     }
 }
 
+// A stop for a fault is the torrent's failure, by the cause it stopped
+// with; a stop for anything else is none.
+#[test]
+fn only_a_stop_for_a_fault_is_a_failure() {
+    use crate::torrents::TorrentState;
+    use crate::torrents::status::StopCause;
+
+    let words = "disk full";
+    let (_, hash) = sentinel_torrent();
+    for (stop_cause, detail, failure) in [
+        (StopCause::Error, Some(words), true),
+        (StopCause::RestoreHeld, Some(words), true),
+        (StopCause::Linked, Some(words), true),
+        (StopCause::GoalMet, None, false),
+        (StopCause::Asked, None, false),
+        (StopCause::TorrentsOff, None, false),
+        (StopCause::WoundDown, None, false),
+    ] {
+        let mut held = held_torrent(None, hash);
+        held.view.state = TorrentState::Stopped;
+        held.view.stop_cause = Some(stop_cause);
+        held.view.detail = detail.map(crate::torrents::status::TorrentDetail::said);
+        let section = super::torrent::TorrentJobSection::from_held(&held, NOW as i64 * 1000);
+        assert_eq!(
+            section.failure,
+            failure.then_some(FailureVerdict::Disk),
+            "{stop_cause:?}"
+        );
+    }
+}
+
+// A copy that failed is the disk's failure by its cause, whatever words it
+// failed with, in the torrent's view and in the queue's row beside it.
+#[test]
+fn a_failed_copy_is_a_disk_failure_whatever_its_words() {
+    use crate::torrents::TorrentState;
+    use crate::torrents::status::{Stated, StopCause};
+
+    let words = "a tracker's script was cancelled";
+    let (_, hash) = sentinel_torrent();
+    let db = Database::open_in_memory().unwrap();
+    let mut held = held_torrent(None, hash);
+    held.view.state = TorrentState::Stopped;
+    held.view.stop_cause = Some(StopCause::CopyFailed);
+    held.view.stated = Some(Stated::CopyFailed);
+    held.view.detail = Some(crate::torrents::status::TorrentDetail::said(words));
+    let status = crate::torrents::service::views::job_status(&held.view);
+    assert_eq!(
+        status,
+        crate::jobs::JobStatus::Failed {
+            error: crate::jobs::job_failure::JobFailure::move_failed(words)
+        }
+    );
+    let live =
+        crate::torrents::service::report(held.view.clone(), status, NOW as i64 * 1000).job_info();
+    assert_eq!(live.error.as_deref(), Some(words));
+    let report =
+        build_job_support_report(&db, Some(live), Some(held), 31, &ENVIRONMENT, NOW).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
+    assert_eq!(json["job"]["failure"], "disk");
+    assert_eq!(json["job"]["why"], "copy_failed");
+}
+
 #[test]
 fn a_held_torrent_reports_what_the_service_holds() {
     let (metainfo, hash) = sentinel_torrent();
@@ -888,7 +1066,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
 
     let report = build_job_support_report(&db, None, Some(held), 31, &ENVIRONMENT, NOW).unwrap();
     assert_torrent_redacted(&report, hash);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(json["torrent"]["identity"]["source"], "metainfo");
     assert_eq!(job["source"], "queue");
@@ -935,7 +1113,7 @@ fn a_held_torrent_reports_what_the_service_holds() {
     assert_eq!(metrics["session"]["connects"][0][2][1], 3);
     assert_eq!(
         metrics["session"]["webrtc"][0],
-        serde_json::json!(["offers_sent", 3])
+        weaver_json::json!(["offers_sent", 3])
     );
     assert!(report.text.contains("webrtc offers_sent 3"));
     assert_eq!(metrics["events"][0][0], "added");
@@ -965,21 +1143,42 @@ fn a_held_torrent_reports_what_the_service_holds() {
     )
     .unwrap();
     assert_torrent_redacted(&report, hash);
-    let json: serde_json::Value = serde_json::from_str(&report.json).unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     assert_eq!(json["torrent"]["identity"]["source"], "magnet");
     assert!(json["job"]["private"].is_null());
 }
 
 #[test]
-fn torrent_failures_reduce_to_a_cause() {
-    for (message, verdict) in [
-        ("certificate verify failed", FailureVerdict::Certificate),
-        ("metadata never arrived", FailureVerdict::Metadata),
-        ("tracker refused the announce", FailureVerdict::Tracker),
-        ("no route: egress down", FailureVerdict::Route),
-        ("listen port unavailable", FailureVerdict::Session),
+fn a_torrents_fault_reduces_to_a_cause_by_its_kind() {
+    use crate::torrents::service::cause::{EngineFault, RestoreHeld, Sealed, Secret};
+    use crate::torrents::status::{Fault, TorrentDetail};
+    use weaver_server_composition::torrents::sealed::Unopened;
+    use weaver_torrent::TorrentFault;
+
+    let engine = |fault| TorrentDetail::Fault(Fault::Engine(fault));
+    for (detail, verdict) in [
+        (TorrentDetail::CopyFailed, FailureVerdict::Disk),
+        (engine(EngineFault::Unsaid), FailureVerdict::Session),
+        (
+            engine(EngineFault::Session(TorrentFault::NoState)),
+            FailureVerdict::Session,
+        ),
+        (
+            TorrentDetail::Fault(Fault::RestoreHeld(RestoreHeld::Sealed(
+                Sealed::UnknownTrackers,
+            ))),
+            FailureVerdict::Tracker,
+        ),
+        // Neither the operator's password nor an unnamed cause.
+        (
+            TorrentDetail::Fault(Fault::RestoreHeld(RestoreHeld::Sealed(Sealed::Unopened(
+                Secret::TrackerUrl,
+                Unopened::NoUrlKey,
+            )))),
+            FailureVerdict::Secret,
+        ),
     ] {
-        assert_eq!(FailureVerdict::classify(message), verdict, "{message}");
+        assert_eq!(super::torrent::verdict_of(&detail), verdict, "{detail:?}");
     }
 }
 
@@ -1029,13 +1228,13 @@ fn event_kind_counts_give_what_every_event_gives() {
             .map(|(at, kind)| JobEvent {
                 job_id,
                 timestamp: 1_000 + at as i64,
-                kind: (*kind).to_string(),
+                kind: StoredEventKind::of_stored(*kind),
                 message: String::new(),
                 file_id: None,
             })
             .collect();
         db.insert_job_events(&events).unwrap();
-        let row = history_row(job_id, "complete");
+        let row = history_row(job_id, HistoryStatus::Complete);
         let mut every = JobSection::from_history(&row);
         every.apply_events(&db.get_job_events(job_id).unwrap());
         let mut counted = JobSection::from_history(&row);
@@ -1060,7 +1259,7 @@ fn active_report_jobs_choose_started_work_in_report_order() {
         at(
             3,
             JobStatus::Failed {
-                error: "repair failed".to_string(),
+                error: crate::jobs::job_failure::JobFailure::repair_failed("repair failed"),
             },
         ),
         at(4, JobStatus::Paused),

@@ -16,10 +16,11 @@ pub mod transfer_policy;
 pub use weaver_server_net::servers::usage;
 
 pub use connectivity::{
-    ServerConnectivityResult, probe_server_connection, probe_server_route, probe_unsaved_server,
+    ConnectionFault, ServerConnectivityResult, probe_server_connection, probe_server_route,
+    probe_unsaved_server,
 };
 pub use model::{
-    DownloadQuotaFault, MAX_PERSISTED_SERVER_DOWNLOAD_BYTES, ServerConfig,
+    DownloadLimitsFault, DownloadQuotaFault, MAX_PERSISTED_SERVER_DOWNLOAD_BYTES, ServerConfig,
     ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
 };
 pub use tls_diagnostics::ServerTlsDiagnostics;

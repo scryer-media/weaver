@@ -12,7 +12,8 @@ import {
   dailyRepairShare,
   percentOf,
   stagesInOrder,
-  STAGE_ORDER,
+  type FailureGroup,
+  type JobStage,
 } from "../../data/dashboards";
 import {
   EM_DASH,
@@ -20,38 +21,45 @@ import {
   formatDuration,
   formatSize,
 } from "../../data/format";
+import { knownLabel } from "../../i18n/labels";
 import { WV } from "../../data/palette";
 import { DailyBars } from "./DailyBars";
 import { DashboardSlot } from "./shell-slots";
 import { UsageRangeBar, useUsageRange } from "./RangeBar";
 import { useIntegrityHistory } from "./usage";
 
-const CAUSES = [
-  "repair",
-  "password",
-  "disk_full",
-  "unpack",
-  "move",
-  "health",
-  "duplicate",
-];
+const CAUSE_LABELS: Record<FailureGroup, string> = {
+  REPAIR: "next.integrity.cause.repair",
+  PASSWORD: "next.integrity.cause.password",
+  DISK_FULL: "next.integrity.cause.disk_full",
+  UNPACK: "next.integrity.cause.unpack",
+  MOVE: "next.integrity.cause.move",
+  HEALTH: "next.integrity.cause.health",
+  DUPLICATE: "next.integrity.cause.duplicate",
+};
 
 const STAGE_COLUMNS = "minmax(140px, 2fr) repeat(3, minmax(76px, 1fr))";
 
 const cell = "truncate text-right font-wv-mono text-[12.5px] text-wv-secondary";
 
-function causeLabel(t: Translate, cause: string): string {
+function causeLabel(t: Translate, cause: FailureGroup | null): string {
   return t(
-    CAUSES.includes(cause)
-      ? `next.integrity.cause.${cause}`
-      : "next.integrity.cause.other",
+    (cause !== null ? CAUSE_LABELS[cause] : undefined) ??
+      "next.integrity.cause.other",
   );
 }
 
+const STAGE_LABELS: Record<JobStage, string> = {
+  download: "next.integrity.stage.download",
+  verify: "next.integrity.stage.verify",
+  repair: "next.integrity.stage.repair",
+  extract: "next.integrity.stage.extract",
+  move: "next.integrity.stage.move",
+  post_process: "next.integrity.stage.post_process",
+};
+
 function stageLabel(t: Translate, stage: string): string {
-  return (STAGE_ORDER as readonly string[]).includes(stage)
-    ? t(`next.integrity.stage.${stage}`)
-    : stage;
+  return knownLabel(t, STAGE_LABELS, stage);
 }
 
 function percentText(value: number | null): string {
@@ -132,11 +140,9 @@ export function IntegrityDashboard() {
           />
           {repaired === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-repairs"
               title={t("next.integrity.noRepairs")}
-              body={t("next.integrity.noRepairsBody")}
               loading={isLoading}
             />
           ) : (
@@ -161,11 +167,9 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.causes")} sticky={false} />
           {failures.length === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-failures"
               title={t("next.integrity.noFailures")}
-              body={t("next.integrity.noFailuresBody")}
               loading={isLoading}
             />
           ) : (
@@ -173,7 +177,7 @@ export function IntegrityDashboard() {
               {failures.map((failure) => (
                 <div
                   key={failure.cause}
-                  data-testid={`integrity-cause-${failure.cause || "other"}`}
+                  data-testid={`integrity-cause-${failure.cause?.toLowerCase() ?? "other"}`}
                   className="flex items-center justify-between gap-4 border-b border-wv-hairline px-4 py-3 sm:px-6"
                 >
                   <span className="truncate text-[13px] text-wv-fg">
@@ -190,11 +194,9 @@ export function IntegrityDashboard() {
           <SectionHeader label={t("next.integrity.stages")} sticky={false} />
           {stages.length === 0 ? (
             <EmptyState
-              help
               className="wv-touch-card wv-touch:py-[14px]"
               testId="integrity-no-stages"
               title={t("next.integrity.noStages")}
-              body={t("next.integrity.noStagesBody")}
               loading={isLoading}
             />
           ) : touch ? (

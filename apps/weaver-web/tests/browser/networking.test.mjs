@@ -209,7 +209,8 @@ test("flow displays route evidence, opens editors, and edits weights without los
   assert.deepEqual(await pool.locator("text").allTextContents(), [
     "Europe · pool",
     "24 connections",
-    "Active",
+    "Up",
+    "News primary · leg 1 · Active",
   ]);
   const chain = diagram.getByRole("group", {
     name: "Relay one > Relay two > Exit",
@@ -226,6 +227,8 @@ test("flow displays route evidence, opens editors, and edits weights without los
     "proxy is running.",
     "Exit",
     "Unreached",
+    "Cooling down",
+    "1 · Feed mirror",
   ]);
   // The chain's line runs on between its hops, level across each gap from one box to the next.
   const gaps = (
@@ -250,24 +253,30 @@ test("flow displays route evidence, opens editors, and edits weights without los
     "Failing",
     "No handshake within 12 seconds. Check the endpoint, and that the",
     "server's peer list has public key Fixture+peer+key=.",
+    "2 · Feed mirror · Failing",
   ]);
   await diagram
     .locator("a")
     .filter({ hasText: "Amsterdam · WireGuard" })
-    .getByText("Active", { exact: true })
+    .getByText("News backup · Active", { exact: true })
     .waitFor();
   assert.equal(
     await diagram.locator("a[href='/settings/networking/proxies']").count(),
     9,
   );
-  // A server behind a kill switch has no rung and may not go direct: the kill switch is the box its line stops at.
+  // A server behind a kill switch has no rung and may not go direct: its line stops at its slot in the kill switch.
   const killSwitch = diagram.getByRole("link", {
     name: "Set a route for News archive",
     exact: true,
   });
   assert.deepEqual(await killSwitch.locator("text").allTextContents(), [
+    "News archive · Blocked",
+  ]);
+  const killSwitchBox = killSwitch.locator("xpath=../..");
+  assert.deepEqual(await killSwitchBox.locator("text").allTextContents(), [
     "Kill switch",
     "Blocked · no proxy, and direct is off",
+    "News archive · Blocked",
   ]);
   // Every box wears its state down its left edge: egresses, legs, endpoints, chain hops, lone proxies, the pool's heading and card, and the kill switch.
   assert.equal(
@@ -494,10 +503,7 @@ test("flow displays route evidence, opens editors, and edits weights without los
     0,
   );
   assert.equal(await proxy.locator("xpath=..").getAttribute("opacity"), "0.2");
-  assert.equal(
-    await killSwitch.locator("xpath=..").getAttribute("opacity"),
-    "0.2",
-  );
+  assert.equal(await killSwitchBox.getAttribute("opacity"), "0.2");
   assert.equal(await fadedEgresses.count(), 2);
   assert.equal(await fadedEndpoints.count(), 3);
   // An endpoint nothing reaches is already dimmed, and fades further.
@@ -570,10 +576,7 @@ test("flow displays route evidence, opens editors, and edits weights without los
   await fadedEndpoints
     .filter({ hasText: "News primary" })
     .waitFor({ state: "attached" });
-  assert.equal(
-    await killSwitch.locator("xpath=..").getAttribute("opacity"),
-    null,
-  );
+  assert.equal(await killSwitchBox.getAttribute("opacity"), null);
   assert.equal(await snakes.count(), 0);
   assert.equal(await dashed.count(), 15);
   await page.mouse.move(0, 0);
@@ -726,7 +729,6 @@ test("a server's route with one leg offers Add leg alone, and the split and its 
   await page.goto(`${baseUrl}/tests/browser/networking.html`);
   const multi = [
     page.getByLabel("Leg weight distribution", { exact: true }),
-    page.getByText(/^Split up to/),
     page.getByText("Weight", { exact: true }),
     page.getByText("Simulate leg down", { exact: true }),
     page.getByText("When a leg goes down", { exact: true }),
@@ -742,14 +744,14 @@ test("a server's route with one leg offers Add leg alone, and the split and its 
   await page.getByLabel("Route weights").filter({ hasText: /^100$/ }).waitFor();
   assert.deepEqual(
     await Promise.all(multi.map((control) => control.count())),
-    [0, 0, 0, 0, 0],
+    [0, 0, 0, 0],
   );
   assert.equal(await remove.count(), 0);
   await page.getByRole("button", { name: "Add leg", exact: true }).click();
   await page.getByLabel("Leg weight distribution", { exact: true }).waitFor();
   assert.deepEqual(
     await Promise.all(multi.map((control) => control.count())),
-    [1, 1, 2, 2, 1],
+    [1, 2, 2, 1],
   );
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();
@@ -836,6 +838,60 @@ test("a pool carried by two members splits its ribbon between them, each part in
       .sort((a, b) => a - b),
   );
   assert.equal(edges[0][1], edges[1][0]);
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await page.close();
+});
+test("a proxy two routes use is one box, and pointing at an endpoint lights only its own line through it", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 1440, height: 2700 },
+  });
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(`${baseUrl}/tests/browser/networking.html?shared`);
+  const diagram = page.locator("svg[aria-label^='Egress interfaces']").first();
+  const proxy = diagram
+    .locator("a")
+    .filter({ hasText: "Frankfurt · WireGuard" });
+  await proxy.waitFor();
+  assert.equal(await proxy.count(), 1);
+  // It carries one route and fails the other: the box says it is up, and each slot what it does for its own route.
+  const texts = await proxy.locator("text").allTextContents();
+  assert.deepEqual(texts.slice(0, 4), [
+    "Frankfurt · WireGuard",
+    "Up",
+    "News backup · Active",
+    "2 · Feed mirror · Failing",
+  ]);
+  const slot = (name) =>
+    proxy.locator("g").filter({
+      has: page.locator("title", { hasText: `${name} · Leg 1 rung` }),
+      hasNot: page.locator("rect[width='3']"),
+    });
+  const fadedEndpoints = diagram.locator(
+    "g[opacity='0.2'] > a[href^='/settings/networking/routes']:not([aria-label])",
+  );
+  const box = proxy.locator("xpath=..");
+  await diagram
+    .locator("a[href^='/settings/networking/routes']:not([aria-label])")
+    .filter({ hasText: "News backup" })
+    .hover();
+  await fadedEndpoints
+    .filter({ hasText: "Feed mirror" })
+    .waitFor({ state: "attached" });
+  assert.equal(await box.getAttribute("opacity"), null);
+  assert.equal(await slot("News backup").first().getAttribute("opacity"), null);
+  assert.equal(
+    await slot("Feed mirror").first().getAttribute("opacity"),
+    "0.2",
+  );
+  // Pointed at, the box lights both routes through it.
+  await proxy.hover();
+  await fadedEndpoints
+    .filter({ hasText: "Feed mirror" })
+    .waitFor({ state: "detached" });
+  assert.equal(await fadedEndpoints.count(), 2);
+  assert.equal(await slot("Feed mirror").first().getAttribute("opacity"), null);
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();
 });
@@ -1040,6 +1096,7 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
     const backup = wordsOf("flow-public-check-server:2-0", "8/20 open");
     const primary = wordsOf("flow-public-check-server:1-0", "24/30 open");
     const down = document.querySelector("[data-testid='flow-leg-2-DOWN']");
+    // The route cards come before the Proxies section, so the first is the feed's own step.
     const relay = (name) =>
       [...document.querySelectorAll("button")]
         .find((button) => button.textContent.trim().startsWith(name))
@@ -1096,6 +1153,51 @@ test("on touch screens a route lies sideways where its boxes fit the flow's widt
   // And a wider one brings the sideways cards back.
   await page.setViewportSize({ width: 1000, height: 2600 });
   await settled(true);
+  assert.equal(errors.length, 0, errors.join("\n"));
+  await page.close();
+});
+test("on touch screens a proxy two routes use has one card, with a row for each route, and the route cards only name it", async () => {
+  const page = await browser.newPage({
+    viewport: { width: 420, height: 3200 },
+  });
+  page.setDefaultTimeout(0);
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  await page.goto(
+    `${baseUrl}/tests/browser/networking.html?shared&touch&width=400`,
+  );
+  const section = page.getByTestId("flow-proxies");
+  const card = section.getByTestId("flow-proxy-PROXY:2");
+  await card.waitFor();
+  assert.equal(await page.getByTestId("flow-proxy-PROXY:2").count(), 1);
+  // The proxy carries one route and fails the other: it is up, and each row says what it does for its own route.
+  const rows = card.getByTestId(/^flow-rung-/);
+  assert.equal(await rows.count(), 2);
+  assert.match(
+    await card.innerText(),
+    /Frankfurt · WireGuard\s+Up\s+News backup\s+Active\s+2 · Feed mirror\s+Failing/,
+  );
+  assert.equal(await card.getByTestId("flow-rung-0-0-ACTIVE").count(), 1);
+  assert.equal(await card.getByTestId("flow-rung-0-1-FAILING").count(), 1);
+  // Every row belongs to a proxy's card: a route's own card names its proxies and says nothing of them.
+  assert.equal(
+    await page.getByTestId(/^flow-rung-/).count(),
+    await section.getByTestId(/^flow-rung-/).count(),
+  );
+  const step = page.getByRole("button", { name: "Frankfurt", exact: true });
+  assert.equal(await step.count(), 2);
+  assert.equal((await step.first().innerText()).includes("WireGuard"), false);
+  // A chain's card opens nothing itself; each of its hops opens its own proxy.
+  const chain = section.getByTestId("flow-proxy-CHAIN:4>5>6");
+  assert.equal(await chain.getByRole("button").count(), 3);
+  for (const hop of await chain.getByRole("button").all()) {
+    assert.ok((await hop.boundingBox()).height >= 44);
+  }
+  // What the kill switch holds opens its route.
+  await section
+    .getByTestId("flow-proxy-KILL_SWITCH")
+    .getByRole("button", { name: "Set a route for News archive" })
+    .waitFor();
   assert.equal(errors.length, 0, errors.join("\n"));
   await page.close();
 });

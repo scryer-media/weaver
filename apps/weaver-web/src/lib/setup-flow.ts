@@ -1,10 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { isContainerDeployment, type Deployment } from "./deployment.ts";
+
+export {
+  deploymentFrom,
+  isContainerDeployment,
+  operatingSystemFrom,
+  type Deployment,
+  type OperatingSystem,
+} from "./deployment.ts";
 import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
+import { leaveLayers } from "@/lib/android-back";
+import { androidApp } from "@/lib/android-bridge";
 import { formatSetupCode } from "@/lib/setup-code";
 import { claimSetupCode } from "@/lib/setup-fragment";
+import { offerSetupSignIn } from "@/lib/setup-sign-in";
 
 /**
  * First-run setup, shared by both interfaces' setup pages: the same choices,
@@ -13,7 +25,18 @@ import { claimSetupCode } from "@/lib/setup-fragment";
  * lives here in English.
  */
 
-export type AccessMode = "login_required" | "login_except_local" | "no_login";
+export type AccessMode = "LOGIN_REQUIRED" | "LOGIN_EXCEPT_LOCAL" | "NO_LOGIN";
+
+/// The admission in force: a mode the operator chose, or the environment's
+/// own networks, where no mode applies.
+export type PolicyMode = AccessMode | "ENVIRONMENT_PINNED";
+
+/// How `/api/auth/setup` names each mode.
+const SETUP_MODE_WORDS: Record<AccessMode, string> = {
+  LOGIN_REQUIRED: "login_required",
+  LOGIN_EXCEPT_LOCAL: "login_except_local",
+  NO_LOGIN: "no_login",
+};
 
 interface SetupResponse {
   ok?: boolean;
@@ -28,17 +51,10 @@ interface SetupResponse {
 /// Absent on a server that predates it, which reads as "ask normally".
 export interface SetupEnvironment {
   bindEditable: boolean;
-  deployment: string;
+  deployment: Deployment | null;
   /** New installs use durable browser sessions and require a one-time code. */
   authenticatedAccess?: boolean;
   codeRequired?: boolean;
-}
-
-/// True for a deployment whose network exposure its runtime decides, not
-/// Weaver: the bind address is namespace-local and published ports are what
-/// the operator actually controls.
-export function isContainerDeployment(deployment: string | undefined): boolean {
-  return deployment === "docker" || deployment === "container";
 }
 
 export const CONTAINER_BIND_NOTE =
@@ -51,31 +67,24 @@ export const ENV_PINNED_BIND_NOTE =
 export const MODES: Array<{
   id: AccessMode;
   title: string;
-  body: string;
 }> = [
   {
-    id: "login_required",
+    id: "LOGIN_REQUIRED",
     title: "Require login",
-    body: "Every browser signs in with a username and password, including on this machine.",
   },
   {
-    id: "login_except_local",
+    id: "LOGIN_EXCEPT_LOCAL",
     title: "Require login, except my local network",
-    body: "Browsers on your local network get in without signing in. Anything else — including the internet, if you ever expose Weaver — needs the login.",
   },
   {
-    id: "no_login",
+    id: "NO_LOGIN",
     title: "No login",
-    body: "No account at all. Weaver stays reachable only from this machine unless you widen its network access later.",
   },
 ];
 
 export const BIND_CHOICES = {
-  local: { title: "This machine only", body: "Reachable at localhost." },
-  network: {
-    title: "My network",
-    body: "Other machines on your network can reach Weaver. Takes effect after a restart.",
-  },
+  local: "This machine only",
+  network: "My network, after a restart",
 } as const;
 
 export const NO_LOGIN_NETWORK_WARNING =
@@ -165,7 +174,7 @@ async function reloadOnceAnswering(cancelled: () => boolean): Promise<boolean> {
       cache: "no-store",
     });
     if (!cancelled() && response.ok) {
-      window.location.reload();
+      leaveLayers(() => window.location.reload());
       return true;
     }
   } catch {
@@ -222,6 +231,7 @@ async function requestSetup(
     }
     if (authenticatedAccess) {
       await refreshSessionCookie();
+      offerSetupSignIn(androidApp());
     }
     if (payload.restartRequiredForBind) {
       return {
@@ -270,12 +280,12 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const authenticatedAccess = environment?.authenticatedAccess === true;
   const codeRequired =
     authenticatedAccess && environment?.codeRequired === true;
-  const selectedMode = authenticatedAccess ? "login_required" : mode;
+  const selectedMode = authenticatedAccess ? "LOGIN_REQUIRED" : mode;
 
   const needsCredentials =
     authenticatedAccess ||
-    mode === "login_required" ||
-    mode === "login_except_local";
+    mode === "LOGIN_REQUIRED" ||
+    mode === "LOGIN_EXCEPT_LOCAL";
   const passwordsDiffer =
     password.length > 0 && confirm.length > 0 && password !== confirm;
   const credentialsValid =
@@ -293,7 +303,9 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     }
     setError(null);
     setSubmitting(true);
-    const body: Record<string, unknown> = { mode: selectedMode };
+    const body: Record<string, unknown> = {
+      mode: SETUP_MODE_WORDS[selectedMode],
+    };
     if (needsCredentials) {
       body.username = username.trim();
       body.password = password;

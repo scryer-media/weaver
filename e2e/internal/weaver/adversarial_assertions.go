@@ -47,7 +47,7 @@ type adversarialSettled struct {
 	JobID             int
 	Status            string
 	Error             string
-	FailureKind       string
+	FailureCause      string
 	OutputDir         string
 	Outputs           []string
 	LogWindow         string
@@ -119,7 +119,7 @@ func observeAdversarialSettled(weaverURL string, jobID int, before adversarialBe
 	}
 	settled.Status = normalizeFacadeState(row.Status)
 	settled.Error = row.Error
-	settled.FailureKind = row.FailureKind
+	settled.FailureCause = row.FailureCause
 	settled.OutputDir = row.OutputDir
 	if settled.OutputDir != "" {
 		if settled.Outputs, err = listOutputFiles(settled.OutputDir); err != nil && !errors.Is(err, fs.ErrNotExist) {
@@ -179,8 +179,8 @@ func checkAdversarialVerdict(tc adversarialCase, settled adversarialSettled) []e
 		if spec.ErrorContains != "" && !strings.Contains(settled.Error, spec.ErrorContains) {
 			problems = append(problems, fmt.Errorf("verdict %q does not contain %q", settled.Error, spec.ErrorContains))
 		}
-		if spec.FailureKind != "" && settled.FailureKind != spec.FailureKind {
-			problems = append(problems, fmt.Errorf("failure kind %q, want %q", settled.FailureKind, spec.FailureKind))
+		if spec.FailureCause != "" && settled.FailureCause != spec.FailureCause {
+			problems = append(problems, fmt.Errorf("failure cause %q, want %q", settled.FailureCause, spec.FailureCause))
 		}
 		// A failed job publishes nothing: its whole files stay in its
 		// working directory, and only a directory under the complete
@@ -505,10 +505,10 @@ func adversarialNameLeaks(root string, names, outputDirs []string) ([]string, er
 }
 
 type adversarialHistoryRow struct {
-	Status      string
-	Error       string
-	FailureKind string
-	OutputDir   string
+	Status       string
+	Error        string
+	FailureCause string
+	OutputDir    string
 }
 
 func loadAdversarialHistory(dbPath string, jobID int) (adversarialHistoryRow, error) {
@@ -518,12 +518,12 @@ func loadAdversarialHistory(dbPath string, jobID int) (adversarialHistoryRow, er
 		return row, fmt.Errorf("open weaver state db: %w", err)
 	}
 	defer closeWeaverStateDB(db, datastore)
-	var errorMessage, failureKind, outputDir sql.NullString
-	query := rebindWeaverSQL(datastore, `SELECT status, error_message, failure_kind, output_dir FROM job_history WHERE job_id = ?`)
-	if err := db.QueryRow(query, jobID).Scan(&row.Status, &errorMessage, &failureKind, &outputDir); err != nil {
+	var errorMessage, failureCause, outputDir sql.NullString
+	query := rebindWeaverSQL(datastore, `SELECT status, error_message, failure_cause, output_dir FROM job_history WHERE job_id = ?`)
+	if err := db.QueryRow(query, jobID).Scan(&row.Status, &errorMessage, &failureCause, &outputDir); err != nil {
 		return row, fmt.Errorf("load job_history row for job %d: %w", jobID, err)
 	}
-	row.Error, row.FailureKind, row.OutputDir = errorMessage.String, failureKind.String, outputDir.String
+	row.Error, row.FailureCause, row.OutputDir = errorMessage.String, failureCause.String, outputDir.String
 	return row, nil
 }
 
@@ -624,10 +624,9 @@ func adversarialMetricsURL(weaverURL string) string {
 	return weaverBaseURL(weaverURL) + "/metrics"
 }
 
-// fetchExtractionRejections reads weaver_extraction_rejections_total by
-// reason from the metrics endpoint.
-func fetchExtractionRejections(weaverURL string) (map[string]float64, error) {
-	response, err := weaverHTTPClient(weaverURL, 10*time.Second).Get(adversarialMetricsURL(weaverURL))
+// scrapeWeaverMetrics is one reading of Weaver's metrics endpoint, as text.
+func scrapeWeaverMetrics(weaverURL string, timeout time.Duration) ([]byte, error) {
+	response, err := weaverHTTPClient(weaverURL, timeout).Get(adversarialMetricsURL(weaverURL))
 	if err != nil {
 		return nil, fmt.Errorf("scrape metrics: %w", err)
 	}
@@ -638,6 +637,16 @@ func fetchExtractionRejections(weaverURL string) (map[string]float64, error) {
 	}
 	if response.StatusCode != 200 {
 		return nil, fmt.Errorf("metrics returned %d", response.StatusCode)
+	}
+	return body, nil
+}
+
+// fetchExtractionRejections reads weaver_extraction_rejections_total by
+// reason from the metrics endpoint.
+func fetchExtractionRejections(weaverURL string) (map[string]float64, error) {
+	body, err := scrapeWeaverMetrics(weaverURL, 10*time.Second)
+	if err != nil {
+		return nil, err
 	}
 	return prometheusSamplesByLabel(body, adversarialRejectionMetric, "reason"), nil
 }

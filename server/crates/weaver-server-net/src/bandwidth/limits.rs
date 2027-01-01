@@ -106,24 +106,37 @@ impl Default for BandwidthSplit {
     }
 }
 
+// A split that leaves one side nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SplitOutOfRange;
+
+impl std::fmt::Display for SplitOutOfRange {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(
+            f,
+            "a bandwidth split gives usenet {}% to {}%",
+            BandwidthSplit::MIN_PCT,
+            BandwidthSplit::MAX_PCT
+        )
+    }
+}
+
+impl std::error::Error for SplitOutOfRange {}
+
 impl BandwidthSplit {
     pub const MIN_PCT: u8 = 1;
     pub const MAX_PCT: u8 = 99;
 
-    pub fn new(usenet_pct: u8) -> Result<Self, String> {
+    pub fn new(usenet_pct: u8) -> Result<Self, SplitOutOfRange> {
         let split = Self { usenet_pct };
         split.validate().map(|()| split)
     }
 
-    pub fn validate(&self) -> Result<(), String> {
+    pub fn validate(&self) -> Result<(), SplitOutOfRange> {
         if (Self::MIN_PCT..=Self::MAX_PCT).contains(&self.usenet_pct) {
             Ok(())
         } else {
-            Err(format!(
-                "a bandwidth split gives usenet {}% to {}%",
-                Self::MIN_PCT,
-                Self::MAX_PCT
-            ))
+            Err(SplitOutOfRange)
         }
     }
 

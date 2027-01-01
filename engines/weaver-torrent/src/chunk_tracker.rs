@@ -5,8 +5,9 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 mod received;
 pub(crate) use received::Received;
@@ -305,6 +306,20 @@ impl PickIndex {
     }
 }
 
+/// One hand-over of a checked piece to its storage, told apart from every
+/// other of the process: a tracker made anew, as by a check of the files,
+/// knows none made before it (libtorrent tells its picker's generation,
+/// `torrent::m_picker_gen`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct HandOver(u64);
+
+impl HandOver {
+    fn next() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 pub struct ChunkTracker {
     // This forms the basis of a "queue" to pull from.
     // It's set to 1 if we need a piece, but the moment we start requesting a peer,
@@ -321,6 +336,12 @@ pub struct ChunkTracker {
     // taken piece is never queued, whatever is wanted again meanwhile
     // (libtorrent `piece_picker::is_piece_free` takes no downloading piece).
     taken: BF,
+
+    // The taken pieces that passed their check and are with the storage to
+    // be written, each with its hand-over: a pause keeps them, and the
+    // write's result is told from one of a tracker since replaced by it.
+    // Few at once: what one volume's writer has queued.
+    handed_over: HashMap<ValidPieceIndex, HandOver>,
 
     // How many pieces are queued, and the queued pieces a block of which was
     // received, by index. Kept, not recounted: moved wherever a piece joins
@@ -405,8 +426,10 @@ impl HaveNeededSelected {
 
 // Compute the have-status of chunks.
 //
-// Save as "have_pieces", but there's one bit per chunk (not per piece).
-fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Result<BF> {
+// Same as "have_pieces", but there's one bit per chunk (not per piece). Only
+// the chunks of the pieces had are touched: with none, the one zeroed
+// allocation is all the work, however many chunks the torrent has.
+fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Result<Received> {
     if have_pieces.len() < lengths.total_pieces() as usize {
         anyhow::bail!(
             "bug: have_pieces.len() < lengths.total_pieces(); {} < {}",
@@ -415,24 +438,17 @@ fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Res
         );
     }
 
-    let required_size = lengths.chunk_bitfield_bytes();
-    let vec = vec![0u8; required_size];
-    let mut chunk_bf = BF::from_boxed_slice(vec.into_boxed_slice());
-
-    for piece in lengths.iter_piece_infos() {
-        let chunks = lengths.chunks_per_piece(piece.piece_index) as usize;
-        let offset = (lengths.default_chunks_per_piece() * piece.piece_index.get()) as usize;
-        let range = offset..(offset + chunks);
-        if have_pieces[piece.piece_index.get() as usize] {
-            chunk_bf
-                .get_mut(range.clone())
-                .with_context(|| {
-                    format!("bug in bitvec: error getting range {range:?} from chunk_bf")
-                })?
-                .fill(true);
+    let mut received = Received::none(lengths.chunk_bitfield_bytes());
+    for piece in have_pieces
+        .iter_ones()
+        .map_while(|id| lengths.validate_piece_index(id.try_into().ok()?))
+    {
+        let range = lengths.chunk_range(piece);
+        if !received.fill(range.clone()) {
+            anyhow::bail!("bug: the chunks {range:?} of piece {piece} are past the last");
         }
     }
-    Ok(chunk_bf)
+    Ok(received)
 }
 
 fn compute_queued_pieces_unchecked(have_pieces: &BS, selected_pieces: &BS) -> BF {
@@ -540,14 +556,15 @@ impl ChunkTracker {
         let mut priority_counts = [0; PiecePriority::COUNT];
         priority_counts[PiecePriority::Normal as usize] = total_pieces;
         let mut ct = Self {
-            chunk_status: Arc::new(Received::from_bits(
-                &compute_chunk_have_status(&lengths, have_pieces.as_slice())
+            chunk_status: Arc::new(
+                compute_chunk_have_status(&lengths, have_pieces.as_slice())
                     .context("error computing chunk status")?,
-            )),
+            ),
             queue_pieces: needed_pieces,
             taken: BF::from_boxed_slice(
                 vec![0u8; lengths.piece_bitfield_bytes()].into_boxed_slice(),
             ),
+            handed_over: HashMap::new(),
             queued: 0,
             started: BTreeSet::new(),
             index: PickIndex::new(total_pieces),
@@ -567,7 +584,9 @@ impl ChunkTracker {
         };
         ct.recalculate_per_file_bytes(file_infos);
         ct.hns = ct.calc_hns();
-        ct.recount_queue();
+        // No piece queued is started: the only blocks received are those of
+        // the pieces had, and none of these is queued.
+        ct.count_queue();
         Ok(ct)
     }
 
@@ -795,11 +814,16 @@ impl ChunkTracker {
         );
     }
 
-    // The counts of the queue, after a change to all of it.
-    fn recount_queue(&mut self) {
+    // How many pieces are queued, after a change to all of the queue.
+    fn count_queue(&mut self) {
         self.index.dirty = true;
         self.queued =
             u32::try_from(self.queue_pieces.count_ones()).expect("piece indexes fit in u32");
+    }
+
+    // The counts of the queue, after a change to all of it.
+    fn recount_queue(&mut self) {
+        self.count_queue();
         let lengths = self.lengths;
         let chunk_status = &self.chunk_status;
         self.started = self
@@ -850,6 +874,12 @@ impl ChunkTracker {
         self.queue_pieces
             .iter_ones()
             .filter_map(|id| self.lengths.validate_piece_index(id.try_into().ok()?))
+    }
+
+    /// Whether a peer may be handed `piece`, as one of
+    /// [`Self::iter_queued_pieces`].
+    pub(crate) fn is_piece_queued(&self, piece: ValidPieceIndex) -> bool {
+        self.queue_pieces[piece.get_usize()]
     }
 
     /// The fetch priority of `piece`.
@@ -903,13 +933,34 @@ impl ChunkTracker {
             return false;
         }
         self.taken.set(index.get_usize(), false);
+        self.handed_over.remove(&index);
         self.set_queued(index, true);
         true
     }
 
+    /// `piece`, taken, passed its check and goes to the storage to be
+    /// written. Until its write ends it stays taken with its blocks, through
+    /// a pause too. The hand-over returned names it to
+    /// [`Self::is_handed_over`].
+    pub(crate) fn hand_over(&mut self, piece: ValidPieceIndex) -> HandOver {
+        let handed = HandOver::next();
+        self.handed_over.insert(piece, handed);
+        handed
+    }
+
+    /// Whether `piece` still waits for the write it was handed over for as
+    /// `handed`. False once it was had or queued again, and in the tracker
+    /// a check of the files made since.
+    pub(crate) fn is_handed_over(&self, piece: ValidPieceIndex, handed: HandOver) -> bool {
+        self.handed_over.get(&piece) == Some(&handed)
+    }
+
     /// Breaks and queues again every piece still taken that we do not
     /// have: when a torrent pauses, a piece out for its hash check has no
-    /// one left to finish the check, so it is fetched again on resume.
+    /// one left to finish the check, so it is fetched again on resume. One
+    /// that passed it and was handed to the storage stays out: its write's
+    /// result still comes (libtorrent `torrent::on_piece_verified` counts
+    /// the piece of a paused torrent).
     pub fn release_taken(&mut self) {
         let taken: Vec<ValidPieceIndex> = self
             .taken
@@ -919,6 +970,7 @@ impl ChunkTracker {
                     .ok()
                     .and_then(|id| self.lengths.validate_piece_index(id))
             })
+            .filter(|piece| !self.handed_over.contains_key(piece))
             .collect();
         for piece in taken {
             self.mark_piece_broken_if_not_have(piece);
@@ -932,12 +984,35 @@ impl ChunkTracker {
         debug!("marking piece={} as broken", index);
         self.chunk_status.clear(self.lengths.chunk_range(index));
         self.taken.set(index.get_usize(), false);
+        self.handed_over.remove(&index);
         self.set_queued(index, true);
+    }
+
+    /// `piece` is had, and its bytes counted into its files. Returns the
+    /// files it made whole, padding left out; empty, and unallocated, when
+    /// it made none.
+    pub(crate) fn piece_had(
+        &mut self,
+        piece: ValidPieceIndex,
+        file_infos: &[FileInfo],
+    ) -> Vec<usize> {
+        self.mark_piece_downloaded(piece);
+        let mut whole = Vec::new();
+        let lengths = self.lengths;
+        for (idx, file_info) in files_in_piece(file_infos, &lengths, piece) {
+            if self.update_file_have_on_piece_completed(piece, idx, file_info)
+                && !file_info.attrs.padding
+            {
+                whole.push(idx);
+            }
+        }
+        whole
     }
 
     pub fn mark_piece_downloaded(&mut self, idx: ValidPieceIndex) {
         let id = idx.get() as usize;
         self.taken.set(id, false);
+        self.handed_over.remove(&idx);
         if !self.have.as_slice()[id] {
             self.have.as_slice_mut().set(id, true);
             self.have_count += 1;
@@ -1127,15 +1202,12 @@ impl ChunkTracker {
         self.get_hns().finished()
     }
 
-    /// Whether `pieces` names a piece we want and lack: a selected one we do
-    /// not have (libtorrent `peer_connection::do_update_interest`).
-    pub(crate) fn wants_any_of(&self, pieces: &BF) -> bool {
+    /// Whether `pieces`, a bit each as BITFIELD carries them, names a piece we
+    /// want and lack: a selected one we do not have (libtorrent
+    /// `peer_connection::do_update_interest`).
+    pub(crate) fn wants_any_of(&self, pieces: &[u8]) -> bool {
         !self.is_finished()
-            && any_wanted_lacking(
-                pieces.as_raw_slice(),
-                self.selected.as_raw_slice(),
-                self.have.as_bytes(),
-            )
+            && any_wanted_lacking(pieces, self.selected.as_raw_slice(), self.have.as_bytes())
     }
 
     pub fn per_file_have_bytes(&self) -> &[u64] {
@@ -1161,6 +1233,28 @@ impl ChunkTracker {
         *had += diff_have;
         lacked && *had >= file_info.len
     }
+}
+
+/// The files with bytes in piece `piece`, by index. Files are in torrent
+/// order, so they are the run from the first that ends past the piece's
+/// first byte, found by halving as a torrent may have many thousands of
+/// files and this runs under the torrent's lock for every piece had, to
+/// the last that starts in the piece. An empty file inside that run holds
+/// no piece and adds nothing, but does not end it.
+pub(crate) fn files_in_piece<'a>(
+    file_infos: &'a [FileInfo],
+    lengths: &Lengths,
+    piece: ValidPieceIndex,
+) -> impl Iterator<Item = (usize, &'a FileInfo)> {
+    let piece_start = lengths.piece_offset(piece);
+    let piece = piece.get();
+    let first = file_infos.partition_point(|fi| fi.offset_in_torrent + fi.len <= piece_start);
+    file_infos
+        .iter()
+        .enumerate()
+        .skip(first)
+        .skip_while(move |(_, fi)| fi.piece_range.end <= piece)
+        .take_while(move |(_, fi)| fi.piece_range.start <= piece)
 }
 
 #[cfg(test)]
@@ -1220,6 +1314,102 @@ mod tests {
         }
     }
 
+    // The received bits as they were first built: a bit a chunk, walked over
+    // every piece.
+    fn chunk_status_walked(l: &Lengths, have: &crate::type_aliases::BS) -> BF {
+        let mut bits = BF::from_boxed_slice(vec![0u8; l.chunk_bitfield_bytes()].into_boxed_slice());
+        for piece in l.iter_piece_infos() {
+            if have[piece.piece_index.get_usize()] {
+                bits[l.chunk_range(piece.piece_index)].fill(true);
+            }
+        }
+        bits
+    }
+
+    // A tracker of one file of `l`, all of it wanted, with `have`.
+    fn tracker_of(l: Lengths, have: BF) -> ChunkTracker {
+        let files = vec![FileInfo {
+            relative_filename: "1".into(),
+            offset_in_torrent: 0,
+            piece_range: 0..l.total_pieces(),
+            len: l.total_length(),
+            attrs: Default::default(),
+        }];
+        let selected = compute_selected_bytes(&l, |_| true, &files);
+        ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap()
+    }
+
+    // Whatever pieces are had, spare bits past the last among them, the
+    // blocks received and the pieces started are what a walk of every piece
+    // gives.
+    #[test]
+    fn a_new_tracker_has_the_blocks_of_its_pieces_and_none_started() {
+        let mut seed = 0x9e37_79b9_u32;
+        let mut byte = || {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            (seed >> 24) as u8
+        };
+        for (piece_length, total) in [
+            (CHUNK_SIZE, u64::from(CHUNK_SIZE) * 21),
+            (CHUNK_SIZE * 2 + 1, u64::from(CHUNK_SIZE) * 77 + 5),
+            (CHUNK_SIZE * 16, u64::from(CHUNK_SIZE) * 16 * 43 + 1),
+        ] {
+            let l = Lengths::new(total, piece_length).unwrap();
+            for round in 0..8 {
+                let have: Vec<u8> = (0..l.piece_bitfield_bytes())
+                    .map(|_| match round {
+                        0 => 0,
+                        1 => u8::MAX,
+                        _ => byte(),
+                    })
+                    .collect();
+                let have = BF::from_boxed_slice(have.into_boxed_slice());
+                let want = chunk_status_walked(&l, &have);
+                let mut ct = tracker_of(l, have);
+                assert_eq!(ct.chunk_status.to_bits(), want);
+                assert!(ct.started.is_empty());
+                let queued = ct.queued;
+                ct.recount_queue();
+                assert!(ct.started.is_empty());
+                assert_eq!(ct.queued, queued);
+            }
+        }
+    }
+
+    // A torrent of vast pieces with nothing had writes no block's bit as it
+    // is added, however many blocks it has. The four files of
+    // 17,592,186,011,648 bytes a peer may offer hold the most blocks there
+    // can be; here a sixty-fourth of them is built.
+    #[test]
+    fn a_new_tracker_with_no_piece_had_touches_no_block() {
+        const PIECE: u32 = 536_854_528;
+        const FILE: u64 = 17_592_186_011_648;
+        let whole = Lengths::new(FILE * 4, PIECE).unwrap();
+        assert_eq!(whole.total_pieces(), 131_076);
+        assert_eq!(whole.total_chunks(), 4_294_967_288);
+        assert_eq!(whole.chunk_bitfield_bytes(), 536_870_911);
+
+        let l = Lengths::new(FILE / 16, PIECE).unwrap();
+        let none = BF::from_boxed_slice(vec![0u8; l.piece_bitfield_bytes()].into_boxed_slice());
+        let filled = || super::received::tests::FILLED.with(std::cell::Cell::get);
+        let before = filled();
+        let ct = tracker_of(l, none.clone());
+        assert_eq!(filled(), before);
+        assert_eq!(ct.queued, l.total_pieces());
+        assert!(ct.started.is_empty());
+        assert_eq!(ct.have_count, 0);
+
+        // One piece had costs its own blocks alone.
+        let mut one = none;
+        one.set(0, true);
+        let ct = tracker_of(l, one);
+        assert_eq!(
+            filled() - before,
+            l.default_chunks_per_piece().div_ceil(8) as usize
+        );
+        assert_eq!(ct.have_count, 1);
+    }
+
     #[test]
     fn test_compute_chunk_status() {
         // Create the most obnoxious lengths, and ensure it doesn't break in that case.
@@ -1235,7 +1425,9 @@ mod tests {
                 BF::from_boxed_slice(vec![u8::MAX; l.piece_bitfield_bytes()].into_boxed_slice());
             have_pieces.set(0, false);
 
-            let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+            let chunks = compute_chunk_have_status(&l, &have_pieces)
+                .unwrap()
+                .to_bits();
             assert!(!chunks[0]);
             assert!(!chunks[1]);
             assert!(!chunks[2]);
@@ -1250,7 +1442,9 @@ mod tests {
                 BF::from_boxed_slice(vec![u8::MAX; l.piece_bitfield_bytes()].into_boxed_slice());
             have_pieces.set(1, false);
 
-            let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+            let chunks = compute_chunk_have_status(&l, &have_pieces)
+                .unwrap()
+                .to_bits();
             dbg!(&chunks);
             assert!(chunks[0]);
             assert!(chunks[1]);
@@ -1266,7 +1460,9 @@ mod tests {
                 BF::from_boxed_slice(vec![u8::MAX; l.piece_bitfield_bytes()].into_boxed_slice());
             have_pieces.set(2, false);
 
-            let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+            let chunks = compute_chunk_have_status(&l, &have_pieces)
+                .unwrap()
+                .to_bits();
             dbg!(&chunks);
             assert!(chunks[0]);
             assert!(chunks[1]);
@@ -1292,7 +1488,9 @@ mod tests {
                 );
                 have_pieces.set(1, false);
 
-                let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+                let chunks = compute_chunk_have_status(&l, &have_pieces)
+                    .unwrap()
+                    .to_bits();
                 dbg!(&chunks);
                 assert!(chunks[0]);
                 assert!(chunks[1]);
@@ -1307,7 +1505,9 @@ mod tests {
                 );
                 have_pieces.set(2, false);
 
-                let chunks = compute_chunk_have_status(&l, &have_pieces).unwrap();
+                let chunks = compute_chunk_have_status(&l, &have_pieces)
+                    .unwrap()
+                    .to_bits();
                 dbg!(&chunks);
                 assert!(chunks[0]);
                 assert!(chunks[1]);
@@ -1618,6 +1818,15 @@ mod tests {
             ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap();
         let p = |i| l.validate_piece_index(i).unwrap();
 
+        // What a peer that has every piece is asked: whether we lack one.
+        let mut every =
+            BF::from_boxed_slice(vec![0u8; l.piece_bitfield_bytes()].into_boxed_slice());
+        every[..l.total_pieces() as usize].fill(true);
+        let asked_of_a_seed = |ct: &ChunkTracker| {
+            assert_eq!(ct.wants_any_of(every.as_raw_slice()), !ct.is_finished());
+        };
+        asked_of_a_seed(&ct);
+
         assert_eq!(ct.bytes_left(), p64 * 4);
         assert_eq!(ct.get_hns().total(), files[0].len + files[2].len);
         assert_eq!(ct.get_hns().progress(), 0);
@@ -1626,23 +1835,28 @@ mod tests {
         // The boundary piece counts only b's half toward progress, and the
         // whole of it toward what is left.
         ct.mark_piece_downloaded(p(3));
+        asked_of_a_seed(&ct);
         assert_eq!(ct.bytes_left(), p64 * 3);
         assert_eq!(ct.get_hns().progress(), half);
         assert_eq!(ct.get_hns().remaining(), p64 * 2 + half);
 
         // Deselecting b leaves what is left as it was.
         select(&mut ct, &files, &[0]);
+        asked_of_a_seed(&ct);
         assert_eq!(ct.bytes_left(), p64 * 3);
         assert_eq!(ct.get_hns().total(), files[0].len);
         assert_eq!(ct.get_hns().progress(), 0);
         select(&mut ct, &files, &[0, 2]);
+        asked_of_a_seed(&ct);
         assert_eq!(ct.get_hns().progress(), half);
 
         // Finished flips with the last wanted piece and not before.
         ct.mark_piece_downloaded(p(0));
         ct.mark_piece_downloaded(p(2));
+        asked_of_a_seed(&ct);
         assert!(!ct.is_finished());
         ct.mark_piece_downloaded(p(1));
+        asked_of_a_seed(&ct);
         assert!(ct.is_finished());
         assert_eq!(ct.get_hns().progress(), ct.get_hns().total());
         assert_eq!(ct.bytes_left(), 0);

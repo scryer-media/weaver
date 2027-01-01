@@ -13,7 +13,6 @@ use std::{
 };
 
 use crate::core::hash_id::Id20;
-use rand::Rng;
 use serde::{Deserialize, Serialize, Serializer, ser::SerializeStruct};
 use tracing::{debug, trace};
 
@@ -243,7 +242,7 @@ impl<'a> Iterator for BucketTreeIterator<'a> {
 
 pub fn generate_random_id(start: &Id20, bits: u8) -> Id20 {
     let mut data = [0u8; 20];
-    rand::rng().fill_bytes(&mut data);
+    crate::random::fill(&mut data);
     let mut data = Id20::new(data);
     let remaining_bits = 160 - bits;
     for bit in 0..remaining_bits {
@@ -1280,7 +1279,6 @@ impl RoutingTable {
 #[cfg(test)]
 mod tests {
     use std::{
-        io::Cursor,
         net::{Ipv4Addr, SocketAddr, SocketAddrV4},
         str::FromStr,
     };
@@ -1419,8 +1417,8 @@ mod tests {
     #[test]
     fn serialize_deserialize_routing_table() {
         let table = generate_table(Some(1000));
-        let v = serde_json::to_vec(&table).unwrap();
-        let _: RoutingTable = serde_json::from_reader(Cursor::new(v)).unwrap();
+        let v = weaver_json::to_vec(&table).unwrap();
+        let _: RoutingTable = weaver_json::from_slice(&v).unwrap();
     }
 
     #[test]
@@ -1636,7 +1634,7 @@ mod tests {
             near = leaf(near_nodes.clone()),
             far = leaf(far_nodes.clone()),
         );
-        let saved: RoutingTable = serde_json::from_str(&json).unwrap();
+        let saved: RoutingTable = weaver_json::from_str(&json).unwrap();
         let mut table = saved.of_family(true, |_| false);
         assert_eq!(table.len(), 11);
         for (id, _) in far_nodes.iter().chain(&near_nodes) {
@@ -1658,8 +1656,8 @@ mod tests {
                 table.add_node(id, addr);
             }
         }
-        let json = serde_json::to_string(&table).unwrap();
-        let loaded = serde_json::from_str::<RoutingTable>(&json)
+        let json = weaver_json::to_string(&table).unwrap();
+        let loaded = weaver_json::from_str::<RoutingTable>(&json)
             .unwrap()
             .of_family(true, |_| false);
         // The same buckets, but for the empty one the extra nodes offered
@@ -1694,7 +1692,7 @@ mod tests {
             zero = Id20::new([0; 20]).as_string(),
             ff = Id20::new([0xff; 20]).as_string(),
         );
-        let saved: RoutingTable = serde_json::from_str(&json).unwrap();
+        let saved: RoutingTable = weaver_json::from_str(&json).unwrap();
         assert_eq!(saved.iter().count(), 4096);
         let loaded = saved.of_family(true, |_| false);
         assert!(loaded.len() <= RoutingTable::DEFAULT_MAX_SIZE);
@@ -2087,10 +2085,10 @@ mod tests {
 
         // A table saved with an IPv4 address written as IPv6 keeps it in
         // neither family.
-        let json = serde_json::to_string(&table)
+        let json = weaver_json::to_string(&table)
             .unwrap()
             .replace("\"5.6.0.1:6881\"", "\"[::ffff:5.6.0.1]:6881\"");
-        let saved: RoutingTable = serde_json::from_str(&json).unwrap();
+        let saved: RoutingTable = weaver_json::from_str(&json).unwrap();
         assert!(saved.iter().any(|n| super::is_v4_mapped(n.addr)));
         assert_eq!(saved.clone().of_family(true, |_| false).len(), 0);
         let v6 = saved.of_family(false, |_| false);

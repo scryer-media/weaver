@@ -304,7 +304,10 @@ fn infrastructure_admission_failures_do_not_poison_server_health() {
     client.record_blocking_connect_failure(
         0,
         crate::pool::FreshConnectAdmission::Open,
-        &NntpError::SoftTimeout(15),
+        &NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 15,
+        },
         ticket,
     );
     assert_eq!(
@@ -711,6 +714,9 @@ struct FullRoute(fn() -> weaver_tunnel::pipe::DialError);
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for FullRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,
@@ -804,7 +810,7 @@ fn a_route_fault_is_not_route_capacity() {
     );
     assert!(!error.should_requeue_owned_work());
     let skipped = NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Skipped(
-        "leg revoked".into(),
+        weaver_tunnel::Skip::LegRevoked,
     )));
     assert!(matches!(
         BlockingBodyLaneAcquireError::from_connect_error(ServerId(0), skipped, false),
@@ -922,6 +928,9 @@ struct LedgerRoute(Arc<weaver_tunnel::pipe::SessionSockets>);
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for LedgerRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
     async fn dial(
         &self,
         _: &weaver_tunnel::pipe::Target,
@@ -1046,7 +1055,13 @@ fn transient_failure_recording_counts_soft_timeouts() {
         health: None,
         hold: None,
     };
-    assert_eq!(lane_booking(&NntpError::SoftTimeout(15)), path);
+    for reading in crate::SoftRead::ALL {
+        let error = NntpError::SoftTimeout {
+            reading,
+            seconds: 15,
+        };
+        assert_eq!(lane_booking(&error), path, "{error}");
+    }
     assert_eq!(lane_booking(&NntpError::TooManyConnections), nothing);
     assert_eq!(lane_booking(&NntpError::PoolExhausted), nothing);
     assert_eq!(lane_booking(&NntpError::Timeout), path);
@@ -1092,8 +1107,17 @@ fn acquire_timeout_is_capacity_not_transport() {
 
 #[test]
 fn soft_timeout_display() {
-    let err = NntpError::SoftTimeout(15);
-    assert_eq!(err.to_string(), "article fetch soft timeout (15s)");
+    for (reading, text) in crate::SoftRead::ALL.into_iter().zip([
+        "article fetch soft timeout (15s)",
+        "timed out reading the server's capability listing (15s)",
+        "timed out checking whether the server has an article (15s)",
+    ]) {
+        let err = NntpError::SoftTimeout {
+            reading,
+            seconds: 15,
+        };
+        assert_eq!(err.to_string(), text);
+    }
 }
 
 #[test]
@@ -1681,7 +1705,7 @@ async fn blocking_soft_timeout_on_the_primary_does_not_unlock_a_healthy_lower_gr
         assert!(
             matches!(
                 trace.result,
-                Err(DecodedBodyError::Nntp(NntpError::SoftTimeout(_)))
+                Err(DecodedBodyError::Nntp(NntpError::SoftTimeout { .. }))
             ),
             "reauth={reauth}: {:?}",
             trace.result.as_ref().err()

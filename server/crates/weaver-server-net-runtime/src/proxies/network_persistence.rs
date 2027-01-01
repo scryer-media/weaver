@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::collections::{HashMap, HashSet};
+use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
 
 use super::{
@@ -9,18 +10,18 @@ use super::{
     ProxyPool, ProxyProfile, ProxyRemoval, Route, RoutingPolicy, Rung,
 };
 use crate::servers::ServerDownloadQuotaPeriod;
-use crate::servers::record::{parse_quota_weekday, quota_weekday_str};
-use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_tx,
 };
+use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::BandwidthSplit;
+use weaver_server_net::proxies::network::EgressBindingKind;
 
 // A storage fault: a row that cannot be read back, or an id that cannot be
 // allocated. Input the operator can correct is a `NetworkRefusal` instead.
-fn error(value: impl std::fmt::Display) -> StateError {
-    StateError::Database(value.to_string())
+fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
+    fault.into().into()
 }
 
 // The columns `egress_row` reads, named rather than `*`: a pooled connection
@@ -41,18 +42,19 @@ macro_rules! select_egresses {
 
 fn egress_row(row: SqlRow) -> Result<EgressInterface, StateError> {
     let value = row.opt_text("binding_value")?;
-    let binding = match row.text("binding_kind")?.as_str() {
-        "system" => EgressBinding::System,
-        "interface" => EgressBinding::Interface {
-            name: value.ok_or_else(|| error("missing interface binding"))?,
+    let kind = EgressBindingKind::parse(&row.text("binding_kind")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownBinding))?;
+    let binding = match kind {
+        EgressBindingKind::System => EgressBinding::System,
+        EgressBindingKind::Interface => EgressBinding::Interface {
+            name: value.ok_or_else(|| error(RoutingStoreFault::InterfaceMissing))?,
         },
-        "sourceAddress" => EgressBinding::SourceAddress {
+        EgressBindingKind::SourceAddress => EgressBinding::SourceAddress {
             address: value
-                .ok_or_else(|| error("missing source address"))?
+                .ok_or_else(|| error(RoutingStoreFault::SourceAddressMissing))?
                 .parse()
                 .map_err(error)?,
         },
-        _ => return Err(error("unknown stored egress binding")),
     };
     let egress = EgressInterface {
         id: u32::try_from(row.i64("id")?).map_err(error)?,
@@ -63,7 +65,9 @@ fn egress_row(row: SqlRow) -> Result<EgressInterface, StateError> {
         upload_bps: opt_u64(&row, "upload_bps")?,
         quota: quota_row(&row)?,
     };
-    egress.validate().map_err(error)?;
+    egress
+        .validate()
+        .map_err(|refusal| error(RoutingStoreFault::EgressInvalid(refusal.into())))?;
     Ok(egress)
 }
 
@@ -89,11 +93,11 @@ fn quota_row(row: &SqlRow) -> Result<EgressQuota, StateError> {
         upload_trickle_bps: u64::try_from(row.i64("quota_upload_trickle_bps")?).map_err(error)?,
         upload_hard_bytes: opt_u64(row, "quota_upload_hard_bytes")?,
         period: ServerDownloadQuotaPeriod::parse(&period)
-            .ok_or_else(|| error(format!("invalid egress quota period '{period}'")))?,
+            .ok_or_else(|| error(RoutingStoreFault::UnknownQuotaPeriod(period.clone())))?,
         reset_time_minutes_local: u16::try_from(row.i64("quota_reset_time_minutes_local")?)
             .map_err(error)?,
-        weekly_reset_weekday: parse_quota_weekday(&weekday)
-            .ok_or_else(|| error(format!("invalid egress quota weekday '{weekday}'")))?,
+        weekly_reset_weekday: weaver_server_net::bandwidth::Weekday::parse(&weekday)
+            .ok_or_else(|| error(RoutingStoreFault::UnknownQuotaWeekday(weekday.clone())))?,
         monthly_reset_day: u8::try_from(row.i64("quota_monthly_reset_day")?).map_err(error)?,
     })
 }
@@ -102,21 +106,21 @@ pub(super) fn pool_row(row: SqlRow) -> Result<ProxyPool, StateError> {
     Ok(ProxyPool {
         id: u32::try_from(row.i64("id")?).map_err(error)?,
         name: row.text("name")?,
-        kind: serde_json::from_str(&row.text("kind")?).map_err(error)?,
-        member_ids: serde_json::from_str(&row.text("member_ids")?).map_err(error)?,
+        kind: weaver_json::from_str(&row.text("kind")?).map_err(error)?,
+        member_ids: weaver_json::from_str(&row.text("member_ids")?).map_err(error)?,
         enabled: row.bool("enabled")?,
     })
 }
 
 pub fn stored_route(json: &str) -> Result<Route, StateError> {
-    let value: serde_json::Value = serde_json::from_str(json).map_err(error)?;
+    let value: weaver_json::Value = weaver_json::from_str(json).map_err(error)?;
     if value
         .get("legs")
-        .is_some_and(|legs| !matches!(legs, serde_json::Value::Array(legs) if legs.is_empty()))
+        .is_some_and(|legs| !matches!(legs, weaver_json::Value::Array(legs) if legs.is_empty()))
     {
-        serde_json::from_value(value).map_err(error)
+        weaver_json::from_value(value).map_err(error)
     } else {
-        let legacy: RoutingPolicy = serde_json::from_value(value).map_err(error)?;
+        let legacy: RoutingPolicy = weaver_json::from_value(value).map_err(error)?;
         Ok(Route::from_legacy(&legacy))
     }
 }
@@ -154,7 +158,7 @@ pub(super) async fn routes_by_holder(
     .map(|row| {
         let key = row.text("consumer")?;
         let holder = Consumer::from_key(&key)
-            .ok_or_else(|| error(format!("unknown stored route consumer {key}")))?;
+            .ok_or_else(|| error(RoutingStoreFault::UnknownConsumer(key.clone())))?;
         Ok((holder, stored_route(&row.text("policy")?)?))
     })
     .collect()
@@ -216,7 +220,7 @@ pub(super) async fn release_proxy(
         }
         pool_rows.push((
             SqlArg::I64(i64::from(pool.id)),
-            serde_json::to_string(&pool.member_ids).map_err(error)?,
+            weaver_json::to_string(&pool.member_ids).map_err(error)?,
         ));
     }
     // A route over a changed pool is written too: its row lists the pool's
@@ -249,7 +253,7 @@ pub(super) async fn release_proxy(
             let policy = RoutingPolicy::from_route(route, &pools);
             Ok((
                 SqlArg::Text(holder.key()),
-                serde_json::to_string(&policy).map_err(error)?,
+                weaver_json::to_string(&policy).map_err(error)?,
             ))
         })
         .collect::<Result<Vec<_>, StateError>>()?;
@@ -300,7 +304,7 @@ async fn next_egress_id(tx: &mut SqlTx<'_>) -> Result<u32, StateError> {
             &[],
         )
         .await?
-        .ok_or_else(|| error("cannot allocate egress id"))?;
+        .ok_or_else(|| error(RoutingStoreFault::NoEgressId))?;
     let stored = u32::try_from(row.i64("max_id")?).map_err(error)?;
     let referenced = routes(tx)
         .await?
@@ -311,7 +315,7 @@ async fn next_egress_id(tx: &mut SqlTx<'_>) -> Result<u32, StateError> {
     stored
         .max(referenced)
         .checked_add(1)
-        .ok_or_else(|| error("egress ids are exhausted"))
+        .ok_or_else(|| error(RoutingStoreFault::EgressIdsExhausted))
 }
 
 // Serialize networking resource edits on a row that cannot be removed.
@@ -385,7 +389,24 @@ pub(super) async fn validate_stored_network(
         .collect::<Result<HashMap<_, _>, _>>()?;
     let routes = checked_routes(&mut tx.conn(), &profiles, &pools).await?;
     super::validate_instance_budget(&routes, &profiles, &pools, super::max_wireguard_instances())?;
-    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await
+    super::dns_persistence::validate_route_dns(&mut tx.conn(), &profiles, &pools, touched).await?;
+    // checked_routes proved that all enabled built-in proxies agree. Keep
+    // the operator's explicit bootstrap selection in the same transaction.
+    if let super::dns_persistence::Touched::Proxies(ids) = touched
+        && let Some(proxy) = ids
+            .iter()
+            .filter_map(|id| profiles.get(id))
+            .find(|p| p.enabled && p.i2p_mode == super::I2pMode::BuiltIn)
+    {
+        let id = i64::from(proxy.dns_profile_id);
+        tx.execute(
+            "UPDATE i2p_router_settings SET dns_profile_id = {}
+             WHERE id = 1 AND dns_profile_id IS NOT NULL AND dns_profile_id <> {}",
+            &[SqlArg::I64(id), SqlArg::I64(id)],
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 // Every stored route, each checked as its save checks it, and the WireGuard
@@ -397,7 +418,7 @@ pub(super) async fn checked_routes(
     profiles: &HashMap<u32, ProxyProfile>,
     pools: &HashMap<u32, ProxyPool>,
 ) -> Result<Vec<Route>, StateError> {
-    let egresses = conn
+    let mut egresses = conn
         .fetch_all(select_egresses!(), &[])
         .await?
         .into_iter()
@@ -424,9 +445,8 @@ pub(super) async fn checked_routes(
         }
         // Missing restored egresses remain disabled in the runtime. Validate the other
         // references against placeholders without changing their persisted identity.
-        let mut restored_egresses = egresses.clone();
         for leg in &route.legs {
-            restored_egresses
+            egresses
                 .entry(leg.egress_id)
                 .or_insert_with(|| EgressInterface {
                     id: leg.egress_id,
@@ -441,11 +461,12 @@ pub(super) async fn checked_routes(
                 });
         }
         if route.legacy_policy().is_none() {
-            route.validate_references(&restored_egresses, profiles, pools)?;
+            route.validate_references(&egresses, profiles, pools)?;
         }
         routes.push(route);
     }
     super::validate_wireguard_paths(&routes, profiles, pools)?;
+    super::validate_builtin_paths(&routes, profiles, pools)?;
     Ok(routes)
 }
 
@@ -518,7 +539,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         let bandwidth = *bandwidth;
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "set_network_bandwidth", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SetNetworkBandwidth, |tx| {
                 Box::pin(write_bandwidth(tx, bandwidth))
             })
             .await
@@ -556,7 +577,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
         }
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_egress", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteEgress, |tx| {
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if let Some((holder, _)) = routes_by_holder(tx)
@@ -604,7 +625,7 @@ impl ProxiesNetworkPersistenceQueries for SqlDatabase {
     fn delete_proxy_pool(&self, id: u32) -> Result<(), StateError> {
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "delete_proxy_pool", |tx| Box::pin(async move {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxyPool, |tx| Box::pin(async move {
                 lock_network(tx).await?;
                 for (holder, route) in routes_by_holder(tx).await? {
                     for leg in route.legs {
@@ -639,7 +660,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
         let egress = egress.clone();
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_egress", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveEgress, |tx| {
                 let mut egress = egress.clone();
                 Box::pin(async move {
                     lock_network(tx).await?;
@@ -650,18 +671,18 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                     }
                     egress.validate()?;
                     let (kind, value) = match &egress.binding {
-                        EgressBinding::System => ("system", None),
-                        EgressBinding::Interface { name } => ("interface", Some(name.clone())),
-                        EgressBinding::SourceAddress { address } => ("sourceAddress", Some(address.to_string())),
+                        EgressBinding::System => (EgressBindingKind::System, None),
+                        EgressBinding::Interface { name } => (EgressBindingKind::Interface, Some(name.clone())),
+                        EgressBinding::SourceAddress { address } => (EgressBindingKind::SourceAddress, Some(address.to_string())),
                     };
                     let now = chrono::Utc::now().timestamp();
                     let quota = &egress.quota;
                     tx.execute("INSERT INTO egress_interfaces (id, name, binding_kind, binding_value, enabled, download_bps, upload_bps, quota_download_bytes, quota_download_enabled, quota_upload_soft_bytes, quota_upload_trickle_bps, quota_upload_hard_bytes, quota_period, quota_reset_time_minutes_local, quota_weekly_reset_weekday, quota_monthly_reset_day, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, binding_kind = excluded.binding_kind, binding_value = excluded.binding_value, enabled = excluded.enabled, download_bps = excluded.download_bps, upload_bps = excluded.upload_bps, quota_download_bytes = COALESCE(excluded.quota_download_bytes, egress_interfaces.quota_download_bytes), quota_download_enabled = excluded.quota_download_enabled, quota_upload_soft_bytes = excluded.quota_upload_soft_bytes, quota_upload_trickle_bps = excluded.quota_upload_trickle_bps, quota_upload_hard_bytes = excluded.quota_upload_hard_bytes, quota_period = excluded.quota_period, quota_reset_time_minutes_local = excluded.quota_reset_time_minutes_local, quota_weekly_reset_weekday = excluded.quota_weekly_reset_weekday, quota_monthly_reset_day = excluded.quota_monthly_reset_day, updated_at = excluded.updated_at", &[
-                        SqlArg::I64(i64::from(egress.id)), SqlArg::Text(egress.name.clone()), SqlArg::Text(kind.into()), SqlArg::OptText(value),
+                        SqlArg::I64(i64::from(egress.id)), SqlArg::Text(egress.name.clone()), SqlArg::Text(kind.as_str().into()), SqlArg::OptText(value),
                         SqlArg::Bool(egress.enabled), opt_arg(egress.download_bps), opt_arg(egress.upload_bps),
                         opt_arg(quota.download_bytes), SqlArg::Bool(quota.download_bytes.is_some()), opt_arg(quota.upload_soft_bytes), SqlArg::I64(quota.upload_trickle_bps as i64), opt_arg(quota.upload_hard_bytes),
                         SqlArg::Text(quota.period.as_str().into()),
-                        SqlArg::I64(i64::from(quota.reset_time_minutes_local)), SqlArg::Text(quota_weekday_str(quota.weekly_reset_weekday).into()),
+                        SqlArg::I64(i64::from(quota.reset_time_minutes_local)), SqlArg::Text(quota.weekly_reset_weekday.as_str().into()),
                         SqlArg::I64(i64::from(quota.monthly_reset_day)),
                         SqlArg::I64(now), SqlArg::I64(now),
                     ]).await?;
@@ -675,12 +696,12 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
         let pool = pool.clone();
         let store = self.datastore();
         self.run_sql_blocking(async move {
-            SqlRuntime::run_in_transaction(&store, "save_proxy_pool", |tx| {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::SaveProxyPool, |tx| {
                 let mut pool = pool.clone();
                 Box::pin(async move {
                     lock_network(tx).await?;
                     if create {
-                        let row = tx.fetch_optional("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM proxy_pools", &[]).await?.ok_or_else(|| error("cannot allocate pool id"))?;
+                        let row = tx.fetch_optional("SELECT COALESCE(MAX(id), 0) + 1 AS next_id FROM proxy_pools", &[]).await?.ok_or_else(|| error(RoutingStoreFault::NoPoolId))?;
                         pool.id = u32::try_from(row.i64("next_id")?).map_err(error)?;
                     } else if tx.fetch_optional("SELECT id FROM proxy_pools WHERE id = {}", &[SqlArg::I64(i64::from(pool.id))]).await?.is_none() {
                         return Err(NetworkRefusal::PoolGone.into());
@@ -710,7 +731,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                     }
                     let now = chrono::Utc::now().timestamp();
                     tx.execute("INSERT INTO proxy_pools (id, name, kind, member_ids, enabled, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, member_ids = excluded.member_ids, enabled = excluded.enabled, updated_at = excluded.updated_at", &[
-                        SqlArg::I64(i64::from(pool.id)), SqlArg::Text(pool.name.clone()), SqlArg::Text(serde_json::to_string(&pool.kind).map_err(error)?), SqlArg::Text(serde_json::to_string(&pool.member_ids).map_err(error)?), SqlArg::Bool(pool.enabled), SqlArg::I64(now), SqlArg::I64(now),
+                        SqlArg::I64(i64::from(pool.id)), SqlArg::Text(pool.name.clone()), SqlArg::Text(weaver_json::to_string(&pool.kind).map_err(error)?), SqlArg::Text(weaver_json::to_string(&pool.member_ids).map_err(error)?), SqlArg::Bool(pool.enabled), SqlArg::I64(now), SqlArg::I64(now),
                     ]).await?;
                     validate_stored_network(
                         tx,

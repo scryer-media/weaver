@@ -280,7 +280,11 @@ async fn a_mixed_batch_pause_and_resume_land_whole() {
             let view = rig.service.torrent(*job_id).await.unwrap();
             text.push_str(&format!(
                 "{} kept {:?} state {:?} paused_by {:?} detail {:?}\n",
-                job_id.0, row.kept, view.state, view.paused_by, view.detail
+                job_id.0,
+                row.kept,
+                view.state,
+                view.paused_by,
+                view.detail_words()
             ));
         }
         for event in [QueueEvent::SeedingStopped, QueueEvent::SeedingFinished] {

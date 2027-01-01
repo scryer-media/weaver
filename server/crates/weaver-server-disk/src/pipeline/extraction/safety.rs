@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tracing::info;
 
 use crate::operations::StorageCapacity;
+use crate::store::Location;
+use weaver_server_base::operations::metrics::ExtractionRejectionClass;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -34,6 +35,56 @@ pub struct ExtractionLimits {
     pub max_memory_bytes: u64,
 }
 
+// Why an extraction limit set in the environment was not taken.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum LimitFault {
+    #[error("invalid {name} value '{raw}': {source}")]
+    NotANumber {
+        name: &'static str,
+        raw: String,
+        source: std::num::ParseIntError,
+    },
+    #[error("invalid {name} value '{raw}': must be greater than zero")]
+    Zero { name: &'static str, raw: String },
+    #[error("failed to read {name}: {source}")]
+    Unreadable {
+        name: &'static str,
+        source: std::env::VarError,
+    },
+}
+
+// The most archives may write for what they measure: the ratio over it,
+// never under the ratio floor, unless the byte cap is tighter.
+#[derive(Debug, Clone, Copy)]
+pub struct OutputRule {
+    max_bytes: u64,
+    max_ratio: u64,
+    ratio_floor_bytes: u64,
+}
+
+impl OutputRule {
+    // As the environment sets it, which a job's limits are resolved with.
+    pub fn from_env() -> Result<Self, LimitFault> {
+        Ok(Self {
+            max_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_JOB_BYTES", 2 * TIB)?,
+            max_ratio: parse_positive_u64("WEAVER_EXTRACTION_MAX_RATIO", 100)?,
+            ratio_floor_bytes: parse_positive_u64("WEAVER_EXTRACTION_RATIO_FLOOR_BYTES", GIB)?,
+        })
+    }
+
+    // The limit for archives of `archive_bytes`, and which of the two it is.
+    pub fn limit(&self, archive_bytes: u64) -> (u64, ExtractionRejectionReason) {
+        let ratio_limit_bytes = archive_bytes
+            .saturating_mul(self.max_ratio)
+            .max(self.ratio_floor_bytes);
+        if ratio_limit_bytes <= self.max_bytes {
+            (ratio_limit_bytes, ExtractionRejectionReason::Ratio)
+        } else {
+            (self.max_bytes, ExtractionRejectionReason::JobBytes)
+        }
+    }
+}
+
 impl ExtractionLimits {
     // No limit at all: a writer standing alone, outside a job.
     pub fn unbounded() -> Self {
@@ -54,9 +105,9 @@ impl ExtractionLimits {
     // and says so once, so an operator who pinned the ceiling is not left
     // wondering why the profile did nothing.
     pub fn from_env_with_profile_ceiling(
-        complete_dir: &Path,
+        complete_dir: &Location,
         ceiling_bytes: u64,
-    ) -> Result<Self, String> {
+    ) -> Result<Self, LimitFault> {
         if std::env::var(MAX_MEMORY_ENV).is_ok() {
             info!(
                 variable = MAX_MEMORY_ENV,
@@ -83,7 +134,10 @@ impl ExtractionLimits {
         limits
     }
 
-    fn resolve(complete_dir: &Path, profile_ceiling_bytes: Option<u64>) -> Result<Self, String> {
+    fn resolve(
+        complete_dir: &Location,
+        profile_ceiling_bytes: Option<u64>,
+    ) -> Result<Self, LimitFault> {
         // The completed-download directory may not exist yet at startup; its
         // nearest existing ancestor answers for the filesystem the reserve is
         // derived from.
@@ -101,12 +155,13 @@ impl ExtractionLimits {
             })
             .clamp(MIN_MEMORY_LIMIT, MAX_MEMORY_LIMIT);
 
+        let output = OutputRule::from_env()?;
         Ok(Self {
-            max_job_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_JOB_BYTES", 2 * TIB)?,
+            max_job_bytes: output.max_bytes,
             max_member_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_MEMBER_BYTES", TIB)?,
             max_entries: parse_positive_u64("WEAVER_EXTRACTION_MAX_ENTRIES", DEFAULT_MAX_ENTRIES)?,
-            max_ratio: parse_positive_u64("WEAVER_EXTRACTION_MAX_RATIO", 100)?,
-            ratio_floor_bytes: parse_positive_u64("WEAVER_EXTRACTION_RATIO_FLOOR_BYTES", GIB)?,
+            max_ratio: output.max_ratio,
+            ratio_floor_bytes: output.ratio_floor_bytes,
             max_seconds: parse_positive_u64("WEAVER_EXTRACTION_MAX_SECONDS", 43_200)?,
             min_free_bytes: parse_positive_u64(
                 "WEAVER_EXTRACTION_MIN_FREE_BYTES",
@@ -124,14 +179,12 @@ impl ExtractionLimits {
         &self,
         declared_archive_bytes: u64,
     ) -> (u64, ExtractionRejectionReason) {
-        let ratio_limit_bytes = declared_archive_bytes
-            .saturating_mul(self.max_ratio)
-            .max(self.ratio_floor_bytes);
-        if ratio_limit_bytes <= self.max_job_bytes {
-            (ratio_limit_bytes, ExtractionRejectionReason::Ratio)
-        } else {
-            (self.max_job_bytes, ExtractionRejectionReason::JobBytes)
+        OutputRule {
+            max_bytes: self.max_job_bytes,
+            max_ratio: self.max_ratio,
+            ratio_floor_bytes: self.ratio_floor_bytes,
         }
+        .limit(declared_archive_bytes)
     }
 }
 
@@ -145,21 +198,15 @@ pub fn default_disk_reserve_bytes(total_filesystem_bytes: Option<u64>) -> u64 {
         .unwrap_or(512 * MIB)
 }
 
-fn parse_positive_u64(name: &str, default: u64) -> Result<u64, String> {
+fn parse_positive_u64(name: &'static str, default: u64) -> Result<u64, LimitFault> {
     match std::env::var(name) {
-        Ok(raw) => {
-            let value = raw
-                .parse::<u64>()
-                .map_err(|error| format!("invalid {name} value '{raw}': {error}"))?;
-            if value == 0 {
-                return Err(format!(
-                    "invalid {name} value '{raw}': must be greater than zero"
-                ));
-            }
-            Ok(value)
-        }
+        Ok(raw) => match raw.parse::<u64>() {
+            Ok(0) => Err(LimitFault::Zero { name, raw }),
+            Ok(value) => Ok(value),
+            Err(source) => Err(LimitFault::NotANumber { name, raw, source }),
+        },
         Err(std::env::VarError::NotPresent) => Ok(default),
-        Err(error) => Err(format!("failed to read {name}: {error}")),
+        Err(source) => Err(LimitFault::Unreadable { name, source }),
     }
 }
 
@@ -184,6 +231,19 @@ impl ExtractionRejectionReason {
             Self::Deadline => "deadline",
             Self::Memory => "memory",
             Self::ContentPolicy => "content_policy",
+        }
+    }
+
+    // The class the rejection counter counts it under.
+    pub const fn counted_as(self) -> ExtractionRejectionClass {
+        match self {
+            Self::MemberBytes => ExtractionRejectionClass::MemberBytes,
+            Self::JobBytes => ExtractionRejectionClass::JobBytes,
+            Self::Ratio => ExtractionRejectionClass::Ratio,
+            Self::Entries => ExtractionRejectionClass::Entries,
+            Self::Deadline => ExtractionRejectionClass::Deadline,
+            Self::Memory => ExtractionRejectionClass::Memory,
+            Self::ContentPolicy => ExtractionRejectionClass::ContentPolicy,
         }
     }
 }
@@ -310,7 +370,7 @@ impl ProcessMemoryBudget {
     pub fn try_reserve_retained(
         self: &Arc<Self>,
         bytes: u64,
-    ) -> Result<ProcessMemoryPermit, String> {
+    ) -> Result<ProcessMemoryPermit, MemoryLimitReached> {
         let _guard = self
             .admission
             .lock()
@@ -321,11 +381,9 @@ impl ProcessMemoryBudget {
                 let requested = current.saturating_add(bytes);
                 (requested <= limit).then_some(requested)
             })
-            .map_err(|current| {
-                let requested = current.saturating_add(bytes);
-                format!(
-                    "WEAVER_RESOURCE_LIMIT[memory]: reservation would reach {requested} bytes; process limit is {limit}"
-                )
+            .map_err(|current| MemoryLimitReached {
+                requested: current.saturating_add(bytes),
+                limit,
             })?;
         Ok(ProcessMemoryPermit {
             budget: Arc::clone(self),
@@ -358,6 +416,17 @@ impl ProcessMemoryBudget {
     pub fn limit(&self) -> u64 {
         self.limit
     }
+}
+
+// A reservation the process's memory limit has no room for: what it would
+// bring the total to, and the limit.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "WEAVER_RESOURCE_LIMIT[memory]: reservation would reach {requested} bytes; process limit is {limit}"
+)]
+pub struct MemoryLimitReached {
+    pub requested: u64,
+    pub limit: u64,
 }
 
 #[derive(Debug)]
@@ -460,7 +529,17 @@ mod tests {
         let error = narrow
             .try_reserve_retained(400)
             .expect_err("the new limit applies once reservations fit it");
-        assert!(error.contains("process limit is 512"), "{error}");
+        assert_eq!(
+            error,
+            MemoryLimitReached {
+                requested: 600,
+                limit: 512
+            }
+        );
+        assert_eq!(
+            error.to_string(),
+            "WEAVER_RESOURCE_LIMIT[memory]: reservation would reach 600 bytes; process limit is 512"
+        );
         let fits = narrow.try_reserve_retained(312).unwrap();
         assert_eq!(narrow.reserved_bytes(), 512);
         drop(fits);

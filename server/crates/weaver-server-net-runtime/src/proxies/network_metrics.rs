@@ -14,12 +14,49 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use weaver_server_net::proxies::Consumer;
 pub use weaver_server_net::proxies::network_metrics::LegDialResult;
 use weaver_server_net::proxies::network_metrics::egress_counters;
+use weaver_tunnel::pipe::RungState;
 
 // The proxy-hop, DNS and ladder counters the tunnel engine keeps, re-exported
 // so the exporter reads them without depending on the engine itself.
 pub use weaver_tunnel::metrics as tunnel;
+
+/// Only the router's redacted, per-generation aggregates reach the exporter.
+pub mod i2p {
+    pub use weaver_i2p_router::{
+        Generation,
+        bootstrap::Skipped,
+        budget::{Class, Snapshot as Memory, Usage},
+        driver::{
+            BootstrapTotals, BuildRefusals, Diagnostics, Discard, Discards, DropReason, Drops,
+            EXPIRY_SLOTS, FIRST_ANSWER_BOUNDS, FirstFragment, FragmentExpiries, LeaseSets,
+            MessageBytes, Reason, Ssu2Discard, Ssu2Discards, State, StreamEvents, VerifyFailures,
+        },
+        relay::Counters as RelayCounters,
+        tunnels::Snapshot as Builds,
+    };
+
+    /// The router's events as the host counted them.
+    pub mod events {
+        pub use crate::proxies::network_runtime::router::events::{
+            ASKED_BOUNDS, AskedHistogram, DURATION_BOUNDS_MS, Events, Histogram, RING, Role,
+            SIZE_BOUNDS_BYTES, Signal, SizeHistogram, admissions, build_results, dial_results,
+            garlic_events, lookup_results, tunnel_tests,
+        };
+        pub use weaver_i2p_router::events::{
+            AckMove, Admission, Attempt, Budget, Build, Built, Class, Decline, Dial, DialEnd,
+            Direction, Event, Garlic, Inbound, IssueReason, Label, LeaseLookup, LeaseRefusal,
+            LeaseSet, LeaseSetType, LeaseSource, Link, LinkError, Lookup, LookupEnd, LookupKind,
+            LossRule, Missed, MoveCause, Near, NetDb, OpenFailure, Pass, PathChange, PathHalf,
+            Pool, RecordSource, Refusal, Removal, Reseed, ResetCause, RouteFault, SendLimit,
+            SessionPhase, Side, Stall, Stream, StreamEnd, Termination, Transport, Trigger, Tunnel,
+        };
+    }
+
+    pub type Snapshot = (State, Option<Diagnostics>);
+}
 
 use super::{EgressHealth, LegHealthState, NetworkRuntime, ProxyKind};
 
@@ -98,11 +135,11 @@ impl RungStateLabel {
         }
     }
 
-    fn of(state: &str) -> Self {
+    fn of(state: RungState) -> Self {
         match state {
-            "COOLDOWN" => Self::Cooldown,
-            "FAILING" => Self::Failing,
-            _ => Self::Standby,
+            RungState::Cooldown => Self::Cooldown,
+            RungState::Failing => Self::Failing,
+            RungState::Standby => Self::Standby,
         }
     }
 }
@@ -129,8 +166,8 @@ pub fn proxy_kind_label(kind: ProxyKind) -> &'static str {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct LegMetrics {
-    // `server:N` or `rss:N`: the operator-configured consumer.
-    pub consumer: String,
+    // The operator-configured consumer.
+    pub consumer: Consumer,
     pub position: usize,
     pub egress_id: u32,
     pub live: bool,
@@ -210,7 +247,7 @@ fn now_epoch_ms() -> u64 {
 // it, never earlier.
 #[derive(Default)]
 struct Transitions {
-    legs: HashMap<(String, usize), (LegStateLabel, u64)>,
+    legs: HashMap<(Consumer, usize), (LegStateLabel, u64)>,
     egresses: HashMap<u32, (EgressHealthLabel, u64)>,
 }
 
@@ -231,16 +268,25 @@ pub fn since<K: Eq + std::hash::Hash, S: PartialEq + Copy>(
 
 pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
     let now = now_epoch_ms();
+    let sessions = runtime.torrent_traffic();
     let mut legs = Vec::new();
+    // A leg torrent sessions run on counts what they hold there.
+    let mut push = |mut leg: LegMetrics| {
+        if let Some(traffic) = sessions.get(&(leg.consumer, leg.position)) {
+            leg.live = true;
+            (leg.open, leg.opening) = traffic.connections(leg.open, leg.opening);
+            leg.bytes_per_second += traffic.bytes_per_second;
+        }
+        legs.push(leg);
+    };
     for route in runtime.live_routes() {
-        let consumer = route.consumer.key();
         let allocations = route.weighted.allocations();
         let definitions = route.legs.read().expect("route legs");
         for (position, definition) in definitions.iter().enumerate() {
             let allocation = allocations.iter().find(|a| a.position == position);
             let state = allocation.map_or(LegStateLabel::Up, |a| LegStateLabel::of(&a.health));
-            legs.push(LegMetrics {
-                consumer: consumer.clone(),
+            push(LegMetrics {
+                consumer: route.consumer,
                 position,
                 egress_id: definition.definition.egress_id,
                 live: true,
@@ -261,10 +307,9 @@ pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
             });
         }
     }
-    let sessions = runtime.torrent_traffic();
     for dormant in runtime.dormant_legs() {
-        legs.push(LegMetrics {
-            consumer: dormant.consumer.key(),
+        push(LegMetrics {
+            consumer: dormant.consumer,
             position: dormant.position,
             egress_id: dormant.definition.egress_id,
             live: false,
@@ -278,14 +323,7 @@ pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
             rungs: Vec::new(),
         });
     }
-    for leg in &mut legs {
-        if let Some(traffic) = sessions.get(&(leg.consumer.clone(), leg.position)) {
-            leg.live = true;
-            (leg.open, leg.opening) = traffic.connections(leg.open, leg.opening);
-            leg.bytes_per_second += traffic.bytes_per_second;
-        }
-    }
-    legs.sort_by(|a, b| (&a.consumer, a.position).cmp(&(&b.consumer, b.position)));
+    legs.sort_by_cached_key(|leg| (leg.consumer.key(), leg.position));
 
     let (egress_config, profiles, _) = runtime.configuration_snapshot();
     let interfaces = runtime.interfaces();
@@ -311,7 +349,7 @@ pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
         for leg in &mut legs {
             leg.state_since_epoch_ms = since(
                 &mut transitions.legs,
-                (leg.consumer.clone(), leg.position),
+                (leg.consumer, leg.position),
                 leg.state,
                 now,
             );
@@ -326,10 +364,8 @@ pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
         }
         // Forget legs and egresses that are no longer configured, so the map
         // never outgrows the configuration.
-        let live_legs: std::collections::HashSet<_> = legs
-            .iter()
-            .map(|l| (l.consumer.clone(), l.position))
-            .collect();
+        let live_legs: std::collections::HashSet<_> =
+            legs.iter().map(|l| (l.consumer, l.position)).collect();
         transitions.legs.retain(|key, _| live_legs.contains(key));
         let live_egresses: std::collections::HashSet<_> =
             egresses.iter().map(|e| e.egress_id).collect();

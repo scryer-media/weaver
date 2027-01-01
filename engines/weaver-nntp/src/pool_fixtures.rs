@@ -174,6 +174,9 @@ impl PortRoute {
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for PortRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     async fn dial(
         &self,
         target: &weaver_tunnel::pipe::Target,
@@ -314,6 +317,9 @@ impl ScriptedRoute {
 
 #[async_trait::async_trait]
 impl weaver_tunnel::pipe::Dialer for ScriptedRoute {
+    fn i2p(self: Arc<Self>) -> Option<Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        Arc::clone(&self.leg).i2p()
+    }
     fn leg_targets(&self) -> Option<tokio::sync::watch::Receiver<Vec<u16>>> {
         Some(self.targets.subscribe())
     }

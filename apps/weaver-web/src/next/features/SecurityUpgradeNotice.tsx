@@ -8,6 +8,13 @@ import {
   SECURITY_UPGRADE_NOTICE_QUERY,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import {
+  deploymentFrom,
+  isContainerDeployment,
+  operatingSystemFrom,
+  type Deployment,
+  type OperatingSystem,
+} from "@/lib/setup-flow";
 import { Dialog } from "../components/Dialog";
 import { PrimaryButton } from "../components/controls";
 import { Icon } from "../components/icons";
@@ -27,10 +34,10 @@ interface SecurityUpgradeNoticeState {
 /** What to run, and what to do after it, for where this install runs. */
 function moveSteps(
   t: Translate,
-  deployment: string,
-  operatingSystem: string,
+  deployment: Deployment | null,
+  operatingSystem: OperatingSystem | null,
 ): { lead: string; code: string | null; after: string | null } {
-  if (deployment === "docker" || deployment === "container") {
+  if (isContainerDeployment(deployment)) {
     return {
       lead: t("next.securityNotice.container"),
       code: "environment:\n  WEAVER_ACCESS_MODE: authenticated",
@@ -56,7 +63,7 @@ function moveSteps(
         code: "Environment=WEAVER_ACCESS_MODE=authenticated",
         after: t("next.securityNotice.linuxAfter"),
       };
-    default:
+    case null:
       return { lead: t("next.securityNotice.other"), code: null, after: null };
   }
 }
@@ -111,7 +118,11 @@ export function SecurityUpgradeNotice() {
     });
   };
 
-  const steps = moveSteps(t, notice.deployment, notice.operatingSystem);
+  const steps = moveSteps(
+    t,
+    deploymentFrom(notice.deployment),
+    operatingSystemFrom(notice.operatingSystem),
+  );
 
   return (
     <Dialog

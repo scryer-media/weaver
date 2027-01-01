@@ -5,6 +5,55 @@ use crate::proxies::{ProxyKind, ProxyProfile, ProxySecrets, SYSTEM_DNS_PROFILE_I
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+// The providers Weaver ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinProvider {
+    AirVpn,
+    FastestVpn,
+    Ivpn,
+    Mullvad,
+    NordVpn,
+    Pia,
+    ProtonVpn,
+    Surfshark,
+    Windscribe,
+}
+
+impl BuiltinProvider {
+    pub const ALL: [Self; 9] = [
+        Self::AirVpn,
+        Self::FastestVpn,
+        Self::Ivpn,
+        Self::Mullvad,
+        Self::NordVpn,
+        Self::Pia,
+        Self::ProtonVpn,
+        Self::Surfshark,
+        Self::Windscribe,
+    ];
+
+    // The id stored with each account.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AirVpn => "airvpn",
+            Self::FastestVpn => "fastestvpn",
+            Self::Ivpn => "ivpn",
+            Self::Mullvad => "mullvad",
+            Self::NordVpn => "nordvpn",
+            Self::Pia => "pia",
+            Self::ProtonVpn => "protonvpn",
+            Self::Surfshark => "surfshark",
+            Self::Windscribe => "windscribe",
+        }
+    }
+    // The provider a stored id names.
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == id)
+    }
+}
+
 // Whether an account's session still opens the provider's server list.
 // One the provider rejected stays "needs sign-in" until the operator signs
 // in again; its list is not refreshed meanwhile. An account whose provider
@@ -40,28 +89,35 @@ pub const MAX_VPN_ACCOUNT_LABEL: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VpnAccount {
     pub id: u32,
-    // The provider's stable id.
-    pub provider: String,
+    pub provider: BuiltinProvider,
     pub label: String,
     pub state: VpnAccountState,
     pub servers_fetched_at_ms: Option<i64>,
     pub created_at_ms: i64,
 }
 
+// The provider's encoding of a session. A stored session of a format not
+// listed does not deserialize, so its account signs in again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionFormat {
+    #[serde(rename = "protonvpn-session-v1")]
+    ProtonVpnV1,
+    #[serde(rename = "pia-session-v1")]
+    PiaV1,
+}
+
 // What a provider's API takes in place of the password, in the provider's
 // own format. Weaver stores it sealed and hands it back to the provider that
-// made it; nothing else reads it. `format` names the provider's encoding, so
-// a provider can tell a session it cannot read. Never logged, never
-// returned by the API.
+// made it; nothing else reads it. Never logged, never returned by the API.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionBlob {
-    pub format: String,
+    pub format: SessionFormat,
     pub data: serde_json::Value,
 }
 
 impl std::fmt::Debug for SessionBlob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SessionBlob({}, [REDACTED])", self.format)
+        write!(f, "SessionBlob({:?}, [REDACTED])", self.format)
     }
 }
 
@@ -118,7 +174,7 @@ impl AccountTunnel {
     }
     // The tunnel as the account row seals it, tagged with its format.
     pub fn to_sealed_json(&self) -> String {
-        serde_json::to_string(&SealedTunnel {
+        weaver_json::to_string(&SealedTunnel {
             format: ACCOUNT_TUNNEL_FORMAT,
             tunnel: self.clone(),
         })
@@ -126,7 +182,7 @@ impl AccountTunnel {
     }
     // None for a format this build does not read, or a damaged value.
     pub fn from_sealed_json(json: &str) -> Option<Self> {
-        serde_json::from_str::<SealedTunnel>(json)
+        weaver_json::from_str::<SealedTunnel>(json)
             .ok()
             .filter(|sealed| sealed.format == ACCOUNT_TUNNEL_FORMAT)
             .map(|sealed| sealed.tunnel)
@@ -444,8 +500,7 @@ pub struct WireGuardDefaults {
 // A provider as the operator and the picker see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderDescriptor {
-    // Stable: stored with each account and named by the API.
-    pub id: &'static str,
+    pub id: BuiltinProvider,
     pub name: &'static str,
     pub sign_in: SignInKind,
     pub tunnel: TunnelSource,

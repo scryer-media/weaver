@@ -5,8 +5,8 @@ use std::env;
 
 use serde::{Deserialize, Serialize};
 
-use crate::runtime::hardware_profile::{HardwareProfile, ProfileTuning};
-use crate::runtime::system_profile::{FilesystemType, StorageClass, SystemProfile};
+use crate::runtime::hardware_profile::{HardwareProfile, ProfileTuning, Reservations};
+use crate::runtime::system_profile::{FilesystemType, StorageKind, SystemProfile};
 
 // IOPS threshold for "fast" storage (SSD/NVMe). Above this, disk is not the
 // bottleneck and we can use all configured connections. Below this, we
@@ -52,7 +52,8 @@ impl RuntimeTuner {
         total_connections: usize,
         webrtc: bool,
     ) -> Self {
-        let tuning = HardwareProfile::recommended(&profile).tuning(&profile, webrtc);
+        let tuning =
+            HardwareProfile::recommended(&profile).tuning(&profile, Reservations::webrtc(webrtc));
         Self::with_profile_tuning(profile, total_connections, tuning)
     }
 
@@ -146,7 +147,7 @@ impl RuntimeTuner {
 
     // Apply the working directory's storage class and filesystem, learned
     // after start-up.
-    pub fn set_storage(&mut self, storage_class: StorageClass, filesystem: FilesystemType) {
+    pub fn set_storage(&mut self, storage_class: StorageKind, filesystem: FilesystemType) {
         self.profile.disk.storage_class = storage_class;
         self.profile.disk.filesystem = filesystem;
     }

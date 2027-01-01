@@ -18,8 +18,8 @@ use ::zip::write::SimpleFileOptions;
 
 use super::harness::{ARTICLE, Outcome, Post, Scenario, noise, run, try_run};
 use super::streams::bzip2;
-use crate::jobs::model::JobStatus;
 use crate::pipeline::tests::direct_store::multi_member_store_set;
+use weaver_server_pipeline::jobs::model::JobStatus;
 
 const FOLDER: &str = "lantern beacon";
 const SECRET: &str = "beacon-lantern-secret";
@@ -170,7 +170,9 @@ fn assert_fails_for(outcome: &Outcome, name: &str) {
     assert_eq!(
         outcome.status,
         Some(JobStatus::Failed {
-            error: format!("no file was delivered whole; 1 short: {name}")
+            error: crate::jobs::job_failure::JobFailure::files_damaged(format_args!(
+                "no file was delivered whole; 1 short: {name}"
+            ))
         }),
         "{:?}",
         outcome.files.keys()

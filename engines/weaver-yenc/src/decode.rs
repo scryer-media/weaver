@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::crc::Crc32;
-use crate::error::YencError;
+use crate::error::{ControlLine, HeaderFault, YencError};
 use crate::header;
 use crate::segment::{CheckpointPlan, Segment, SegmentedCrc32};
 use crate::types::{CrcVerification, DecodeResult, YencHeaderDefects, YencMetadata};
@@ -858,10 +858,7 @@ impl StreamingArticleDecoder {
             Some(line) => Some(line),
             None if self.stage == StreamingStage::Trailer && !self.pending.is_empty() => {
                 if !header::is_control_line(&self.pending, b"=yend") {
-                    return Err(YencError::InvalidHeader {
-                        field: "=yend".to_string(),
-                        reason: "unexpected trailing line after yEnc body".to_string(),
-                    });
+                    return Err(YencError::InvalidHeader(HeaderFault::TrailingLine));
                 }
                 Some(std::mem::take(&mut self.pending))
             }
@@ -931,12 +928,12 @@ impl StreamingArticleDecoder {
                     return Err(YencError::MissingHeader);
                 }
             }
-            Err(YencError::MissingField(field)) if field == "=ypart" => {
+            Err(err @ YencError::MissingField(ControlLine::Part)) => {
                 // A `part=` article whose `=ypart` never arrives would buffer
                 // the whole article here; bound the wait like the `=ybegin`
                 // scan above.
                 if self.header_bytes.len() > MAX_HEADER_SCAN_BYTES {
-                    return Err(YencError::MissingField(field));
+                    return Err(err);
                 }
             }
             Err(err) => return Err(err),
@@ -968,10 +965,7 @@ impl StreamingArticleDecoder {
     fn note_trailer_junk(&mut self, len: usize) -> Result<(), YencError> {
         self.trailer_junk_bytes = self.trailer_junk_bytes.saturating_add(len);
         if self.trailer_junk_bytes > MAX_HEADER_SCAN_BYTES {
-            return Err(YencError::InvalidHeader {
-                field: "stream".to_string(),
-                reason: "too much data after =yend trailer".to_string(),
-            });
+            return Err(YencError::InvalidHeader(HeaderFault::DataAfterTrailer));
         }
         Ok(())
     }
@@ -988,10 +982,7 @@ impl StreamingArticleDecoder {
             self.note_trailer_junk(self.pending.len())?;
             self.pending.clear();
         } else if !line.iter().all(|b| matches!(b, b'\r' | b'\n')) {
-            return Err(YencError::InvalidHeader {
-                field: "=yend".to_string(),
-                reason: "unexpected trailing line after yEnc body".to_string(),
-            });
+            return Err(YencError::InvalidHeader(HeaderFault::TrailingLine));
         }
 
         Ok(true)
@@ -2427,7 +2418,10 @@ mod tests {
                 break;
             }
         }
-        assert!(matches!(result, Err(YencError::MissingField(f)) if f == "=ypart"));
+        assert!(matches!(
+            result,
+            Err(YencError::MissingField(ControlLine::Part))
+        ));
     }
 
     #[test]
@@ -3166,7 +3160,10 @@ mod tests {
     #[test]
     fn raw_article_non_yend_control_line_fails() {
         let err = nntp(&[ONE_PART, b"kl\r\n=ybogus size=2\r\n"].concat()).unwrap_err();
-        assert!(matches!(err, YencError::InvalidHeader { ref field, .. } if field == "=yend"));
+        assert!(matches!(
+            err,
+            YencError::InvalidHeader(HeaderFault::TrailingLine)
+        ));
     }
 
     // A lone `=` ending the last line before the trailer escapes the line's
@@ -3277,7 +3274,10 @@ mod tests {
         assert_eq!(data, b"AB");
 
         let missing = b"=ybegin part=2 line=128 size=9 name=a\r\nkl\r\n=yend size=2\r\n";
-        assert!(matches!(nntp(missing), Err(YencError::MissingField(ref f)) if f == "=ypart"));
+        assert!(matches!(
+            nntp(missing),
+            Err(YencError::MissingField(ControlLine::Part))
+        ));
 
         let mismatched = [ONE_PART, b"klm\r\n=yend size=2\r\n"].concat();
         let (result, _) = nntp(&mismatched).unwrap();

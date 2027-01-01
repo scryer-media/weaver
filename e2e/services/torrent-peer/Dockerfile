@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # A BitTorrent peer for the torrent lane: the rqbit command-line client, a
 # client that is not Weaver, so the seeder and the leecher are an independent
-# reading of the wire protocol. The harness passes the fork and revision it
+# reading of the wire protocol. The harness passes the repository and revision it
 # pins and the toolchain from rust-toolchain.toml; nothing here is a default
 # to fall back on.
 ARG BOOTSTRAP_IMAGE

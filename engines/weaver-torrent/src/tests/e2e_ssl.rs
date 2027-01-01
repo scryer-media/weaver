@@ -89,7 +89,7 @@ impl Ca {
     /// `torrent`.
     fn peer_for(&self, name: &str, torrent: &str) -> anyhow::Result<SslIdentity> {
         let (cert, key) = self.issue(name, vec![torrent.to_owned()], Vec::new())?;
-        SslIdentity::from_pem(cert.as_bytes(), key.as_bytes())
+        Ok(SslIdentity::from_pem(cert.as_bytes(), key.as_bytes())?)
     }
 
     /// A certificate under the CA and its key, both PEM.

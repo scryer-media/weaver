@@ -11,13 +11,13 @@ use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 
 // Every field of a saved instance.
 const INSTANCE: &str = "id name script trigger queueEvent inputs { name value secret { id name } sealed } categories enabled blocking timeoutSeconds runOrder scriptProblem headerDrift";
 
 // Write a bare script into the harness's `data_dir/scripts`.
-async fn write_script(harness: &TestHarness, name: &str, body: &str) {
+pub(crate) async fn write_script(harness: &TestHarness, name: &str, body: &str) {
     let data_dir = std::path::PathBuf::from(harness.config.read().await.data_dir.clone());
     let scripts = data_dir.join("scripts");
     std::fs::create_dir_all(&scripts).unwrap();
@@ -88,6 +88,87 @@ async fn settings_are_admin_only_and_execution_is_off_by_default() {
 }
 
 #[tokio::test]
+async fn the_script_offer_is_read_with_the_least_scope() {
+    use weaver_server_core::post_processing::offer::ScriptOffer;
+    for (offer, shown) in [
+        (ScriptOffer::Offered, "OFFERED"),
+        (ScriptOffer::NotOfferedOnPlatform, "NOT_OFFERED_ON_PLATFORM"),
+    ] {
+        let harness = TestHarness::new_offering_scripts(offer).await;
+        let response = harness
+            .execute_as("{ scriptOffer }", CallerScope::Read)
+            .await;
+        assert_no_errors(&response);
+        assert_eq!(response_data(&response)["scriptOffer"], shown);
+    }
+}
+
+#[tokio::test]
+async fn script_changes_are_refused_by_code_where_scripts_are_not_offered() {
+    use weaver_server_core::post_processing::instances::{
+        InstanceTrigger, PostProcessingInstancesQueries, ScriptInstanceDraft,
+    };
+    use weaver_server_core::post_processing::model::ScriptName;
+    use weaver_server_core::post_processing::offer::ScriptOffer;
+
+    let harness = TestHarness::new_offering_scripts(ScriptOffer::NotOfferedOnPlatform).await;
+    write_script(&harness, "tidy.sh", "#!/bin/sh\nexit 0\n").await;
+    let data_dir = harness.config.read().await.data_dir.clone();
+    // Set up before, as in a database brought from another platform.
+    harness
+        .db
+        .initialize_post_processing_script_directory(std::path::Path::new(&data_dir), None)
+        .unwrap();
+    let saved = harness
+        .db
+        .create_script_instance(ScriptInstanceDraft::new(
+            ScriptName::new("tidy.sh").unwrap(),
+            InstanceTrigger::PostProcessing,
+        ))
+        .unwrap();
+    harness.db.create_secret("token", "kept").unwrap();
+    let id = &saved.id;
+    let read = format!(
+        "{{ postProcessingSettings {{ scriptDirectory executionEnabled concurrency }} scriptInstances {{ {INSTANCE} }} secrets {{ id name }} }}"
+    );
+    let before = harness.execute(&read).await;
+    assert_no_errors(&before);
+
+    for mutation in [
+        "setPostProcessingSettings(input: { executionEnabled: true, concurrency: 3, terminationGraceSeconds: 20 }) { concurrency }".to_string(),
+        format!("setPostProcessingScriptDirectory(directory: {data_dir:?}) {{ scriptDirectory }}"),
+        r#"createScriptInstance(input: { script: "tidy.sh", trigger: POST_PROCESSING }) { id }"#.to_string(),
+        format!(r#"updateScriptInstance(id: "{id}", input: {{ script: "tidy.sh", trigger: SCAN }}) {{ id }}"#),
+        format!(r#"reorderScriptInstances(trigger: POST_PROCESSING, ids: ["{id}"]) {{ id }}"#),
+        r#"setUpScriptFromHeader(script: "tidy.sh") { id }"#.to_string(),
+        format!(r#"reapplyScriptHeader(id: "{id}") {{ id }}"#),
+        format!(r#"testScriptInstance(id: "{id}") {{ id }}"#),
+        "rerunPostProcessing(jobId: 1)".to_string(),
+        format!(r#"addRssFeed(input: {{ name: "Feed", url: "https://feed.invalid/rss", enabled: false, scriptInstanceIds: ["{id}"] }}) {{ id }}"#),
+    ] {
+        let response = harness.execute(&format!("mutation {{ {mutation} }}")).await;
+        assert_has_errors(&response);
+        assert_eq!(
+            serde_json::to_value(&response.errors[0]).unwrap()["extensions"]["code"],
+            "SCRIPTS_NOT_OFFERED",
+            "{mutation}"
+        );
+    }
+    let after = harness.execute(&read).await;
+    assert_no_errors(&after);
+    assert_eq!(response_data(&after), response_data(&before));
+
+    // The unwanted extension list is not a script setting, and a feed that
+    // names no script is a feed like any other.
+    for mutation in [
+        r#"setUnacceptableExtensions(extensions: ["iso"])"#,
+        r#"addRssFeed(input: { name: "Feed", url: "https://feed.invalid/rss", enabled: false, scriptInstanceIds: [] }) { id }"#,
+    ] {
+        assert_no_errors(&harness.execute(&format!("mutation {{ {mutation} }}")).await);
+    }
+}
+
+#[tokio::test]
 async fn the_extension_list_saves_on_its_own_and_leaves_the_script_settings_alone() {
     let harness = TestHarness::new().await;
     let denied = harness
@@ -147,7 +228,7 @@ async fn the_extension_list_saves_on_its_own_and_leaves_the_script_settings_alon
 async fn the_unwanted_extension_action_round_trips_and_is_kept_by_the_other_saves() {
     let harness = TestHarness::new().await;
     let read = "{ postProcessingSettings { unwantedExtensionAction } }";
-    let action = |response: &async_graphql::Response| {
+    let action = |response: &graphql_turbo::Response| {
         response_data(response)["postProcessingSettings"]["unwantedExtensionAction"].clone()
     };
 
@@ -597,6 +678,9 @@ async fn an_instance_that_cannot_be_saved_as_asked_is_refused() {
         r#"script: "notify.sh", trigger: QUEUE"#,
         r#"script: "notify.sh", trigger: SCAN, categories: ["movies"]"#,
         r#"script: "notify.sh", trigger: FEED, categories: ["movies"]"#,
+        r#"script: "notify.sh", trigger: RULE, categories: ["movies"]"#,
+        r#"script: "notify.sh", trigger: RULE, queueEvent: NZB_ADDED"#,
+        r#"script: "notify.sh", trigger: RULE, schedule: { times: ["01:00"] }"#,
         r#"script: "notify.sh", trigger: POST_PROCESSING, categories: [" "]"#,
         r#"script: "notify.sh", trigger: POST_PROCESSING, timeoutSeconds: 0"#,
         r#"script: "notify.sh", trigger: POST_PROCESSING, inputs: [{ name: "Host", value: "a" }, { name: "HOST", value: "b" }]"#,
@@ -680,13 +764,9 @@ async fn an_update_replaces_what_is_saved_and_may_keep_naming_a_script_that_has_
     assert_eq!(instances(&harness).await, vec![updated.clone()]);
 }
 
-fn error_code(response: &async_graphql::Response) -> String {
-    match response.errors[0]
-        .extensions
-        .as_ref()
-        .and_then(|extensions| extensions.get("code"))
-    {
-        Some(async_graphql::Value::String(code)) => code.clone(),
+fn error_code(response: &graphql_turbo::Response) -> String {
+    match response.errors[0].extensions().get("code") {
+        Some(graphql_turbo::Value::String(code)) => code.clone(),
         other => panic!("no error code: {other:?}"),
     }
 }
@@ -919,7 +999,7 @@ fn plain(name: &str, value: &str) -> Value {
 
 // Every secret value in these tests starts `hunter`, and anything sealed
 // starts `enc:v1:`; a response carries neither.
-fn carries_no_secret(response: &async_graphql::Response) {
+fn carries_no_secret(response: &graphql_turbo::Response) {
     let text = format!("{response:?}");
     assert!(
         !text.contains("hunter") && !text.contains("enc:v1:"),
@@ -1047,7 +1127,7 @@ async fn an_input_may_be_a_secret_of_the_instances_own_and_is_never_read_back() 
             response
         }
     };
-    let saved = |response: async_graphql::Response| {
+    let saved = |response: graphql_turbo::Response| {
         assert_no_errors(&response);
         response_data(&response)["updateScriptInstance"]["inputs"].clone()
     };
@@ -1284,9 +1364,9 @@ async fn a_script_runs_token_may_not_create_change_or_delete_a_secret() {
         let response = harness
             .schema
             .execute(
-                async_graphql::Request::new(mutation.as_str())
+                graphql_turbo::Request::new(mutation.as_str())
                     .data(CallerScope::ScriptRun)
-                    .data(weaver_server_api::auth::CallerIdentity::ScriptRun(
+                    .data(weaver_server_api_core::auth::CallerIdentity::ScriptRun(
                         "run-1".into(),
                     )),
             )
@@ -1324,6 +1404,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
             created_at: now - 3600,
             expires_at: now + 3600,
             revoked_at: None,
+            sign_in: weaver_server_core::auth::SignInMethod::Password,
         })
         .unwrap();
     let kept = harness.db.create_secret("Kept", "hunter2").unwrap();
@@ -1333,9 +1414,9 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
         let response = harness
             .schema
             .execute(
-                async_graphql::Request::new(mutation.as_str())
+                graphql_turbo::Request::new(mutation.as_str())
                     .data(CallerScope::Admin)
-                    .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
+                    .data(weaver_server_api_core::auth::CallerIdentity::Jwt([7; 32])),
             )
             .await;
         assert_has_errors(&response);
@@ -1347,9 +1428,9 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
     let added = harness
         .schema
         .execute(
-            async_graphql::Request::new(create.as_str())
+            graphql_turbo::Request::new(create.as_str())
                 .data(CallerScope::Admin)
-                .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
+                .data(weaver_server_api_core::auth::CallerIdentity::Jwt([7; 32])),
         )
         .await;
     assert_no_errors(&added);
@@ -1361,9 +1442,9 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
     let listed = harness
         .schema
         .execute(
-            async_graphql::Request::new("{ secrets { name } }")
+            graphql_turbo::Request::new("{ secrets { name } }")
                 .data(CallerScope::Admin)
-                .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
+                .data(weaver_server_api_core::auth::CallerIdentity::Jwt([7; 32])),
         )
         .await;
     assert_no_errors(&listed);
@@ -1449,6 +1530,33 @@ async fn a_script_is_set_up_from_its_header_once_and_its_run_times_go_on_the_job
 }
 
 #[tokio::test]
+async fn a_schedule_job_becomes_one_a_rule_runs() {
+    let harness = TestHarness::new().await;
+    write_script(&harness, "nightly.sh", "#!/bin/sh\nexit 0\n").await;
+    let created = create_instance(
+        &harness,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { times: ["01:00"] }"#,
+    )
+    .await;
+    let moved = harness
+        .execute(&format!(
+            r#"mutation {{ updateScriptInstance(id: "{}", input: {{ script: "nightly.sh", trigger: RULE }}) {{ trigger queueEvent schedule {{ days times runAtStartup }} }} }}"#,
+            id(&created)
+        ))
+        .await;
+    assert_no_errors(&moved);
+    assert_eq!(
+        response_data(&moved)["updateScriptInstance"],
+        json!({
+            "trigger": "RULE",
+            "queueEvent": null,
+            "schedule": { "days": [], "times": [], "runAtStartup": false }
+        })
+    );
+    assert_eq!(instances(&harness).await[0]["trigger"], "RULE");
+}
+
+#[tokio::test]
 async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     let harness = TestHarness::new().await;
     write_script(
@@ -1459,7 +1567,7 @@ async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     .await;
     let created = create_instance(
         &harness,
-        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: ["sat", "mon"], times: ["23:00", "*:5", "01:00"], runAtStartup: true }"#,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: [SAT, MON], times: ["23:00", "*:5", "01:00"], runAtStartup: true }"#,
     )
     .await;
     let job = id(&created);
@@ -1469,13 +1577,13 @@ async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     assert_no_errors(&read);
     assert_eq!(
         response_data(&read)["scriptInstances"][0]["schedule"],
-        json!({ "days": ["mon", "sat"], "times": ["*:05", "01:00", "23:00"], "runAtStartup": true })
+        json!({ "days": ["MON", "SAT"], "times": ["*:05", "01:00", "23:00"], "runAtStartup": true })
     );
 
     for refused in [
         r#"schedule: { times: ["25:00"] }"#,
         r#"schedule: { times: ["*"] }"#,
-        r#"schedule: { days: ["someday"] }"#,
+        r#"schedule: { days: [SOMEDAY] }"#,
     ] {
         let response = harness
             .execute(&format!(
@@ -1521,11 +1629,11 @@ async fn an_update_that_leaves_out_the_schedule_keeps_the_saved_one() {
     .await;
     let created = create_instance(
         &harness,
-        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: ["mon"], times: ["23:00"], runAtStartup: true }"#,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: [MON], times: ["23:00"], runAtStartup: true }"#,
     )
     .await;
     let job = id(&created);
-    let kept = json!({ "days": ["mon"], "times": ["23:00"], "runAtStartup": true });
+    let kept = json!({ "days": ["MON"], "times": ["23:00"], "runAtStartup": true });
 
     for left_out in ["", "schedule: null,"] {
         let updated = harness
@@ -1740,6 +1848,7 @@ async fn recorded_runs_are_listed_in_pages_for_any_reader() {
                 output_truncated: false,
                 error_message: None,
                 finished_at_epoch_ms: 1_000,
+                confinement: Default::default(),
             },
             format!("{script} output").into_bytes(),
             format!("{script} output").len() as u64,
@@ -1923,6 +2032,7 @@ async fn a_run_of_a_job_still_in_the_queue_shows_the_jobs_name() {
             output_truncated: false,
             error_message: None,
             finished_at_epoch_ms: 1_000,
+            confinement: Default::default(),
         },
         b"added".to_vec(),
         5,
@@ -1980,6 +2090,7 @@ async fn record_scan_run(
             output_truncated,
             error_message: None,
             finished_at_epoch_ms: 1_000,
+            confinement: Default::default(),
         },
         output,
         written,
@@ -2118,6 +2229,135 @@ async fn a_run_says_whether_it_printed_more_than_was_kept() {
         json!([
             { "script": "over.sh", "status": "CANCELLED", "outputTruncated": true, "outputRetained": true },
             { "script": "under.sh", "status": "SUCCEEDED", "outputTruncated": false, "outputRetained": true },
+        ])
+    );
+}
+
+#[tokio::test]
+async fn sandbox_settings_are_kept_when_left_out_and_folders_are_checked() {
+    let harness = TestHarness::new().await;
+    let save = |fields: String| {
+        let harness = &harness;
+        async move {
+            harness
+                .execute(&format!(
+                    "mutation {{ setPostProcessingSettings(input: {{
+                        executionEnabled: false, concurrency: 1, terminationGraceSeconds: 10
+                        {fields}
+                    }}) {{ confineScripts requireConfinement confinementPaths }} }}"
+                ))
+                .await
+        }
+    };
+    let folders = tempfile::tempdir().unwrap();
+    let folder = folders.path().join("library");
+    let kept =
+        json!({ "confineScripts": true, "requireConfinement": true, "confinementPaths": [folder] });
+
+    let response = save(String::new()).await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["setPostProcessingSettings"],
+        json!({ "confineScripts": true, "requireConfinement": false, "confinementPaths": [] })
+    );
+    let response = save(format!(
+        "requireConfinement: true, confinementPaths: [{}]",
+        json!(folder)
+    ))
+    .await;
+    assert_no_errors(&response);
+    assert_eq!(response_data(&response)["setPostProcessingSettings"], kept);
+
+    let data_dir = harness.config.read().await.data_dir.clone();
+    let holder = std::path::Path::new(&data_dir).parent().unwrap();
+    for refused in [json!("library"), json!(data_dir), json!(holder)] {
+        let response = save(format!("confinementPaths: [{refused}]")).await;
+        assert_eq!(error_code(&response), "INVALID_INPUT");
+    }
+    let inside = std::path::Path::new(&data_dir).join("library");
+    let response = save(format!("confinementPaths: [{}]", json!(inside))).await;
+    assert_eq!(error_code(&response), "SCRIPT_FOLDER_INSIDE_STATE");
+    // The stored requirement counts as much as one sent along.
+    for fields in [
+        "confineScripts: false",
+        "confineScripts: false, requireConfinement: true",
+    ] {
+        let response = save(fields.into()).await;
+        assert_eq!(error_code(&response), "SANDBOX_REQUIRED_BUT_OFF");
+    }
+
+    let response = save(String::new()).await;
+    assert_no_errors(&response);
+    assert_eq!(response_data(&response)["setPostProcessingSettings"], kept);
+    let response = harness
+        .execute(
+            "{ postProcessingSettings { confineScripts requireConfinement confinementPaths } }",
+        )
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(response_data(&response)["postProcessingSettings"], kept);
+
+    let off = json!({ "confineScripts": false, "requireConfinement": false, "confinementPaths": [folder] });
+    for fields in ["confineScripts: false, requireConfinement: false", ""] {
+        let response = save(fields.into()).await;
+        assert_no_errors(&response);
+        assert_eq!(response_data(&response)["setPostProcessingSettings"], off);
+    }
+}
+
+#[tokio::test]
+async fn a_run_says_whether_it_was_sandboxed_and_why_not() {
+    use weaver_server_core::post_processing::confinement::{Confinement, UnconfinedCause};
+    use weaver_server_core::post_processing::model::{
+        ScriptAdapter, ScriptEventLabel, ScriptName, ScriptResult, ScriptStatus,
+    };
+    use weaver_server_core::post_processing::output::retain_output;
+
+    let harness = TestHarness::new().await;
+    for confinement in [
+        Confinement::NotRecorded,
+        Confinement::Unconfined(UnconfinedCause::KernelTooOld),
+        Confinement::Unconfined(UnconfinedCause::TurnedOff),
+        Confinement::Enforced,
+    ] {
+        retain_output(
+            harness.db.clone(),
+            None,
+            ScriptResult {
+                script: ScriptName::new("run.sh").unwrap(),
+                instance_id: None,
+                instance_name: None,
+                event: ScriptEventLabel::Scan,
+                output_id: None,
+                background: false,
+                adapter: ScriptAdapter::Nzbget,
+                status: ScriptStatus::Succeeded,
+                exit_code: Some(0),
+                duration_ms: 5,
+                output_tail: String::new(),
+                output_truncated: false,
+                error_message: None,
+                finished_at_epoch_ms: 1_000,
+                confinement,
+            },
+            b"done".to_vec(),
+            4,
+            Default::default(),
+        )
+        .await
+        .unwrap();
+    }
+    let response = harness
+        .execute("{ scriptRuns(limit: 5) { runs { confinement unconfinedCause } } }")
+        .await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["scriptRuns"]["runs"],
+        json!([
+            { "confinement": "ENFORCED", "unconfinedCause": null },
+            { "confinement": "UNCONFINED", "unconfinedCause": "TURNED_OFF" },
+            { "confinement": "UNCONFINED", "unconfinedCause": "KERNEL_TOO_OLD" },
+            { "confinement": "NOT_RECORDED", "unconfinedCause": null },
         ])
     );
 }

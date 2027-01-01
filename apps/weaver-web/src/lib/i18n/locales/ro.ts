@@ -21,6 +21,26 @@ const ro: LocaleDictionary = {
   "applicationUpgrade.install": "Instalează v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver nu poate actualiza această instalare din aplicație ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "actualizările din aplicație sunt dezactivate",
+  "applicationUpgrade.eligibility.managed_by_docker": "rulează în Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "este gestionată de Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "este gestionată de un supervizor Windows",
+  "applicationUpgrade.eligibility.managed_by_winget":
+    "este gestionată de WinGet",
+  "applicationUpgrade.eligibility.eligible": "poate fi actualizată",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "structura dosarului ei nu este acceptată",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "în dosarul ei nu se poate scrie",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS rulează aplicația dintr-o copie temporară",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "aplicația se află pe un volum doar în citire",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "aplicația nu a fost pornită din pictograma ei din bara de meniu",
   "applicationUpgrade.failed":
     "Actualizarea la v{{version}} a eșuat: {{error}}",
   "applicationUpgrade.githubUnavailable":
@@ -58,6 +78,7 @@ const ro: LocaleDictionary = {
   "status.postProcessing": "Post-procesare",
   "status.awaitingQueueScripts": "Se așteaptă scripturile de coadă",
   "status.moving": "Se mută",
+  "status.sending": "Se trimite la partajare",
   "status.complete": "Finalizat",
   "status.failed": "Eșuat",
   "status.paused": "Întrerupt",
@@ -67,6 +88,7 @@ const ro: LocaleDictionary = {
   "phase.repairing": "Reparare",
   "phase.extracting": "Dezarhivare",
   "phase.moving": "Mutare",
+  "phase.sending": "Se trimite la partajare",
 
   // Actions
   "action.pause": "Întrerupe",

@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use super::faults::BackupFault;
 use super::manifest::{BACKUP_FORMAT_VERSION, io_err};
 use super::{BackupArtifact, BackupService, BackupServiceError};
+use crate::jobs::stored_word::StoredWord;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use chrono::{DateTime, Utc};
@@ -11,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use weaver_server_disk::store::{Cause, Disk, EntryKind, Location};
 
 pub const BACKUP_EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
 pub(super) const STORAGE_KEY: &str = "backup.custom_path";
@@ -35,7 +39,7 @@ pub struct BackupInfo {
     pub created_at: DateTime<Utc>,
     pub format_version: String,
     pub source_weaver_version: String,
-    pub source_engine: String,
+    pub source_engine: StoredWord<SqlEngine>,
     pub encrypted: bool,
     pub row_counts: BTreeMap<String, u64>,
     pub trigger: BackupTrigger,
@@ -51,7 +55,7 @@ pub struct BackupSettings {
 
 pub(super) fn new_backup_info(
     trigger: BackupTrigger,
-    source_engine: &str,
+    source_engine: SqlEngine,
     version: &str,
 ) -> Result<BackupInfo, BackupServiceError> {
     let now = weaver_server_base::e2e_clock::utc_now();
@@ -88,37 +92,38 @@ pub(super) fn valid_filename(filename: &str) -> bool {
 
 pub(super) fn write_metadata(dir: &Path, info: &BackupInfo) -> Result<(), BackupServiceError> {
     if !valid_filename(&info.filename) {
-        return Err(BackupServiceError::Validation(
-            "invalid backup filename".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::FilenameInvalid));
     }
     let mut temp = tempfile::Builder::new()
         .prefix(".backup-metadata-")
         .tempfile_in(dir)
         .map_err(io_err)?;
     super::permissions::set_file_owner_only(temp.path()).map_err(io_err)?;
-    serde_json::to_writer_pretty(&mut temp, info).map_err(io_err)?;
+    weaver_json::to_writer_pretty(&mut temp, info).map_err(io_err)?;
     temp.flush().map_err(io_err)?;
     temp.as_file().sync_all().map_err(io_err)?;
     temp.persist(dir.join(format!("{}.metadata.json", info.filename)))
         .map_err(io_err)?;
     #[cfg(unix)]
-    std::fs::File::open(dir)
-        .and_then(|file| file.sync_all())
-        .map_err(io_err)?;
+    Disk::local()
+        .sync_blocking(&Location::local(dir))
+        .map_err(io_err)?
+        .noted(&Location::local(dir));
     Ok(())
 }
 
 pub(super) fn validate_storage_dir(path: &Path) -> Result<(), BackupServiceError> {
     if !path.is_absolute() {
         return Err(BackupServiceError::Validation(
-            "backup path must be absolute".into(),
+            BackupFault::StorageNotAbsolute,
         ));
     }
-    std::fs::create_dir_all(path).map_err(io_err)?;
-    if !path.is_dir() {
+    let disk = Disk::local();
+    let at = Location::local(path);
+    disk.create_dir_all_blocking(&at).map_err(io_err)?;
+    if !disk.stat_blocking(&at).is_ok_and(|stat| stat.is_folder()) {
         return Err(BackupServiceError::Validation(
-            "backup path must be a directory".into(),
+            BackupFault::StorageNotADirectory,
         ));
     }
     let mut probe = tempfile::Builder::new()
@@ -136,27 +141,30 @@ pub(super) fn cleanup_stale_files(
     dir: &Path,
     now: std::time::SystemTime,
 ) -> Result<(), BackupServiceError> {
-    if !dir.exists() {
+    let disk = Disk::local();
+    let folder = Location::local(dir);
+    if !disk.exists_blocking(&folder).unwrap_or(false) {
         return Ok(());
     }
-    for entry in std::fs::read_dir(dir).map_err(io_err)? {
+    for entry in disk.list_blocking(&folder).map_err(io_err)? {
         let entry = entry.map_err(io_err)?;
         if !entry
-            .file_name()
+            .name()
             .to_string_lossy()
             .starts_with(".weaver-backup-")
-            || !entry.file_type().map_err(io_err)?.is_file()
+            || entry.kind_blocking().map_err(io_err)? != EntryKind::File
         {
             continue;
         }
         let modified = entry
-            .metadata()
-            .and_then(|metadata| metadata.modified())
-            .map_err(io_err)?;
+            .stat_blocking()
+            .map_err(io_err)?
+            .modified
+            .ok_or_else(|| io_err(std::io::Error::from(std::io::ErrorKind::Unsupported)))?;
         if now
             .duration_since(modified)
             .is_ok_and(|age| age > BACKUP_EXECUTION_TIMEOUT)
-            && let Err(error) = std::fs::remove_file(entry.path())
+            && let Err(error) = disk.remove_file_blocking(&entry.at())
         {
             tracing::warn!(%error, "could not remove abandoned backup temporary file");
         }
@@ -168,12 +176,14 @@ pub(super) fn list_backups(
     dir: &Path,
     now: DateTime<Utc>,
 ) -> Result<Vec<BackupInfo>, BackupServiceError> {
-    if !dir.exists() {
+    let disk = Disk::local();
+    let folder = Location::local(dir);
+    if !disk.exists_blocking(&folder).unwrap_or(false) {
         return Ok(Vec::new());
     }
     let mut backups = Vec::new();
     let mut unreadable = Vec::new();
-    for entry in std::fs::read_dir(dir).map_err(io_err)? {
+    for entry in disk.list_blocking(&folder).map_err(io_err)? {
         let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
@@ -181,31 +191,39 @@ pub(super) fn list_backups(
                 continue;
             }
         };
-        let name = entry.file_name();
+        let name = entry.name();
         let Some(filename) = name
             .to_str()
             .and_then(|name| name.strip_suffix(".metadata.json"))
         else {
             continue;
         };
-        if !valid_filename(filename) || !entry.file_type().is_ok_and(|kind| kind.is_file()) {
+        if !valid_filename(filename)
+            || !entry
+                .kind_blocking()
+                .is_ok_and(|kind| kind == EntryKind::File)
+        {
             continue;
         }
-        let bytes = match std::fs::read(entry.path()) {
+        let bytes = match disk.read_blocking(&entry.at()) {
             Ok(bytes) => bytes,
             Err(error) => {
-                unreadable.push((entry.path(), error));
+                unreadable.push((dir.join(&name), error.into()));
                 continue;
             }
         };
-        let Ok(mut info) = serde_json::from_slice::<BackupInfo>(&bytes) else {
+        let Ok(mut info) = weaver_json::from_slice::<BackupInfo>(&bytes) else {
             continue;
         };
         if info.filename != filename {
             continue;
         }
         let error = match info.status {
-            BackupArtifactStatus::Ready if !dir.join(filename).is_file() => {
+            BackupArtifactStatus::Ready
+                if !disk
+                    .stat_blocking(&folder.join(filename))
+                    .is_ok_and(|stat| stat.is_plain_file()) =>
+            {
                 Some("backup bundle is missing")
             }
             BackupArtifactStatus::Creating
@@ -267,17 +285,17 @@ fn note_unreadable(
 
 pub(super) fn delete_artifact(dir: &Path, info: &BackupInfo) -> Result<(), BackupServiceError> {
     if !valid_filename(&info.filename) {
-        return Err(BackupServiceError::Validation(
-            "invalid backup filename".into(),
-        ));
+        return Err(BackupServiceError::Validation(BackupFault::FilenameInvalid));
     }
-    let path = dir.join(&info.filename);
-    match std::fs::remove_file(path) {
+    let disk = Disk::local();
+    let folder = Location::local(dir);
+    match disk.remove_file_blocking(&folder.join(&info.filename)) {
         Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+        Err(error) if error.cause() == Cause::NotFound => {}
         Err(error) => return Err(io_err(error)),
     }
-    std::fs::remove_file(dir.join(format!("{}.metadata.json", info.filename))).map_err(io_err)
+    disk.remove_file_blocking(&folder.join(format!("{}.metadata.json", info.filename)))
+        .map_err(io_err)
 }
 
 pub(super) fn complete_backup(
@@ -286,8 +304,9 @@ pub(super) fn complete_backup(
     result: Result<super::manifest::BackupManifest, BackupServiceError>,
 ) -> Result<BackupInfo, BackupServiceError> {
     let result = result.and_then(|manifest| {
-        std::fs::metadata(dir.join(&info.filename))
-            .map(|metadata| (manifest, metadata.len()))
+        Disk::local()
+            .stat_blocking(&Location::local(dir.join(&info.filename)))
+            .map(|stat| (manifest, stat.len))
             .map_err(io_err)
     });
     match &result {
@@ -424,6 +443,12 @@ impl BackupService {
         let default_dir = std::path::absolute(&self.inner.config.read().await.data_dir)
             .map_err(io_err)?
             .join("backups");
+        if let Some(custom) = &custom {
+            let saved = self.backup_settings().await?.custom_backup_path;
+            crate::settings::folders::take_folder_here(custom, saved.as_deref()).map_err(
+                |refused| BackupServiceError::Validation(BackupFault::Folder(Arc::new(refused))),
+            )?;
+        }
         let path = custom.as_ref().map(PathBuf::from).unwrap_or(default_dir);
         let db = self.inner.db.clone();
         tokio::task::spawn_blocking(move || {
@@ -450,9 +475,7 @@ impl BackupService {
         filename: &str,
     ) -> Result<BackupArtifact, BackupServiceError> {
         if !valid_filename(filename) {
-            return Err(BackupServiceError::Validation(
-                "invalid backup filename".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::FilenameInvalid));
         }
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         let list_dir = dir.clone();
@@ -463,16 +486,14 @@ impl BackupService {
         .map_err(io_err)??
         .into_iter()
         .find(|info| info.filename == filename && info.status == BackupArtifactStatus::Ready)
-        .ok_or_else(|| BackupServiceError::Validation("ready backup not found".into()))?;
+        .ok_or_else(|| BackupServiceError::Validation(BackupFault::BackupNotFound))?;
         let path = dir.join(&info.filename);
-        if std::fs::symlink_metadata(&path)
+        if Disk::local()
+            .stat_entry_blocking(&Location::local(&path))
             .map_err(io_err)?
-            .file_type()
-            .is_symlink()
+            .is_link()
         {
-            return Err(BackupServiceError::Validation(
-                "backup bundle must be a regular file".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::BundleNotAFile));
         }
         Ok(BackupArtifact {
             filename: info.filename,
@@ -552,29 +573,19 @@ impl BackupService {
             BackupTrigger::Manual => &self.inner.manual_lock,
             BackupTrigger::Auto => &self.inner.auto_lock,
         };
-        let execution = Arc::new(lock.clone().try_lock_owned().map_err(|_| {
-            BackupServiceError::Validation(
-                match trigger {
-                    BackupTrigger::Manual => "a manual backup is already running",
-                    BackupTrigger::Auto => "an automatic backup is already running",
-                }
-                .into(),
-            )
-        })?);
+        let execution = Arc::new(
+            lock.clone()
+                .try_lock_owned()
+                .map_err(|_| BackupServiceError::Validation(BackupFault::Running(trigger)))?,
+        );
         if self
             .inner
             .shutting_down
             .load(std::sync::atomic::Ordering::SeqCst)
         {
-            return Err(BackupServiceError::Validation(
-                "backup service is shutting down".into(),
-            ));
+            return Err(BackupServiceError::Validation(BackupFault::ShuttingDown));
         }
-        let info = new_backup_info(
-            trigger,
-            self.inner.db.engine_name(),
-            env!("CARGO_PKG_VERSION"),
-        )?;
+        let info = new_backup_info(trigger, self.inner.db.engine(), env!("CARGO_PKG_VERSION"))?;
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         let write_dir = dir.clone();
         let creating = info.clone();
@@ -656,19 +667,20 @@ mod tests {
     fn metadata_recovers_missing_and_stale_artifacts_without_invalidating_old_versions() {
         let dir = tempfile::tempdir().unwrap();
         let now = weaver_server_base::e2e_clock::utc_now();
-        let mut missing = new_backup_info(BackupTrigger::Manual, "sqlite", "0.1.0").unwrap();
+        let mut missing =
+            new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "0.1.0").unwrap();
         missing.status = BackupArtifactStatus::Ready;
         write_metadata(dir.path(), &missing).unwrap();
-        let mut stale = new_backup_info(BackupTrigger::Auto, "sqlite", "0.1.0").unwrap();
+        let mut stale = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.1.0").unwrap();
         stale.created_at = now
             - chrono::Duration::from_std(BACKUP_EXECUTION_TIMEOUT).unwrap()
             - chrono::Duration::seconds(1);
         write_metadata(dir.path(), &stale).unwrap();
-        let mut old = new_backup_info(BackupTrigger::Auto, "sqlite", "0.1.0").unwrap();
+        let mut old = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.1.0").unwrap();
         old.status = BackupArtifactStatus::Ready;
         std::fs::write(dir.path().join(&old.filename), b"retained").unwrap();
         write_metadata(dir.path(), &old).unwrap();
-        let current = new_backup_info(BackupTrigger::Manual, "sqlite", "0.2.0").unwrap();
+        let current = new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "0.2.0").unwrap();
         write_metadata(dir.path(), &current).unwrap();
         let rows = list_backups(dir.path(), now).unwrap();
         let row = |filename: &str| rows.iter().find(|row| row.filename == filename).unwrap();
@@ -682,7 +694,7 @@ mod tests {
             row(&current.filename).status,
             BackupArtifactStatus::Creating
         );
-        let saved: BackupInfo = serde_json::from_slice(
+        let saved: BackupInfo = weaver_json::from_slice(
             &std::fs::read(dir.path().join(format!("{}.metadata.json", stale.filename))).unwrap(),
         )
         .unwrap();
@@ -711,7 +723,8 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+            let mut info =
+                new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
             info.status = BackupArtifactStatus::Ready;
             info.created_at = now - chrono::Duration::minutes(index as i64);
             rows.push(info);
@@ -721,7 +734,7 @@ mod tests {
             (BackupTrigger::Auto, BackupArtifactStatus::Failed),
             (BackupTrigger::Auto, BackupArtifactStatus::Creating),
         ] {
-            let mut info = new_backup_info(trigger, "sqlite", "0.0.1").unwrap();
+            let mut info = new_backup_info(trigger, SqlEngine::Sqlite, "0.0.1").unwrap();
             info.status = status;
             rows.push(info);
         }
@@ -739,7 +752,8 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
-                let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+                let mut info =
+                    new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
                 info.status = BackupArtifactStatus::Ready;
                 info.created_at = now - chrono::Duration::minutes(index as i64);
                 info
@@ -759,7 +773,8 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
-                let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+                let mut info =
+                    new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
                 info.status = BackupArtifactStatus::Failed;
                 info.created_at = now - chrono::Duration::minutes(index as i64);
                 info
@@ -801,17 +816,17 @@ mod tests {
     #[test]
     fn completed_archive_stat_failure_publishes_failed_metadata() {
         let dir = tempfile::tempdir().unwrap();
-        let info = new_backup_info(BackupTrigger::Manual, "sqlite", "1.0.0").unwrap();
+        let info = new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "1.0.0").unwrap();
         write_metadata(dir.path(), &info).unwrap();
         let manifest = super::super::manifest::BackupManifest {
             format_version: super::super::manifest::BackupFormatVersion::Named(
-                BACKUP_FORMAT_VERSION.into(),
+                super::super::manifest::BundleFormat::V2.into(),
             ),
-            scope: String::new(),
+            scope: Default::default(),
             created_at_epoch_ms: 0,
             weaver_schema_version: 0,
             source_weaver_version: "1.0.0".into(),
-            source_engine: "sqlite".into(),
+            source_engine: SqlEngine::Sqlite.into(),
             included_tables: Vec::new(),
             tables: BTreeMap::new(),
             part_checksums: BTreeMap::new(),
@@ -821,7 +836,7 @@ mod tests {
             notes: Vec::new(),
         };
         assert!(complete_backup(dir.path(), info.clone(), Ok(manifest)).is_err());
-        let saved: BackupInfo = serde_json::from_slice(
+        let saved: BackupInfo = weaver_json::from_slice(
             &std::fs::read(dir.path().join(format!("{}.metadata.json", info.filename))).unwrap(),
         )
         .unwrap();
