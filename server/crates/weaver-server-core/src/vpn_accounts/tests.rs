@@ -1106,31 +1106,35 @@ async fn a_renewed_session_is_kept_and_a_rejected_one_needs_signing_in() {
     assert_ne!(after[0].secrets, before[0].secrets);
 }
 
-// The daily refresh leaves a proxy that works on its key, and replaces the
-// key of one that does not. An operator's refresh replaces both.
+// The daily refresh reads the list and renews the session, and gives no proxy
+// a key: not one that works, and not one nothing has dialled since it was
+// made. The operator's refresh gives both a new one.
 #[tokio::test(start_paused = true)]
-async fn the_daily_refresh_leaves_a_working_proxy_be() {
+async fn the_daily_refresh_registers_no_key() {
     let r = registered().await;
     let made = r.create(&["se", "uk"]).await.unwrap();
-    let proxies = &r.service.inner.proxies;
-    proxies.reload().await.unwrap();
-    proxies
-        .network
-        .route_health()
-        .unwrap()
-        .watcher(
-            crate::proxies::SYSTEM_EGRESS_ID,
-            &[],
-            made[0].id,
-            made[0].revision,
-        )
-        .working();
+    r.hop(made[0].id).await.working();
+    let asked = r.asked();
+    *r.provider.renewal.lock().unwrap() = Some(Ok(token("renewed")));
+    *r.provider.regions.lock().unwrap() = vec![region("se"), region("uk"), region("fr")];
+
     tokio::time::advance(REFRESH_INTERVAL + Duration::from_secs(1)).await;
     r.service.refresh_due().await;
-    let daily = r.proxies().await;
-    assert_eq!(daily[0].secrets, made[0].secrets);
-    assert_eq!(daily[0].revision, made[0].revision);
-    assert_ne!(daily[1].secrets, made[1].secrets);
+    assert_eq!(r.asked(), asked);
+    for (proxy, made) in r.proxies().await.iter().zip(&made) {
+        assert_eq!(proxy.secrets, made.secrets);
+        assert_eq!(proxy.revision, made.revision);
+    }
+    let id = r.account.id;
+    let (session, listed) = read(&r.service, move |db| {
+        (
+            db.vpn_account_session(id).unwrap(),
+            db.vpn_servers_at(id, &["fr".to_owned()]).unwrap().len(),
+        )
+    })
+    .await;
+    assert_eq!(session, Some(token("renewed")));
+    assert_eq!(listed, 1);
 
     let report = r.service.refresh(r.account.id).await.unwrap();
     assert_eq!(report.updated_proxies, [made[0].id, made[1].id]);

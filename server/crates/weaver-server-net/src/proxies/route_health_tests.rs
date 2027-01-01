@@ -783,27 +783,6 @@ fn a_chain_fails_now_when_any_of_its_hops_does() {
     );
 }
 
-// A proxy works while any of its hops last said so, whatever egress or chain
-// the hop is on. One edited since has said nothing.
-#[test]
-fn a_proxy_works_while_any_hop_of_it_last_said_so() {
-    let egresses = [interface(1), interface(2)];
-    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
-    let fault = ProxyFault::WireGuardKeyInvalid;
-    assert!(!health.proxy_working(4));
-    let alone = health.watcher(1, &[], 4, 1);
-    let chained = health.watcher(2, &[5], 4, 1);
-    alone.working();
-    assert!(health.proxy_working(4));
-    assert!(!health.proxy_working(5));
-    alone.failing(&fault);
-    assert!(!health.proxy_working(4));
-    chained.working();
-    assert!(health.proxy_working(4));
-    configure(&health, &egresses, &[wireguard(4, 2), wireguard(5, 1)]);
-    assert!(!health.proxy_working(4));
-}
-
 // A proxy fails while one of its hops does and none works. A hop above one
 // that fails, or on an egress that is down, says nothing of its own proxy.
 #[tokio::test]

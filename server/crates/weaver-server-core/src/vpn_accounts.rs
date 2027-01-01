@@ -120,14 +120,12 @@ pub struct RefreshReport {
     pub updated_proxies: Vec<u32>,
 }
 
-// Which proxies a refresh gives a new key, where the account's provider
-// registers them. A new key ends the proxy's connections.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Renew {
-    // Every one: the operator asked.
-    Every,
-    // Those not known to work: a proxy that carries connections is left be.
-    NotWorking,
+// An account's list as just read and stored.
+struct ListRead {
+    provider: Arc<dyn VpnProvider>,
+    session: Option<SessionBlob>,
+    servers: Vec<ProviderServer>,
+    report: RefreshReport,
 }
 
 // Which linked account gives each proxy its keys, by the proxy's id: only
@@ -370,21 +368,43 @@ impl VpnAccountsService {
         Ok(SignInStep::Done(self.refresh(account_id).await?.account))
     }
 
-    // Reads the account's list again and stores it when it changed. A proxy
-    // made from a server that moved address or changed key is updated
-    // through the normal save, with a new revision, and so is each proxy of
-    // a provider that registers keys, with a new one. A proxy whose server
-    // is no longer listed is left as it is.
+    // The operator's refresh: reads the account's list again, and gives each
+    // proxy of a provider that registers keys a new one where its server is
+    // still listed. A new key ends the proxy's connections.
     pub async fn refresh(&self, account_id: u32) -> Result<RefreshReport, StateError> {
-        self.refresh_renewing(account_id, Renew::Every).await
+        let _one = self.inner.refreshing.lock().await;
+        let ListRead {
+            provider,
+            session,
+            servers,
+            mut report,
+        } = self.read_list(account_id).await?;
+        match provider.descriptor().tunnel {
+            TunnelSource::Configuration => {}
+            TunnelSource::Registered => {
+                let listed: HashSet<String> =
+                    servers.iter().map(ProviderServer::endpoint).collect();
+                let chosen = |link: &VpnProxyLink| listed.contains(&link.endpoint);
+                let (renewed, unrenewed) = self
+                    .renew_tunnels(account_id, provider.as_ref(), session.as_ref(), chosen)
+                    .await?;
+                // What was renewed is saved; a proxy left on its old key is
+                // told.
+                if let Some(refusal) = unrenewed {
+                    return Err(refused(refusal));
+                }
+                report.updated_proxies = renewed;
+            }
+        }
+        Ok(report)
     }
 
-    async fn refresh_renewing(
-        &self,
-        account_id: u32,
-        renew: Renew,
-    ) -> Result<RefreshReport, StateError> {
-        let _one = self.inner.refreshing.lock().await;
+    // Reads the account's list again, its session renewed first where it is
+    // due, and stores it when it changed. A proxy made from a server that
+    // moved address or changed key is updated through the normal save, with
+    // a new revision. One whose server is no longer listed is left as it is,
+    // and no key is registered. The caller holds `refreshing`.
+    async fn read_list(&self, account_id: u32) -> Result<ListRead, StateError> {
         let account = self.account(account_id).await?;
         if account.state == VpnAccountState::NeedsSignIn {
             return Err(refused(VpnProviderRefusal::AccountNeedsSignIn));
@@ -405,40 +425,29 @@ impl VpnAccountsService {
         };
         self.mark_checked(account_id);
         self.mark_refreshed(account_id);
-        let (updated_proxies, unrenewed) = match provider.descriptor().tunnel {
-            TunnelSource::Configuration => (self.follow_servers(account_id, &servers).await?, None),
-            TunnelSource::Registered => {
-                let listed: HashSet<String> =
-                    servers.iter().map(ProviderServer::endpoint).collect();
-                let health = self.inner.proxies.network.route_health();
-                let chosen = |link: &VpnProxyLink| {
-                    listed.contains(&link.endpoint)
-                        && (renew == Renew::Every
-                            || !health
-                                .as_ref()
-                                .is_some_and(|health| health.proxy_working(link.proxy_id)))
-                };
-                self.renew_tunnels(account_id, provider.as_ref(), session.as_ref(), chosen)
-                    .await?
-            }
+        let updated_proxies = match provider.descriptor().tunnel {
+            TunnelSource::Configuration => self.follow_servers(account_id, &servers).await?,
+            // A listed region says nothing of where a proxy's key is.
+            TunnelSource::Registered => Vec::new(),
         };
         let db = self.inner.db.clone();
-        let (changed, account) = blocking(move || {
+        let (changed, account, servers) = blocking(move || {
             let changed = db.replace_vpn_servers(account_id, &servers, now_ms())?;
             let account = db
                 .vpn_account(account_id)?
                 .ok_or_else(|| refused(VpnProviderRefusal::AccountNotFound))?;
-            Ok((changed, account))
+            Ok((changed, account, servers))
         })
         .await?;
-        // What was renewed is saved; a proxy left on its old key is told.
-        if let Some(refusal) = unrenewed {
-            return Err(refused(refusal));
-        }
-        Ok(RefreshReport {
-            account,
-            changed,
-            updated_proxies,
+        Ok(ListRead {
+            provider,
+            session,
+            servers,
+            report: RefreshReport {
+                account,
+                changed,
+                updated_proxies,
+            },
         })
     }
 
@@ -847,8 +856,9 @@ impl VpnAccountsService {
             .copied()
     }
 
-    // Refreshes every linked account whose day is up, and returns when the
-    // next one is due; none when no account is linked.
+    // Reads the list of every linked account whose day is up, and returns
+    // when the next one is due; none when no account is linked. It registers
+    // no key: a proxy that needs one fails, and is given it then.
     pub async fn refresh_due(&self) -> Option<tokio::time::Instant> {
         let db = self.inner.db.clone();
         let accounts = match blocking(move || db.list_vpn_accounts()).await {
@@ -882,7 +892,11 @@ impl VpnAccountsService {
                 next = next.min(due);
                 continue;
             }
-            if let Err(error) = self.refresh_renewing(account.id, Renew::NotWorking).await {
+            let read = {
+                let _one = self.inner.refreshing.lock().await;
+                self.read_list(account.id).await
+            };
+            if let Err(error) = read {
                 // A failed read waits a day, as a successful one does; the
                 // operator can refresh at once.
                 tracing::warn!(account = account.id, provider = account.provider.as_str(), %error, "VPN provider list refresh failed");
@@ -1058,7 +1072,8 @@ impl VpnAccountsService {
         }
     }
 
-    // The daily refresh, and a new key for a proxy that fails, when it does.
+    // The daily read of the lists, and a new key for a proxy that fails, when
+    // it does.
     // With no linked account it waits for one to be linked and contacts
     // nothing.
     pub fn start_background_loop(&self) -> JoinHandle<()> {

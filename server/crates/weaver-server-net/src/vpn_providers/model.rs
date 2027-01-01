@@ -484,7 +484,8 @@ pub enum TunnelSource {
     // The WireGuard configuration the operator pasted when linking.
     Configuration,
     // The server itself: Weaver makes a key for each proxy and registers it
-    // there. A server may forget a key, so a refresh registers a new one.
+    // there. A server may forget a key, so the operator's refresh registers
+    // a new one, and so does a proxy that fails.
     Registered,
 }
 

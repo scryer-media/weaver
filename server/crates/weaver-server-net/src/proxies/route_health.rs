@@ -683,15 +683,6 @@ impl RouteHealth {
                 .map(|failure| failure.said.clone())
         })
     }
-    // Whether any hop of proxy `proxy`, on any egress, last said it works. A
-    // proxy nothing has dialled since it was saved has said nothing.
-    pub fn proxy_working(&self, proxy: u32) -> bool {
-        let state = self.state.lock().expect("route health");
-        state
-            .hops
-            .iter()
-            .any(|(hop, works)| *works && hop.proxy() == proxy)
-    }
     // Woken each time `proxies_failing` may name another proxy, for the one
     // follower that mends them: a hop begins to fail, or a failing one is no
     // longer hidden. A failure said again wakes nothing.
