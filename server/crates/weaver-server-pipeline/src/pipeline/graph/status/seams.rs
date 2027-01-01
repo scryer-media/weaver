@@ -175,7 +175,7 @@ async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
         Some(JobStatus::Failed { error }) if pipeline.graph_failure_from_feed(job_id) => {
             // Nothing came whole of a post the feed gave up: it failed
             // at its download, in the feed's words.
-            metrics::failed("post_dead");
+            metrics::failed(metrics::FailedFor::PostDead);
             pipeline
                 .pipeline_failure_stages
                 .entry(job_id)
@@ -808,7 +808,7 @@ impl Pipeline {
         else {
             return false;
         };
-        metrics::failed(rejection.reason().as_str());
+        metrics::failed(metrics::FailedFor::Refused(rejection.reason()));
         self.metrics
             .note_extraction_rejection(rejection.reason().counted_as());
         self.transition_postprocessing_status(
@@ -841,11 +841,11 @@ impl Pipeline {
     fn enter_short_stage(&mut self, job_id: JobId, stage: Option<PipelineFailureStage>) {
         let stalled = match stage {
             Some(PipelineFailureStage::Repair) => {
-                metrics::failed("repair_impossible");
+                metrics::failed(metrics::FailedFor::RepairImpossible);
                 JobStatus::Repairing
             }
             _ => {
-                metrics::failed("nothing_whole");
+                metrics::failed(metrics::FailedFor::NothingWhole);
                 JobStatus::Extracting
             }
         };

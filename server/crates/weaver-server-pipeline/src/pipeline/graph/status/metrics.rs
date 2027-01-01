@@ -7,6 +7,7 @@ use weaver_graph::recovery::RepairOutcome;
 
 use super::claims::{Claim, ClaimedMember};
 use super::summary::RecoverySummary;
+use crate::pipeline::extraction::ExtractionRejectionReason;
 use crate::pipeline::graph::root::phase::RootPhase;
 use crate::pipeline::graph::summary::recovery_outcome;
 use weaver_server_base::runtime::perf_probe::record_value_owned;
@@ -34,6 +35,29 @@ pub(super) fn claimed(census: &[ClaimedMember]) {
     }
 }
 
-pub(super) fn failed(reason: &str) {
-    record_value_owned(format!("graph.failed.{reason}"), 1);
+// What a job of the graph engine failed for.
+#[derive(Clone, Copy)]
+pub(super) enum FailedFor {
+    // Nothing came whole of a post the feed gave up.
+    PostDead,
+    // An extraction was refused.
+    Refused(ExtractionRejectionReason),
+    // A recovery set could not rebuild what it covers.
+    RepairImpossible,
+    NothingWhole,
+}
+
+impl FailedFor {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::PostDead => "post_dead",
+            Self::Refused(reason) => reason.as_str(),
+            Self::RepairImpossible => "repair_impossible",
+            Self::NothingWhole => "nothing_whole",
+        }
+    }
+}
+
+pub(super) fn failed(cause: FailedFor) {
+    record_value_owned(format!("graph.failed.{}", cause.as_str()), 1);
 }
