@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
-import { statusToken } from "../../lib/status-tokens.ts";
+import { statusToken, type JobStatus } from "../../lib/status-tokens.ts";
 import { countLabel } from "../i18n/labels.ts";
 import { formatCount } from "./format.ts";
 
@@ -46,7 +46,7 @@ export const NAMED_FAILURES = 3;
 
 /** What a history row's own actions are decided from. */
 export interface HistoryRowState {
-  status: string;
+  status: JobStatus;
   archivedAt: string | number | null;
   deleteOperation: HistoryRowOperation | null;
 }

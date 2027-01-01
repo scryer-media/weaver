@@ -274,7 +274,7 @@ interface DuplicateSnapshot {
 /** What the progress clock holds before the snapshot arrives. */
 const NO_JOB: Pick<JobData, "id" | "status" | "phaseProgress"> = {
   id: -1,
-  status: "",
+  status: "QUEUED",
   phaseProgress: [],
 };
 

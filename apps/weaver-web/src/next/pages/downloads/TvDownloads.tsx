@@ -6,7 +6,11 @@ import { useNavigate } from "react-router";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
 import { pairLink } from "@/lib/pairing";
-import { isActiveStatus, statusToken } from "@/lib/status-tokens";
+import {
+  isActiveStatus,
+  statusToken,
+  type JobStatus,
+} from "@/lib/status-tokens";
 import type { TorrentSummaryData } from "@/lib/torrents";
 import { cn } from "@/lib/utils";
 import { useJobProgress } from "@/next/components/PhaseBars";
@@ -81,7 +85,7 @@ export const TvDownloadLine = memo(function TvDownloadLine({
   onSelect,
 }: {
   job: JobData;
-  statusLabel: (status: string) => string;
+  statusLabel: (status: JobStatus) => string;
   /** What stands in for the time left while the download is held. */
   held: string | null;
   /** Why the download is held back despite its status, in a word. */

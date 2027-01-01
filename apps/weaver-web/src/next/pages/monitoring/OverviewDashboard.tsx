@@ -123,7 +123,7 @@ export function OverviewDashboard() {
         ? [
             {
               id: 0,
-              status: "DOWNLOADING",
+              status: "DOWNLOADING" as const,
               totalBytes: page.etaTotalBytes,
               downloadedBytes: page.etaDownloadedBytes,
               remainingBytes: page.etaTotalBytes - page.etaDownloadedBytes,

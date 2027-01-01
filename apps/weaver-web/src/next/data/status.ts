@@ -4,7 +4,7 @@
 import { useCallback } from "react";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { jobFailureText } from "@/lib/smb-shares";
-import { statusI18nKey } from "@/lib/status-tokens";
+import { statusI18nKey, type JobStatus } from "@/lib/status-tokens";
 import type { JobData } from "@/lib/job-types";
 import type { DiskVolume } from "@/lib/context/live-data-context";
 import { diskDetail } from "./disk-detail";
@@ -45,9 +45,9 @@ export const DOWNLOAD_GROUP_NOTE: Record<DownloadGroup, string | null> = {
   attention: "next.group.note.attention",
 };
 
-export function useStatusLabel(): (status: string) => string {
+export function useStatusLabel(): (status: JobStatus) => string {
   const t = useTranslate();
-  return useCallback((status: string) => t(statusI18nKey(status)), [t]);
+  return useCallback((status: JobStatus) => t(statusI18nKey(status)), [t]);
 }
 
 /**

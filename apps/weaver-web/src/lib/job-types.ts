@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobStatus, QueueItemState } from "./status-tokens.ts";
 import type { OutputShare, ShareSendFailure } from "./smb-shares.ts";
 
 export interface DeleteOperationData {
@@ -51,7 +52,7 @@ export interface JobData {
   protocol?: JobProtocol;
   displayTitle: string;
   originalTitle: string;
-  status: string;
+  status: JobStatus;
   /** Moved to the complete folder or sent to a share; queue rows only, null outside a delivery. */
   deliveryStage?: DeliveryStage | null;
   /** What a stage after the download waits for; queue rows only. */
@@ -106,8 +107,14 @@ export interface JobData {
 
 export interface GraphqlJobData extends Omit<
   JobData,
-  "progress" | "phaseProgress" | "createdAt" | "completedAt" | "metadata"
+  | "status"
+  | "progress"
+  | "phaseProgress"
+  | "createdAt"
+  | "completedAt"
+  | "metadata"
 > {
+  status: QueueItemState;
   progress?: number | null;
   progressPercent?: number | null;
   createdAt?: string | number | null;
@@ -118,9 +125,9 @@ export interface GraphqlJobData extends Omit<
 }
 
 export function normalizeFacadeJobStatus(
-  status: string,
+  status: QueueItemState,
   deliveryStage?: DeliveryStage | null,
-): string {
+): JobStatus {
   switch (status) {
     case "COMPLETED":
       return "COMPLETE";
@@ -161,7 +168,7 @@ export function normalizeGraphqlTimestamp(
 
 export function normalizeJobData<T extends GraphqlJobData>(
   job: T,
-): T & JobData {
+): Omit<T, "status"> & JobData {
   return {
     ...job,
     status:

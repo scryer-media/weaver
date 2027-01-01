@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobStatus } from "@/lib/status-tokens";
 import { useMemo, useState } from "react";
 
 export interface EtaJobInput {
   id: number;
-  status: string;
+  status: JobStatus;
   totalBytes: number;
   downloadedBytes: number;
   /** What the daemon says is still to come, recovery it holds back left out. */
