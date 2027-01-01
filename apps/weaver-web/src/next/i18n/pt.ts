@@ -2244,6 +2244,7 @@ export const nextPt: LocaleDictionary = {
   "next.networking.state.unreached": "Não alcançado",
   "next.networking.state.opening": "Abrindo",
   "next.networking.state.holdoff": "Retido",
+  "next.networking.state.hold": "Em espera",
   "next.networking.state.leader": "Líder",
   "next.networking.state.healthy": "Íntegro",
   "next.networking.binding.system": "Roteamento do sistema",

@@ -2280,6 +2280,7 @@ export const nextRu: LocaleDictionary = {
   "next.networking.state.unreached": "Недоступен",
   "next.networking.state.opening": "Открывается",
   "next.networking.state.holdoff": "Удерживается",
+  "next.networking.state.hold": "Приостановлено",
   "next.networking.state.leader": "Лидер",
   "next.networking.state.healthy": "Исправно",
   "next.networking.binding.system": "Системная маршрутизация",

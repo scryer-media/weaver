@@ -2327,6 +2327,7 @@ export const nextUk: LocaleDictionary = {
   "next.networking.state.unreached": "Недосяжний",
   "next.networking.state.opening": "Відкривається",
   "next.networking.state.holdoff": "Утримується",
+  "next.networking.state.hold": "Призупинено",
   "next.networking.state.leader": "Лідер",
   "next.networking.state.healthy": "Справно",
   "next.networking.binding.system": "Системна маршрутизація",

@@ -2282,6 +2282,7 @@ export const nextEl: LocaleDictionary = {
   "next.networking.state.unreached": "Μη προσβάσιμο",
   "next.networking.state.opening": "Ανοίγει",
   "next.networking.state.holdoff": "Σε αναστολή",
+  "next.networking.state.hold": "Σε παύση",
   "next.networking.state.leader": "Επικεφαλής",
   "next.networking.state.healthy": "Υγιές",
   "next.networking.binding.system": "Δρομολόγηση συστήματος",

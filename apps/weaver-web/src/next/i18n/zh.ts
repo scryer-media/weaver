@@ -2075,6 +2075,7 @@ export const nextZh: LocaleDictionary = {
   "next.networking.state.unreached": "未到达",
   "next.networking.state.opening": "正在打开",
   "next.networking.state.holdoff": "暂缓",
+  "next.networking.state.hold": "保持中",
   "next.networking.state.leader": "领先",
   "next.networking.state.healthy": "健康",
   "next.networking.binding.system": "系统路由",

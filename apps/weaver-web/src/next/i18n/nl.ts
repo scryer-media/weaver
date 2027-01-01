@@ -2248,6 +2248,7 @@ export const nextNl: LocaleDictionary = {
   "next.networking.state.unreached": "Niet bereikt",
   "next.networking.state.opening": "Wordt geopend",
   "next.networking.state.holdoff": "Uitgesteld",
+  "next.networking.state.hold": "In de wacht",
   "next.networking.state.leader": "Koploper",
   "next.networking.state.healthy": "Gezond",
   "next.networking.binding.system": "Systeemroutering",

@@ -2304,6 +2304,7 @@ export const nextRo: LocaleDictionary = {
   "next.networking.state.unreached": "Necontactat",
   "next.networking.state.opening": "Se deschide",
   "next.networking.state.holdoff": "Reținut",
+  "next.networking.state.hold": "În așteptare",
   "next.networking.state.leader": "Lider",
   "next.networking.state.healthy": "Funcțional",
   "next.networking.binding.system": "Rutarea sistemului",

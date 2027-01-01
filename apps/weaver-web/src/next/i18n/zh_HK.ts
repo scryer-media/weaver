@@ -2083,6 +2083,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.networking.state.unreached": "未能連線",
   "next.networking.state.opening": "正在開啟",
   "next.networking.state.holdoff": "暫緩",
+  "next.networking.state.hold": "保留中",
   "next.networking.state.leader": "領先",
   "next.networking.state.healthy": "健康",
   "next.networking.binding.system": "系統路由",

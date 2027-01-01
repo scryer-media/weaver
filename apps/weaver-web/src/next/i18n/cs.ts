@@ -2236,6 +2236,7 @@ export const nextCs: LocaleDictionary = {
   "next.networking.state.unreached": "Nedosaženo",
   "next.networking.state.opening": "Otevírá se",
   "next.networking.state.holdoff": "Pozdrženo",
+  "next.networking.state.hold": "Pozastaveno",
   "next.networking.state.leader": "Vedoucí",
   "next.networking.state.healthy": "V pořádku",
   "next.networking.binding.system": "Směrování systému",

@@ -2243,6 +2243,7 @@ export const nextSr: LocaleDictionary = {
   "next.networking.state.unreached": "Није досегнуто",
   "next.networking.state.opening": "Отвара се",
   "next.networking.state.holdoff": "Задржано",
+  "next.networking.state.hold": "На чекању",
   "next.networking.state.leader": "Водећи",
   "next.networking.state.healthy": "Исправно",
   "next.networking.binding.system": "Системско рутирање",

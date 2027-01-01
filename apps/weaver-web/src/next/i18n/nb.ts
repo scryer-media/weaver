@@ -2208,6 +2208,7 @@ export const nextNb: LocaleDictionary = {
   "next.networking.state.unreached": "Ikke nådd",
   "next.networking.state.opening": "Åpner",
   "next.networking.state.holdoff": "Holdes tilbake",
+  "next.networking.state.hold": "På vent",
   "next.networking.state.leader": "Ledende",
   "next.networking.state.healthy": "Frisk",
   "next.networking.binding.system": "Systemets ruting",

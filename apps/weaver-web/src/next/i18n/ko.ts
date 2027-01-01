@@ -2169,6 +2169,7 @@ export const nextKo: LocaleDictionary = {
   "next.networking.state.unreached": "도달하지 못함",
   "next.networking.state.opening": "여는 중",
   "next.networking.state.holdoff": "보류 중",
+  "next.networking.state.hold": "유지 중",
   "next.networking.state.leader": "선두",
   "next.networking.state.healthy": "정상",
   "next.networking.binding.system": "시스템 라우팅",

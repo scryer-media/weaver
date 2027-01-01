@@ -2233,6 +2233,7 @@ export const nextHu: LocaleDictionary = {
   "next.networking.state.unreached": "Nem elérhető",
   "next.networking.state.opening": "Megnyitás",
   "next.networking.state.holdoff": "Visszatartva",
+  "next.networking.state.hold": "Függőben",
   "next.networking.state.leader": "Vezető",
   "next.networking.state.healthy": "Egészséges",
   "next.networking.binding.system": "Rendszer-útválasztás",

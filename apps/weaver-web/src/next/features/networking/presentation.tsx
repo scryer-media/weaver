@@ -17,7 +17,6 @@ import { Square } from "../../components/chrome";
 import { CheckBox } from "../../components/controls";
 import { Icon, type IconName } from "../../components/icons";
 import { WV } from "../../data/palette";
-import { unknownLabel } from "../../i18n/labels";
 
 /**
  * How the networking screens say what state something is in.
@@ -135,7 +134,7 @@ export function stateLabel(t: Translate, state: FlowState): string {
     case "HEALTHY":
       return t("next.networking.state.healthy");
     case "HOLD":
-      return unknownLabel(t, state);
+      return t("next.networking.state.hold");
   }
 }
 

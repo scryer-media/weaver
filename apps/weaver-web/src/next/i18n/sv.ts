@@ -2202,6 +2202,7 @@ export const nextSv: LocaleDictionary = {
   "next.networking.state.unreached": "Inte nådd",
   "next.networking.state.opening": "Öppnar",
   "next.networking.state.holdoff": "Hålls tillbaka",
+  "next.networking.state.hold": "På vänt",
   "next.networking.state.leader": "Ledande",
   "next.networking.state.healthy": "Frisk",
   "next.networking.binding.system": "Systemets routning",

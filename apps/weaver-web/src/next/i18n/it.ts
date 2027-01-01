@@ -2239,6 +2239,7 @@ export const nextIt: LocaleDictionary = {
   "next.networking.state.unreached": "Non raggiunto",
   "next.networking.state.opening": "In apertura",
   "next.networking.state.holdoff": "Trattenuto",
+  "next.networking.state.hold": "In sospeso",
   "next.networking.state.leader": "In testa",
   "next.networking.state.healthy": "Integro",
   "next.networking.binding.system": "Instradamento di sistema",

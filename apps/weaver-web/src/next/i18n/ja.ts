@@ -2220,6 +2220,7 @@ export const nextJa: LocaleDictionary = {
   "next.networking.state.unreached": "未到達",
   "next.networking.state.opening": "接続中",
   "next.networking.state.holdoff": "保留中",
+  "next.networking.state.hold": "保持中",
   "next.networking.state.leader": "首位",
   "next.networking.state.healthy": "正常",
   "next.networking.binding.system": "システムのルーティング",

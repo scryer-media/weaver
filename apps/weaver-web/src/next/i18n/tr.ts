@@ -2197,6 +2197,7 @@ export const nextTr: LocaleDictionary = {
   "next.networking.state.unreached": "Ulaşılamadı",
   "next.networking.state.opening": "Açılıyor",
   "next.networking.state.holdoff": "Bekletiliyor",
+  "next.networking.state.hold": "Beklemede",
   "next.networking.state.leader": "Lider",
   "next.networking.state.healthy": "Sağlıklı",
   "next.networking.binding.system": "Sistem yönlendirmesi",

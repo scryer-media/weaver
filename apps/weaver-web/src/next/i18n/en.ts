@@ -2180,6 +2180,7 @@ export const nextEn: LocaleDictionary = {
   "next.networking.state.unreached": "Unreached",
   "next.networking.state.opening": "Opening",
   "next.networking.state.holdoff": "Held off",
+  "next.networking.state.hold": "On hold",
   "next.networking.state.leader": "Leader",
   "next.networking.state.healthy": "Healthy",
   "next.networking.binding.system": "System routing",

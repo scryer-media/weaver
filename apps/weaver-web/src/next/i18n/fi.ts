@@ -2223,6 +2223,7 @@ export const nextFi: LocaleDictionary = {
   "next.networking.state.unreached": "Ei tavoitettu",
   "next.networking.state.opening": "Avautuu",
   "next.networking.state.holdoff": "Pidätetty",
+  "next.networking.state.hold": "Pidossa",
   "next.networking.state.leader": "Johtava",
   "next.networking.state.healthy": "Kunnossa",
   "next.networking.binding.system": "Järjestelmän reititys",

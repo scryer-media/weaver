@@ -2193,6 +2193,7 @@ export const nextDa: LocaleDictionary = {
   "next.networking.state.unreached": "Ikke nået",
   "next.networking.state.opening": "Åbner",
   "next.networking.state.holdoff": "Holdes tilbage",
+  "next.networking.state.hold": "På hold",
   "next.networking.state.leader": "Førende",
   "next.networking.state.healthy": "Sund",
   "next.networking.binding.system": "Systemrouting",

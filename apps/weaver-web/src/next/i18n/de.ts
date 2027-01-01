@@ -2263,6 +2263,7 @@ export const nextDe: LocaleDictionary = {
   "next.networking.state.unreached": "Nicht erreicht",
   "next.networking.state.opening": "Wird geöffnet",
   "next.networking.state.holdoff": "Zurückgehalten",
+  "next.networking.state.hold": "Angehalten",
   "next.networking.state.leader": "Führend",
   "next.networking.state.healthy": "Fehlerfrei",
   "next.networking.binding.system": "Systemrouting",
