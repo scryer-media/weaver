@@ -1159,3 +1159,44 @@ fn a_zip_is_read_whatever_memory_is_granted() {
         assert!(owner.object.map.as_ref().is_some_and(|map| map.checked));
     }
 }
+
+// An entry read whole stands as one stretch of header that came one way and
+// one run of its member: nothing but bytes that come apart makes a map.
+#[test]
+fn an_entry_read_whole_is_held_without_a_map() {
+    let names: Vec<String> = (0..40).map(|index| format!("ember{index}.bin")).collect();
+    let entries: Vec<Entry<'_>> = names
+        .iter()
+        .map(|name| Entry::File(name, b"ember", stored()))
+        .collect();
+    let bytes = write(&entries);
+    let maps = |owner: &Owner| {
+        let members = owner.object.members.iter();
+        let mapped = members.filter(|member| member.coverage.mapped()).count();
+        (owner.object.kept.mapped(), mapped)
+    };
+    for walked in [false, true] {
+        let mut owner = Owner::single(Zip::new(), bytes.clone());
+        if walked {
+            owner.pull = Pull::Unseekable;
+        }
+        owner.whole(bytes.len());
+        no_trouble(&owner);
+        assert!(owner.object.members.iter().all(|member| member.closed));
+        assert_eq!(maps(&owner), (0, 0), "walked {walked}");
+    }
+    // The first member's bytes with their middle last.
+    let data = LOCAL_LEN + names[0].len() as u64;
+    let mut owner = Owner::single(Zip::new(), bytes.clone());
+    owner.pull = Pull::Unseekable;
+    for part in [
+        0..data + 1,
+        data + 2..bytes.len() as u64,
+        data + 1..data + 2,
+    ] {
+        owner.deliver(0, ByteRange::new(part.start, part.end));
+    }
+    owner.close(0);
+    no_trouble(&owner);
+    assert_eq!(maps(&owner).1, 1);
+}

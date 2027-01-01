@@ -1221,3 +1221,33 @@ fn a_tar_is_read_whatever_memory_is_granted() {
         assert_eq!(refused(&said), None);
     }
 }
+
+// An entry read whole stands as one stretch of header that came one way and
+// one run of its member: nothing but bytes that come apart makes a map.
+#[test]
+fn an_entry_read_whole_is_held_without_a_map() {
+    let mut writer = Writer::default();
+    for index in 0..40 {
+        writer.file(&format!("ember{index}.bin"), b"ember");
+    }
+    let writer = writer.finish();
+    let maps = |owner: &Owner| {
+        let members = owner.tar.members.iter();
+        let mapped = members.filter(|member| member.coverage.mapped()).count();
+        (owner.tar.kept.mapped(), mapped)
+    };
+    let mut owner = Owner::new(writer.bytes.clone());
+    owner.whole(writer.bytes.len());
+    assert_eq!(owner.members.len(), 40);
+    assert!(owner.tar.members.iter().all(|member| member.closed));
+    assert_eq!(maps(&owner), (0, 0));
+    // The first member's bytes with their middle last.
+    let (data, end) = (writer.data[0] as u64, writer.bytes.len() as u64);
+    let mut owner = Owner::new(writer.bytes);
+    for part in [0..data + 1, data + 2..end, data + 1..data + 2] {
+        owner.deliver(ByteRange::new(part.start, part.end));
+    }
+    owner.close();
+    assert_eq!(owner.members.len(), 40);
+    assert_eq!(maps(&owner).1, 1);
+}

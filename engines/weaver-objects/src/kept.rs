@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use weaver_graph::{ByteRange, Coverage, Provenance};
+use weaver_graph::{ByteRange, Coverage, Provenance, Spans};
 
 // Bytes that arrived side by side, whatever order they came in. Room is left
 // before them once bytes come in front, as a `Vec` leaves it after.
@@ -84,7 +84,7 @@ impl Stretch {
 // touching: only what came is held, wherever in the range it landed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stretches {
-    by_start: BTreeMap<u64, Stretch>,
+    by_start: Spans<Stretch>,
 }
 
 impl Stretches {
@@ -92,7 +92,7 @@ impl Stretches {
     fn iter(&self) -> impl Iterator<Item = (u64, &[u8])> {
         self.by_start
             .iter()
-            .map(|(start, stretch)| (*start, stretch.bytes()))
+            .map(|(start, stretch)| (start, stretch.bytes()))
     }
 
     // The bytes in hand inside a range, each run of them by its start.
@@ -119,7 +119,7 @@ impl Stretches {
     // The bytes of a range that arrived side by side; `None` when some of it
     // is not in hand.
     pub(crate) fn slice(&self, range: ByteRange) -> Option<&[u8]> {
-        let (start, stretch) = self.by_start.range(..=range.start).next_back()?;
+        let (start, stretch) = self.by_start.last_to(range.start)?;
         let at = usize::try_from(range.start - start).ok()?;
         stretch
             .bytes()
@@ -130,12 +130,10 @@ impl Stretches {
     fn meeting(&self, range: ByteRange) -> impl Iterator<Item = (u64, &Stretch)> {
         let first = self
             .by_start
-            .range(..=range.start)
-            .next_back()
-            .map_or(range.start, |(start, _)| *start);
+            .last_to(range.start)
+            .map_or(range.start, |(start, _)| start);
         self.by_start
             .range(first..=range.end)
-            .map(|(start, stretch)| (*start, stretch))
             .filter(move |(start, stretch)| start + stretch.len() as u64 >= range.start)
     }
 
@@ -148,9 +146,9 @@ impl Stretches {
         }
         let range = ByteRange::at(at, bytes.len() as u64);
         // Bytes that carry the stretch before them on, and reach no other.
-        let next = self.by_start.range(at + 1..).next().map(|(at, _)| *at);
+        let next = self.by_start.range(at + 1..).next().map(|(at, _)| at);
         if next.is_none_or(|next| next > range.end)
-            && let Some((start, stretch)) = self.by_start.range_mut(..=at).next_back()
+            && let Some((start, stretch)) = self.by_start.last_to_mut(at)
             && start + stretch.len() as u64 == at
         {
             stretch.append(bytes);
@@ -160,7 +158,7 @@ impl Stretches {
         let mut meeting = meeting.into_iter();
         let first = meeting
             .next()
-            .and_then(|start| Some((start, self.by_start.remove(&start)?)));
+            .and_then(|start| Some((start, self.by_start.remove(start)?)));
         let Some((mut start, mut stretch)) = first else {
             self.by_start.insert(at, Stretch::of(bytes));
             return;
@@ -181,7 +179,7 @@ impl Stretches {
         stretch.bytes[from..from + over.len()].copy_from_slice(over);
         stretch.append(after);
         for next in meeting {
-            let Some(mut beyond) = self.by_start.remove(&next) else {
+            let Some(mut beyond) = self.by_start.remove(next) else {
                 continue;
             };
             let end = start + stretch.len() as u64;
@@ -195,11 +193,13 @@ impl Stretches {
     // before them any more: a reader that reached `at` has no more use for it.
     // `None` when the byte at `at` is not in hand.
     pub(crate) fn take_from(&mut self, at: u64) -> Option<Vec<u8>> {
-        while let Some(first) = self.by_start.first_entry() {
-            if *first.key() > at {
+        loop {
+            let first = self.by_start.range(..=at).next().map(|(start, _)| start);
+            let Some((start, stretch)) =
+                first.and_then(|start| Some((start, self.by_start.remove(start)?)))
+            else {
                 break;
-            }
-            let (start, stretch) = first.remove_entry();
+            };
             let reached = usize::try_from(at - start)
                 .ok()
                 .and_then(|from| stretch.bytes().get(from..))
@@ -218,11 +218,11 @@ impl Stretches {
                 .by_start
                 .range(..start)
                 .next_back()
-                .filter(|(at, before)| *at + before.len() as u64 == start)
-                .map(|(at, _)| *at);
+                .filter(|(at, before)| at + before.len() as u64 == start)
+                .map(|(at, _)| at);
             let mut joined = (start, stretch);
             if let Some(at) = before
-                && let Some(before) = self.by_start.remove(&at)
+                && let Some(before) = self.by_start.remove(at)
             {
                 joined = (at, before.join(joined.1));
             }
@@ -436,7 +436,7 @@ impl Piece {
                 let bytes = self
                     .stretches
                     .by_start
-                    .get(&start)
+                    .get(start)
                     .map_or(&[][..], Stretch::bytes);
                 let written = Written {
                     range,
@@ -523,6 +523,15 @@ impl Kept {
             .values()
             .map(|piece| piece.stretches.held())
             .fold((0, 0), |all, piece| (all.0 + piece.0, all.1 + piece.1))
+    }
+
+    // How many pieces hold their bytes or how they arrived in a map.
+    #[cfg(test)]
+    pub(crate) fn mapped(&self) -> usize {
+        self.pieces
+            .values()
+            .filter(|piece| piece.stretches.by_start.mapped() || piece.coverage.mapped())
+            .count()
     }
 
     pub(crate) fn want(&mut self, range: ByteRange) {
