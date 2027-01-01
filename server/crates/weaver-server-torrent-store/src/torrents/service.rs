@@ -16,10 +16,9 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::operations::disk::beneath;
-use weaver_server_disk::runtime::fs::sweep_move_copies_under;
+use weaver_server_disk::operations::disk::beneath::{BeneathError, Holding};
 use weaver_server_disk::store::{
-    Cause, Disk, DiskError, Location, LocationRef, Named, Result as DiskResult, Stat,
+    Cause, Disk, DiskError, EntryKind, Location, LocationRef, Named, Result as DiskResult, Stat,
 };
 
 // What a deletion of a torrent's files removes: see `written_paths`.
@@ -633,35 +632,39 @@ pub fn remove_history_files(
     // it.
     let mut links = Links::under(base);
     let mut folders = BTreeSet::new();
-    // The folders its listed files are in, each swept once of the hidden
-    // copies its job's moves left there (`JobMoves`), as a live removal
-    // sweeps them (`delete_written`).
-    let mut swept: HashSet<Location> = HashSet::new();
+    // One walk to each folder: what is listed in it goes while it is held.
+    // Each is swept of the hidden copies its job's moves left there
+    // (`JobMoves`), as a live removal sweeps them (`delete_written`). What
+    // goes whole goes first, and the files listed in it with it.
+    inside.retain(|(path, whole)| !(*whole && held.holds(path, true)));
+    inside.sort_by_cached_key(|(path, whole)| (!whole, path.parent()));
+    let mut holding = Holding::default();
+    let mut reached = None;
     for (path, whole) in inside {
-        if whole && held.holds(&path, true) {
-            continue;
+        let folder = path.parent();
+        let reach = match reached.take() {
+            Some((last, reach)) if last == folder => reach,
+            _ => reach(&mut holding, &mut links, Some(job_id), base, &path),
+        };
+        reached = Some((folder, reach));
+        match reach {
+            Reach::Held => {}
+            Reach::Absent => continue,
+            Reach::UnderLink => {
+                tracing::warn!(file = %path, "a torrent's listed file is under a link, and stays");
+                continue;
+            }
         }
-        if links.above(&path) {
-            tracing::warn!(file = %path, "a torrent's listed file is under a link, and stays");
-            continue;
-        }
-        if let Some(folder) = path.above()
-            && !swept.contains(folder.key())
-        {
-            let folder = folder.to_location();
-            sweep_move_copies_under(job_id.0, base, &folder);
-            swept.insert(folder);
-        }
-        let Ok(found) = entry(&path) else {
+        let Ok(found) = holding.entry(base, &path) else {
             continue;
         };
-        let removed = if found.is_folder() && whole {
-            beneath::remove_dir_all(base, &path)
-        } else if found.is_folder() {
+        let removed = if found.kind == EntryKind::Folder && whole {
+            holding.remove_dir_all(base, &path)
+        } else if found.kind == EntryKind::Folder {
             tracing::warn!(file = %path, "a folder is where a torrent's file was, and stays");
             continue;
         } else {
-            beneath::remove_file(base, &path)
+            holding.remove_file(base, &path)
         };
         match removed.map_err(DiskError::from) {
             Ok(()) => removal.removed += 1,
@@ -682,9 +685,10 @@ pub fn remove_history_files(
     // that is not empty stays, as `remove_dir` leaves it.
     for (_, folder) in folders.iter().rev() {
         if !protected.keeps(folder) {
-            let _ = beneath::remove_dir(base, folder);
+            let _ = holding.remove_dir(base, folder);
         }
     }
+    holding.let_go();
     let own: BTreeSet<&Location> = [dir, base].into_iter().collect();
     for folder in own.into_iter().rev() {
         let is_link = is_link(folder);
@@ -713,6 +717,51 @@ pub fn remove_history_files(
     removal
 }
 
+// The folder a listed file is in, for what its removal does there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reach {
+    // Held open, or refused with an error each entry in it tells of.
+    Held,
+    Absent,
+    // Under a link inside the torrent's directory: nothing there is its.
+    UnderLink,
+}
+
+// Holds the folder `at` is in under `root`, and sweeps it of the hidden
+// copies `job`'s moves left there.
+fn reach(
+    holding: &mut Holding,
+    links: &mut Links<'_>,
+    job: Option<JobId>,
+    root: &Location,
+    at: &Location,
+) -> Reach {
+    if links.above(at) {
+        return Reach::UnderLink;
+    }
+    if let Err(error) = holding.hold(root, at) {
+        return match DiskError::from(error).cause() {
+            Cause::NotFound => Reach::Absent,
+            _ => Reach::Held,
+        };
+    }
+    if let Some(job) = job {
+        holding.sweep(job.0, root, at);
+    }
+    Reach::Held
+}
+
+// What a live removal does with a file it lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Listed {
+    // The torrent's own.
+    File,
+    // One its job made of them: it goes only as a regular file.
+    Made,
+    // Stays; its folder is swept with the others.
+    Spared,
+}
+
 // libtorrent `storage_utils::delete_files`: the torrent's files go, here
 // with what its job made of them, and then each folder above them, up to
 // its directory, that this leaves empty. Whatever else is in its directory
@@ -736,64 +785,10 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
         }
     }
     let mut folders = BTreeSet::new();
+    let mut holding = Holding::default();
     // With no folder it lists no file.
-    let mut links = deletion.dir.as_ref().map(Links::under);
-    // Each folder of a file of its own is swept once of the hidden copies
-    // its job left there (`JobMoves`): of a move between disks, or of a file
-    // copied before it was written. One whose files stay is swept too.
-    let mut swept: HashSet<Location> = HashSet::new();
-    let files = deletion.paths.iter().chain(&deletion.made);
-    for path in files.chain(&deletion.spared) {
-        if let (Some(dir), Some(owner), Some(folder)) =
-            (&deletion.dir, deletion.owner, path.above())
-            && !links.as_mut().is_some_and(|links| links.above(path))
-            && !swept.contains(folder.key())
-        {
-            let folder = folder.to_location();
-            sweep_move_copies_under(owner.0, dir, &folder);
-            swept.insert(folder);
-        }
-    }
-    let mut folder = Location::local("");
-    let listed = deletion.paths.iter().map(|path| (path, false));
-    let made = deletion.made.iter().map(|path| (path, true));
-    for (path, made) in listed.chain(made) {
-        let Some(dir) = &deletion.dir else {
-            break;
-        };
-        if links.as_mut().is_some_and(|links| links.above(path)) {
-            tracing::warn!(file = %path, "a torrent's file is under a link, and stays");
-            continue;
-        }
-        let removed = match entry(path) {
-            Ok(found) if found.is_folder() => {
-                tracing::warn!(file = %path, "a folder is where a torrent's file was, and stays");
-                Ok(())
-            }
-            Ok(found) if made && !found.is_plain_file() => {
-                tracing::warn!(file = %path, "an unpacked file's name does not hold a file, and is left");
-                Ok(())
-            }
-            Ok(_) => beneath::remove_file(dir, path).map_err(DiskError::from),
-            Err(error) => Err(error),
-        };
-        match removed {
-            Ok(()) => {}
-            Err(error) if error.cause() == Cause::NotFound => {}
-            Err(error) => {
-                tracing::warn!(file = %path, error = %error, "could not delete a torrent's file");
-            }
-        }
-        folder.clone_from(path);
-        while folder.pop() {
-            if !folder.lies_in(dir) || (folder == *dir && !deletion.own) {
-                break;
-            }
-            // The folders above one already taken were taken with it.
-            if !folders.insert((folder.depth(), folder.clone())) {
-                break;
-            }
-        }
+    if let Some(dir) = &deletion.dir {
+        remove_listed(deletion, dir, &mut holding, &mut folders);
     }
     folders.extend(
         deletion
@@ -811,6 +806,7 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
             || deletion.claimed.as_ref() == Some(folder);
         match deletion.owner.filter(|_| marked) {
             Some(owner) => {
+                holding.let_go();
                 let _ = remove_emptied_output_dir_but(folder, owner, |at| protected.keeps(at));
             }
             None if protected.keeps(folder) => {}
@@ -819,14 +815,15 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
                 // in.
                 let _ = match (&deletion.dir, folder.parent()) {
                     (Some(dir), _) if folder != dir && folder.lies_in(dir) => {
-                        beneath::remove_dir(dir, folder)
+                        holding.remove_dir(dir, folder)
                     }
-                    (_, Some(above)) => beneath::remove_dir(&above, folder),
+                    (_, Some(above)) => holding.remove_dir(&above, folder),
                     (_, None) => Ok(()),
                 };
             }
         }
     }
+    holding.let_go();
     // The folder it downloaded in goes last, once the files under it went,
     // and only while its marker names the torrent's job: never a folder the
     // marker does not prove, and never through a link.
@@ -835,6 +832,83 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
         && let Err(error) = remove_emptied_output_dir_but(dir, owner, |at| protected.keeps(at))
     {
         tracing::debug!(dir = %dir, error = %error, "a torrent's download folder stays");
+    }
+}
+
+// Takes the files `deletion` lists away, all under `dir`, and adds each
+// folder above one, up to `dir`, to `folders`, with its depth. One walk to
+// each folder: what is listed in it goes while it is held. Each is swept of
+// the hidden copies its job left there (`JobMoves`): of a move between disks,
+// or of a file copied before it was written. One whose files stay is swept
+// too.
+fn remove_listed(
+    deletion: &Deletion,
+    dir: &Location,
+    holding: &mut Holding,
+    folders: &mut BTreeSet<(usize, Location)>,
+) {
+    let each = |paths, listed| std::iter::zip(paths, std::iter::repeat(listed));
+    let mut entries: Vec<(&Location, Listed)> = each(&deletion.paths, Listed::File)
+        .chain(each(&deletion.made, Listed::Made))
+        .chain(each(&deletion.spared, Listed::Spared))
+        .collect();
+    entries.sort_by_cached_key(|(path, _)| path.parent());
+    let mut links = Links::under(dir);
+    let mut folder = Location::local("");
+    for entries in entries.chunk_by(|(one, _), (next, _)| one.above() == next.above()) {
+        let reach = reach(holding, &mut links, deletion.owner, dir, entries[0].0);
+        for &(path, listed) in entries {
+            if listed == Listed::Spared {
+                continue;
+            }
+            match reach {
+                Reach::UnderLink => {
+                    tracing::warn!(file = %path, "a torrent's file is under a link, and stays");
+                    continue;
+                }
+                Reach::Absent => {}
+                Reach::Held => {
+                    match remove_one(holding, dir, path, listed).map_err(DiskError::from) {
+                        Ok(()) => {}
+                        Err(error) if error.cause() == Cause::NotFound => {}
+                        Err(error) => {
+                            tracing::warn!(file = %path, error = %error, "could not delete a torrent's file");
+                        }
+                    }
+                }
+            }
+            folder.clone_from(path);
+            while folder.pop() {
+                if !folder.lies_in(dir) || (folder == *dir && !deletion.own) {
+                    break;
+                }
+                // The folders above one already taken were taken with it.
+                if !folders.insert((folder.depth(), folder.clone())) {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+// The file `path` under `dir`, unless its name holds what is not the
+// torrent's.
+fn remove_one(
+    holding: &mut Holding,
+    dir: &Location,
+    path: &Location,
+    listed: Listed,
+) -> Result<(), BeneathError> {
+    match holding.entry(dir, path)?.kind {
+        EntryKind::Folder => {
+            tracing::warn!(file = %path, "a folder is where a torrent's file was, and stays");
+            Ok(())
+        }
+        EntryKind::Link | EntryKind::Other if listed == Listed::Made => {
+            tracing::warn!(file = %path, "an unpacked file's name does not hold a file, and is left");
+            Ok(())
+        }
+        EntryKind::File | EntryKind::Link | EntryKind::Other => holding.remove_file(dir, path),
     }
 }
 

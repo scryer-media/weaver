@@ -12,7 +12,7 @@ use std::io;
 use std::path::Path;
 
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::operations::disk::beneath::{self, Between, Under};
+use weaver_server_disk::operations::disk::beneath::{self, Between, Holding, Under};
 use weaver_server_disk::runtime::fs::{JobMoves, MoveRefused};
 use weaver_server_disk::store::{Disk, EntryKind, Location, LocationRef};
 
@@ -660,8 +660,9 @@ fn remove_emptied_unless<'a>(
     for path in paths {
         add(&mut left, path.parent());
     }
+    let mut holding = Holding::default();
     while let Some((_, dir)) = left.pop_last() {
-        if !stays(dir.view()) && beneath::remove_dir(from, &dir).is_ok() {
+        if !stays(dir.view()) && holding.remove_dir(from, &dir).is_ok() {
             add(&mut left, dir.parent());
         }
     }

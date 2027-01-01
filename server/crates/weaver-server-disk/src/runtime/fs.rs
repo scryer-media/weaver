@@ -385,18 +385,10 @@ impl Drop for UnderWay {
     }
 }
 
-// Removes from `folder`, which lies under `root`, the hidden copies `job`'s
-// moves left there, through no link that leads outside `root`: only a
-// regular file under one of that job's own names, never another job's, never
-// a folder or a link, and never a copy still under way.
-pub fn sweep_move_copies_under(job: u64, root: &Location, folder: &Location) {
-    // One not there has no copy.
-    if let Ok(held) = beneath::folder_inside(root, folder) {
-        sweep_held(job, &held, folder.view());
-    }
-}
-
-// The same of `held`, the folder at `folder`.
+// Removes from `held`, the folder at `folder`, the hidden copies `job`'s
+// moves left there: only a regular file under one of that job's own names,
+// never another job's, never a folder or a link, and never a copy still
+// under way.
 pub(crate) fn sweep_held(job: u64, held: &DiskFolder, folder: LocationRef<'_>) {
     let spelled = as_the_disk_spells(folder);
     for n in 0..MOVE_COPY_TRIES {
@@ -445,6 +437,12 @@ impl JobMoves {
         self.copy_file_using(between, src, dst, |between, src, dst| {
             Ok(between.rename_new(src, dst)?)
         })
+    }
+
+    // Removes the file `at`, in the folder the last move came from or in
+    // another.
+    pub fn remove_file(&self, at: Under<'_>) -> io::Result<()> {
+        Ok(self.between.borrow_mut().from.remove_file(at.0, at.1)?)
     }
 
     pub(crate) fn move_file_using(
@@ -1760,7 +1758,7 @@ mod tests {
                 || {
                     assert!(there(0).exists());
                     std::fs::write(&left, b"left").unwrap();
-                    sweep_move_copies_under(7, &folder, &folder);
+                    Holding::default().sweep(7, &folder, &Location::local(&file));
                     assert!(there(0).exists());
                     assert!(!left.exists());
                     // By a run that has swept nothing yet.
@@ -1780,7 +1778,7 @@ mod tests {
         assert_eq!(std::fs::read(&moved).unwrap(), b"others");
         // Both names are free again.
         std::fs::write(there(0), b"left").unwrap();
-        sweep_move_copies_under(7, &folder, &folder);
+        Holding::default().sweep(7, &folder, &Location::local(&file));
         assert!(!there(0).exists() && !there(1).exists());
     }
 

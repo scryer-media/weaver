@@ -42,7 +42,7 @@ use weaver_model::files::sanitize_path_component;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::matcher::Pair;
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
+use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError, Holding};
 use weaver_server_disk::runtime::fs::{Linked, clone_exclusive, hard_link_exclusive};
 use weaver_server_disk::store::{Cause, Disk, DiskError, DiskFile, Location};
 use weaver_server_jobs::jobs::working_dir::{
@@ -452,13 +452,14 @@ impl Entries {
                 tracing::warn!(path = %path, %error, "part of a cross-seed that was not added stays");
             }
         };
+        let mut holding = Holding::default();
         for file in &self.files {
-            if let Err(error) = beneath::remove_file(&self.dir, file) {
+            if let Err(error) = holding.remove_file(&self.dir, file) {
                 stays(file, error);
             }
         }
         for folder in self.folders.iter().rev() {
-            if let Err(error) = beneath::remove_dir(&self.dir, folder) {
+            if let Err(error) = holding.remove_dir(&self.dir, folder) {
                 stays(folder, error);
             }
         }
@@ -680,13 +681,15 @@ impl ToPlace {
             }
         }
         let refused_under = |error: BeneathError| refused(error.into());
+        let mut holding = Holding::default();
         for file in &files {
-            beneath::remove_file(dir, file).map_err(refused_under)?;
+            holding.remove_file(dir, file).map_err(refused_under)?;
         }
         // Each is found after the one it is in.
         for folder in folders.iter().rev() {
-            beneath::remove_dir(dir, folder).map_err(refused_under)?;
+            holding.remove_dir(dir, folder).map_err(refused_under)?;
         }
+        holding.let_go();
         if !remove_emptied_output_dir(dir, owner).map_err(failed)? {
             return Err(Refusal::DestinationExists);
         }

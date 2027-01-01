@@ -17,7 +17,7 @@ use super::relocate::key_of;
 use super::service::Links;
 use super::shared::{Doubt, Shared};
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::operations::disk::beneath::{self, Between};
+use weaver_server_disk::operations::disk::beneath::{self, Between, Holding};
 use weaver_server_disk::store::{Disk, Location, Result as DiskResult};
 
 /// Why a rename was refused, as a caller tells it apart.
@@ -172,8 +172,9 @@ impl Undo {
             }
         }
         back.let_go();
+        let mut holding = Holding::default();
         for folder in self.made.into_iter().rev() {
-            let _ = beneath::remove_dir(dir, &folder);
+            let _ = holding.remove_dir(dir, &folder);
         }
     }
 }

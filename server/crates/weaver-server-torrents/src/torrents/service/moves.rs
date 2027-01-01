@@ -1842,7 +1842,7 @@ pub(in crate::torrents) fn move_listed(
             let stayed =
                 shares.copied.contains(to.1) && Disk::local().stat_entry_blocking(to.1).is_ok();
             match stayed {
-                true => Ok(beneath::remove_file(from.0, from.1)?),
+                true => job_moves.remove_file(from),
                 false => job_moves.move_file(from, to),
             }
         };

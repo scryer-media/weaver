@@ -177,6 +177,11 @@ impl Holding {
         Ok((&self.0.insert(held).folder, last.to_os_string()))
     }
 
+    // Holds the folder `at` is in, for what is done there next.
+    pub fn hold(&mut self, root: &Location, at: &Location) -> Result<(), BeneathError> {
+        self.end(root, at).map(drop)
+    }
+
     // What is at `at` itself, a link not followed.
     pub fn entry(&mut self, root: &Location, at: &Location) -> Result<EntryLook, BeneathError> {
         let (folder, name) = self.end(root, at)?;
@@ -195,8 +200,15 @@ impl Holding {
         Ok(folder.remove_dir(name)?)
     }
 
+    // The folder `at` under `root` removed with all in it, no link in it
+    // followed.
+    pub fn remove_dir_all(&mut self, root: &Location, at: &Location) -> Result<(), BeneathError> {
+        let (folder, name) = self.end(root, at)?;
+        Ok(folder.remove_dir_all(name)?)
+    }
+
     // The hidden copies `job`'s moves left in the folder `at` is in
-    // (`fs::sweep_move_copies_under`). One not there has none.
+    // (`fs::JobMoves`). One not there has none.
     pub fn sweep(&mut self, job: u64, root: &Location, at: &Location) {
         if let (Ok((folder, _)), Some(above)) = (self.end(root, at), at.above()) {
             fs::sweep_held(job, folder, above);
@@ -370,9 +382,7 @@ pub fn remove_dir(root: &Location, at: &Location) -> Result<(), BeneathError> {
 // The folder `at` under `root` removed with all in it, no link in it
 // followed.
 pub fn remove_dir_all(root: &Location, at: &Location) -> Result<(), BeneathError> {
-    let mut holding = Holding::default();
-    let (folder, name) = holding.end(root, at)?;
-    Ok(folder.remove_dir_all(name)?)
+    Holding::default().remove_dir_all(root, at)
 }
 
 // The file `from` under `from_root` copied into `to` under `to_root`, a file
@@ -393,12 +403,6 @@ pub fn copy_new(
         file_cache::discard_in(folder, output, name.as_ref());
     }
     Ok(copied?)
-}
-
-// The folder `at`, `root` or one under it, held open: a link on the way that
-// stays inside is followed, which `folder_under` refuses.
-pub(crate) fn folder_inside(root: &Location, at: &Location) -> Result<DiskFolder, BeneathError> {
-    inner(root, &name_under(root, at)?)
 }
 
 // The folder `name` under `root`, or `root` for an empty name, held open: a
