@@ -328,7 +328,7 @@ pub(crate) fn run(mut options: Options) -> Result<()> {
         options.output.join("metadata.json"),
         serde_json::to_vec_pretty(&json!({
             "scope": "PAR2 CLI only; excludes downloads, repeated sessions and extraction",
-            "started_at": chrono::Utc::now().to_rfc3339(),
+            "started_at": crate::stamp::for_record(&crate::stamp::utc_now()),
             "os": std::env::consts::OS, "arch": std::env::consts::ARCH,
             "available_cpus": std::thread::available_parallelism()?.get(), "threads": options.threads.get(),
             "baseline": { "path": options.baseline, "sha256": baseline_hash.1 },

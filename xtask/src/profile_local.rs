@@ -3,7 +3,7 @@
 
 use crate::{ProfileLocalArgs, TaskContext};
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use jiff::ZonedDateTime;
 use std::fs;
 use std::process::Stdio;
 
@@ -24,7 +24,7 @@ pub(crate) fn run(ctx: &TaskContext, args: ProfileLocalArgs) -> Result<()> {
         .context("interval must be an integer number of milliseconds")?;
 
     let pid = listening_pid(ctx, "9090")?;
-    let stamp = Local::now().format("%Y%m%d-%H%M%S").to_string();
+    let stamp = crate::stamp::for_file(&ZonedDateTime::now());
     let out_dir = ctx.path(&format!("tmp/profiles/{stamp}"));
     fs::create_dir_all(&out_dir)?;
 
@@ -39,7 +39,7 @@ pub(crate) fn run(ctx: &TaskContext, args: ProfileLocalArgs) -> Result<()> {
         &meta_out,
         format!(
             "pid={pid}\nduration_seconds={duration}\nsample_interval_ms={interval_ms}\nstarted_at={}\n{}",
-            Local::now().to_rfc3339(),
+            crate::stamp::for_record(&ZonedDateTime::now()),
             ps_line
         ),
     )?;

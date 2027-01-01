@@ -3,8 +3,8 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use jiff::{Timestamp, civil::Date};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ mod par2_kit;
 mod perf;
 mod pgo;
 mod profile_local;
+mod stamp;
 mod upgrade_manifest;
 
 const BLUE: &str = "\x1b[0;34m";
@@ -1787,7 +1788,7 @@ fn run_ci_winget(ctx: &TaskContext, args: WingetArgs) -> Result<()> {
     let repository = normalize_github_repository(&args.repository)?;
     let release_date = args
         .release_date
-        .unwrap_or_else(|| Utc::now().date_naive().to_string());
+        .unwrap_or_else(|| stamp::utc_now().date().to_string());
     validate_winget_release_date(&release_date)?;
 
     let artifacts_dir = if args.artifacts_dir.is_absolute() {
@@ -1844,7 +1845,7 @@ fn normalize_github_repository(raw: &str) -> Result<String> {
 }
 
 fn validate_winget_release_date(release_date: &str) -> Result<()> {
-    NaiveDate::parse_from_str(release_date, "%Y-%m-%d")
+    Date::strptime("%Y-%m-%d", release_date)
         .with_context(|| format!("release date must be YYYY-MM-DD, got {release_date}"))?;
     Ok(())
 }
@@ -2105,7 +2106,7 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
             ctx,
             &ReleaseDryRunCache {
                 success: false,
-                created_at: Utc::now().to_rfc3339(),
+                created_at: stamp::for_record(&stamp::utc_now()),
                 git_commit: git_commit.clone(),
                 validated_tree: None,
                 branch: branch.clone(),
@@ -2235,7 +2236,7 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
                         ctx,
                         &ReleaseDryRunCache {
                             success: true,
-                            created_at: Utc::now().to_rfc3339(),
+                            created_at: stamp::for_record(&stamp::utc_now()),
                             git_commit: git_commit.clone(),
                             validated_tree: Some(prepared_tree),
                             branch: branch.clone(),
@@ -2615,10 +2616,10 @@ fn run_weaver_web_build(ctx: &TaskContext, prefix: &'static str) -> Result<()> {
 }
 
 fn release_allowed_cargo_audit_ids() -> Result<Vec<&'static str>> {
-    let today = Utc::now().date_naive();
+    let today = stamp::utc_now().date();
     let mut ids = Vec::with_capacity(RELEASE_ALLOWED_CARGO_AUDIT_IDS.len());
     for advisory in RELEASE_ALLOWED_CARGO_AUDIT_IDS {
-        let expires_on = NaiveDate::parse_from_str(advisory.expires_on, "%Y-%m-%d")
+        let expires_on = Date::strptime("%Y-%m-%d", advisory.expires_on)
             .with_context(|| format!("invalid expiry for {}", advisory.id))?;
         if today > expires_on {
             bail!(
@@ -3167,7 +3168,7 @@ fn provision_local_agent_api_key(db_path: &Path, key: &str) -> Result<()> {
         );
     }
 
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let sql = format!(
         "BEGIN IMMEDIATE; \
          DELETE FROM api_keys WHERE name = '{LOCAL_AGENT_API_KEY_NAME}' AND key_hash != X'{key_hash}'; \
@@ -3577,7 +3578,7 @@ fn run_deploy_local(ctx: &TaskContext, args: DeployLocalArgs) -> Result<()> {
         fs::create_dir_all(&backup_dir)?;
         let backup = backup_dir.join(format!(
             "weaver.toml.{}",
-            Utc::now().format("%Y%m%d-%H%M%S")
+            stamp::for_file(&stamp::utc_now())
         ));
         fs::copy(&config_file, backup)?;
         let mut backups = fs::read_dir(&backup_dir)?
