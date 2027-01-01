@@ -381,12 +381,13 @@ pub enum TorrentPortMappingStateGql {
 }
 
 impl TorrentPortMappingStateGql {
-    /// The state a gateway's last word on a mapping gives it.
-    pub fn of(external_port: Option<u16>, error: Option<&str>) -> Self {
-        match (external_port, error) {
+    /// The state a gateway's last word on a mapping gives it, `failed` when
+    /// that word was an error.
+    pub fn of(external_port: Option<u16>, failed: bool) -> Self {
+        match (external_port, failed) {
             (Some(_), _) => Self::Mapped,
-            (None, Some(_)) => Self::Failed,
-            (None, None) => Self::Removed,
+            (None, true) => Self::Failed,
+            (None, false) => Self::Removed,
         }
     }
 }
@@ -417,7 +418,7 @@ impl From<PortMapped> for TorrentPortMappingGql {
     fn from(mapped: PortMapped) -> Self {
         let error = mapped.error.as_ref().map(ToString::to_string);
         Self {
-            state: TorrentPortMappingStateGql::of(mapped.external_port, error.as_deref()),
+            state: TorrentPortMappingStateGql::of(mapped.external_port, error.is_some()),
             mapper: match mapped.transport {
                 PortmapTransport::Upnp => PortMapperGql::Upnp,
                 PortmapTransport::NatPmp => PortMapperGql::NatPmp,
@@ -1791,19 +1792,19 @@ mod tests {
     #[test]
     fn a_port_mapping_state_follows_its_port_and_error() {
         assert_eq!(
-            TorrentPortMappingStateGql::of(Some(51413), None),
+            TorrentPortMappingStateGql::of(Some(51413), false),
             TorrentPortMappingStateGql::Mapped
         );
         assert_eq!(
-            TorrentPortMappingStateGql::of(Some(51413), Some("renewal refused")),
+            TorrentPortMappingStateGql::of(Some(51413), true),
             TorrentPortMappingStateGql::Mapped
         );
         assert_eq!(
-            TorrentPortMappingStateGql::of(None, Some("no such entry in array")),
+            TorrentPortMappingStateGql::of(None, true),
             TorrentPortMappingStateGql::Failed
         );
         assert_eq!(
-            TorrentPortMappingStateGql::of(None, None),
+            TorrentPortMappingStateGql::of(None, false),
             TorrentPortMappingStateGql::Removed
         );
     }
