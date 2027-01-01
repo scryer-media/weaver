@@ -11,28 +11,26 @@ export type DuplicateSubmissionStatus =
   | "IDEMPOTENCY_CONFLICT"
   | "FORCE_ACCEPTED";
 
+/** Whether a submission in `status` stays as it is; nothing asks for it again. */
+const DURABLE: Record<DuplicateSubmissionStatus, boolean> = {
+  ACCEPTED: true,
+  WARNED: true,
+  PAUSED: true,
+  PARKED: true,
+  BLOCKED: false,
+  IDEMPOTENT_REPLAY: true,
+  IDEMPOTENCY_CONFLICT: false,
+  FORCE_ACCEPTED: true,
+};
+
 export function submissionStatusIsDurable(
-  status: string | null | undefined,
+  status: DuplicateSubmissionStatus | null | undefined,
 ): boolean {
-  return matchesSubmissionStatus(status, [
-    "ACCEPTED",
-    "WARNED",
-    "PAUSED",
-    "PARKED",
-    "IDEMPOTENT_REPLAY",
-    "FORCE_ACCEPTED",
-  ]);
+  return status != null && (DURABLE[status] ?? false);
 }
 
 export function submissionStatusCanForceRetry(
-  status: string | null | undefined,
+  status: DuplicateSubmissionStatus | null | undefined,
 ): boolean {
-  return matchesSubmissionStatus(status, ["BLOCKED"]);
-}
-
-function matchesSubmissionStatus(
-  status: string | null | undefined,
-  candidates: DuplicateSubmissionStatus[],
-): boolean {
-  return candidates.includes(status as DuplicateSubmissionStatus);
+  return status === "BLOCKED";
 }

@@ -32,7 +32,10 @@ import {
   duplicateSubmissionInput,
   type DuplicateSubmissionMode,
 } from "@/next/features/upload/duplicate-submission";
-import { submissionStatusIsDurable } from "@/next/features/duplicates/duplicate-presentation";
+import {
+  submissionStatusIsDurable,
+  type DuplicateSubmissionStatus,
+} from "@/next/features/duplicates/duplicate-presentation";
 
 const NO_CATEGORY_VALUE = "__none__";
 
@@ -158,7 +161,7 @@ export type UploadNzbEntry = {
   displayName?: string;
   totalFiles?: number;
   totalBytes?: number;
-  submissionStatus?: string;
+  submissionStatus?: DuplicateSubmissionStatus;
   semanticDuplicate?: {
     groupId: number;
     score: number;
@@ -208,7 +211,7 @@ type SubmitStagedNzbsResponse = {
         stagedUploadId: string;
         accepted: boolean;
         retained: boolean;
-        status?: string | null;
+        status?: DuplicateSubmissionStatus | null;
         semanticDuplicate?: {
           groupId: number;
           score: number;
@@ -339,7 +342,7 @@ type SubmitResponse = {
   data?: {
     submit?: {
       accepted: boolean;
-      status: string;
+      status: DuplicateSubmissionStatus;
       message?: string | null;
     } | null;
   };
