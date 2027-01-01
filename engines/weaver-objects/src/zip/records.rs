@@ -18,6 +18,9 @@ const SPANNED: [u32; 2] = [0x0807_4b50, 0x3030_4b50];
 
 pub(crate) const LOCAL_LEN: u64 = 30;
 pub(crate) const CENTRAL_LEN: usize = 46;
+// The longest entry a directory holds: its fixed part, then a name, an extra
+// field and a comment, each as long as its two-byte length allows.
+pub(crate) const LONGEST_ENTRY: usize = CENTRAL_LEN + 3 * u16::MAX as usize;
 pub(crate) const END_LEN: u64 = 22;
 pub(crate) const LOCATOR_LEN: u64 = 20;
 pub(crate) const END64_LEN: u64 = 56;
@@ -73,6 +76,12 @@ impl End {
     // more than its bytes have room for.
     pub(crate) fn listed(&self) -> u64 {
         self.entries.min(self.size / CENTRAL_LEN as u64)
+    }
+
+    // Whether the entries it says can fill the directory, each as long as an
+    // entry can be: one longer than that holds something else.
+    pub(crate) fn filled(&self) -> bool {
+        self.size <= self.entries.saturating_mul(LONGEST_ENTRY as u64)
     }
 }
 

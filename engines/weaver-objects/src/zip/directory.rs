@@ -119,12 +119,21 @@ impl Zip {
             return self.give_up(Emit::Refuse(why), out);
         }
         // The directory is held as its bytes arrive, and its entries are
-        // read from where it is held, once all of it is in.
+        // read from where it is held, once all of it is in. One longer than
+        // its entries can fill does not read, whatever it holds, and is said
+        // damaged without being asked for. A walk from the front keeps what
+        // follows the last member all the same: it is the envelope's.
         let range = ByteRange::at(start, end.size);
-        self.bid(range);
+        let filled = end.filled();
+        if filled {
+            self.bid(range);
+        }
         if self.walk_short() {
             self.located = true;
             return;
+        }
+        if !filled {
+            return self.say_damaged(range, out);
         }
         let Some(centrals) = self
             .kept

@@ -156,6 +156,69 @@ fn a_directory_of_more_than_eight_mib_is_read_by_the_store() {
     }
 }
 
+// A directory may be as long as its entries can make it, each with the
+// longest name, extra field and comment, and no longer.
+#[test]
+fn a_directory_is_as_long_as_its_entries_can_make_it() {
+    let end = |entries, size| records::End {
+        at: 0,
+        this_disk: 0,
+        directory_disk: 0,
+        entries,
+        size,
+        offset: 0,
+        wide: false,
+    };
+    let longest = records::LONGEST_ENTRY as u64;
+    assert!(end(0, 0).filled());
+    assert!(!end(0, 1).filled());
+    assert!(end(3, 3 * longest).filled());
+    assert!(!end(3, 3 * longest + 1).filled());
+    assert!(end(u64::MAX, u64::MAX).filled());
+    // The longest directory here whose entries are real has each comment as
+    // long as one can be, and is a third of what its entries could make it.
+    let real = records::find_end(&oversized_directory()).unwrap();
+    assert!(real.size * 2 < real.entries * longest);
+}
+
+// A directory longer than its entries can fill is said damaged, and is not
+// held for it. A walk from the front says the same, over what it keeps of the
+// envelope.
+#[test]
+fn a_directory_longer_than_its_entries_can_fill_is_not_held() {
+    let original = archive();
+    let end = records::find_end(&original).unwrap();
+    let offset = end.offset as usize;
+    let (body, ending) = original.split_at(offset + end.size as usize);
+    let size = end.entries as usize * records::LONGEST_ENTRY + 1;
+    let mut bytes = body.to_vec();
+    bytes.resize(offset + size, 0);
+    bytes.extend(ending);
+    let at = bytes.len() - ending.len();
+    bytes[at + 12..at + 16].copy_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
+    for pull in [None, Some(Pull::Unseekable)] {
+        let mut owner = Owner::single(Zip::new(), bytes.clone());
+        if let Some(pull) = pull {
+            owner.pull = pull;
+        }
+        owner.frames(0, 4096);
+        owner.close(0);
+        assert_eq!(
+            owner.said,
+            vec![Emit::Damaged {
+                volume: VolumeIndex(0),
+                range: ByteRange::at(end.offset, size as u64)
+            }]
+        );
+        let (held, _) = owner.object.kept.held();
+        assert!(
+            owner.object.walking || held < 2 * records::TAIL as usize,
+            "{held} of {size} bytes held"
+        );
+        assert_eq!(owner.object.walking, pull.is_some());
+    }
+}
+
 #[test]
 fn bytes_ahead_of_the_tail_are_held_until_it_arrives() {
     let mut owner = Owner::single(Zip::new(), archive());
