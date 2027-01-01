@@ -34,7 +34,7 @@ use crate::client::{
 use crate::codec::{NntpCodec, NntpFrame, SMALL_REPLY_LENGTH};
 use crate::commands::Command;
 use crate::connection::{NntpBufferProfile, ServerConfig};
-use crate::error::{NntpError, Result};
+use crate::error::{NntpError, Result, SoftRead};
 use crate::fused_yenc::{
     FusedYencArticle, FusedYencArticleDecoder, FusedYencArticleStats, FusedYencError,
 };
@@ -1689,7 +1689,7 @@ impl BlockingNntpConnection {
     // Ask CAPABILITIES and parse the listing. `None` when the server answers
     // with anything but a listing; the connection is in step either way.
     fn request_capabilities(&mut self) -> Result<Option<Capabilities>> {
-        let budget = self.reply_budget();
+        let budget = self.reply_budget(SoftRead::CapabilityListing);
         let resp = self
             .send_command_with_active_budget(&Command::Capabilities, Some(&budget))
             .inspect_err(|error| self.poison_on_soft_timeout(error))?;
@@ -2061,7 +2061,7 @@ impl BlockingNntpConnection {
     }
 
     fn poison_on_soft_timeout(&mut self, error: &NntpError) {
-        if matches!(error, NntpError::SoftTimeout(_)) {
+        if matches!(error, NntpError::SoftTimeout { .. }) {
             if let Some(outcome) = &self.route_outcome {
                 outcome.failed();
             }
@@ -2165,8 +2165,8 @@ impl BlockingNntpConnection {
 
     // The time one small reply has, its status line and its block together.
     // It is never given more for bytes that arrive, so it is a deadline.
-    fn reply_budget(&self) -> ActiveTransferBudget {
-        ActiveTransferBudget::with_clock(self.reply_clock, self.command_timeout)
+    fn reply_budget(&self, reading: SoftRead) -> ActiveTransferBudget {
+        ActiveTransferBudget::with_clock(self.reply_clock, self.command_timeout).reading(reading)
     }
 
     // The block of a CAPABILITIES or HEAD reply, within what is left of its
@@ -2369,7 +2369,7 @@ impl BlockingNntpConnection {
                 if !pipelined {
                     self.write_probe_batch(std::iter::once(message_ids[index]), command)?;
                 }
-                let budget = self.reply_budget();
+                let budget = self.reply_budget(SoftRead::ArticleProbe);
                 let response = self
                     .read_response_with_active_budget(Some(&budget))
                     .inspect_err(|error| self.poison_on_soft_timeout(error))?;
@@ -4016,7 +4016,10 @@ fn clone_nntp_error(error: &NntpError) -> NntpError {
         NntpError::PoolExhausted => NntpError::PoolExhausted,
         NntpError::PoolShutdown => NntpError::PoolShutdown,
         NntpError::Stopped => NntpError::Stopped,
-        NntpError::SoftTimeout(seconds) => NntpError::SoftTimeout(*seconds),
+        NntpError::SoftTimeout { reading, seconds } => NntpError::SoftTimeout {
+            reading: *reading,
+            seconds: *seconds,
+        },
         NntpError::AcquireTimeout(seconds) => NntpError::AcquireTimeout(*seconds),
         NntpError::QuotaBlocked(rejection) => NntpError::QuotaBlocked(rejection.clone()),
         NntpError::BodyNotRequestedDueToQuota {
@@ -4076,7 +4079,7 @@ fn is_transient(err: &NntpError) -> bool {
             | NntpError::ServiceUnavailable
             | NntpError::TooManyConnections
             | NntpError::PoolExhausted
-            | NntpError::SoftTimeout(_)
+            | NntpError::SoftTimeout { .. }
             | NntpError::AcquireTimeout(_)
     )
 }
@@ -4093,7 +4096,7 @@ fn is_connection_error(err: &NntpError) -> bool {
             | NntpError::TooManyConnections
             | NntpError::AccessDenied
             | NntpError::GreetingAccessDenied
-            | NntpError::SoftTimeout(_)
+            | NntpError::SoftTimeout { .. }
     )
 }
 

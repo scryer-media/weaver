@@ -14,7 +14,7 @@ use std::time::{Duration, Instant};
 
 use tokio::sync::watch;
 
-use crate::error::NntpError;
+use crate::error::{NntpError, SoftRead};
 
 // Credit an idle or starved schedule may spend at once before pacing
 // resumes. It is small on purpose: a configured limit is a promise about
@@ -172,6 +172,7 @@ pub(crate) struct ActiveTransferBudget {
     deadline: Instant,
     stop: Option<Arc<AtomicBool>>,
     clock: TransferClock,
+    reading: SoftRead,
 }
 
 // Far enough that an unrepresentable deadline never expires within the life
@@ -189,6 +190,7 @@ impl ActiveTransferBudget {
             deadline: Self::deadline_from(now, limit),
             stop: None,
             clock: TransferClock::REAL,
+            reading: SoftRead::ArticleBody,
         }
     }
 
@@ -198,6 +200,12 @@ impl ActiveTransferBudget {
             clock,
             ..Self::new_at(clock.now(), limit)
         }
+    }
+
+    // The same budget for `reading` in place of an article's body.
+    pub(crate) fn reading(mut self, reading: SoftRead) -> Self {
+        self.reading = reading;
+        self
     }
 
     // The time on this budget's clock.
@@ -242,7 +250,10 @@ impl ActiveTransferBudget {
 }
 
 pub(crate) fn active_transfer_timeout(budget: &ActiveTransferBudget) -> NntpError {
-    NntpError::SoftTimeout(budget.limit().as_secs())
+    NntpError::SoftTimeout {
+        reading: budget.reading,
+        seconds: budget.limit().as_secs(),
+    }
 }
 
 pub(crate) fn active_transfer_read_timeout(
@@ -1722,7 +1733,10 @@ mod tests {
         let expired = ActiveTransferBudget::new(Duration::ZERO);
         assert!(matches!(
             active_transfer_read_timeout(command_timeout, Some(&expired)),
-            Err(NntpError::SoftTimeout(0))
+            Err(NntpError::SoftTimeout {
+                reading: SoftRead::ArticleBody,
+                seconds: 0
+            })
         ));
     }
 
@@ -1755,7 +1769,10 @@ mod tests {
         assert!(budget.remaining_at(at(43)).is_zero());
         assert!(matches!(
             active_transfer_read_timeout_at(at(43), Duration::from_secs(60), Some(&budget)),
-            Err(NntpError::SoftTimeout(15))
+            Err(NntpError::SoftTimeout {
+                reading: SoftRead::ArticleBody,
+                seconds: 15
+            })
         ));
 
         let unbounded = ActiveTransferBudget::new(Duration::MAX);

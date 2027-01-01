@@ -105,7 +105,10 @@ fn every_failure() -> Vec<NntpError> {
         NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
-        NntpError::SoftTimeout(15),
+        NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 15,
+        },
         NntpError::Route(Arc::new(weaver_tunnel::pipe::DialError::Egress(
             std::io::Error::other("leg down"),
         ))),
@@ -238,7 +241,10 @@ fn a_posting_route_keeps_its_path_failures_to_itself() {
         NntpError::from(std::io::Error::from(std::io::ErrorKind::ConnectionReset)),
         NntpError::Timeout,
         NntpError::ConnectionClosed,
-        NntpError::SoftTimeout(15),
+        NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 15,
+        },
         NntpError::ServerDisconnectedMidBody,
     ] {
         let client = booking_client(&runtime, true);

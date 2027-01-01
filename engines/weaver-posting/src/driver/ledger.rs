@@ -474,7 +474,7 @@ pub(super) fn connection_fault(error: &NntpError) -> bool {
             | NntpError::ConnectionClosed
             | NntpError::ServerDisconnectedMidBody
             | NntpError::TruncatedMultilineBody
-            | NntpError::SoftTimeout(_)
+            | NntpError::SoftTimeout { .. }
     )
 }
 

@@ -71,19 +71,22 @@ fn send_block(
 }
 
 // The two requests whose replies are bounded.
-const REQUESTS: [fn(&mut BlockingNntpConnection) -> Result<()>; 2] = [
-    |conn| conn.fetch_capabilities(),
-    |conn| {
+type Request = fn(&mut BlockingNntpConnection) -> Result<()>;
+const REQUESTS: [(SoftRead, Request); 2] = [
+    (SoftRead::CapabilityListing, |conn| {
+        conn.fetch_capabilities()
+    }),
+    (SoftRead::ArticleProbe, |conn| {
         conn.probe_exists(&["<held@silver.horizon>".to_string()])
             .map(drop)
-    },
+    }),
 ];
 
 // The reply never stops arriving, so no single read ever waits: only the
 // time the whole reply has can end it.
 #[test]
 fn a_reply_that_never_ends_is_given_up_at_the_command_timeout() {
-    for request in REQUESTS {
+    for (asked, request) in REQUESTS {
         let (config, server) = spawn_server(SmallReply::Endless);
         crate::server_caps::forget(&config.host, config.port);
         let mut conn = BlockingNntpConnection::connect(&config).unwrap();
@@ -91,16 +94,34 @@ fn a_reply_that_never_ends_is_given_up_at_the_command_timeout() {
 
         let error = request(&mut conn).unwrap_err();
 
-        assert!(matches!(error, NntpError::SoftTimeout(_)), "{error:?}");
+        assert!(
+            matches!(error, NntpError::SoftTimeout { reading, .. } if reading == asked),
+            "{error:?}"
+        );
         assert!(conn.poisoned);
         drop(conn);
         server.join().unwrap();
     }
 }
 
+// What was being read changes the words of a timeout, never what it means.
+#[test]
+fn a_timeout_means_the_same_whatever_was_being_read() {
+    for reading in SoftRead::ALL {
+        let error = NntpError::SoftTimeout {
+            reading,
+            seconds: 15,
+        };
+        assert!(is_transient(&error), "{error}");
+        assert!(is_connection_error(&error), "{error}");
+        assert!(crate::pool::path_failure(&error), "{error}");
+        assert_eq!(clone_nntp_error(&error).to_string(), error.to_string());
+    }
+}
+
 #[test]
 fn a_reply_over_the_small_limit_is_refused() {
-    for request in REQUESTS {
+    for (_, request) in REQUESTS {
         let (config, server) = spawn_server(SmallReply::TooLong);
         crate::server_caps::forget(&config.host, config.port);
         let mut conn = BlockingNntpConnection::connect(&config).unwrap();

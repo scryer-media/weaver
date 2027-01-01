@@ -1682,7 +1682,7 @@ fn blocking_rustls_delayed_initial_consumes_active_budget() {
 
     assert!(matches!(
         error,
-        FusedYencError::Nntp(NntpError::SoftTimeout(_))
+        FusedYencError::Nntp(NntpError::SoftTimeout { .. })
     ));
     assert!(conn.poisoned);
     drop(conn);
@@ -1807,7 +1807,7 @@ fn blocking_s2n_delayed_initial_consumes_active_budget() {
 
     assert!(matches!(
         error,
-        FusedYencError::Nntp(NntpError::SoftTimeout(_))
+        FusedYencError::Nntp(NntpError::SoftTimeout { .. })
     ));
     assert!(conn.poisoned);
     drop(conn);
@@ -1872,7 +1872,7 @@ fn blocking_s2n_partial_tls_record_respects_active_budget() {
     let error = result.expect_err("an incomplete TLS record must not produce an article");
     assert!(matches!(
         error,
-        FusedYencError::Nntp(NntpError::SoftTimeout(_))
+        FusedYencError::Nntp(NntpError::SoftTimeout { .. })
     ));
 }
 

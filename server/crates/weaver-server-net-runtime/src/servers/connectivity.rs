@@ -136,6 +136,11 @@ pub async fn probe_server_connection(
         tls_name_mismatch_certificate_der: config.tls_name_mismatch_certificate_der.clone(),
         pipelining: weaver_nntp::PipeliningCapability::Probe,
         connect_timeout: SERVER_CONNECT_TIMEOUT,
+        // A reply's own time ends inside the setup's deadline, so a server
+        // that goes silent is reported by what it did not answer.
+        command_timeout: weaver_nntp::plan_timing::timing()
+            .command_timeout
+            .min(SERVER_CONNECT_TIMEOUT),
         ..weaver_nntp::ServerConfig::new(dialer)
     };
     match dial_blocking(&nntp_config).await {
