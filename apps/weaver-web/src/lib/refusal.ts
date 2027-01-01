@@ -12,6 +12,9 @@ export type FailedRequest = {
   }[];
 };
 
+/** The server asks for a password check first; its HTTP answers carry the same code. */
+export const REAUTH_REQUIRED = "REAUTH_REQUIRED";
+
 /** Where the sentence for a refusal's code lives in the dictionary. */
 export const refusalKey = (code: string) => `next.refusal.${code}`;
 

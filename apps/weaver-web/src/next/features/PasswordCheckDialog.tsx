@@ -4,7 +4,7 @@
 import { useRef, useState, type ReactNode } from "react";
 import { authHeaders } from "@/graphql/client";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import type { FailedRequest } from "@/lib/refusal";
+import { REAUTH_REQUIRED, type FailedRequest } from "@/lib/refusal";
 import { Dialog, DismissButton } from "../components/Dialog";
 import { PrimaryButton, TextField } from "../components/controls";
 
@@ -18,7 +18,7 @@ export type CheckedOutcome = "done" | "password";
 export function needsPasswordCheck(error: FailedRequest | undefined): boolean {
   return Boolean(
     error?.graphQLErrors.some(
-      (entry) => entry.extensions?.code === "REAUTH_REQUIRED",
+      (entry) => entry.extensions?.code === REAUTH_REQUIRED,
     ),
   );
 }
