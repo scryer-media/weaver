@@ -290,14 +290,12 @@ impl SystemQuery {
         let tier = tier_for_range(range);
 
         tokio::task::spawn_blocking(move || {
-            let history = db
-                .read_metrics_history(tier, since_epoch_sec, now_epoch_sec)
-                .map_err(|error| error.to_string())?;
-            build_metrics_history(history)
+            db.read_metrics_history(tier, since_epoch_sec, now_epoch_sec)
+                .map(build_metrics_history)
         })
         .await
         .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
-        .map_err(|error| graphql_error(RefusalCode::Internal, error))
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))
     }
     /// Data used per day by each server or category: today, this week (from
     /// Monday), this month, this year, all time and the asked range, each

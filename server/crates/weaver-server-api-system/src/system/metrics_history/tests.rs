@@ -26,8 +26,7 @@ fn build_metrics_history_returns_raw_actual_series() {
                 job_status_values: [1.0; JOB_STATUS_KEYS.len()],
             },
         ]),
-    })
-    .unwrap();
+    });
 
     assert_eq!(result.resolution_sec, 10);
     assert_eq!(result.timestamps, vec![100_000.0, 110_000.0]);
@@ -69,8 +68,7 @@ fn build_metrics_history_returns_rollup_avg_and_peak_series() {
                 sample_count: 29,
             }; JOB_STATUS_KEYS.len()],
         }]),
-    })
-    .unwrap();
+    });
 
     assert_eq!(result.resolution_sec, 300);
     assert_eq!(result.timestamps, vec![300_000.0]);

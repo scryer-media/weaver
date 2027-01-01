@@ -26,15 +26,13 @@ pub(crate) fn tier_for_range(range: MetricsHistoryRangeGql) -> MetricsHistoryTie
     }
 }
 
-pub(crate) fn build_metrics_history(
-    result: MetricsHistoryQueryResult,
-) -> Result<MetricsHistoryResult, String> {
+pub(crate) fn build_metrics_history(result: MetricsHistoryQueryResult) -> MetricsHistoryResult {
     match result.data {
         MetricsHistoryQueryData::Raw(points) => {
-            Ok(build_raw_metrics_history(result.resolution_sec, &points))
+            build_raw_metrics_history(result.resolution_sec, &points)
         }
         MetricsHistoryQueryData::Rollup(points) => {
-            Ok(build_rollup_metrics_history(result.resolution_sec, &points))
+            build_rollup_metrics_history(result.resolution_sec, &points)
         }
     }
 }
