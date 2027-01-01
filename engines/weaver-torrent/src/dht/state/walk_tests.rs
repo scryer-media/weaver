@@ -827,6 +827,50 @@ async fn test_an_announce_is_counted_and_waits_for_room() {
     assert!(times[0] - start < WINDOW);
 }
 
+// The networks a search holds against a second node are those of its list and
+// of the nodes it asked, whatever the answers name: a node too far to keep,
+// and one pushed out unasked, hold none.
+#[test]
+fn a_search_holds_no_network_of_a_node_it_neither_keeps_nor_asked() {
+    use super::{Candidates, SEARCH_CANDIDATES};
+    use crate::core::hash_id::Id20;
+    let node = |distance: u32| {
+        let mut id = [0u8; 20];
+        id[..4].copy_from_slice(&distance.to_be_bytes());
+        let [a, b, c, d] = distance.to_be_bytes();
+        let at = [0x2a, 0, 0, 0, a, b, c, d, 0, 0, 0, 0, 0, 0, 0, 1];
+        (Some(Id20::new(id)), SocketAddr::from((at, 6881)))
+    };
+    let mut search = Candidates::new(Id20::new([0; 20]));
+    // Ever closer nodes, each from a network of its own.
+    for distance in (1000..5000).rev() {
+        let (id, at) = node(distance);
+        search.offer(id, at, false);
+    }
+    assert_eq!(search.list.len(), SEARCH_CANDIDATES);
+    assert_eq!(search.prefixes.len(), SEARCH_CANDIDATES);
+    // And ever farther ones, none of them kept.
+    for distance in 5000..9000 {
+        let (id, at) = node(distance);
+        search.offer(id, at, false);
+    }
+    assert_eq!(search.prefixes.len(), SEARCH_CANDIDATES);
+    // A network of the list is still offered once, and so is one asked.
+    let (_, kept) = node(1000);
+    let (closer, _) = node(1);
+    let beside = SocketAddr::new(kept.ip(), 6882);
+    search.offer(closer, beside, false);
+    assert!(search.list.iter().all(|c| c.addr != beside));
+    let last = search.list.last_mut().unwrap();
+    last.asked = Some(0);
+    let asked = last.addr;
+    let (id, at) = node(2);
+    assert_eq!(search.offer(id, at, false).unwrap().addr, asked);
+    let (id, _) = node(3);
+    search.offer(id, SocketAddr::new(asked.ip(), 6882), false);
+    assert!(search.list.iter().all(|c| c.addr.ip() != asked.ip()));
+}
+
 // Once nothing is sent, the windows close and the map empties; the sweep
 // then rests until the next datagram.
 #[tokio::test(start_paused = true)]
