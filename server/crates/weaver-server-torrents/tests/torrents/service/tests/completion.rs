@@ -2759,6 +2759,18 @@ async fn counting_tracker(
     String,
     tokio::sync::mpsc::UnboundedReceiver<(Told, u64, u64)>,
 ) {
+    telling_tracker(peer, |event, [_, downloaded, left]| {
+        (event, downloaded, left)
+    })
+    .await
+}
+
+// `answering_tracker` telling what `read` makes of each announce it answered,
+// in order: its event, and its `uploaded`, `downloaded` and `left`.
+pub(super) async fn telling_tracker<T: Send + 'static>(
+    peer: std::net::SocketAddrV4,
+    read: fn(Told, [u64; 3]) -> T,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<T>) {
     use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2774,11 +2786,9 @@ async fn counting_tracker(
                     .filter_map(|pair| pair.split_once('='))
                     .find_map(|(key, value)| (key == name).then_some(value))
             };
-            let announce = (
-                Told::of(param("event")),
-                param("downloaded").unwrap().parse().unwrap(),
-                param("left").unwrap().parse().unwrap(),
-            );
+            let counts = ["uploaded", "downloaded", "left"]
+                .map(|name| param(name).unwrap().parse().unwrap());
+            let announce = read(Told::of(param("event")), counts);
             let mut body = b"d8:intervali1800e5:peers6:".to_vec();
             body.extend_from_slice(&peer.ip().octets());
             body.extend_from_slice(&peer.port().to_be_bytes());

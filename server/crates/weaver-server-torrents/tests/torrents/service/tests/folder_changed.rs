@@ -376,16 +376,52 @@ async fn a_torrent_weaver_moved_is_followed_where_it_went() {
 }
 
 // An exchange a recheck is the first to meet is followed by that recheck.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+// Its tracker hears the run before end, and then a start as any other: nothing
+// moved in it yet, and left what the check did not find.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_recheck_that_meets_the_exchange_follows_it() {
+    const PIECE: usize = 16_384;
+    let data: Vec<u8> = (0..4 * PIECE).map(|at| (at % 251) as u8).collect();
+    let size = data.len() as u64;
+    let files = [("set/a.bin", data.as_slice())];
+    let private = metainfo("set", &files, PIECE, true);
+    let seeds = tempfile::tempdir().unwrap();
+    let seeding = seeder(seeds.path(), &private, &files).await;
+    let std::net::SocketAddr::V4(peer) = seeding.listen_addr().unwrap() else {
+        panic!("the seeder listens on IPv4 loopback");
+    };
+    let (url, mut announces) =
+        super::completion::telling_tracker(peer, |event, counts| (event, counts)).await;
     let rig = rig(set_clock());
+    on_loopback(&rig.routes);
     rig.service.open().await.unwrap();
-    let (job_id, _) = with_every_piece(&rig).await;
-    let mut there = WHOLE;
-    there[1024..].fill(9);
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(private)))
+        .await
+        .unwrap();
+    tracked(&rig.service, job_id, &url).await;
+    while announces.recv().await.unwrap() != (Told::Completed, [0, size, 0]) {}
+    announces_answered(&rig.service, job_id).await;
+    super::unpacking::stored_complete(&rig.service, &rig.db, job_id).await;
+    recorded(&rig.service, &rig.db, job_id).await;
+    // What the check does not find stays short.
+    seeding.stop().await;
+
+    let found = PIECE as u64;
+    let mut there = data.clone();
+    there[PIECE..].fill(0xff);
     let (_, second) = exchange(&rig.service, rig.dir.path(), &[("set/set/a.bin", &there)]).await;
     rig.service.recheck(job_id).await.unwrap();
-    assert_eq!(checked(&rig.service, job_id).await, 1024);
+    assert_eq!(checked(&rig.service, job_id).await, found);
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        (Told::Stopped, [0, size, 0])
+    );
+    assert_eq!(
+        announces.recv().await.unwrap(),
+        (Told::Started, [0, 0, size - found])
+    );
     assert!(!says_changed(&rig.service.torrent(job_id).await.unwrap()));
     assert_eq!(
         leads(&rig.db, job_id),
