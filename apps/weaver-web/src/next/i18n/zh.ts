@@ -2663,6 +2663,7 @@ export const nextZh: LocaleDictionary = {
   "next.torrents.stated.COPY_FAILED": "已停止：无法复制文件的数据",
   "next.torrents.stated.LINKED_FILES": "已停止：与其他种子共用文件",
   "next.torrents.stated.LISTED_FILES": "已停止：其他种子有相同的文件",
+  "next.torrents.stated.FOLDER_CHANGED": "已停止：文件夹已更改，需要重新校验",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "等待中：正在检查其他种子是否有这些文件",
   "next.torrents.routesEmpty": "没有路由。",

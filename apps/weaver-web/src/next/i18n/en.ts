@@ -2840,6 +2840,8 @@ export const nextEn: LocaleDictionary = {
     "Stopped: files shared with another torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stopped: another torrent has the same file",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stopped: folder changed, recheck needed",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Waiting: checking if another torrent has the files",
   "next.torrents.routesEmpty": "No routes.",

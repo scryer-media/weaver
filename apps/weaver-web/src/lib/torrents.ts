@@ -627,6 +627,7 @@ export const TORRENT_STATED_REASONS = [
   "COPY_FAILED",
   "LINKED_FILES",
   "LISTED_FILES",
+  "FOLDER_CHANGED",
   "LISTERS_UNKNOWN",
 ] as const;
 

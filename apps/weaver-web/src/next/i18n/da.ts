@@ -2872,6 +2872,8 @@ export const nextDa: LocaleDictionary = {
     "Stoppet: deler filer med en anden torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stoppet: en anden torrent har samme fil",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stoppet: mappen er ændret, gentjek kræves",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Venter: undersøger, om andre har filerne",
   "next.torrents.routesEmpty": "Ingen ruter.",

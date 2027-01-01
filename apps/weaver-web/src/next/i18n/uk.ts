@@ -3012,6 +3012,8 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.stated.LINKED_FILES":
     "Зупинено: файли спільні з іншим торентом",
   "next.torrents.stated.LISTED_FILES": "Зупинено: цей файл є в іншого торента",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Зупинено: папка змінилася, потрібна повторна перевірка",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Очікування: перевірка, чи є файли в іншого торента",
   "next.torrents.routesEmpty": "Маршрутів немає.",

@@ -2833,6 +2833,8 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.stated.COPY_FAILED": "중지됨: 파일 데이터를 복사할 수 없음",
   "next.torrents.stated.LINKED_FILES": "중지됨: 다른 토렌트와 파일 공유",
   "next.torrents.stated.LISTED_FILES": "중지됨: 다른 토렌트에 같은 파일이 있음",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "중지됨: 폴더가 변경되어 다시 검사 필요",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "대기 중: 다른 토렌트에 파일이 있는지 확인 중",
   "next.torrents.routesEmpty": "경로가 없습니다.",

@@ -2691,6 +2691,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrents.stated.COPY_FAILED": "已停止：無法複製檔案的資料",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
   "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
+  "next.torrents.stated.FOLDER_CHANGED": "已停止：資料夾已變更，需要重新檢查",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "等待中：正在檢查其他種子是否有這些檔案",
   "next.torrents.routesEmpty": "沒有路由。",

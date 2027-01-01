@@ -3007,6 +3007,8 @@ export const nextRo: LocaleDictionary = {
     "Oprit: datele unui fișier nu au putut fi copiate",
   "next.torrents.stated.LINKED_FILES": "Oprit: fișiere comune cu alt torrent",
   "next.torrents.stated.LISTED_FILES": "Oprit: alt torrent are același fișier",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Oprit: dosarul s-a schimbat, trebuie reverificat",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "În așteptare: se verifică dacă alt torrent are fișierele",
   "next.torrents.routesEmpty": "Nicio rută.",

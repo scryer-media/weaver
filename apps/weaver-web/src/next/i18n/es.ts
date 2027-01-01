@@ -2948,6 +2948,8 @@ export const nextEs: LocaleDictionary = {
     "Detenido: comparte archivos con otro torrent",
   "next.torrents.stated.LISTED_FILES":
     "Detenido: otro torrent tiene el mismo archivo",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Detenido: la carpeta cambió, hay que volver a comprobar",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "En espera: comprobando si otro torrent tiene los archivos",
   "next.torrents.routesEmpty": "No hay rutas.",

@@ -2944,6 +2944,8 @@ export const nextNl: LocaleDictionary = {
     "Gestopt: deelt bestanden met een andere torrent",
   "next.torrents.stated.LISTED_FILES":
     "Gestopt: een andere torrent heeft hetzelfde bestand",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Gestopt: map gewijzigd, opnieuw controleren nodig",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Wacht: controleert of een andere torrent de bestanden heeft",
   "next.torrents.routesEmpty": "Geen routes.",

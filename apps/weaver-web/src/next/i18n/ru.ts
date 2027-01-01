@@ -2970,6 +2970,8 @@ export const nextRu: LocaleDictionary = {
     "Остановлен: файлы общие с другим торрентом",
   "next.torrents.stated.LISTED_FILES":
     "Остановлен: этот файл есть у другого торрента",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Остановлен: папка изменилась, нужна перепроверка",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Ожидание: проверка, есть ли файлы у другого торрента",
   "next.torrents.routesEmpty": "Маршрутов нет.",

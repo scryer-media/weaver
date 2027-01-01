@@ -2919,6 +2919,8 @@ export const nextSr: LocaleDictionary = {
     "Заустављен: дели датотеке са другим торентом",
   "next.torrents.stated.LISTED_FILES":
     "Заустављен: други торент има исту датотеку",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Заустављен: фасцикла је промењена, провери поново",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Чека: провера да ли други торент има датотеке",
   "next.torrents.routesEmpty": "Нема рута.",
