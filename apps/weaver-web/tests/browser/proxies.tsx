@@ -213,7 +213,9 @@ function graphql(name: string, variables: Record<string, unknown>) {
   if (name === "RouteNames") {
     return {
       data: {
-        networkFlow: { consumers: [{ key: "outbound", name: "outbound" }] },
+        networkFlow: {
+          consumers: [{ key: "outbound", name: "outbound", kind: "OUTBOUND" }],
+        },
         servers: [],
         rssFeeds: [],
         proxyProfiles: profiles.map(({ id, name }) => ({ id, name })),
