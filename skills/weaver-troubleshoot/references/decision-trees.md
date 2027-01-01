@@ -115,11 +115,11 @@ its own. Report it and stop.
    ```
 
 2. Branch:
-   - `activity` `over_limit` or `capacityPenaltyUntilEpochMs` set → the
+   - `activity` `OVER_LIMIT` or `capacityPenaltyUntilEpochMs` set → the
      provider limits connections. Not down. Suggest the operator lowers
      that server's connection count.
    - `state` `disabled` → switched off. Report.
-   - `down` true or `cooling_down` → faulting. Step 3.
+   - `down` true or `COOLING_DOWN` → faulting. Step 3.
    - High `consecutiveFailures` with zero `successCount` → it never
      connected. Step 3.
    - `prematureDeaths` rising → connections die young (network, proxy, or

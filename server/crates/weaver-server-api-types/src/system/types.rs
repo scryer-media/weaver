@@ -15,6 +15,7 @@ use weaver_server_core::operations::{
 };
 use weaver_server_core::persistence::sql_runtime::SqlEngine;
 use weaver_server_core::runtime::system_profile::StorageClass;
+use weaver_server_core::servers::latency_band::LatencyBand;
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct DirectoryBrowseEntry {
@@ -1606,22 +1607,22 @@ pub struct DiskUsage {
     pub free_bytes: u64,
 }
 
-// Whether a news server is asked first.
-weaver_server_api_core::wire_word::wire_words! {
-    ServerTier {
-        Primary => "PRIMARY",
-        Backup => "BACKUP",
-    }
+/// Whether a news server is asked first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ServerTier {
+    /// A fill server on the top priority level.
+    Primary,
+    /// Any other server: a lower level, or a backfill server.
+    Backup,
 }
 
-// How the pool holds a news server.
-weaver_server_api_core::wire_word::wire_words! {
-    ServerHealthState {
-        Healthy => "healthy",
-        Degraded => "degraded",
-        CoolingDown => "cooling_down",
-        Disabled => "disabled",
-    }
+/// How the pool holds a news server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ServerHealthState {
+    Healthy,
+    Degraded,
+    CoolingDown,
+    Disabled,
 }
 
 impl From<weaver_server_core::operations::RecordedServerState> for ServerHealthState {
@@ -1636,21 +1637,39 @@ impl From<weaver_server_core::operations::RecordedServerState> for ServerHealthS
     }
 }
 
-// What a news server is doing.
-weaver_server_api_core::wire_word::wire_words! {
-    ServerActivity {
-        Downloading => "downloading",
-        Idle => "idle",
-        Preparing => "preparing",
-        OverLimit => "over_limit",
-        CoolingDown => "cooling_down",
-        Degraded => "degraded",
-        Disabled => "disabled",
+/// What a news server is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ServerActivity {
+    Downloading,
+    Idle,
+    Preparing,
+    OverLimit,
+    CoolingDown,
+    Degraded,
+    Disabled,
+}
+
+/// How long a server takes to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "LatencyBand")]
+pub enum LatencyBandGql {
+    Good,
+    Moderate,
+    Slow,
+}
+
+impl From<LatencyBand> for LatencyBandGql {
+    fn from(band: LatencyBand) -> Self {
+        match band {
+            LatencyBand::Good => Self::Good,
+            LatencyBand::Moderate => Self::Moderate,
+            LatencyBand::Slow => Self::Slow,
+        }
     }
 }
 
 // Reduce one server's health state, holdoff and socket counts to the single
-// word `ServerHealth::activity` carries.
+// value `ServerHealth::activity` carries.
 //
 // The order matters more than any one arm: a server that is switched off, or
 // paused, or being held back by the provider is not "idle" and not "busy" —

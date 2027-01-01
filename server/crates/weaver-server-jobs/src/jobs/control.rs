@@ -19,6 +19,7 @@ use crate::jobs::model::{
     StoredState, StoredStatus,
 };
 use crate::jobs::wait_reason::WaitReason;
+use weaver_server_base::operations::latency_band::LatencyBand;
 
 pub const FINISHED_JOBS_RUNTIME_CAP: usize = 1_000;
 // What the download lanes have learned about one server's BODY transport.
@@ -30,8 +31,8 @@ pub struct ServerTransportHealth {
     pub latency_ms: Option<f64>,
     // Status-line-to-terminator wait for one article.
     pub transfer_ms: Option<f64>,
-    // "good", "moderate" or "slow"; absent until a latency is measured.
-    pub latency_band: Option<String>,
+    // Absent until a latency is measured.
+    pub latency_band: Option<LatencyBand>,
     // BODY pipelining depth in use, where 1 means sequential.
     pub pipeline_depth: u32,
     // Set while a server is held sequential after twice failing a pipelined

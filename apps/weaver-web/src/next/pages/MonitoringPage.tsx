@@ -23,6 +23,7 @@ import { StatRow } from "../components/cards";
 import {
   useNextData,
   useNextDataSelector,
+  type LatencyBand,
   type ProviderHealth,
 } from "../data/next-data";
 import { shallowEqual, useSettled } from "../data/settled";
@@ -469,7 +470,7 @@ const ProvidersSection = memo(function ProvidersSection() {
                     (provider.connectionsActive / connectionsActive) * 100,
                   )
                 : 0;
-            const degraded = provider.state !== "healthy";
+            const degraded = provider.state !== "HEALTHY";
             const sequential =
               provider.bodyPipeliningPinnedSequential ||
               provider.bodyPipelineDepth <= 1;
@@ -782,6 +783,12 @@ function EgressQuotaSection() {
   );
 }
 
+const LATENCY_BAND_LABELS: Record<LatencyBand, string> = {
+  GOOD: "metrics.serverLatencyBand.good",
+  MODERATE: "metrics.serverLatencyBand.moderate",
+  SLOW: "metrics.serverLatencyBand.slow",
+};
+
 /**
  * The hover text for a provider's BODY depth: what the number is, and the
  * latency and transfer halves the lanes derived it from when both are known.
@@ -789,7 +796,7 @@ function EgressQuotaSection() {
 function bodyDepthTitle(t: Translate, provider: ProviderHealth): string {
   const parts = [t("metrics.serverBodyDepth")];
   if (provider.bodyLatencyBand) {
-    parts.push(t(`metrics.serverLatencyBand.${provider.bodyLatencyBand}`));
+    parts.push(t(LATENCY_BAND_LABELS[provider.bodyLatencyBand]));
   }
   if (provider.bodyLatencyMs != null && provider.bodyTransferMs != null) {
     parts.push(

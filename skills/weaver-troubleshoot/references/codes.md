@@ -138,11 +138,11 @@ resumed, or for the schedule that paused it.
 
 ## News servers (`ServerHealth`)
 
-- `state`: `healthy`, `degraded`, `cooling_down`, `disabled`.
-- `activity`: `downloading`, `idle`, `preparing`, `over_limit`,
-  `cooling_down`, `degraded`, `disabled`.
+- `state`: `HEALTHY`, `DEGRADED`, `COOLING_DOWN`, `DISABLED`.
+- `activity`: `DOWNLOADING`, `IDLE`, `PREPARING`, `OVER_LIMIT`,
+  `COOLING_DOWN`, `DEGRADED`, `DISABLED`.
 - `down`: out of use (a fault or a transport cooldown). A capacity hold
-  (`over_limit`, `capacityPenaltyUntilEpochMs`) is not down.
+  (`OVER_LIMIT`, `capacityPenaltyUntilEpochMs`) is not down.
 - `failureCount`: refused, timed out, dropped or out-of-protocol requests.
   "No such article" is not a failure; it counts in `articlesNotFound`.
 - `prematureDeaths`: connections that died young, recently.

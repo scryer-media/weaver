@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use weaver_server_api_types::jobs::types::{GlobalQueueState, QueueSummary};
 
 use weaver_server_api_types::system::types::{
-    JobDownloadRate, Metrics, ProviderConnections, ProviderHoldoff, ServerActivity,
+    JobDownloadRate, LatencyBandGql, Metrics, ProviderConnections, ProviderHoldoff, ServerActivity,
     ServerHealthState, ServerTier, TorrentPresence, TorrentRates, UploadPresence,
 };
 
@@ -51,20 +51,16 @@ pub struct ServerHealth {
     pub port: u16,
     /// `host:port` label.
     pub label: String,
-    /// "PRIMARY" for every fill server on the top priority level, "BACKUP"
-    /// for every other server (lower levels and backfill servers).
     pub tier: ServerTier,
-    /// One of "healthy", "degraded", "cooling_down", "disabled".
     pub state: ServerHealthState,
-    /// What this server is doing right now, as one word a rail can lead with:
-    /// "downloading", "idle", "preparing", "over_limit", "cooling_down",
-    /// "degraded" or "disabled". A bare connection fraction reads as a fault
+    /// What this server is doing right now, as one value a rail can lead
+    /// with. A bare connection fraction reads as a fault
     /// when the pool is deliberately holding back, so the state is the
     /// headline and the counts are the detail.
     pub activity: ServerActivity,
     /// When the current activity is expected to end, if the daemon knows:
-    /// the holdoff deadline while "over_limit", the cooldown deadline while
-    /// "cooling_down". Absent for every activity that has no deadline.
+    /// the holdoff deadline while `OVER_LIMIT`, the cooldown deadline while
+    /// `COOLING_DOWN`. Absent for every activity that has no deadline.
     pub activity_until_epoch_ms: Option<u64>,
     /// Sockets currently open to this server — owned lanes, warm lanes and
     /// async pool connections alike — whether or not they carry a request.
@@ -94,8 +90,8 @@ pub struct ServerHealth {
     /// EWMA status-line-to-terminator wait for one article, in milliseconds:
     /// what the article itself costs on the wire.
     pub body_transfer_ms: Option<f64>,
-    /// "good", "moderate" or "slow" for `bodyLatencyMs`.
-    pub body_latency_band: Option<String>,
+    /// How long `bodyLatencyMs` is.
+    pub body_latency_band: Option<LatencyBandGql>,
     /// BODY pipelining depth the lanes currently run at; 1 is sequential,
     /// and a server pinned sequential always reads 1.
     pub body_pipeline_depth: u32,

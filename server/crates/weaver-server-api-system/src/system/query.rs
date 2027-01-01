@@ -944,7 +944,7 @@ async fn collect_server_health(
                 measured_latency_ms: health.measured_latency_ms(idx),
                 body_latency_ms: body.and_then(|entry| entry.latency_ms),
                 body_transfer_ms: body.and_then(|entry| entry.transfer_ms),
-                body_latency_band: body.and_then(|entry| entry.latency_band.clone()),
+                body_latency_band: body.and_then(|entry| entry.latency_band.map(Into::into)),
                 // A server the lanes have not touched yet reads as sequential
                 // rather than as a hole in the card.
                 body_pipeline_depth: body.map_or(1, |entry| entry.pipeline_depth),

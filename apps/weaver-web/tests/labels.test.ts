@@ -10,7 +10,7 @@ const words: Record<string, string> = nextEn;
 const t = (key: string) => words[key] ?? key;
 
 test("a news server's state is told by its label, and one this page has none for as unknown", () => {
-  assert.equal(providerStateLabel(t, "healthy"), "healthy");
-  assert.equal(providerStateLabel(t, "cooling_down"), "cooling down");
+  assert.equal(providerStateLabel(t, "HEALTHY"), "healthy");
+  assert.equal(providerStateLabel(t, "COOLING_DOWN"), "cooling down");
   assert.equal(providerStateLabel(t, "resting_now"), "Unknown: resting_now");
 });

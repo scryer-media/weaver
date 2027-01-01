@@ -19,6 +19,7 @@ pub mod jobs {
 }
 pub mod operations {
     pub mod instrumentation;
+    pub mod latency_band;
     pub mod metrics;
     pub mod speed_test;
     pub mod storage;

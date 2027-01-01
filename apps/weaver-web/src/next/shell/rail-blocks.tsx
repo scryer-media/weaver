@@ -333,13 +333,13 @@ function attentionItems(
   const named = new Set(holdoffs.map((holdoff) => holdoff.label));
   for (const provider of providers) {
     const held =
-      provider.activity === "over_limit" ||
-      provider.activity === "cooling_down" ||
-      provider.activity === "disabled";
-    if (!held && provider.state === "healthy") {
+      provider.activity === "OVER_LIMIT" ||
+      provider.activity === "COOLING_DOWN" ||
+      provider.activity === "DISABLED";
+    if (!held && provider.state === "HEALTHY") {
       continue;
     }
-    if (provider.activity === "over_limit" && named.has(provider.label)) {
+    if (provider.activity === "OVER_LIMIT" && named.has(provider.label)) {
       continue;
     }
     const activity = providerActivityLabel(provider, t, now);
@@ -356,10 +356,10 @@ function attentionItems(
       // Nothing the failure counters say explains a provider-side refusal, so
       // that one row carries the cause instead.
       meta:
-        provider.activity === "over_limit"
+        provider.activity === "OVER_LIMIT"
           ? (activity.cause ?? failures)
           : failures,
-      color: provider.activity === "disabled" ? WV.error : WV.warn,
+      color: provider.activity === "DISABLED" ? WV.error : WV.warn,
     });
   }
 
