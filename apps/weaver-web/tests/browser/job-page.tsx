@@ -11,7 +11,7 @@ import { TranslateContext } from "@/lib/context/translate-context";
 import { translateDictionary } from "@/lib/i18n";
 import en from "@/lib/i18n/locales/en";
 import type { GraphqlJobData } from "@/lib/job-types";
-import type { Egress, NetworkRoute } from "@/lib/networking";
+import { keyKind, type Egress, type NetworkRoute } from "@/lib/networking";
 import type { ProxyProfile } from "@/lib/proxies";
 import { NextDataContext, type NextData } from "@/next/data/next-data";
 import { nextEn } from "@/next/i18n/en";
@@ -337,6 +337,7 @@ const leg = (
 ) => ({
   ...route.legs[0]!,
   consumer,
+  consumerKind: keyKind(consumer)!,
   position: 0,
   target: open,
   open,

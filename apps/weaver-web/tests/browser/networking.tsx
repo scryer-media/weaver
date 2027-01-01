@@ -218,6 +218,7 @@ const backup: NetworkRoute = {
 const backupLeg = {
   ...backup.legs[0]!,
   consumer: "server:2",
+  consumerKind: "SERVER",
   position: 0,
   target: 20,
   open: 8,
@@ -245,6 +246,7 @@ const held: NetworkRoute = {
 const heldLeg = {
   ...held.legs[0]!,
   consumer: "server:3",
+  consumerKind: "SERVER",
   position: 0,
   target: 0,
   open: 0,
@@ -280,6 +282,7 @@ const feed: NetworkRoute = {
 const feedLeg = {
   ...feed.legs[0]!,
   consumer: "rss:1",
+  consumerKind: "RSS",
   position: 0,
   target: 1,
   open: 1,
@@ -317,6 +320,7 @@ const outbound: NetworkRoute = {
 const outboundLeg = {
   ...outbound.legs[0]!,
   consumer: "outbound",
+  consumerKind: "OUTBOUND",
   position: 0,
   target: 1,
   open: 0,
@@ -379,6 +383,7 @@ const flowFor = (route: NetworkRoute, down: boolean): Flow => ({
     ...route.legs.map((leg, position) => ({
       ...leg,
       consumer: "server:1",
+      consumerKind: "SERVER",
       position,
       target: position === 2 || down ? 0 : ([30, 15][position] ?? 0),
       open: position === 2 || down ? 0 : ([24, 12][position] ?? 0),

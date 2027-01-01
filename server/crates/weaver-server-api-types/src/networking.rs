@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::proxies::ProxyKind;
-use graphql_turbo::{Enum, InputObject, OneofObject, Result, SimpleObject};
+use graphql_turbo::{ComplexObject, Enum, InputObject, OneofObject, Result, SimpleObject};
 use weaver_server_api_core::observability::refusal_error;
 use weaver_server_core::proxies::{self as core, NetworkRefusal};
 
@@ -207,41 +207,41 @@ impl From<core::RouteLeg> for RouteLegGql {
 }
 
 // Whether an egress carries.
-weaver_server_api_core::wire_word::wire_words! {
-    EgressHealthWord {
-        Up => "UP",
-        Down => "DOWN",
-        Unknown => "UNKNOWN",
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "EgressHealth")]
+pub enum EgressHealthWord {
+    Up,
+    Down,
+    Unknown,
 }
 
 // What one leg of a route is doing.
-weaver_server_api_core::wire_word::wire_words! {
-    LegState {
-        Up => "UP",
-        Down => "DOWN",
-        Idle => "IDLE",
-        Opening => "OPENING",
-        Probing => "PROBING",
-        Blocked => "BLOCKED",
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "NetworkLegState")]
+pub enum LegState {
+    Up,
+    Down,
+    Idle,
+    Opening,
+    Probing,
+    Blocked,
 }
 
 // What a pool makes of one of its members.
-weaver_server_api_core::wire_word::wire_words! {
-    PoolMemberState {
-        Blocked => "BLOCKED",
-        Disabled => "DISABLED",
-        Holdoff => "HOLDOFF",
-        Suspect => "SUSPECT",
-        Probing => "PROBING",
-        Pinned => "PINNED",
-        Leader => "LEADER",
-        Challenger => "CHALLENGER",
-        Failing => "FAILING",
-        Unmeasured => "UNMEASURED",
-        Healthy => "HEALTHY",
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "NetworkPoolMemberState")]
+pub enum PoolMemberState {
+    Blocked,
+    Disabled,
+    Holdoff,
+    Suspect,
+    Probing,
+    Pinned,
+    Leader,
+    Challenger,
+    Failing,
+    Unmeasured,
+    Healthy,
 }
 
 impl From<weaver_nntp::candidate_plan::CandidateState> for PoolMemberState {
@@ -262,12 +262,12 @@ impl From<weaver_nntp::candidate_plan::CandidateState> for PoolMemberState {
 }
 
 // What a leg's ladder makes of one of its rungs.
-weaver_server_api_core::wire_word::wire_words! {
-    RungStateWord {
-        Standby => "STANDBY",
-        Failing => "FAILING",
-        Cooldown => "COOLDOWN",
-    }
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+#[graphql(name = "NetworkRungState")]
+pub enum RungStateWord {
+    Standby,
+    Failing,
+    Cooldown,
 }
 
 impl From<core::RungState> for RungStateWord {
@@ -517,8 +517,13 @@ impl NetworkConsumerKind {
 }
 
 #[derive(Clone, PartialEq, SimpleObject)]
+#[graphql(complex)]
 pub struct NetworkLegFlow {
+    /// The route's consumer, by its `NetworkConsumerFlow.key`.
     pub consumer: String,
+    // The consumer that key names, for every decision made on it.
+    #[graphql(skip)]
+    pub owner: core::Consumer,
     pub position: i32,
     pub egress_id: u32,
     pub weight: u8,
@@ -537,8 +542,17 @@ pub struct NetworkLegFlow {
     pub bytes_per_second: u64,
     pub selected_rung: Option<usize>,
     pub selected_proxy_id: Option<u32>,
+    /// Each rung of the leg's ladder, in its order.
     pub rung_states: Vec<RungStateWord>,
     pub failing_hops: Vec<NetworkFailingHop>,
+}
+
+#[ComplexObject]
+impl NetworkLegFlow {
+    /// What the route's consumer is.
+    async fn consumer_kind(&self) -> NetworkConsumerKind {
+        NetworkConsumerKind::of(self.owner).0
+    }
 }
 
 /// The first proxy hop on one of a leg's ladder rungs known to be failing.

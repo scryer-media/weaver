@@ -27,7 +27,7 @@ pub fn status_for(ctx: &Context<'_>, consumer: Consumer) -> Result<RoutingStatus
             crate::resolve::network::flow(&runtime)
                 .legs
                 .into_iter()
-                .filter(|leg| leg.consumer == consumer.key())
+                .filter(|leg| leg.owner == consumer)
                 .collect::<Vec<_>>()
         });
     let status = match ctx.data::<SchedulerHandle>()?.proxy_runtime() {

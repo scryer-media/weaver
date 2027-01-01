@@ -5,12 +5,7 @@ import { useCallback } from "react";
 import { useClient } from "urql";
 import { ROUTE_NAMES_QUERY } from "@/graphql/dns";
 import { useTranslate } from "@/lib/context/translate-context";
-import {
-  CROSS_SEED_SEARCH_CONSUMER,
-  OUTBOUND_CONSUMER,
-  SIGN_IN_CONSUMER,
-  TORRENT_DEFAULT_CONSUMER,
-} from "@/lib/networking";
+import { keyKind } from "@/lib/networking";
 import {
   refusalMessage,
   refusalNamesSomething,
@@ -61,14 +56,16 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
       );
       return refusalMessage(t, failed, {
         route: (key) => {
+          const kind = keyKind(key);
           const name = routes.get(key);
-          if (name !== undefined) return consumerName(t, key, name);
-          // Default outbound, the sign-in provider, the cross-seed search and the torrent default are named by key; any other route with no name is gone.
-          return key === OUTBOUND_CONSUMER ||
-            key === SIGN_IN_CONSUMER ||
-            key === CROSS_SEED_SEARCH_CONSUMER ||
-            key === TORRENT_DEFAULT_CONSUMER
-            ? consumerName(t, key, key)
+          if (name !== undefined)
+            return kind === null ? name : consumerName(t, kind, name);
+          // Default outbound, the sign-in provider, the cross-seed search and the torrent default are named by what they are; any other route with no name is gone.
+          return kind === "OUTBOUND" ||
+            kind === "SIGN_IN" ||
+            kind === "CROSS_SEED_SEARCH" ||
+            kind === "TORRENT_DEFAULT"
+            ? consumerName(t, kind, key)
             : t("next.networking.deletedRoute");
         },
         proxy: (id) => proxies.get(id),

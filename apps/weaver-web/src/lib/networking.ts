@@ -21,6 +21,8 @@ export type NetworkRoute = {
   failover: "REDISTRIBUTE" | "HOLD";
   dnsProfileId?: number;
 };
+/** Whether an egress carries traffic, as its last look found it. */
+export type EgressHealth = "UP" | "DOWN" | "UNKNOWN";
 export type Egress = {
   addresses?: string[];
   id: number;
@@ -33,7 +35,7 @@ export type Egress = {
   uploadBps: number | null;
   quota?: EgressQuota;
   quotaUsage?: EgressQuotaUsage | null;
-  health: string;
+  health: EgressHealth;
   reason: string | null;
 };
 export type QuotaPeriod = "ONE_TIME" | "DAILY" | "WEEKLY" | "MONTHLY";
@@ -97,14 +99,25 @@ export type ProxyPool = {
   memberIds: number[];
   enabled: boolean;
 };
+/** Where one leg of a route stands, as the daemon reports it. */
+export type LegState =
+  "UP" | "DOWN" | "IDLE" | "OPENING" | "PROBING" | "BLOCKED";
+/** What one rung of a leg's ladder is doing, as the daemon reports it. */
+export type RungState = "STANDBY" | "FAILING" | "COOLDOWN";
+/**
+ * A leg as the flow draws it: one the daemon sampled, or one of a route drawn
+ * ahead of it or from a speed test, which carries traffic or has a part taken
+ * out by hand.
+ */
 export type LegFlow = Leg & {
-  rungStates?: string[];
+  rungStates?: (RungState | "DOWN")[];
   consumer: string;
+  consumerKind: ConsumerKind;
   position: number;
   target: number;
   open: number;
   opening: number;
-  state: string;
+  state: LegState | "ACTIVE";
   reason: string | null;
   pinnedAddress: string | null;
   sourceAddress?: string | null;
@@ -131,8 +144,21 @@ export type FailingHop = {
   code: ProxyFaultCode;
   params?: unknown;
 };
+/** Where a pool's member stands on one egress, as the daemon reports it. */
+export type PoolMemberFlowState =
+  | "BLOCKED"
+  | "DISABLED"
+  | "HOLDOFF"
+  | "SUSPECT"
+  | "PROBING"
+  | "PINNED"
+  | "LEADER"
+  | "CHALLENGER"
+  | "FAILING"
+  | "UNMEASURED"
+  | "HEALTHY";
 export type PoolMemberFlow = {
-  state?: string;
+  state?: PoolMemberFlowState;
   id: number;
   open: number;
   opening: number;
@@ -222,18 +248,39 @@ export function mayReachI2p(kind: ConsumerKind): boolean {
 /** Whether a consumer is there for torrents alone: their traffic, or the search for cross-seeds. */
 export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
   isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";
-/** Default outbound's key: there is one, and it is never made or removed. */
-export const OUTBOUND_CONSUMER = "outbound";
-/** The sign-in provider's key: there is one, and it is never made or removed. */
-export const SIGN_IN_CONSUMER = "sign-in";
-/** The key of the route cross-seeds are searched for on: there is one. */
-export const CROSS_SEED_SEARCH_CONSUMER = "cross_seed_search";
-/** The default torrent route's key: there is one, like Default outbound. */
-export const TORRENT_DEFAULT_CONSUMER = "torrent:default";
-/** The key of the search for SMB servers: there is one, like Default outbound. */
-export const SHARE_DISCOVERY_CONSUMER = "share-discovery";
-/** What the key of an SMB share's route starts with, before the share's id. */
-export const SHARE_CONSUMER_PREFIX = "share:";
+/**
+ * What owns the route a key names, as a refusal's values name one; null for a
+ * key of no kind this page knows.
+ */
+export function keyKind(key: string): ConsumerKind | null {
+  switch (key) {
+    case "outbound":
+      return "OUTBOUND";
+    case "sign-in":
+      return "SIGN_IN";
+    case "cross_seed_search":
+      return "CROSS_SEED_SEARCH";
+    case "share-discovery":
+      return "SHARE_DISCOVERY";
+    case "torrent:default":
+      return "TORRENT_DEFAULT";
+    case "i2p_browsing":
+      return "I2P_BROWSING";
+  }
+  for (const [prefix, kind] of KEY_PREFIXES) {
+    if (key.startsWith(prefix)) return kind;
+  }
+  return null;
+}
+/** What a key with an id starts with, by what it names. */
+const KEY_PREFIXES: readonly (readonly [string, ConsumerKind])[] = [
+  ["server:", "SERVER"],
+  ["post:", "SERVER_POSTING"],
+  ["rss:", "RSS"],
+  ["share:", "SHARE"],
+  ["torrent:category:", "TORRENT_CATEGORY"],
+  ["torrent:tracker:", "TORRENT_TRACKER"],
+];
 export const directLeg = (): Leg => ({
   egressId: 0,
   weight: 100,

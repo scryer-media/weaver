@@ -58,11 +58,15 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         rung,
         proxy_id,
         reason: format!("no handshake from proxy {proxy_id}"),
-        code: "WIREGUARD_NO_HANDSHAKE",
+        code: crate::proxies::ProxyFaultCodeGql::WireGuardNoHandshake,
         params: graphql_turbo::Json(weaver_json::Map::new()),
     };
+    let owner = weaver_server_core::proxies::Consumer::Torrent(
+        weaver_server_core::proxies::TorrentScope::Default,
+    );
     let leg = |failing_hops| NetworkLegFlow {
-        consumer: "torrent:default".into(),
+        consumer: owner.key(),
+        owner,
         position: 0,
         egress_id: 0,
         weight: 100,

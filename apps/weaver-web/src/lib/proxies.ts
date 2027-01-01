@@ -116,8 +116,10 @@ export function routeFields(policy: RoutingPolicy) {
     ? { routing: blockedRouting }
     : { route: routeInput(route) };
 }
+/** Where a route stands as a whole. */
+export type RoutingStateWord = "IDLE" | "PROXY" | "DIRECT" | "BLOCKED";
 export type RoutingStatus = {
-  state: string;
+  state: RoutingStateWord;
   selectedProxyId: number | null;
   failures: {
     proxyId: number;

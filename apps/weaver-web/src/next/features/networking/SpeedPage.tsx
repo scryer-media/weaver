@@ -48,6 +48,7 @@ import {
   StatusMark,
   stateColor,
   stateLabel,
+  type FlowState,
 } from "./presentation";
 import { RoutePlanView, type LiveLeg } from "./RouteView";
 import {
@@ -78,7 +79,7 @@ const rateLabel = (bytesPerSecond: number) => {
 };
 
 /** A run's status as the networking screens draw a state. */
-const RUN_STATE: Record<SpeedTestRun["status"], string> = {
+const RUN_STATE: Record<SpeedTestRun["status"], FlowState> = {
   RUNNING: "PROBING",
   COMPLETED: "UP",
   CANCELLED: "HOLD",
@@ -237,13 +238,13 @@ function runEndpoint(
   const { bandwidth, usenet, torrent } = run.request;
   if (usenet) {
     return {
-      title: consumerName(t, run.consumer, run.consumerName),
+      title: consumerName(t, run.consumerKind, run.consumerName),
       detail: `${t("next.networking.speed.usenet")} · ${nzbLabel(t, usenet)}`,
     };
   }
   if (torrent) {
     return {
-      title: consumerName(t, run.consumer, run.consumerName),
+      title: consumerName(t, run.consumerKind, run.consumerName),
       detail: t("next.networking.speed.kindTorrent", {
         seconds: torrent.maxDurationSeconds,
       }),
@@ -505,10 +506,11 @@ function RunDetail({
       key="flow"
       consumer={{
         key: run.consumer,
-        name: consumerName(t, run.consumer, run.consumerName),
+        name: consumerName(t, run.consumerKind, run.consumerName),
         cap: run.tested.legs.reduce((sum, leg) => sum + leg.target, 0),
-        kind,
+        kind: run.consumerKind,
       }}
+      cards={kind !== undefined}
       route={route}
       targets={run.tested.legs.map((leg) => leg.target)}
       legDown={run.tested.legs.map((leg) => leg.down)}
@@ -985,7 +987,7 @@ export function SpeedPage({
       rows: shown.map((run) => {
         const result = run.result;
         const startedAt = new Date(run.startedAt);
-        const owner = consumerName(t, run.consumer, run.consumerName);
+        const owner = consumerName(t, run.consumerKind, run.consumerName);
         return {
           id: String(run.id),
           searchText: `${owner} ${run.kind}`,

@@ -270,6 +270,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             };
             legs.push(NetworkLegFlow {
                 consumer: route.consumer.key(),
+                owner: route.consumer,
                 position: allocation.position as i32,
                 egress_id: leg.definition.egress_id,
                 weight: leg.definition.weight,
@@ -302,7 +303,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                             rung,
                             proxy_id: hop.proxy,
                             reason: hop.fault.to_string(),
-                            code: hop.fault.code(),
+                            code: hop.fault.code().into(),
                             params: graphql_turbo::Json(core::fault_params(&hop.fault)),
                         })
                     })
@@ -328,6 +329,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         };
         legs.push(NetworkLegFlow {
             consumer: leg.consumer.key(),
+            owner: leg.consumer,
             position: leg.position as i32,
             egress_id: leg.definition.egress_id,
             weight: leg.definition.weight,
@@ -354,7 +356,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
     let sessions = runtime.network.torrent_traffic();
     for leg in &mut legs {
         let mut sessions_opening = 0;
-        if let Some(traffic) = sessions.get(&(leg.consumer.clone(), leg.position as usize)) {
+        if let Some(traffic) = sessions.get(&(leg.owner, leg.position as usize)) {
             let (open, opening) = traffic.connections(u64::from(leg.open), u64::from(leg.opening));
             leg.open = u16::try_from(open).unwrap_or(u16::MAX);
             leg.opening = u16::try_from(opening).unwrap_or(u16::MAX);
@@ -371,7 +373,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         .map(|(pool_id, egress_id, plan, members)| pool_flow(pool_id, egress_id, plan, members))
         .collect();
     pools.sort_by_key(|p| (p.pool_id, p.egress_id));
-    legs.sort_by_key(|leg| (leg.consumer.clone(), leg.position));
+    legs.sort_by_cached_key(|leg| (leg.consumer.clone(), leg.position));
     let (mut egresses, mut profiles, mut definitions) = runtime.network.configuration_snapshot();
     let built_in: std::collections::HashSet<_> = profiles
         .iter()

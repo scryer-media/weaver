@@ -2422,6 +2422,12 @@ enum EgressBindingKind {
 	SOURCE_ADDRESS
 }
 
+enum EgressHealth {
+	UP
+	DOWN
+	UNKNOWN
+}
+
 type EgressInterface {
 	id: Int!
 	name: String!
@@ -2437,7 +2443,7 @@ type EgressInterface {
 	Null while this Weaver is not tracking usage.
 	"""
 	quotaUsage: EgressQuotaUsageGql
-	health: String!
+	health: EgressHealth!
 	reason: String
 }
 
@@ -6272,6 +6278,9 @@ type NetworkFlow {
 }
 
 type NetworkLegFlow {
+	"""
+	The route's consumer, by its `NetworkConsumerFlow.key`.
+	"""
 	consumer: String!
 	position: Int!
 	egressId: Int!
@@ -6279,7 +6288,7 @@ type NetworkLegFlow {
 	target: Int!
 	open: Int!
 	opening: Int!
-	state: String!
+	state: NetworkLegState!
 	reason: String
 	path: LegPath!
 	pinnedAddress: String
@@ -6293,8 +6302,24 @@ type NetworkLegFlow {
 	bytesPerSecond: Int!
 	selectedRung: Int
 	selectedProxyId: Int
-	rungStates: [String!]!
+	"""
+	Each rung of the leg's ladder, in its order.
+	"""
+	rungStates: [NetworkRungState!]!
 	failingHops: [NetworkFailingHop!]!
+	"""
+	What the route's consumer is.
+	"""
+	consumerKind: NetworkConsumerKind!
+}
+
+enum NetworkLegState {
+	UP
+	DOWN
+	IDLE
+	OPENING
+	PROBING
+	BLOCKED
 }
 
 type NetworkPoolFlow {
@@ -6306,7 +6331,7 @@ type NetworkPoolFlow {
 
 type NetworkPoolMemberFlow {
 	id: Int!
-	state: String!
+	state: NetworkPoolMemberState!
 	open: Int!
 	opening: Int!
 	warmed: Boolean!
@@ -6320,6 +6345,20 @@ type NetworkPoolMemberFlow {
 	liveBytesPerSecond: Int!
 }
 
+enum NetworkPoolMemberState {
+	BLOCKED
+	DISABLED
+	HOLDOFF
+	SUSPECT
+	PROBING
+	PINNED
+	LEADER
+	CHALLENGER
+	FAILING
+	UNMEASURED
+	HEALTHY
+}
+
 type NetworkRoute {
 	consumer: String!
 	legs: [RouteLeg!]!
@@ -6329,6 +6368,12 @@ type NetworkRoute {
 	profile.
 	"""
 	dnsProfileId: Int!
+}
+
+enum NetworkRungState {
+	STANDBY
+	FAILING
+	COOLDOWN
 }
 
 type Networking {
