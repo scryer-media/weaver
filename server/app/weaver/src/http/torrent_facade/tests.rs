@@ -899,6 +899,16 @@ fn every_weaver_state_maps_to_one_client_state() {
             },
             "error",
         ),
+        // So is a save folder that leads elsewhere.
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stated: Some(status::Stated::FolderChanged),
+                stop_cause: Some(status::StopCause::FolderChanged),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);
