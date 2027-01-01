@@ -1246,6 +1246,14 @@ async fn save_file_names(
     Ok(())
 }
 
+// Where the folder at `dir` leads now, for the row of the torrent whose files
+// are in it.
+fn leads_to(dir: &str) -> Option<String> {
+    super::service::recorded_folder(&Location::from_text(dir))
+}
+
+// The values of `TORRENT_COLUMNS` but the last, `resolved_dir`, which is read
+// off the disk as the row is written.
 fn torrent_args(torrent: &TorrentRecord) -> Result<Vec<SqlArg>, StateError> {
     let policy_override = SeedingPolicy::kept(torrent.policy_override)
         .map(|policy| weaver_json::to_string(&policy))
@@ -1401,6 +1409,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         carried: Carried,
         owed: OwedMove,
     ) -> Result<bool, StateError>;
+    fn write_torrent_folders(&self, found: &[(JobId, String)]) -> Result<(), StateError>;
     fn set_torrent_metainfo_bytes(
         &self,
         job_id: JobId,
@@ -1802,6 +1811,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
             SqlArg::Bool(private),
             SqlArg::OptText(storage_dir.map(str::to_owned)),
             SqlArg::OptText(files_dir.map(str::to_owned)),
+            SqlArg::OptText(leads_to(base)),
             SqlArg::Bool(true),
             title,
             bare,
@@ -1847,7 +1857,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET infohash_v1 = {}, infohash_v2 = {}, name = {},
-                                     private = {}, storage_dir = {}, files_dir = {}, held_set = {},
+                                     private = {}, storage_dir = {}, files_dir = {},
+                                     resolved_dir = {}, held_set = {},
                                      title_key = {}, title_key_bare = {}
                               WHERE job_id = {}",
                             &head,
@@ -1945,7 +1956,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     fn take_up_torrent_dir(&self, job_id: JobId, dir: &str) -> Result<PathsWritten, StateError> {
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::StorageDir(dir))?);
-        let args = [SqlArg::Text(dir.to_owned()), SqlArg::I64(id)];
+        let args = [
+            SqlArg::Text(dir.to_owned()),
+            SqlArg::OptText(leads_to(dir)),
+            SqlArg::I64(id),
+        ];
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::TakeUpTorrentDir, |tx| {
@@ -1958,7 +1973,9 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     }
                     let changed = tx
                         .execute(
-                            "UPDATE torrents SET storage_dir = {}, held_set = FALSE WHERE job_id = {}",
+                            "UPDATE torrents SET storage_dir = {}, held_set = FALSE, \
+                             resolved_dir = CASE WHEN files_dir IS NULL THEN {} ELSE resolved_dir END \
+                             WHERE job_id = {}",
                             &args,
                         )
                         .await?;
@@ -1989,21 +2006,24 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::StorageDir(dir))?);
+        let leads = leads_to(dir);
         let dir = dir.to_owned();
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecordTorrentDirMove, |tx| {
-                let dir = dir.clone();
+                let (dir, leads) = (dir.clone(), leads.clone());
                 let paths = Arc::clone(&paths);
                 Box::pin(async move {
                     hold_paths_tx(tx).await?;
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET storage_dir = {}, held_set = FALSE, \
+                             resolved_dir = CASE WHEN files_dir IS NULL THEN {} ELSE resolved_dir END, \
                              move_to = CASE WHEN {} THEN NULL ELSE move_to END \
                              WHERE job_id = {}",
                             &[
                                 SqlArg::Text(dir),
+                                SqlArg::OptText(leads),
                                 SqlArg::Bool(owed == OwedMove::Done),
                                 SqlArg::I64(id),
                             ],
@@ -2015,6 +2035,55 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     carried_tx(tx, id, carried).await?;
                     replace_tx(tx, id, &paths).await?;
                     Ok(true)
+                })
+            })
+            .await
+        })
+    }
+
+    // Where the save folders of torrents with none recorded were found to lead,
+    // in bind-limit chunks, one statement a chunk. A row that has one keeps it:
+    // a move or a recheck wrote it since.
+    fn write_torrent_folders(&self, found: &[(JobId, String)]) -> Result<(), StateError> {
+        if found.is_empty() {
+            return Ok(());
+        }
+        let datastore = self.borrow().datastore();
+        // Each row binds its id and folder in the CASE and its id in the list.
+        let rows = max_rows_for_engine(datastore.engine(), 3);
+        let statements = found
+            .chunks(rows)
+            .map(|chunk| {
+                let ids = chunk
+                    .iter()
+                    .map(|(job_id, _)| stored(job_id.0))
+                    .collect::<Result<Vec<_>, StateError>>()?;
+                let mut args = Vec::with_capacity(chunk.len() * 3);
+                for (id, (_, dir)) in ids.iter().zip(chunk) {
+                    args.push(SqlArg::I64(*id));
+                    args.push(SqlArg::Text(dir.clone()));
+                }
+                args.extend(ids.into_iter().map(SqlArg::I64));
+                let cases = vec!["WHEN {} THEN {}"; chunk.len()].join(" ");
+                let among = vec!["{}"; chunk.len()].join(", ");
+                Ok((
+                    format!(
+                        "UPDATE torrents SET resolved_dir = CASE job_id {cases} END \
+                         WHERE job_id IN ({among}) AND resolved_dir IS NULL"
+                    ),
+                    args,
+                ))
+            })
+            .collect::<Result<Vec<_>, StateError>>()?;
+        let statements = Arc::new(statements);
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteTorrentFolders, |tx| {
+                let statements = Arc::clone(&statements);
+                Box::pin(async move {
+                    for (sql, args) in statements.iter() {
+                        tx.execute(sql, args).await?;
+                    }
+                    Ok(())
                 })
             })
             .await
@@ -2118,7 +2187,11 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
     fn set_torrent_files_dir(&self, job_id: JobId, dir: Option<&str>) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::FilesDir(dir))?);
-        let args = vec![SqlArg::OptText(dir.map(str::to_owned)), SqlArg::I64(id)];
+        let args = vec![
+            SqlArg::OptText(dir.map(str::to_owned)),
+            SqlArg::OptText(dir.and_then(leads_to)),
+            SqlArg::I64(id),
+        ];
         let datastore = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::SetTorrentFilesDir, |tx| {
@@ -2128,7 +2201,8 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     hold_paths_tx(tx).await?;
                     let changed = tx
                         .execute(
-                            "UPDATE torrents SET files_dir = {}, held_set = FALSE WHERE job_id = {}",
+                            "UPDATE torrents SET files_dir = {}, resolved_dir = {}, held_set = FALSE \
+                             WHERE job_id = {}",
                             &args,
                         )
                         .await?;
@@ -2513,7 +2587,15 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         }
         let job_id = torrent.job_id;
         let key = self.borrow().encryption_key().cloned();
-        let torrent_args = torrent_args(torrent)?;
+        let mut torrent_args = torrent_args(torrent)?;
+        // Last of its columns: where its folder leads as it is added.
+        torrent_args.push(SqlArg::OptText(
+            torrent
+                .files_dir
+                .as_deref()
+                .or(torrent.storage_dir.as_deref())
+                .and_then(leads_to),
+        ));
         let files = Arc::new(
             torrent
                 .metainfo
@@ -3015,6 +3097,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         } = moved;
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::FilesDir(Some(to)))?);
+        let leads = leads_to(to);
         let to = to.to_owned();
         let outputs = outputs.to_vec();
         let held = held.to_vec();
@@ -3022,18 +3105,20 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecordTorrentFilesMove, |tx| {
                 let (to, outputs, held) = (to.clone(), outputs.clone(), held.clone());
+                let leads = leads.clone();
                 let paths = Arc::clone(&paths);
                 Box::pin(async move {
                     hold_paths_tx(tx).await?;
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET files_dir = {}, save_path = {}, \
-                             held_set = {}, \
+                             resolved_dir = {}, held_set = {}, \
                              move_to = CASE WHEN {} THEN NULL ELSE move_to END \
                              WHERE job_id = {}",
                             &[
                                 SqlArg::OptText(Some(to.clone())),
                                 SqlArg::OptText(Some(to)),
+                                SqlArg::OptText(leads),
                                 SqlArg::Bool(true),
                                 SqlArg::Bool(owed == OwedMove::Done),
                                 SqlArg::I64(id),

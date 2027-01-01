@@ -354,6 +354,15 @@ pub fn resolved<'a>(path: impl Into<LocationRef<'a>>) -> Location {
     canonical(path).unwrap_or_else(|| under_resolved(path))
 }
 
+// Where the folder a torrent's files are in leads, as its row keeps it: none
+// when it is not there, and for a place on a share, where no link is followed.
+pub fn recorded_folder(dir: &Location) -> Option<String> {
+    if dir.share_key().is_some() {
+        return None;
+    }
+    canonical(dir.view()).map(Location::into_text)
+}
+
 // `path`'s folder resolved, links and all, as far as it is there, and the
 // rest as given.
 fn under_resolved(path: LocationRef<'_>) -> Location {

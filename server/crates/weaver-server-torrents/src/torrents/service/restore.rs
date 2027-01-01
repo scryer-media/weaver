@@ -60,6 +60,7 @@ use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
 use weaver_server_disk::store::Location;
 use weaver_server_torrent_store::torrents::listed::{ListersUnknown, listed_by_others};
+use weaver_server_torrent_store::torrents::service::recorded_folder;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
@@ -355,6 +356,7 @@ impl TorrentService {
         let _job = JobScope::enter(job_id);
         let Making {
             files,
+            recorded,
             layout,
             tee,
             passwords,
@@ -411,6 +413,11 @@ impl TorrentService {
         } else {
             HashMap::new()
         };
+        if recorded.is_none()
+            && let Some(leads) = recorded_folder(&files)
+        {
+            self.inner.signal.folder_found(job_id, leads);
+        }
         let writes = self.inner.env.disk.writes(job_id.0, &files);
         let files = Files::new(&layout, &renamed, files)
             .map_err(|error| Unmade::Fails(UnmadeFault::Files(error)))?;
@@ -610,6 +617,7 @@ impl TorrentService {
     ) -> Option<Making> {
         Some(Making {
             files: files_dir_of(record),
+            recorded: record.resolved_dir.clone(),
             layout: Arc::clone(layout?),
             tee: super::live::unpacking(record) && !super::live::complete(record),
             passwords: torrent_archive_passwords(self.rules().of(rule_id), global),
@@ -3255,6 +3263,9 @@ enum Then {
 // tee takes.
 struct Making {
     files: Location,
+    // Where that folder led when it was last written to or checked, as the
+    // torrent's row has it.
+    recorded: Option<String>,
     layout: Arc<PieceLayout>,
     tee: bool,
     passwords: Vec<ArchivePasswordCandidate>,

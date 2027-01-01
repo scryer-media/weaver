@@ -66,6 +66,8 @@ pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_out
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_saved_peers_v156;
 pub mod torrent_private_v126;
 #[cfg(test)]
+pub(crate) mod torrent_resolved_folder_v217;
+#[cfg(test)]
 pub(crate) mod upgrade_run_failure_v213;
 pub(crate) use weaver_server_migrations::schema_migrations::tracker_hosts_v105;
 pub(crate) mod unwanted_extensions_v56;
@@ -1998,7 +2000,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 216);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 217);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

@@ -9,7 +9,7 @@ use super::live::{LeftRun, LettingGo, Live, runs_closed};
 use super::restore::Attached;
 use super::{
     ActionError, FailCause, PeerTerms, StateFault, TICK, TorrentService, ignored_of, load_of,
-    state_error,
+    locked, state_error,
 };
 use crate::jobs::JobId;
 use crate::persistence::WriteLabel;
@@ -619,6 +619,7 @@ impl TorrentService {
         // at once: a torrent reads as kept until its job is back.
         self.start_restores();
         self.ask_listers().await;
+        self.write_folders();
         self.follow_routes().await;
         // Taken after the routes are followed, whose readings take their
         // own: no reading in the tick runs from before one already kept.
@@ -682,6 +683,34 @@ impl TorrentService {
                     Ok(())
                 })
                 .await;
+        }
+    }
+
+    // Where the save folders of torrents with none on their rows lead, queued
+    // as one write. One that fails is kept for the next tick, unless a later
+    // look took its place.
+    fn write_folders(&self) {
+        let found = std::mem::take(&mut *locked(&self.inner.signal.folders));
+        if found.is_empty() {
+            return;
+        }
+        let found: Vec<(JobId, String)> = found.into_iter().collect();
+        let signal = Arc::clone(&self.inner.signal);
+        let queued = self
+            .inner
+            .db
+            .try_queue_write(WriteLabel::WriteTorrentFolders, move |db| {
+                if let Err(error) = db.write_torrent_folders(&found) {
+                    tracing::warn!(error = %error, torrents = found.len(), "could not record where torrents' save folders lead; tried again at the next tick");
+                    let mut folders = locked(&signal.folders);
+                    for (job_id, leads) in found {
+                        folders.entry(job_id).or_insert(leads);
+                    }
+                }
+                Ok(())
+            });
+        if let Err(error) = queued {
+            tracing::debug!(error = %error, "where torrents' save folders lead was not recorded; the next start looks again");
         }
     }
 

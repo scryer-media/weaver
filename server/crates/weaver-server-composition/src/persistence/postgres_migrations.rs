@@ -818,6 +818,29 @@ mod tests {
         .await;
     }
 
+    // 0217: a torrent's row and a history row take where their folder leads, and
+    // those from before have none.
+    #[tokio::test]
+    async fn postgres_0217_records_where_a_torrents_folder_leads_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::torrent_resolved_folder_v217::{
+            earlier_rows_have_no_folder_recorded, rows,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 216, |pool| async move {
+                let rows = rows("'\\x0707070707070707070707070707070707070707'::bytea");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            earlier_rows_have_no_folder_recorded(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0212: the icon of a site shown is held as last saved, and the oldest goes
     // first.
     #[tokio::test]

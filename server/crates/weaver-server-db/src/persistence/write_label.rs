@@ -300,6 +300,7 @@ WriteLabel {
     UploadTorrentLinks => "upload.torrent_links",
     VacuumInto => "vacuum_into",
     WriteJobOutline => "write_job_outline",
+    WriteTorrentFolders => "write_torrent_folders",
     WriteTorrentHistories => "write_torrent_histories",
     WriteTorrentHistory => "write_torrent_history",
     WriteTorrentSeedModes => "write_torrent_seed_modes",

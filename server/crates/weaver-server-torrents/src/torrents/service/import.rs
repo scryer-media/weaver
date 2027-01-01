@@ -298,6 +298,7 @@ impl Planned {
             save_path: add.files_dir.as_ref().map(Location::to_string),
             content_layout: Some(ContentLayout::Original),
             files_dir: None,
+            resolved_dir: None,
             seed_mode: false,
             move_to: match &add.final_dir {
                 ImportFinal::MovesTo(dir) => Some(dir.to_string()),

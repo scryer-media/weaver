@@ -3448,3 +3448,20 @@ kind = "sql"
 file = "migrations/0216_history_attribute_pair_seek/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 217
+description = "Where a torrent's save folder leads"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0217_torrent_resolved_folder/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0217_torrent_resolved_folder/postgres.sql"
+engine = "postgres"
+scope = "all"

@@ -538,6 +538,7 @@ pub async fn write_histories_completed_tx(
 ) -> Result<(), StateError> {
     let ids: Vec<i64> = lists.iter().map(|(job_id, _)| *job_id).collect();
     delete_by_job_tx(tx, "job_history_completed_files", &ids).await?;
+    keep_folders_tx(tx, &ids).await?;
     for chunk in lists.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
         tx, 3,
     )) {
@@ -580,6 +581,30 @@ pub async fn write_histories_completed_tx(
         tx.execute(
             &format!(
                 "INSERT INTO job_history_completed_files (job_id, ordinal, path) VALUES {values}"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
+}
+
+// Where the save folder of each of `ids` led, as its torrent's row has it, on
+// its history row. Written while that row is still there; a history row written
+// again once it is gone keeps what it had.
+async fn keep_folders_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<(), StateError> {
+    for chunk in ids.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
+        tx, 1,
+    )) {
+        let among = vec!["{}"; chunk.len()].join(", ");
+        let args: Vec<SqlArg> = chunk.iter().copied().map(SqlArg::I64).collect();
+        tx.execute(
+            &format!(
+                "UPDATE job_history SET completed_files_resolved = COALESCE( \
+                        (SELECT resolved_dir FROM torrents \
+                          WHERE torrents.job_id = job_history.job_id), \
+                        completed_files_resolved) \
+                  WHERE job_id IN ({among})"
             ),
             &args,
         )

@@ -654,6 +654,9 @@ pub struct Signal {
     unsure: Mutex<(BTreeSet<JobId>, Option<JobId>)>,
     // How many files pieces made whole since the last settle.
     whole: Mutex<BTreeMap<JobId, usize>>,
+    // Where the save folders of torrents whose rows have none were found to
+    // lead: written at the next tick, all in one write.
+    folders: Mutex<BTreeMap<JobId, String>>,
     // A slot or a rank moved where no pass runs: the next settle runs one.
     pub pass_wanted: AtomicBool,
     wake: Notify,
@@ -679,6 +682,11 @@ impl Signal {
     // whole ledger, not a piece.
     fn due(&self, job_id: JobId) {
         self.marked(job_id, CHECKPOINT_PIECES);
+    }
+
+    // Where the torrent's save folder leads, which its row does not have yet.
+    pub fn folder_found(&self, job_id: JobId, leads: String) {
+        locked(&self.folders).insert(job_id, leads);
     }
 
     // Its checkpoint due at the settle, with nothing for it to look at: a
@@ -788,6 +796,7 @@ impl Signal {
         self.take_no_room(job_id);
         self.take_landed(job_id);
         self.sure(job_id);
+        locked(&self.folders).remove(&job_id);
     }
 
     #[cfg(any(test, feature = "test-support"))]

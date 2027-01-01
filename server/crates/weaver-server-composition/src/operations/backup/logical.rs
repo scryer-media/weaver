@@ -1357,7 +1357,8 @@ async fn name_older_history_releases(
     Ok(())
 }
 
-// A row of an older bundle, in the columns this schema keeps it in. Column
+// A row of a bundle, in the columns this schema keeps it in, with nothing that
+// holds only on the machine it came from. Column
 // lists are mapped by the same rule, as rows of nulls.
 fn upgrade_older_row(
     table: &str,
@@ -1375,6 +1376,12 @@ fn upgrade_older_row(
     {
         // The column's older name. The step below stores the cause of it.
         row.insert("failure_cause".to_string(), class);
+    }
+    // Where a folder led is a fact of the machine the bundle was written on.
+    if table == "job_history"
+        && let Some(resolved) = row.get_mut("completed_files_resolved")
+    {
+        *resolved = JsonValue::Null;
     }
 }
 
