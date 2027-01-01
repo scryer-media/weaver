@@ -29,6 +29,7 @@ use weaver_server_core::post_processing::executor::PostProcessingMetricsSnapshot
 use weaver_server_core::post_processing::run_metrics::{
     RunStatus, ScriptMetrics, ScriptRunMetricsSnapshot,
 };
+use weaver_server_core::proxies::Consumer;
 use weaver_server_core::proxies::network_metrics::i2p::{
     Snapshot as I2pSnapshot,
     events::{Events as I2pEvents, Role as I2pRole},
@@ -2174,23 +2175,35 @@ pub(crate) fn render_network(
         .iter()
         .map(|srv| srv.server_id.as_str())
         .collect();
-    let legs: Vec<(String, String, &LegMetrics)> = metrics
+    let legs: Vec<(String, String, String, &LegMetrics)> = metrics
         .legs
         .iter()
-        .filter(|leg| {
-            leg.consumer
-                .strip_prefix("server:")
-                .or_else(|| leg.consumer.strip_prefix("post:"))
-                .is_none_or(|id| running.contains(id))
+        .filter(|leg| match leg.consumer {
+            Consumer::Server(id) | Consumer::Post(id) => running.contains(id.to_string().as_str()),
+            Consumer::Rss(_)
+            | Consumer::Outbound
+            | Consumer::SignIn
+            | Consumer::CrossSeedSearch
+            | Consumer::I2pBrowsing
+            | Consumer::Torrent(_)
+            | Consumer::Share(_)
+            | Consumer::ShareDiscovery => true,
         })
-        .map(|leg| (leg.position.to_string(), leg.egress_id.to_string(), leg))
+        .map(|leg| {
+            (
+                leg.consumer.key(),
+                leg.position.to_string(),
+                leg.egress_id.to_string(),
+                leg,
+            )
+        })
         .collect();
-    for (position, egress, leg) in &legs {
+    for (consumer, position, egress, leg) in &legs {
         for state in LegStateLabel::ALL {
             out.sample(
                 &f::NETWORK_LEG_STATE,
                 &[
-                    ("consumer", leg.consumer.as_str()),
+                    ("consumer", consumer),
                     ("position", position),
                     ("egress_id", egress),
                     ("state", state.as_str()),
@@ -2213,12 +2226,12 @@ pub(crate) fn render_network(
         (&f::NETWORK_LEG_RUNG, |l| l.rung.map(|r| r as f64)),
     ];
     for (family, value) in leg_families {
-        for (position, egress, leg) in &legs {
+        for (consumer, position, egress, leg) in &legs {
             if let Some(value) = value(leg) {
                 out.sample_f64(
                     family,
                     &[
-                        ("consumer", leg.consumer.as_str()),
+                        ("consumer", consumer),
                         ("position", position),
                         ("egress_id", egress),
                     ],
@@ -2227,14 +2240,14 @@ pub(crate) fn render_network(
             }
         }
     }
-    for (position, _, leg) in &legs {
+    for (consumer, position, _, leg) in &legs {
         for (rung, rung_state) in leg.rungs.iter().enumerate() {
             let rung = rung.to_string();
             for state in RungStateLabel::ALL {
                 out.sample(
                     &f::NETWORK_RUNG_STATE,
                     &[
-                        ("consumer", leg.consumer.as_str()),
+                        ("consumer", consumer),
                         ("position", position),
                         ("rung", &rung),
                         ("state", state.as_str()),
@@ -2820,7 +2833,7 @@ pub(crate) fn render_torrents(out: &mut Encoder, metrics: &TorrentMetrics, mode:
                 .map(|(consumer, position)| {
                     (
                         vec![
-                            ("consumer", consumer.clone()),
+                            ("consumer", consumer.key()),
                             ("position", position.to_string()),
                         ],
                         1,

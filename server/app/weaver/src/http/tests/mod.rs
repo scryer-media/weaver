@@ -1114,7 +1114,7 @@ fn sample_network() -> weaver_server_core::proxies::network_metrics::NetworkMetr
     NetworkMetricsSnapshot {
         legs: vec![
             LegMetrics {
-                consumer: "server:7".into(),
+                consumer: weaver_server_core::proxies::Consumer::Server(7),
                 position: 0,
                 egress_id: 2,
                 live: true,
@@ -1128,7 +1128,7 @@ fn sample_network() -> weaver_server_core::proxies::network_metrics::NetworkMetr
                 rungs: RungStateLabel::ALL.to_vec(),
             },
             LegMetrics {
-                consumer: "server:7".into(),
+                consumer: weaver_server_core::proxies::Consumer::Server(7),
                 position: 1,
                 egress_id: 0,
                 live: false,
@@ -1869,7 +1869,12 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         peers_established: 6,
         peers_connecting: 2,
         peer_seeders: 1,
-        leg: Some(("torrent:category:3".into(), 1)),
+        leg: Some((
+            weaver_server_core::proxies::Consumer::Torrent(
+                weaver_server_core::proxies::TorrentScope::Category(3),
+            ),
+            1,
+        )),
         fetch: None,
         seeding: SeedingSeries {
             goals: vec![

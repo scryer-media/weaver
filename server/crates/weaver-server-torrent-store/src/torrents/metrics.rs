@@ -44,6 +44,7 @@ use weaver_torrent::session_stats::snapshot::SessionStatsSnapshot;
 use weaver_torrent::{FetchPhase, Session};
 
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_net::proxies::Consumer;
 use weaver_server_settings::settings::model::Seeding;
 use weaver_server_settings::settings::model::tracker_host;
 /// A torrent's pieces: how many, how long each is, and how many verified.
@@ -388,7 +389,7 @@ pub struct TorrentSeries {
     pub peers_connecting: u32,
     pub peer_seeders: u32,
     /// The route leg its session runs on: the leg's consumer and position.
-    pub leg: Option<(String, usize)>,
+    pub leg: Option<(Consumer, usize)>,
     /// A magnet's metadata fetch, while it runs.
     pub fetch: Option<FetchPhase>,
     pub seeding: SeedingSeries,

@@ -713,9 +713,7 @@ impl Unviewed {
             peers_established: view.peers,
             peers_connecting: self.peers_connecting,
             peer_seeders: view.seeds,
-            leg: self
-                .leg
-                .map(|(consumer, position)| (consumer.key(), position)),
+            leg: self.leg,
             fetch: self.fetch,
             seeding: self.seeding,
             trackers: crate::torrents::metrics::trackers(&view.trackers, announces),

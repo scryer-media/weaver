@@ -2491,7 +2491,7 @@ fn the_encoder_groups_each_familys_lines_whatever_the_write_order() {
 fn per_server_families_stay_whole_across_servers() {
     let mut network = sample_network();
     let mut second_leg = network.legs[0].clone();
-    second_leg.consumer = "server:8".into();
+    second_leg.consumer = weaver_server_core::proxies::Consumer::Server(8);
     network.legs.push(second_leg);
     let mut second_health = sample_server_health();
     second_health.server_id = "8".into();
@@ -2542,7 +2542,7 @@ fn per_server_families_stay_whole_across_servers() {
 fn a_server_the_pool_does_not_run_sends_no_series() {
     let mut network = sample_network();
     let mut idle_leg = network.legs[0].clone();
-    idle_leg.consumer = "server:9".into();
+    idle_leg.consumer = weaver_server_core::proxies::Consumer::Server(9);
     network.legs.push(idle_leg);
     let mut idle_transfer = sample_transfer_snapshot();
     idle_transfer.stable_server_id = weaver_nntp::transfer::StableServerId(9);

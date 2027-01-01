@@ -1771,9 +1771,7 @@ fn default_torrent_leg(network: &NetworkRuntime) -> (bool, u64, u64) {
     let leg = snapshot
         .legs
         .iter()
-        .find(|leg| {
-            leg.consumer == Consumer::Torrent(TorrentScope::Default).key() && leg.position == 0
-        })
+        .find(|leg| leg.consumer == Consumer::Torrent(TorrentScope::Default) && leg.position == 0)
         .expect("the default torrent leg");
     (leg.live, leg.open, leg.opening)
 }

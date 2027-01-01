@@ -187,12 +187,12 @@ impl ServerHealth {
         if config.host != self.host || config.port != self.port {
             return Vec::new();
         }
-        let consumer = format!("server:{}", config.dialer.server);
+        let server = weaver_server_core::proxies::Consumer::Server(config.dialer.server);
         handle.proxy_runtime().map_or_default(|runtime| {
             weaver_server_api_types::resolve::network::flow(&runtime)
                 .legs
                 .into_iter()
-                .filter(|leg| leg.consumer == consumer)
+                .filter(|leg| leg.owner == server)
                 .collect()
         })
     }

@@ -875,7 +875,10 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         peers_established: 3,
         peers_connecting: 2,
         peer_seeders: 1,
-        leg: Some(("torrent:category:4".into(), 1)),
+        leg: Some((
+            crate::proxies::Consumer::Torrent(crate::proxies::TorrentScope::Category(4)),
+            1,
+        )),
         fetch: None,
         seeding: SeedingSeries {
             goals: vec![(SeedingGoal::Ratio, 2.0, 1.5)],

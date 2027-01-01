@@ -25,7 +25,7 @@ async fn a_torrent_session_on_its_legs_own_sockets_counts_on_that_leg() {
         let leg = snapshot
             .legs
             .iter()
-            .find(|leg| leg.consumer == consumer.key() && leg.position == 0)
+            .find(|leg| leg.consumer == consumer && leg.position == 0)
             .unwrap();
         (leg.live, leg.open, leg.opening, leg.bytes_per_second)
     };
