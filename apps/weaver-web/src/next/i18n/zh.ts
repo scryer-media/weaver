@@ -233,6 +233,7 @@ export const nextZh: LocaleDictionary = {
   "next.addNzb.submitOne": "添加下载",
   "next.addNzb.submitMany": "添加 {{count}} 个下载",
   "next.addNzb.unsupportedFile": "不支持此文件扩展名。",
+  "next.addNzb.tooManyWaiting": "等待添加的文件过多。",
   "next.addNzb.dropZone": "将 NZB 或 Torrent 文件拖放到此处，或点击选择",
   "next.addNzb.dropZoneNzb": "将 NZB 文件拖放到此处，或点击选择",
   "next.addNzb.status.queued": "排队中",

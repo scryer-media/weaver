@@ -252,6 +252,7 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Přetáhněte sem soubory NZB, nebo klikněte a vyberte",
   "next.addNzb.unsupportedFile": "Nepodporovaná přípona souboru.",
+  "next.addNzb.tooManyWaiting": "Na přidání už čeká příliš mnoho souborů.",
   "next.addNzb.status.queued": "ve frontě",
   "next.addNzb.status.staging": "připravuje se",
   "next.addNzb.status.staged": "připraveno",

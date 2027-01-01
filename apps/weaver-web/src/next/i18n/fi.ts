@@ -248,6 +248,7 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Pudota NZB-tiedostot tähän tai valitse napsauttamalla",
   "next.addNzb.unsupportedFile": "Tiedostopäätettä ei tueta.",
+  "next.addNzb.tooManyWaiting": "Liian monta tiedostoa odottaa jo lisäämistä.",
   "next.addNzb.status.queued": "jonossa",
   "next.addNzb.status.staging": "valmistellaan",
   "next.addNzb.status.staged": "valmisteltu",

@@ -252,6 +252,8 @@ export const nextNl: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Sleep NZB-bestanden hierheen, of klik om te kiezen",
   "next.addNzb.unsupportedFile": "Niet-ondersteunde bestandsextensie.",
+  "next.addNzb.tooManyWaiting":
+    "Er wachten al te veel bestanden om te worden toegevoegd.",
   "next.addNzb.status.queued": "in wachtrij",
   "next.addNzb.status.staging": "klaarzetten",
   "next.addNzb.status.staged": "klaargezet",

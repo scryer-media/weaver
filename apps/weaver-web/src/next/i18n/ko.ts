@@ -241,6 +241,7 @@ export const nextKo: LocaleDictionary = {
   "next.addNzb.submitOne": "다운로드 추가",
   "next.addNzb.submitMany": "다운로드 {{count}}개 추가",
   "next.addNzb.unsupportedFile": "지원하지 않는 파일 확장자입니다.",
+  "next.addNzb.tooManyWaiting": "추가 대기 중인 파일이 이미 너무 많습니다.",
   "next.addNzb.dropZone": "NZB 또는 토렌트 파일을 여기에 놓거나 클릭하여 선택",
   "next.addNzb.dropZoneNzb": "NZB 파일을 여기에 놓거나 클릭하여 선택",
   "next.addNzb.status.queued": "대기 중",

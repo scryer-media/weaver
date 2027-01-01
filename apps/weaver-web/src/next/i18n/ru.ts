@@ -250,6 +250,7 @@ export const nextRu: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Перетащите сюда файлы NZB или нажмите, чтобы выбрать",
   "next.addNzb.unsupportedFile": "Неподдерживаемое расширение файла.",
+  "next.addNzb.tooManyWaiting": "Слишком много файлов уже ожидает добавления.",
   "next.addNzb.status.queued": "в очереди",
   "next.addNzb.status.staging": "подготовка",
   "next.addNzb.status.staged": "подготовлено",

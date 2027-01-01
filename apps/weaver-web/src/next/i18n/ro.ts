@@ -257,6 +257,8 @@ export const nextRo: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Plasați aici fișiere NZB sau faceți clic pentru a alege",
   "next.addNzb.unsupportedFile": "Extensie de fișier neacceptată.",
+  "next.addNzb.tooManyWaiting":
+    "Prea multe fișiere așteaptă deja să fie adăugate.",
   "next.addNzb.status.queued": "în coadă",
   "next.addNzb.status.staging": "pregătire",
   "next.addNzb.status.staged": "pregătit",

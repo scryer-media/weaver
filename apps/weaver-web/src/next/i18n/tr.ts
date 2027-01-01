@@ -249,6 +249,7 @@ export const nextTr: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "NZB dosyalarını buraya bırakın ya da seçmek için tıklayın",
   "next.addNzb.unsupportedFile": "Desteklenmeyen dosya uzantısı.",
+  "next.addNzb.tooManyWaiting": "Eklenmeyi bekleyen çok fazla dosya var.",
   "next.addNzb.status.queued": "kuyrukta",
   "next.addNzb.status.staging": "hazırlanıyor",
   "next.addNzb.status.staged": "hazır",

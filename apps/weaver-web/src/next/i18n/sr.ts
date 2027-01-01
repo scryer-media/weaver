@@ -248,6 +248,7 @@ export const nextSr: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Превуците NZB датотеке овде или кликните да бисте изабрали",
   "next.addNzb.unsupportedFile": "Неподржана екстензија датотеке.",
+  "next.addNzb.tooManyWaiting": "Превише датотека већ чека на додавање.",
   "next.addNzb.status.queued": "у реду",
   "next.addNzb.status.staging": "припрема",
   "next.addNzb.status.staged": "припремљено",

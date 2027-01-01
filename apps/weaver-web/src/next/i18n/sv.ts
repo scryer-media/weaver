@@ -246,6 +246,8 @@ export const nextSv: LocaleDictionary = {
     "Släpp NZB- eller torrentfiler här, eller klicka för att välja",
   "next.addNzb.dropZoneNzb": "Släpp NZB-filer här, eller klicka för att välja",
   "next.addNzb.unsupportedFile": "Filändelsen stöds inte.",
+  "next.addNzb.tooManyWaiting":
+    "För många filer väntar redan på att läggas till.",
   "next.addNzb.status.queued": "i kö",
   "next.addNzb.status.staging": "förbereder",
   "next.addNzb.status.staged": "förberedd",

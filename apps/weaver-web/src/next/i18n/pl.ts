@@ -262,6 +262,7 @@ export const nextPl: LocaleDictionary = {
     "Upuść tutaj pliki NZB lub torrent albo kliknij, aby wybrać",
   "next.addNzb.dropZoneNzb": "Upuść tutaj pliki NZB albo kliknij, aby wybrać",
   "next.addNzb.unsupportedFile": "Nieobsługiwane rozszerzenie pliku.",
+  "next.addNzb.tooManyWaiting": "Zbyt wiele plików już czeka na dodanie.",
   "next.addNzb.status.queued": "w kolejce",
   "next.addNzb.status.staging": "przygotowywanie",
   "next.addNzb.status.staged": "przygotowano",

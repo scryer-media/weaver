@@ -249,6 +249,7 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.submitOne": "ダウンロードを追加",
   "next.addNzb.submitMany": "{{count}} 件のダウンロードを追加",
   "next.addNzb.unsupportedFile": "対応していないファイル拡張子です。",
+  "next.addNzb.tooManyWaiting": "追加待ちのファイルが多すぎます。",
   "next.addNzb.dropZone":
     "NZB または Torrent ファイルをここにドロップするか、クリックして選択",
   "next.addNzb.dropZoneNzb":

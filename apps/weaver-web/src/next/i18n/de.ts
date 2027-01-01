@@ -251,6 +251,8 @@ export const nextDe: LocaleDictionary = {
   "next.addNzb.submitOne": "Download hinzufügen",
   "next.addNzb.submitMany": "{{count}} Downloads hinzufügen",
   "next.addNzb.unsupportedFile": "Diese Dateiendung wird nicht unterstützt.",
+  "next.addNzb.tooManyWaiting":
+    "Es warten bereits zu viele Dateien auf das Hinzufügen.",
   "next.addNzb.dropZone":
     "NZB- oder Torrent-Dateien hier ablegen oder klicken zum Auswählen",
   "next.addNzb.dropZoneNzb":

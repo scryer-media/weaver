@@ -248,6 +248,8 @@ export const nextFr: LocaleDictionary = {
   "next.addNzb.submitOne": "Ajouter le téléchargement",
   "next.addNzb.submitMany": "Ajouter {{count}} téléchargements",
   "next.addNzb.unsupportedFile": "Extension de fichier non prise en charge.",
+  "next.addNzb.tooManyWaiting":
+    "Trop de fichiers attendent déjà d’être ajoutés.",
   "next.addNzb.dropZone":
     "Déposez des fichiers NZB ou torrent ici ou cliquez pour choisir",
   "next.addNzb.dropZoneNzb":

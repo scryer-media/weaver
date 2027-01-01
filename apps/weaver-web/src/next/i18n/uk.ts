@@ -263,6 +263,7 @@ export const nextUk: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Перетягніть сюди файли NZB або клацніть, щоб вибрати",
   "next.addNzb.unsupportedFile": "Непідтримуване розширення файлу.",
+  "next.addNzb.tooManyWaiting": "Забагато файлів уже очікує на додавання.",
   "next.addNzb.status.queued": "у черзі",
   "next.addNzb.status.staging": "підготовка",
   "next.addNzb.status.staged": "підготовлено",

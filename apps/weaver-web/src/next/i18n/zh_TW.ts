@@ -236,6 +236,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.addNzb.dropZone": "將 NZB 或 Torrent 檔案拖放到這裡，或按一下以選擇",
   "next.addNzb.dropZoneNzb": "將 NZB 檔案拖放到這裡，或按一下以選擇",
   "next.addNzb.unsupportedFile": "不支援的副檔名。",
+  "next.addNzb.tooManyWaiting": "等待新增的檔案過多。",
   "next.addNzb.status.queued": "已排入佇列",
   "next.addNzb.status.staging": "暫存中",
   "next.addNzb.status.staged": "已暫存",

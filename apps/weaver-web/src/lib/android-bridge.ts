@@ -229,17 +229,39 @@ export function subscribeDrawnAppearance(changed: () => void): () => void {
  * desktop apps' bridge hands its items here too.
  */
 
+/** How much may wait for the Add dialog: four full hand-overs. */
+export const PENDING_MAX_ITEMS = 4 * OPEN_MAX_ITEMS;
+export const PENDING_MAX_BYTES = 4 * OPEN_MAX_BYTES;
+
 let pending: OpenItem[] = [];
+let pendingBytes = 0;
+let refusedHandOvers = 0;
 const pendingListeners = new Set<() => void>();
 
 function notifyPending() {
   for (const listener of pendingListeners) listener();
 }
 
-/** Adds handed-over items to what waits for the Add dialog. */
+function heldBytes(item: OpenItem): number {
+  return item.kind === "file" ? item.bytes.byteLength : item.uri.length;
+}
+
+/**
+ * Adds handed-over items to what waits for the Add dialog. Items that would
+ * pass what may wait are refused together, and counted.
+ */
 export function queueOpenItems(items: readonly OpenItem[]) {
   if (items.length === 0) return;
-  pending = [...pending, ...items];
+  const bytes = items.reduce((total, item) => total + heldBytes(item), 0);
+  if (
+    pending.length + items.length > PENDING_MAX_ITEMS ||
+    pendingBytes + bytes > PENDING_MAX_BYTES
+  ) {
+    refusedHandOvers += 1;
+  } else {
+    pending = [...pending, ...items];
+    pendingBytes += bytes;
+  }
   notifyPending();
 }
 
@@ -253,6 +275,11 @@ export function subscribeAndroidOpen(listener: () => void): () => void {
 /** How many items are waiting. */
 export function androidOpenPending(): number {
   return pending.length;
+}
+
+/** How many hand-overs were refused because too much was waiting. */
+export function androidOpenRefused(): number {
+  return refusedHandOvers;
 }
 
 /**
@@ -271,6 +298,7 @@ export function takeAndroidOpen(): { files: File[]; link: string | null } {
   pending = pending.filter(
     (item, index) => item.kind === "link" && index !== linkIndex,
   );
+  pendingBytes = pending.reduce((total, item) => total + heldBytes(item), 0);
   notifyPending();
   return { files, link: link?.uri ?? null };
 }

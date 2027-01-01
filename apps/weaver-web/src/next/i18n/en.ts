@@ -250,6 +250,8 @@ export const nextEn: LocaleDictionary = {
   "next.addNzb.dropZone": "Drop NZB or torrent files here, or click to choose",
   "next.addNzb.dropZoneNzb": "Drop NZB files here, or click to choose",
   "next.addNzb.unsupportedFile": "Unsupported file extension.",
+  "next.addNzb.tooManyWaiting":
+    "Too many files are already waiting to be added.",
   "next.addNzb.status.queued": "queued",
   "next.addNzb.status.staging": "staging",
   "next.addNzb.status.staged": "staged",

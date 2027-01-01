@@ -250,6 +250,8 @@ export const nextEl: LocaleDictionary = {
     "Αφήστε εδώ αρχεία NZB ή torrent ή κάντε κλικ για επιλογή",
   "next.addNzb.dropZoneNzb": "Αφήστε εδώ αρχεία NZB ή κάντε κλικ για επιλογή",
   "next.addNzb.unsupportedFile": "Μη υποστηριζόμενη επέκταση αρχείου.",
+  "next.addNzb.tooManyWaiting":
+    "Πάρα πολλά αρχεία περιμένουν ήδη να προστεθούν.",
   "next.addNzb.status.queued": "σε ουρά",
   "next.addNzb.status.staging": "προετοιμασία",
   "next.addNzb.status.staged": "έτοιμο",

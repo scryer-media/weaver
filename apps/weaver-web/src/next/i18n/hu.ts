@@ -248,6 +248,7 @@ export const nextHu: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Húzza ide az NZB-fájlokat, vagy kattintson a kiválasztáshoz",
   "next.addNzb.unsupportedFile": "Nem támogatott fájlkiterjesztés.",
+  "next.addNzb.tooManyWaiting": "Már túl sok fájl vár hozzáadásra.",
   "next.addNzb.status.queued": "sorban áll",
   "next.addNzb.status.staging": "előkészítés",
   "next.addNzb.status.staged": "előkészítve",
