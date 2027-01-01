@@ -17,7 +17,7 @@ class ByteBudget(val limit: Long = DEFAULT_LIMIT) {
     /** Reads the whole stream, or throws once the allowance would be passed. */
     fun read(input: InputStream): ByteArray {
         val out = ByteArrayOutputStream()
-        val chunk = ByteArray(64 * 1024)
+        val chunk = ByteArray(CHUNK_BYTES)
         while (true) {
             val read = input.read(chunk)
             if (read < 0) break
@@ -30,5 +30,8 @@ class ByteBudget(val limit: Long = DEFAULT_LIMIT) {
 
     companion object {
         const val DEFAULT_LIMIT = 64L * 1024 * 1024
+
+        /** The most one read asks for. */
+        const val CHUNK_BYTES = 64 * 1024
     }
 }

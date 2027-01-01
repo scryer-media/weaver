@@ -13,7 +13,10 @@ import java.util.concurrent.TimeUnit
  * own. The other app answers each read and may never do so, so nothing else
  * the app does may wait behind one.
  */
-class InboundReads(maxWaiting: Int = MAX_WAITING) {
+class InboundReads(maxWaiting: Int = MAX_WAITING, val watch: SenderWatch = SenderWatch()) {
+    /** What became of a hand-over: it is read, or too many wait, or too many senders never answered. */
+    enum class Admission { TAKEN, FULL, SENDERS_STUCK }
+
     private val worker = ThreadPoolExecutor(
         1,
         1,
@@ -24,12 +27,15 @@ class InboundReads(maxWaiting: Int = MAX_WAITING) {
         ThreadPoolExecutor.AbortPolicy(),
     ).apply { allowCoreThreadTimeOut(true) }
 
-    /** False, and [read] is not run, when too many hand-overs are waiting. */
-    fun submit(read: Runnable): Boolean = try {
-        worker.execute(read)
-        true
-    } catch (_: RejectedExecutionException) {
-        false
+    /** Runs [read] only when it is [Admission.TAKEN]. */
+    fun submit(read: Runnable): Admission {
+        if (watch.exhausted) return Admission.SENDERS_STUCK
+        return try {
+            worker.execute(read)
+            Admission.TAKEN
+        } catch (_: RejectedExecutionException) {
+            Admission.FULL
+        }
     }
 
     companion object {
