@@ -478,6 +478,9 @@ export const nextRo: LocaleDictionary = {
   "next.download.reason.too_large": "Necesită prea multă memorie",
   "next.download.reason.over_machine":
     "Necesită mai multă memorie decât are acest computer",
+  "next.download.reason.unfound": "Volum lipsă",
+  "next.download.reason.scattered": "Volume în dosare diferite",
+  "next.download.reason.packed": "Livrat ca arhivă",
   "next.completed.outcome": "Rezultat",
   "next.completed.done": "Gata",
   "next.completed.freeOn": "{{size}} liber pe {{volume}}",

@@ -451,6 +451,9 @@ export const nextEn: LocaleDictionary = {
   "next.download.reason.too_large": "Needs too much memory",
   "next.download.reason.over_machine":
     "Needs more memory than this machine has",
+  "next.download.reason.unfound": "Volume missing",
+  "next.download.reason.scattered": "Volumes in different folders",
+  "next.download.reason.packed": "Delivered as an archive",
   "next.completed.outcome": "Outcome",
   "next.completed.done": "Done",
   "next.completed.freeOn": "{{size}} free on {{volume}}",

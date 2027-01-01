@@ -473,6 +473,9 @@ export const nextRu: LocaleDictionary = {
   "next.download.reason.too_large": "Требует слишком много памяти",
   "next.download.reason.over_machine":
     "Требует больше памяти, чем есть на этом компьютере",
+  "next.download.reason.unfound": "Отсутствует том",
+  "next.download.reason.scattered": "Тома в разных папках",
+  "next.download.reason.packed": "Доставлено как архив",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Завершено",
   "next.completed.freeOn": "свободно {{size}} на {{volume}}",

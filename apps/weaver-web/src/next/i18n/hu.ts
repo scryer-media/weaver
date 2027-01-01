@@ -455,6 +455,9 @@ export const nextHu: LocaleDictionary = {
   "next.download.reason.too_large": "Túl sok memóriát igényel",
   "next.download.reason.over_machine":
     "Több memóriát igényel, mint amennyi ebben a gépben van",
+  "next.download.reason.unfound": "Hiányzó kötet",
+  "next.download.reason.scattered": "Kötetek különböző mappákban",
+  "next.download.reason.packed": "Archívumként kézbesítve",
   "next.completed.outcome": "Eredmény",
   "next.completed.done": "Kész",
   "next.completed.freeOn": "{{size}} szabad · {{volume}}",

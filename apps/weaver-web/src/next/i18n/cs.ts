@@ -466,6 +466,9 @@ export const nextCs: LocaleDictionary = {
   "next.download.reason.too_large": "Vyžaduje příliš mnoho paměti",
   "next.download.reason.over_machine":
     "Vyžaduje více paměti, než má tento počítač",
+  "next.download.reason.unfound": "Chybí svazek",
+  "next.download.reason.scattered": "Svazky v různých složkách",
+  "next.download.reason.packed": "Doručeno jako archiv",
   "next.completed.outcome": "Výsledek",
   "next.completed.done": "Hotovo",
   "next.completed.freeOn": "{{size}} volno na {{volume}}",

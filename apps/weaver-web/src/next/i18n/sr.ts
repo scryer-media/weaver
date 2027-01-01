@@ -464,6 +464,9 @@ export const nextSr: LocaleDictionary = {
   "next.download.reason.too_large": "Захтева превише меморије",
   "next.download.reason.over_machine":
     "Захтева више меморије него што овај рачунар има",
+  "next.download.reason.unfound": "Недостаје део архиве",
+  "next.download.reason.scattered": "Делови архиве у различитим фасциклама",
+  "next.download.reason.packed": "Испоручено као архива",
   "next.completed.outcome": "Исход",
   "next.completed.done": "Готово",
   "next.completed.freeOn": "{{size}} слободно на {{volume}}",

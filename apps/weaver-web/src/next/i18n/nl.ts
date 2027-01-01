@@ -458,6 +458,9 @@ export const nextNl: LocaleDictionary = {
   "next.download.reason.too_large": "Vraagt te veel geheugen",
   "next.download.reason.over_machine":
     "Vraagt meer geheugen dan deze machine heeft",
+  "next.download.reason.unfound": "Volume ontbreekt",
+  "next.download.reason.scattered": "Volumes in verschillende mappen",
+  "next.download.reason.packed": "Afgeleverd als archief",
   "next.completed.outcome": "Resultaat",
   "next.completed.done": "Klaar",
   "next.completed.freeOn": "{{size}} vrij op {{volume}}",

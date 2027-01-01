@@ -452,6 +452,9 @@ export const nextTr: LocaleDictionary = {
   "next.download.reason.too_large": "Çok fazla bellek gerekiyor",
   "next.download.reason.over_machine":
     "Bu makinedekinden fazla bellek gerekiyor",
+  "next.download.reason.unfound": "Birim eksik",
+  "next.download.reason.scattered": "Birimler farklı klasörlerde",
+  "next.download.reason.packed": "Arşiv olarak teslim edildi",
   "next.completed.outcome": "Sonuç",
   "next.completed.done": "Bitiş",
   "next.completed.freeOn": "{{volume}} üzerinde {{size}} boş",

@@ -450,6 +450,9 @@ export const nextNb: LocaleDictionary = {
   "next.download.reason.too_large": "Krever for mye minne",
   "next.download.reason.over_machine":
     "Krever mer minne enn denne maskinen har",
+  "next.download.reason.unfound": "Arkivdel mangler",
+  "next.download.reason.scattered": "Arkivdeler i ulike mapper",
+  "next.download.reason.packed": "Levert som arkiv",
   "next.completed.outcome": "Utfall",
   "next.completed.done": "Ferdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",

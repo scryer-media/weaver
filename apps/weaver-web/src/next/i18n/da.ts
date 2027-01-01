@@ -446,6 +446,9 @@ export const nextDa: LocaleDictionary = {
   "next.download.reason.too_large": "Kræver for meget hukommelse",
   "next.download.reason.over_machine":
     "Kræver mere hukommelse, end denne maskine har",
+  "next.download.reason.unfound": "Arkivdel mangler",
+  "next.download.reason.scattered": "Arkivdele i forskellige mapper",
+  "next.download.reason.packed": "Leveret som arkiv",
   "next.completed.outcome": "Resultat",
   "next.completed.done": "Færdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",

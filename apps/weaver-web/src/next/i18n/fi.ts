@@ -449,6 +449,9 @@ export const nextFi: LocaleDictionary = {
   "next.download.reason.too_large": "Vaatii liikaa muistia",
   "next.download.reason.over_machine":
     "Vaatii enemmän muistia kuin tässä koneessa on",
+  "next.download.reason.unfound": "Arkiston osa puuttuu",
+  "next.download.reason.scattered": "Arkiston osat eri kansioissa",
+  "next.download.reason.packed": "Toimitettu arkistona",
   "next.completed.outcome": "Lopputulos",
   "next.completed.done": "Valmis",
   "next.completed.freeOn": "{{size}} vapaana (taltio {{volume}})",

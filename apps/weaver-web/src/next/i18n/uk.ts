@@ -503,6 +503,9 @@ export const nextUk: LocaleDictionary = {
   "next.download.reason.too_large": "Потребує забагато пам'яті",
   "next.download.reason.over_machine":
     "Потребує більше пам'яті, ніж має цей комп'ютер",
+  "next.download.reason.unfound": "Бракує тому",
+  "next.download.reason.scattered": "Томи в різних теках",
+  "next.download.reason.packed": "Доставлено як архів",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Готово",
   "next.completed.freeOn": "Вільно {{size}} на {{volume}}",

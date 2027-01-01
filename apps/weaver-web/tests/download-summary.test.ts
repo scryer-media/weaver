@@ -108,6 +108,9 @@ test("server words are named, and an unknown one passes through", () => {
   assert.equal(downloadKindLabel(t, "SEVEN_ZIP_ENGINE"), "7z");
   assert.equal(downloadOutcomeLabel(t, "IMPOSSIBLE"), "Cannot repair");
   assert.equal(giveUpReasonLabel(t, "TOO_DEEP"), "Nested too deep");
+  for (const reason of ["UNFOUND", "SCATTERED", "PACKED"]) {
+    assert.doesNotMatch(giveUpReasonLabel(t, reason), /^Unknown|^next\./);
+  }
   assert.equal(downloadKindLabel(t, "future_kind"), "Unknown: future_kind");
 });
 

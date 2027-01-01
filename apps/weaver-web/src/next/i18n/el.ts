@@ -458,6 +458,9 @@ export const nextEl: LocaleDictionary = {
   "next.download.reason.too_large": "Απαιτεί υπερβολική μνήμη",
   "next.download.reason.over_machine":
     "Απαιτεί περισσότερη μνήμη από όση έχει αυτό το μηχάνημα",
+  "next.download.reason.unfound": "Λείπει τόμος",
+  "next.download.reason.scattered": "Τόμοι σε διαφορετικούς φακέλους",
+  "next.download.reason.packed": "Παραδόθηκε ως αρχείο συμπίεσης",
   "next.completed.outcome": "Αποτέλεσμα",
   "next.completed.done": "Ολοκλήρωση",
   "next.completed.freeOn": "{{volume}}: {{size}} ελεύθερα",

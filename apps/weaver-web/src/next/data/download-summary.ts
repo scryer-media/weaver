@@ -240,11 +240,8 @@ const OUTCOME_LABELS: Record<Exclude<DownloadOutcome, "UNKNOWN">, string> = {
   UNREAD: "next.download.outcome.unread",
 };
 
-/** The reasons with no label of their own are told as unknown. */
-const REASON_LABELS: Record<
-  Exclude<GiveUpReason, "UNFOUND" | "SCATTERED" | "PACKED" | "UNKNOWN">,
-  string
-> = {
+/** A reason a later version gave is told as unknown. */
+const REASON_LABELS: Record<Exclude<GiveUpReason, "UNKNOWN">, string> = {
   COMPRESSED: "next.download.reason.compressed",
   TAIL_UNREACHABLE: "next.download.reason.tail_unreachable",
   ENCRYPTED_HEADER: "next.download.reason.encrypted_header",
@@ -260,6 +257,9 @@ const REASON_LABELS: Record<
   INVALID_ARCHIVE: "next.download.reason.invalid_archive",
   TOO_LARGE: "next.download.reason.too_large",
   OVER_MACHINE: "next.download.reason.over_machine",
+  UNFOUND: "next.download.reason.unfound",
+  SCATTERED: "next.download.reason.scattered",
+  PACKED: "next.download.reason.packed",
 };
 
 export const downloadKindLabel = (t: Translate, kind: DownloadKind) =>

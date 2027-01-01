@@ -496,6 +496,9 @@ export const nextPl: LocaleDictionary = {
   "next.download.reason.too_large": "Wymaga zbyt dużo pamięci",
   "next.download.reason.over_machine":
     "Wymaga więcej pamięci, niż ma ten komputer",
+  "next.download.reason.unfound": "Brak woluminu",
+  "next.download.reason.scattered": "Woluminy w różnych folderach",
+  "next.download.reason.packed": "Dostarczono jako archiwum",
   "next.completed.outcome": "Wynik",
   "next.completed.done": "Gotowe",
   "next.completed.freeOn": "{{size}} wolnego miejsca na {{volume}}",
