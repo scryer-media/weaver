@@ -839,8 +839,7 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
     let before = super::looked::counts();
     let mut owner = Owner::single(Zip::new(), archive);
     owner.whole(64 * 1024);
-    let (locals, opened) = super::looked::counts();
-    let (locals, opened) = (locals - before.0, opened - before.1);
+    let looked = super::looked::counts().since(before);
     no_trouble(&owner);
     assert_eq!(owner.members.len(), ENTRIES);
     for (name, bytes) in &files {
@@ -848,8 +847,8 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
         assert!(got.closed, "{name} closed");
         assert_eq!(&got.bytes, bytes, "{name}");
     }
-    assert_eq!(opened, 0);
-    assert!(locals < 3 * ENTRIES as u64, "{locals}");
+    assert_eq!(looked.opened, 0);
+    assert!(looked.locals < 3 * ENTRIES as u64, "{looked:?}");
 }
 
 // One stored member too long for its fold to survive one-byte pieces apart,
@@ -1199,4 +1198,128 @@ fn an_entry_read_whole_is_held_without_a_map() {
     owner.close(0);
     no_trouble(&owner);
     assert_eq!(maps(&owner).1, 1);
+}
+
+// Stored entries of a few bytes each, and some of none.
+fn small_files(count: usize) -> Vec<(String, Vec<u8>)> {
+    (0..count)
+        .map(|index| {
+            let length = if index % 7 == 3 { 0 } else { 1 + index % 5 };
+            (format!("f{index:05}"), payload(index as u64, length))
+        })
+        .collect()
+}
+
+fn stored_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| Entry::File(name, bytes, stored()))
+        .collect();
+    write(&entries)
+}
+
+// The same archive ended by zip64 records and the longest comment, so the
+// locator, the record it points at and the directory all lie ahead of the
+// window the end record is looked for in, and each is wanted in turn.
+fn ended_far_ahead(mut archive: Vec<u8>) -> Vec<u8> {
+    zip64_end(&mut archive, 1, |_| {});
+    let comment = archive.len() - 2;
+    archive[comment..].copy_from_slice(&u16::MAX.to_le_bytes());
+    archive.extend(vec![b'x'; usize::from(u16::MAX)]);
+    archive
+}
+
+// What walking an archive that comes in one delivery looked at, and how
+// many kept bytes the delivery was held against.
+fn walked_in_one_delivery(archive: Vec<u8>) -> (super::looked::Counts, u64) {
+    let length = archive.len() as u64;
+    let mut owner = Owner::single(Zip::new(), archive);
+    owner.pull = Pull::Unseekable;
+    owner.settle();
+    assert!(owner.object.walking);
+    let looked = super::looked::counts();
+    let compared = crate::kept::compared::count();
+    owner.deliver(0, ByteRange::new(0, length));
+    let compared = crate::kept::compared::count() - compared;
+    let looked = super::looked::counts().since(looked);
+    owner.close(0);
+    no_trouble(&owner);
+    assert!(owner.members.values().all(|got| got.closed));
+    (looked, compared)
+}
+
+// Twice the members cost no more than twice as much, and a tenth.
+fn no_faster_than_members(small: u64, large: u64) {
+    assert!(large * 10 <= small * 22, "{small}, then {large}");
+}
+
+// Every header of a walked archive is wanted after the delivery that brings
+// it: what each round holds against what is kept, and reads again of what
+// the map stands on, is what that round wanted and not the whole delivery.
+#[test]
+fn walked_headers_in_one_delivery_cost_their_own_bytes() {
+    // Enough that the directory starts ahead of the window the end record
+    // is looked for in at both sizes, and is wanted on its own.
+    const SMALL: usize = 2_000;
+    for far in [false, true] {
+        let walked = |count: usize| {
+            let archive = stored_archive(&small_files(count));
+            let archive = if far {
+                ended_far_ahead(archive)
+            } else {
+                archive
+            };
+            let length = archive.len() as u64;
+            let (looked, compared) = walked_in_one_delivery(archive);
+            // A few rounds span the delivery, whatever it holds.
+            assert!(looked.spanned < 8 * length, "{looked:?} of {length}");
+            assert!(compared < 8 * length, "{compared} of {length}");
+            assert!(looked.rechecked <= 4 * count as u64, "{looked:?}");
+            assert_eq!(looked.opened, 0);
+            assert!(looked.searched < 8, "{looked:?}");
+            (looked, compared)
+        };
+        let (small, large) = (walked(SMALL), walked(2 * SMALL));
+        no_faster_than_members(small.0.spanned, large.0.spanned);
+        no_faster_than_members(small.1, large.1);
+    }
+}
+
+// Everything an archive's members are, however it comes.
+fn ended(owner: &Owner, archive: &[u8]) -> Vec<Ended> {
+    assert_eq!(owner.posted(0).as_deref(), Some(archive));
+    owner
+        .members
+        .values()
+        .map(|got| (got.name.clone(), got.length, got.bytes.clone(), got.closed))
+        .collect()
+}
+
+#[test]
+fn a_zip_walked_in_one_delivery_in_many_and_read_from_its_directory_is_the_same() {
+    let files = small_files(60);
+    for archive in [
+        stored_archive(&files),
+        ended_far_ahead(stored_archive(&files)),
+    ] {
+        let read = |pull: Pull, frame: usize| {
+            let mut owner = Owner::single(Zip::new(), archive.clone());
+            owner.pull = pull;
+            owner.settle();
+            assert_eq!(owner.object.walking, pull == Pull::Unseekable);
+            owner.whole(frame);
+            no_trouble(&owner);
+            ended(&owner, &archive)
+        };
+        let directory = read(Pull::Moved(1), 4096);
+        let wanted: Vec<Ended> = files
+            .iter()
+            .map(|(name, bytes)| (name.clone(), Some(bytes.len() as u64), bytes.clone(), true))
+            .collect();
+        assert!(directory == wanted);
+        assert!(read(Pull::Unseekable, archive.len()) == wanted);
+        for frame in [4096, 101, 37] {
+            assert!(read(Pull::Unseekable, frame) == wanted, "{frame}");
+        }
+    }
 }

@@ -12,9 +12,11 @@
 // it joined. Wanting a range only joins pieces, which keeps every byte and
 // how it arrived. Absorbing a delivery changes kept bytes, or how they
 // arrived, only inside the delivery, and every absorb that changes anything
-// is followed by this look over the delivery's range. A range the delivery
-// does not meet therefore still reads what it read when it joined; once one
-// changes, the basis is emptied or the store gives up.
+// is followed by this look over the part absorbed: the whole delivery the
+// first time, and after that only what was wanted since, as the rest would
+// be kept as it is. A range that part does not meet therefore still reads
+// what it read when it joined; once one changes, the basis is emptied or the
+// store gives up.
 
 use std::collections::BTreeMap;
 
@@ -84,6 +86,8 @@ impl Basis {
         if met.is_empty() {
             return None;
         }
+        #[cfg(test)]
+        super::looked::rechecked(met.len());
         Some(!met.into_iter().all(|at| {
             let (basis, crc) = self.entries[at];
             kept.read(basis).is_some_and(|bytes| crc32(bytes) == crc)
