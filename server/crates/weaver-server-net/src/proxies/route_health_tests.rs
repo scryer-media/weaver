@@ -836,3 +836,66 @@ async fn a_failing_proxy_is_told_with_whether_it_worked_until_then() {
     health.egress(1, &down(LegDown::InterfaceDown));
     assert!(health.proxies_failing().is_empty());
 }
+
+// A hop that says again that it fails wakes the follower no more, and is
+// told as the one failure it is; the reason a test reads stays fresh. Each
+// turn from working or unknown wakes it once.
+#[test]
+fn a_failure_said_again_wakes_nothing() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = ProxyFault::WireGuardKeyInvalid;
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let hop = health.watcher(1, &[], 4, 1);
+    assert!(!woken());
+
+    hop.failing(&fault);
+    assert!(woken());
+    let first = health.proxies_failing()[&4];
+    for _ in 0..50 {
+        // A hop built again for the same path is the same hop.
+        health.watcher(1, &[], 4, 1).failing(&fault);
+        assert!(!woken());
+    }
+    assert_eq!(health.proxies_failing()[&4], first);
+
+    hop.working();
+    assert!(!woken());
+    hop.failing(&fault);
+    hop.failing(&fault);
+    assert!(woken());
+    assert!(!woken());
+    assert!(health.proxies_failing()[&4].worked);
+
+    // An edit makes it unknown again.
+    configure(&health, &egresses, &[wireguard(4, 2), wireguard(5, 1)]);
+    health.watcher(1, &[], 4, 2).failing(&fault);
+    assert!(woken());
+}
+
+// A failing proxy hidden by the one beneath it, or by its egress, is told
+// when what hid it works again: its own next failure would wake nothing.
+#[test]
+fn a_failing_proxy_is_told_when_what_hid_it_works() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = ProxyFault::WireGuardKeyInvalid;
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let carrier = health.watcher(1, &[], 5, 1);
+    carrier.failing(&fault);
+    health.watcher(1, &[5], 4, 1).failing(&fault);
+    assert!(woken());
+    assert!(!health.proxies_failing().contains_key(&4));
+    carrier.working();
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+
+    health.egress(1, &down(LegDown::InterfaceDown));
+    assert!(health.proxies_failing().is_empty());
+    assert!(!woken());
+    health.egress(1, &EgressHealth::Up);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+}

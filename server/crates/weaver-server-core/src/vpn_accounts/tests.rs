@@ -1249,6 +1249,44 @@ async fn a_key_that_cannot_be_had_is_asked_for_with_the_same_waits() {
     assert_eq!(r.asked(), asked);
 }
 
+// A proxy that says again and again that it fails asks the database nothing
+// more: who gives it its keys is read once, and again when a try is due or a
+// link changes. One no account gives keys costs one read as well.
+#[tokio::test(start_paused = true)]
+async fn a_failing_proxy_is_looked_up_once_until_a_try_is_due() {
+    let r = registered().await;
+    let made = r.create(&["se"]).await.unwrap();
+    r.provider.down.lock().unwrap().insert("se".into());
+    let reads = || r.service.inner.registering_reads.load(Ordering::SeqCst);
+    assert_eq!(r.service.mend_failing().await, None);
+    assert_eq!(reads(), 0);
+
+    let hop = r.hop(made[0].id).await;
+    hop.failing(&no_handshake());
+    let next = r.service.mend_failing().await.unwrap();
+    assert_eq!(reads(), 1);
+    for _ in 0..50 {
+        hop.failing(&no_handshake());
+        assert_eq!(r.service.mend_failing().await, Some(next));
+    }
+    assert_eq!(reads(), 1);
+    tokio::time::advance(next - tokio::time::Instant::now()).await;
+    let next = r.service.mend_failing().await.unwrap();
+    assert_eq!(reads(), 2);
+
+    // A new link is seen, and so is an account that went.
+    r.create(&["uk"]).await.unwrap();
+    assert_eq!(r.service.mend_failing().await, Some(next));
+    assert_eq!(r.service.mend_failing().await, Some(next));
+    assert_eq!(reads(), 3);
+    r.service.unlink(r.account.id).await.unwrap();
+    for _ in 0..50 {
+        hop.failing(&no_handshake());
+        assert_eq!(r.service.mend_failing().await, None);
+    }
+    assert_eq!(reads(), 4);
+}
+
 // Reloads the routes as the server does, then says so.
 struct Reloading {
     proxies: Arc<ProxyRuntime>,

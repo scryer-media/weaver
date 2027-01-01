@@ -7,6 +7,7 @@
 // start-up, and the daily refresh sleeps while no account is linked.
 
 use crate::Database;
+use crate::proxies::route_health::FailingProxy;
 use crate::proxies::{
     MAX_PROXY_PROFILES, NetworkRefusal, ProxiesPersistenceQueries, ProxyProfile, ProxyRuntime,
 };
@@ -129,6 +130,18 @@ enum Renew {
     NotWorking,
 }
 
+// Which linked account gives each proxy its keys, by the proxy's id: only
+// proxies of accounts that are linked, at a provider that registers keys.
+type Registering = Arc<HashMap<u32, u32>>;
+
+// `Registering` as last read, and none once an account or a link changed.
+#[derive(Default)]
+struct RegisteringRead {
+    known: Option<Registering>,
+    // Counts the changes, so a read one overtook is not kept.
+    changes: u64,
+}
+
 #[derive(Clone)]
 pub struct VpnAccountsService {
     inner: Arc<Inner>,
@@ -142,6 +155,10 @@ struct Inner {
     changed: Arc<dyn ProxiesChanged>,
     // Rung when an account is linked, so the daily refresh starts.
     wake: Notify,
+    // Kept so that a proxy failing asks the database nothing.
+    registering: Mutex<RegisteringRead>,
+    #[cfg(test)]
+    registering_reads: std::sync::atomic::AtomicUsize,
     // When each account's list was last read, in this run. Not stored: a
     // restart starts every account's day afresh rather than fetching.
     checked: Mutex<HashMap<u32, tokio::time::Instant>>,
@@ -191,6 +208,9 @@ impl VpnAccountsService {
                 http,
                 changed,
                 wake: Notify::new(),
+                registering: Mutex::default(),
+                #[cfg(test)]
+                registering_reads: Default::default(),
                 checked: Mutex::default(),
                 refreshed_ms: Mutex::default(),
                 mends: Mutex::default(),
@@ -302,6 +322,7 @@ impl VpnAccountsService {
         .await?;
         self.mark_checked(account.id);
         self.mark_refreshed(account.id);
+        self.registering_changed();
         self.inner.wake.notify_one();
         Ok(SignInStep::Done(account))
     }
@@ -344,6 +365,7 @@ impl VpnAccountsService {
             let _one = self.inner.refreshing.lock().await;
             blocking(move || db.update_vpn_account_session(account_id, &session)).await?;
         }
+        self.registering_changed();
         self.inner.wake.notify_one();
         Ok(SignInStep::Done(self.refresh(account_id).await?.account))
     }
@@ -456,9 +478,9 @@ impl VpnAccountsService {
     async fn failed(&self, account_id: u32, refusal: VpnProviderRefusal) -> StateError {
         if refusal == VpnProviderRefusal::SessionRejected {
             let db = self.inner.db.clone();
-            if let Err(error) =
-                blocking(move || db.mark_vpn_account_needs_sign_in(account_id)).await
-            {
+            let marked = blocking(move || db.mark_vpn_account_needs_sign_in(account_id)).await;
+            self.registering_changed();
+            if let Err(error) = marked {
                 return error;
             }
         }
@@ -574,7 +596,9 @@ impl VpnAccountsService {
             return Ok(Vec::new());
         }
         let db = self.inner.db.clone();
-        let saved = blocking(move || db.save_vpn_proxy_profiles(account_id, updates)).await?;
+        let saved = blocking(move || db.save_vpn_proxy_profiles(account_id, updates)).await;
+        self.registering_changed();
+        let saved = saved?;
         let ids: Vec<u32> = saved.iter().map(|profile| profile.id).collect();
         self.inner
             .changed
@@ -661,7 +685,9 @@ impl VpnAccountsService {
         // Said before it goes: a link racing the delete sees it.
         self.inner.unlinked.fetch_max(account_id, Ordering::AcqRel);
         let db = self.inner.db.clone();
-        blocking(move || db.delete_vpn_account(account_id)).await?;
+        let deleted = blocking(move || db.delete_vpn_account(account_id)).await;
+        self.registering_changed();
+        deleted?;
         self.inner
             .checked
             .lock()
@@ -737,7 +763,9 @@ impl VpnAccountsService {
             }
             db.save_vpn_proxy_profiles(account_id, made)
         })
-        .await?;
+        .await;
+        self.registering_changed();
+        let saved = saved?;
         let ids = saved.iter().map(|profile| profile.id).collect();
         self.inner
             .changed
@@ -864,25 +892,27 @@ impl VpnAccountsService {
         Some(next)
     }
 
-    // Gives a new key to each failing proxy whose provider registers them,
-    // no sooner after its last than `Mend` says, and returns when the next
-    // try is due should one still fail then. Nothing of a route is changed:
-    // one with no fallback stays down until its proxy works.
-    pub async fn mend_failing(&self) -> Option<tokio::time::Instant> {
-        let failing = self.inner.proxies.network.route_health()?.proxies_failing();
-        if failing.is_empty() {
-            return None;
-        }
+    // An account or a proxy's link changed: what was read is asked again.
+    fn registering_changed(&self) {
+        let mut read = self.inner.registering.lock().expect("registering proxies");
+        read.changes += 1;
+        read.known = None;
+    }
+
+    // Which account gives each proxy its keys, as the database says now.
+    async fn read_registering(&self) -> Result<Registering, StateError> {
+        #[cfg(test)]
+        self.inner.registering_reads.fetch_add(1, Ordering::SeqCst);
+        let changes = self
+            .inner
+            .registering
+            .lock()
+            .expect("registering proxies")
+            .changes;
         let db = self.inner.db.clone();
-        let read = blocking(move || Ok((db.list_vpn_accounts()?, db.vpn_proxy_links(None)?)));
-        let (accounts, links) = match read.await {
-            Ok(read) => read,
-            Err(error) => {
-                tracing::warn!(%error, "could not read the VPN provider accounts' proxies");
-                return Some(tokio::time::Instant::now() + MEND_AGAIN_FIRST);
-            }
-        };
-        let registering: HashSet<u32> = accounts
+        let (accounts, links) =
+            blocking(move || Ok((db.list_vpn_accounts()?, db.vpn_proxy_links(None)?))).await?;
+        let registers: HashSet<u32> = accounts
             .iter()
             .filter(|account| account.state == VpnAccountState::Linked)
             .filter(|account| {
@@ -895,41 +925,62 @@ impl VpnAccountsService {
             })
             .map(|account| account.id)
             .collect();
+        let found: Registering = Arc::new(
+            links
+                .iter()
+                .filter(|link| registers.contains(&link.account_id))
+                .map(|link| (link.proxy_id, link.account_id))
+                .collect(),
+        );
+        let mut read = self.inner.registering.lock().expect("registering proxies");
+        if read.changes == changes {
+            read.known = Some(found.clone());
+        }
+        Ok(found)
+    }
+
+    // Gives a new key to each failing proxy whose provider registers them,
+    // no sooner after its last than `Mend` says, and returns when the next
+    // try is due should one still fail then. Nothing of a route is changed:
+    // one with no fallback stays down until its proxy works. The database is
+    // read only when what it said last is out of date, or a try is due.
+    pub async fn mend_failing(&self) -> Option<tokio::time::Instant> {
+        let failing = self.inner.proxies.network.route_health()?.proxies_failing();
+        if failing.is_empty() {
+            return None;
+        }
         let now = tokio::time::Instant::now();
-        let mut next: Option<tokio::time::Instant> = None;
+        let known = self
+            .inner
+            .registering
+            .lock()
+            .expect("registering proxies")
+            .known
+            .clone();
+        if let Some(known) = known {
+            let (next, due) = self.tries_due(&failing, &known, now);
+            if due.is_empty() {
+                return next;
+            }
+        }
+        // A proxy deleted since may have left its id to another.
+        let registering = match self.read_registering().await {
+            Ok(registering) => registering,
+            Err(error) => {
+                tracing::warn!(%error, "could not read the VPN provider accounts' proxies");
+                return Some(now + MEND_AGAIN_FIRST);
+            }
+        };
+        let (_, tries) = self.tries_due(&failing, &registering, now);
         let mut due: HashMap<u32, HashSet<u32>> = HashMap::new();
         {
             let mut mends = self.inner.mends.lock().expect("mended proxies");
-            mends.retain(|_, mend| now.duration_since(mend.at) < 2 * MEND_AGAIN_MOST);
-            for link in links
-                .iter()
-                .filter(|link| registering.contains(&link.account_id))
-            {
-                let Some(failure) = failing.get(&link.proxy_id) else {
-                    continue;
-                };
-                let last = mends.get(&link.proxy_id).copied();
-                // It worked since the last try, so that try mended it.
-                let mended =
-                    last.is_some_and(|last| failure.worked && failure.since != last.failure);
-                let tries = last.filter(|_| !mended).map_or(0, |last| last.tries);
-                let mend = match last {
-                    Some(last) if (Mend { tries, ..last }).next() > now => Mend { tries, ..last },
-                    _ => {
-                        due.entry(link.account_id)
-                            .or_default()
-                            .insert(link.proxy_id);
-                        Mend {
-                            at: now,
-                            tries: tries + 1,
-                            failure: failure.since,
-                        }
-                    }
-                };
-                next = Some(next.map_or(mend.next(), |next| next.min(mend.next())));
-                mends.insert(link.proxy_id, mend);
+            for (proxy, account_id, mend) in tries {
+                mends.insert(proxy, mend);
+                due.entry(account_id).or_default().insert(proxy);
             }
         }
+        let (next, _) = self.tries_due(&failing, &registering, now);
         for (account_id, ids) in due {
             match self.mend(account_id, &ids).await {
                 Ok(renewed) => {
@@ -941,6 +992,47 @@ impl VpnAccountsService {
             }
         }
         next
+    }
+
+    // When the next try at a failing proxy of `registering` is due, and each
+    // try due at `now`: the proxy, its account, and the try to record.
+    fn tries_due(
+        &self,
+        failing: &HashMap<u32, FailingProxy>,
+        registering: &HashMap<u32, u32>,
+        now: tokio::time::Instant,
+    ) -> (Option<tokio::time::Instant>, Vec<(u32, u32, Mend)>) {
+        let mut mends = self.inner.mends.lock().expect("mended proxies");
+        mends.retain(|_, mend| now.duration_since(mend.at) < 2 * MEND_AGAIN_MOST);
+        let mut next: Option<tokio::time::Instant> = None;
+        let mut due = Vec::new();
+        for (&proxy, failure) in failing {
+            let Some(&account_id) = registering.get(&proxy) else {
+                continue;
+            };
+            let mut tries = 0;
+            if let Some(last) = mends.get_mut(&proxy) {
+                // It worked since the last try, so that try mended it.
+                if failure.worked && failure.since != last.failure {
+                    last.tries = 0;
+                }
+                if last.next() > now {
+                    next = Some(next.map_or(last.next(), |next| next.min(last.next())));
+                    continue;
+                }
+                tries = last.tries;
+            }
+            due.push((
+                proxy,
+                account_id,
+                Mend {
+                    at: now,
+                    tries: tries + 1,
+                    failure: failure.since,
+                },
+            ));
+        }
+        (next, due)
     }
 
     async fn mend(&self, account_id: u32, ids: &HashSet<u32>) -> Result<Vec<u32>, StateError> {
@@ -979,19 +1071,26 @@ impl VpnAccountsService {
             .map(|health| health.failing_told())
             .unwrap_or_default();
         tokio::spawn(async move {
+            // When the daily refresh is next due; none when it is to be asked.
+            let mut refresh = None;
             loop {
+                let asked = match refresh {
+                    Some(at) if tokio::time::Instant::now() < at => Some(at),
+                    _ => service.refresh_due().await,
+                };
+                // One ring rung before this waits is kept for it.
                 let wake = service.inner.wake.notified();
-                tokio::pin!(wake);
-                wake.as_mut().enable();
-                let Some(refresh) = service.refresh_due().await else {
+                let Some(at) = asked else {
                     wake.await;
+                    refresh = None;
                     continue;
                 };
+                refresh = Some(at);
                 let mend = service.mend_failing().await;
-                let next = mend.map_or(refresh, |mend| mend.min(refresh));
+                let next = mend.map_or(at, |mend| mend.min(at));
                 tokio::select! {
                     () = tokio::time::sleep_until(next) => {}
-                    () = wake => {}
+                    () = wake => refresh = None,
                     () = failing.notified() => {}
                 }
             }

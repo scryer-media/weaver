@@ -152,17 +152,19 @@ struct Seen {
 }
 
 struct Failure {
-    // When the hop said it, and what it said.
+    // When the hop last said it, and what it said.
     at: Instant,
     said: ProxyFault,
-    // Whether the hop worked right until then.
+    // When the hop began to fail, having worked or said nothing, and whether
+    // it worked right until then. Saying it again changes neither.
+    since: Instant,
     worked: bool,
 }
 
 // A proxy with a failing hop and none that works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FailingProxy {
-    // When its last hop to fail did.
+    // When its last hop to begin failing did.
     pub since: Instant,
     // Whether that hop worked right until then.
     pub worked: bool,
@@ -191,6 +193,14 @@ fn tell(listeners: &mut Vec<mpsc::UnboundedSender<RouteEvent>>, event: RouteEven
 }
 
 impl State {
+    // Whether a hop that is failing goes through hop `beneath`.
+    fn fails_above(&self, beneath: &HopKey) -> bool {
+        self.failed.keys().any(|hop| {
+            hop.egress == beneath.egress
+                && hop.chain.len() > beneath.chain.len()
+                && hop.chain.starts_with(&beneath.chain)
+        })
+    }
     fn egress(&self, id: u32) -> Option<&EgressInterface> {
         self.egresses.get(&id).filter(|egress| egress.enabled)
     }
@@ -391,7 +401,7 @@ pub struct RouteHealth {
     clock: Arc<dyn Clock>,
     // Woken when a down starts to wait, so the follower can sleep to it.
     rearm: Arc<Notify>,
-    // Woken when a hop fails.
+    // Woken when a hop begins to fail, or what hid one failing is gone.
     failing: Arc<Notify>,
 }
 impl RouteHealth {
@@ -577,9 +587,16 @@ impl RouteHealth {
                 waits |= state.turn_proxy(id, proxy, None, now);
             }
         }
+        // What failed on it was hidden while it was down.
+        let shown = change == RouteChange::Up
+            && was_down
+            && state.failed.keys().any(|hop| hop.egress == id);
         drop(state);
         if waits {
             self.rearm.notify_one();
+        }
+        if shown {
+            self.failing.notify_one();
         }
     }
     // Hop `hop`, built from its proxy's `revision`, works, or fails with
@@ -610,24 +627,34 @@ impl RouteHealth {
             state.failed.remove(hop);
             return;
         }
-        let worked = state.hops.insert(hop.clone(), fault.is_none()) == Some(true);
-        match fault {
-            Some(fault) => state.failed.insert(
-                hop.clone(),
-                Failure {
-                    at: now,
-                    said: fault.clone(),
-                    worked,
-                },
-            ),
-            None => state.failed.remove(hop),
+        let before = state.hops.insert(hop.clone(), fault.is_none());
+        // A failure said again is no news, and neither is one more success.
+        let told = match fault {
+            Some(fault) => {
+                let (since, worked) = match state.failed.get(hop) {
+                    Some(failure) => (failure.since, failure.worked),
+                    None => (now, before == Some(true)),
+                };
+                state.failed.insert(
+                    hop.clone(),
+                    Failure {
+                        at: now,
+                        said: fault.clone(),
+                        since,
+                        worked,
+                    },
+                );
+                before != Some(false)
+            }
+            // What fails above it was hidden while it failed too.
+            None => state.failed.remove(hop).is_some() && state.fails_above(hop),
         };
         let waits = state.turn_proxy(egress, proxy, fault, now);
         drop(state);
         if waits {
             self.rearm.notify_one();
         }
-        if fault.is_some() {
+        if told {
             self.failing.notify_one();
         }
     }
@@ -665,7 +692,9 @@ impl RouteHealth {
             .iter()
             .any(|(hop, works)| *works && hop.proxy() == proxy)
     }
-    // Woken each time a hop fails, for the one follower that mends proxies.
+    // Woken each time `proxies_failing` may name another proxy, for the one
+    // follower that mends them: a hop begins to fail, or a failing one is no
+    // longer hidden. A failure said again wakes nothing.
     pub fn failing_told(&self) -> Arc<Notify> {
         self.failing.clone()
     }
@@ -692,7 +721,7 @@ impl RouteHealth {
                 continue;
             }
             let last = FailingProxy {
-                since: failure.at,
+                since: failure.since,
                 worked: failure.worked,
             };
             let seen = failing.entry(hop.proxy()).or_insert(last);
