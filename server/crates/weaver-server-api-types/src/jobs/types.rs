@@ -326,16 +326,16 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
     }
 }
 
-// Why an item asks for attention.
-weaver_server_api_core::wire_word::wire_words! {
-    AttentionCode {
-        JobFailed => "JOB_FAILED",
-        Attention => "ATTENTION",
-        WaitingForVolumes => "WAITING_FOR_VOLUMES",
-        AwaitingRepair => "AWAITING_REPAIR",
-        UnhealthyArticles => "UNHEALTHY_ARTICLES",
-        Cancelled => "CANCELLED",
-    }
+/// Why an item asks for attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AttentionCode {
+    JobFailed,
+    Attention,
+    WaitingForVolumes,
+    AwaitingRepair,
+    UnhealthyArticles,
+    Cancelled,
 }
 
 /// Why a job's files could not be sent to its SMB share.
