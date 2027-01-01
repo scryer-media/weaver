@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRuntime, StoreDatastore};
 use crate::rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenItemRow};
@@ -2824,7 +2824,7 @@ async fn postgres_runtime_smoke_when_configured() {
                 limit_bytes: 20_000_000,
                 period: crate::servers::ServerDownloadQuotaPeriod::Weekly,
                 reset_time_minutes_local: 120,
-                weekly_reset_weekday: QuotaWeekday::Thu,
+                weekly_reset_weekday: Weekday::Thu,
                 monthly_reset_day: 10,
             },
             tls_ca_cert: Some(PathBuf::from("/tmp/ca.pem")),

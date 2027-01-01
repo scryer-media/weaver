@@ -798,7 +798,7 @@ async fn a_job_kept_for_the_disk_is_named_once_and_is_no_dispatch_stall() {
     assert_eq!(line_field(&heard[0], "room_bytes"), Some(room.as_str()));
     assert_eq!(
         slot_in_diagnostics(&pipeline, 1),
-        (Some("disk_short".to_string()), Some(4 * GIB), Some(3 * GIB))
+        (Some(SlotCode::DiskShort), Some(4 * GIB), Some(3 * GIB))
     );
     assert_eq!(slots_in_diagnostics(&pipeline), (0, 0));
 }
@@ -820,7 +820,7 @@ async fn a_slot_write_that_has_not_answered_is_counted_and_not_warned_of() {
     assert_eq!(lines.take(), Vec::<String>::new());
     assert_eq!(
         slot_in_diagnostics(&pipeline, 1),
-        (Some("slot_write_out".to_string()), None, None)
+        (Some(SlotCode::WriteOut), None, None)
     );
     assert_eq!(slots_in_diagnostics(&pipeline), (0, 1));
 }

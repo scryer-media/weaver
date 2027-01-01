@@ -10,40 +10,6 @@ use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::security::AccessMode;
 use weaver_server_core::settings::queries::SettingsQueries;
 
-// What the settings table holds of the access mode.
-enum StoredAccessMode {
-    Known(AccessMode),
-    // Not a mode Weaver writes. Shown as it is stored, and never counted as
-    // a choice the operator made.
-    Unknown(String),
-}
-
-impl StoredAccessMode {
-    fn parse(stored: String) -> Self {
-        match AccessMode::parse_setting_value(&stored) {
-            Some(mode) => Self::Known(mode),
-            None => Self::Unknown(stored),
-        }
-    }
-}
-
-// The browser policy `accessPolicy.mode` names.
-enum ShownAccessMode {
-    Stored(StoredAccessMode),
-    // The environment sets the trusted networks, so no stored mode applies.
-    Environment,
-}
-
-impl ShownAccessMode {
-    fn into_wire(self) -> String {
-        match self {
-            Self::Stored(StoredAccessMode::Known(mode)) => mode.as_setting_value().to_string(),
-            Self::Stored(StoredAccessMode::Unknown(stored)) => stored,
-            Self::Environment => "env".to_string(),
-        }
-    }
-}
-
 #[derive(Default)]
 pub struct AuthQuery;
 
@@ -166,6 +132,7 @@ impl AuthQuery {
         &self,
         ctx: &Context<'_>,
     ) -> Result<weaver_server_api_types::auth::types::AccessPolicyStatus> {
+        use weaver_server_api_types::auth::types::AccessModeGql;
         use weaver_server_core::security::SETTING_ACCESS_MODE;
 
         let security = ctx.data::<weaver_server_core::security::RuntimeSecurityConfig>()?;
@@ -176,21 +143,23 @@ impl AuthQuery {
         // version without this setting must be distinguishable from one whose
         // operator chose login-required, or the wizard could never know it has
         // something to ask.
-        let stored_mode = stored_mode.map(StoredAccessMode::parse);
-        let configured = security.authenticated_access_mode()
-            || matches!(stored_mode, Some(StoredAccessMode::Known(_)));
+        let stored_mode = stored_mode.as_deref().map(AccessMode::parse_setting_value);
+        let configured =
+            security.authenticated_access_mode() || matches!(stored_mode, Some(Some(_)));
         let mode = if security.authenticated_access_mode() {
-            ShownAccessMode::Stored(StoredAccessMode::Known(AccessMode::LoginRequired))
+            Some(AccessModeGql::LoginRequired)
         } else if security.trust_env_pinned {
-            ShownAccessMode::Environment
+            Some(AccessModeGql::EnvironmentPinned)
         } else {
-            ShownAccessMode::Stored(
-                stored_mode.unwrap_or(StoredAccessMode::Known(AccessMode::LoginRequired)),
-            )
+            // A stored word that names no mode shows as none, and is never
+            // counted as a choice the operator made.
+            stored_mode
+                .unwrap_or(Some(AccessMode::LoginRequired))
+                .map(Into::into)
         };
 
         Ok(weaver_server_api_types::auth::types::AccessPolicyStatus {
-            mode: mode.into_wire(),
+            mode,
             trusted_networks: security
                 .trusted_cidrs()
                 .iter()

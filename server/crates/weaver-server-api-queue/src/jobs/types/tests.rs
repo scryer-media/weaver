@@ -200,6 +200,51 @@ fn propagation_hold_projects_into_the_queue_item_with_a_deadline() {
     );
 }
 
+// The wait's parts are typed beside the one string, which reads as it did.
+#[test]
+fn a_download_wait_carries_its_parts() {
+    use weaver_server_core::jobs::wait_reason::{
+        RefusingServer, TorrentSays, WaitCode, WaitReason,
+    };
+
+    let refusing = ["2001:db8::1", "a.example"].map(|host| RefusingServer {
+        host: host.to_string(),
+        port: 563,
+    });
+    let says = TorrentSays::new(std::sync::Arc::new(std::io::Error::other("no peers yet")));
+    for (reason, wait, servers, detail, text) in [
+        (
+            WaitReason::from(WaitCode::Propagation),
+            QueueDownloadWait::PropagationDelay,
+            vec![],
+            None,
+            WaitReason::from(WaitCode::Propagation).to_string(),
+        ),
+        (
+            WaitReason::LoginRefused(refusing.to_vec()),
+            QueueDownloadWait::LoginRefused,
+            vec!["[2001:db8::1]:563", "a.example:563"],
+            None,
+            "login_refused:[2001:db8::1]:563, a.example:563".to_string(),
+        ),
+        (
+            WaitReason::TorrentDetail(says),
+            QueueDownloadWait::TorrentDetail,
+            vec![],
+            Some("no peers yet"),
+            "no peers yet".to_string(),
+        ),
+    ] {
+        let mut info = base_job(JobStatus::Downloading);
+        info.download_wait_reason = Some(reason);
+        let item = queue_item_from_job(&info);
+        assert_eq!(item.download_wait, Some(wait));
+        assert_eq!(item.download_wait_servers, servers);
+        assert_eq!(item.download_wait_detail.as_deref(), detail);
+        assert_eq!(item.download_wait_reason, Some(text));
+    }
+}
+
 // A job waiting for a download slot is queued, whatever its download lane
 // says and for the download counters too.
 #[test]

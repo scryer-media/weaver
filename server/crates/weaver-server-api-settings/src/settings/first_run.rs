@@ -16,6 +16,7 @@
 
 use graphql_turbo::SimpleObject;
 use weaver_server_core::Database;
+use weaver_server_core::jobs::stored_word::{ClosedWord, StoredWord};
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::settings::persistence::SettingsPersistenceQueries;
 use weaver_server_core::settings::queries::SettingsQueries;
@@ -23,8 +24,30 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use weaver_server_api_core::observability::spawn_blocking_db;
 
 const SETTING_FIRST_RUN_SETUP: &str = "first_run_setup";
-const STAGE_STARTED: &str = "started";
-const STAGE_COMPLETE: &str = "complete";
+
+// How far the wizard got, as the setting keeps it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FirstRunStage {
+    Started,
+    Complete,
+}
+
+impl ClosedWord for FirstRunStage {
+    fn word(self) -> &'static str {
+        match self {
+            Self::Started => "started",
+            Self::Complete => "complete",
+        }
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        match word {
+            "started" => Some(Self::Started),
+            "complete" => Some(Self::Complete),
+            _ => None,
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, SimpleObject)]
 pub struct FirstRunSetup {
@@ -32,11 +55,11 @@ pub struct FirstRunSetup {
     pub pending: bool,
 }
 
-fn pending(stage: Option<&str>, has_servers: bool) -> bool {
+fn pending(stage: Option<&StoredWord<FirstRunStage>>, has_servers: bool) -> bool {
     match stage {
-        Some(STAGE_COMPLETE) => false,
-        Some(STAGE_STARTED) => true,
-        _ => !has_servers,
+        Some(StoredWord::Known(FirstRunStage::Complete)) => false,
+        Some(StoredWord::Known(FirstRunStage::Started)) => true,
+        Some(StoredWord::Unknown(_)) | None => !has_servers,
     }
 }
 
@@ -44,18 +67,19 @@ async fn has_servers(config: &SharedConfig) -> bool {
     !config.read().await.servers.is_empty()
 }
 
-async fn stored_stage(db: &Database) -> graphql_turbo::Result<Option<String>> {
+async fn stored_stage(db: &Database) -> graphql_turbo::Result<Option<StoredWord<FirstRunStage>>> {
     let db = db.clone();
-    spawn_blocking_db("settings.first_run_setup.read", move || {
+    let stage = spawn_blocking_db("settings.first_run_setup.read", move || {
         db.get_setting(SETTING_FIRST_RUN_SETUP)
     })
-    .await
+    .await?;
+    Ok(stage.map(StoredWord::read))
 }
 
-async fn store_stage(db: &Database, stage: &'static str) -> graphql_turbo::Result<()> {
+async fn store_stage(db: &Database, stage: FirstRunStage) -> graphql_turbo::Result<()> {
     let db = db.clone();
     spawn_blocking_db("settings.first_run_setup.write", move || {
-        db.set_setting(SETTING_FIRST_RUN_SETUP, stage)
+        db.set_setting(SETTING_FIRST_RUN_SETUP, stage.word())
     })
     .await
 }
@@ -66,7 +90,7 @@ pub(crate) async fn status(
 ) -> graphql_turbo::Result<FirstRunSetup> {
     let stage = stored_stage(db).await?;
     Ok(FirstRunSetup {
-        pending: pending(stage.as_deref(), has_servers(config).await),
+        pending: pending(stage.as_ref(), has_servers(config).await),
     })
 }
 
@@ -77,15 +101,15 @@ pub(crate) async fn begin(
     config: &SharedConfig,
 ) -> graphql_turbo::Result<FirstRunSetup> {
     let stage = stored_stage(db).await?;
-    let owed = pending(stage.as_deref(), has_servers(config).await);
+    let owed = pending(stage.as_ref(), has_servers(config).await);
     if owed && stage.is_none() {
-        store_stage(db, STAGE_STARTED).await?;
+        store_stage(db, FirstRunStage::Started).await?;
     }
     Ok(FirstRunSetup { pending: owed })
 }
 
 pub(crate) async fn finish(db: &Database) -> graphql_turbo::Result<FirstRunSetup> {
-    store_stage(db, STAGE_COMPLETE).await?;
+    store_stage(db, FirstRunStage::Complete).await?;
     Ok(FirstRunSetup { pending: false })
 }
 
@@ -101,12 +125,12 @@ mod tests {
 
     #[test]
     fn a_started_wizard_survives_its_own_provider() {
-        assert!(pending(Some(STAGE_STARTED), true));
+        assert!(pending(Some(&FirstRunStage::Started.into()), true));
     }
 
     #[test]
     fn a_finished_wizard_never_returns() {
-        assert!(!pending(Some(STAGE_COMPLETE), false));
-        assert!(!pending(Some(STAGE_COMPLETE), true));
+        assert!(!pending(Some(&FirstRunStage::Complete.into()), false));
+        assert!(!pending(Some(&FirstRunStage::Complete.into()), true));
     }
 }

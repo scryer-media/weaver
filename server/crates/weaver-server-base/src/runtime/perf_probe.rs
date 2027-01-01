@@ -7,6 +7,8 @@ use std::mem::MaybeUninit;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use crate::sql_engine::SqlEngine;
+
 const ENABLE_ENV: &str = "WEAVER_PROFILE_HOT_PATHS";
 const INTERVAL_ENV: &str = "WEAVER_PROFILE_HOT_PATHS_INTERVAL_SECS";
 const TOP_N_ENV: &str = "WEAVER_PROFILE_HOT_PATHS_TOP_N";
@@ -128,7 +130,7 @@ pub fn cpu_scope(label: &'static str) -> CpuScope {
     }
 }
 
-pub fn record_sql_op(engine: &'static str, op_name: &'static str, elapsed: Duration) {
+pub fn record_sql_op(engine: SqlEngine, op_name: &'static str, elapsed: Duration) {
     if !enabled() {
         return;
     }
@@ -136,7 +138,7 @@ pub fn record_sql_op(engine: &'static str, op_name: &'static str, elapsed: Durat
 }
 
 pub fn record_sql_statement(
-    engine: &'static str,
+    engine: SqlEngine,
     action: &'static str,
     template: &str,
     elapsed: Duration,

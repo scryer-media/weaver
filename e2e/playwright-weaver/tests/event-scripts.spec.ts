@@ -757,14 +757,14 @@ test("SS02 a header's task times are saved on the job, where the operator can ch
     const input = {
       name: job.name, script: job.script, trigger: job.trigger, queueEvent: job.queueEvent, categories: job.categories,
       inputs: job.inputs.map(({ name, value }) => ({ name, value })), enabled: false, blocking: job.blocking,
-      timeoutSeconds: job.timeoutSeconds, schedule: { days: ["mon"], times: ["06:00"], runAtStartup: false },
+      timeoutSeconds: job.timeoutSeconds, schedule: { days: ["MON"], times: ["06:00"], runAtStartup: false },
     };
     await graphql(request, "mutation($id: String!, $input: ScriptInstanceInput!) { updateScriptInstance(id: $id, input: $input) { id } }",
       { id: job.id, input });
     expect((await scheduleJobs(request, script)).find(candidate => candidate.id === job.id))
-      .toMatchObject({ enabled: false, schedule: { days: ["mon"], times: ["06:00"], runAtStartup: false } });
+      .toMatchObject({ enabled: false, schedule: { days: ["MON"], times: ["06:00"], runAtStartup: false } });
     expect((await graphql<{ schedules: Array<{ actionType: string }> }>(request, "query { schedules { actionType } }")).schedules
-      .some(rule => rule.actionType === "run_script"), "the Schedules screen holds no script rule").toBe(false);
+      .some(rule => rule.actionType === "RUN_SCRIPT"), "the Schedules screen holds no script rule").toBe(false);
     note("observed", "a header time lands on the job itself and changes with the job.");
   } finally {
     await restore();

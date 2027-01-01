@@ -1731,29 +1731,32 @@ fn bulk_duplicate_summaries_return_persisted_action_and_evidence_in_one_contract
 fn semantic_lifecycle_metrics_are_fixed_cardinality_events() {
     let before = semantic_duplicate_lifecycle_metrics_snapshot()
         .into_iter()
-        .find(|metric| metric.event == "promotion_failure")
+        .find(|metric| metric.event == SemanticDuplicateLifecycleEvent::PromotionFailure)
         .map_or_default(|metric| metric.count);
     record_semantic_duplicate_lifecycle_metric(SemanticDuplicateLifecycleEvent::PromotionFailure);
     let metrics = semantic_duplicate_lifecycle_metrics_snapshot();
     assert_eq!(
         metrics
             .iter()
-            .find(|metric| metric.event == "promotion_failure")
+            .find(|metric| metric.event == SemanticDuplicateLifecycleEvent::PromotionFailure)
             .map(|metric| metric.count),
         Some(before + 1)
     );
-    assert!(metrics.iter().all(|metric| {
-        matches!(
-            metric.event,
-            "park"
-                | "supersede"
-                | "promote"
-                | "promotion_recovery"
-                | "promotion_retry"
-                | "promotion_failure"
-                | "promotion_no_fallback"
-        )
-    }));
+    assert_eq!(
+        SemanticDuplicateLifecycleEvent::ALL
+            .iter()
+            .map(|event| event.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "park",
+            "supersede",
+            "promote",
+            "promotion_recovery",
+            "promotion_retry",
+            "promotion_failure",
+            "promotion_no_fallback",
+        ]
+    );
 }
 
 #[test]
@@ -1809,10 +1812,10 @@ fn semantic_lifecycle_metrics_record_durable_transitions_without_identity_labels
             .find(|metric| metric.event == event)
             .map_or_default(|metric| metric.count)
     };
-    let before_park = metric_count("park");
-    let before_supersede = metric_count("supersede");
-    let before_retry = metric_count("promotion_retry");
-    let before_no_fallback = metric_count("promotion_no_fallback");
+    let before_park = metric_count(SemanticDuplicateLifecycleEvent::Park);
+    let before_supersede = metric_count(SemanticDuplicateLifecycleEvent::Supersede);
+    let before_retry = metric_count(SemanticDuplicateLifecycleEvent::PromotionRetry);
+    let before_no_fallback = metric_count(SemanticDuplicateLifecycleEvent::PromotionNoFallback);
 
     let db = Database::open_in_memory().unwrap();
     let first = spec(vec![vec![("metric-first@example", 10)]]);
@@ -1859,8 +1862,10 @@ fn semantic_lifecycle_metrics_record_durable_transitions_without_identity_labels
             .is_none()
     );
 
-    assert!(metric_count("park") > before_park);
-    assert!(metric_count("supersede") > before_supersede);
-    assert!(metric_count("promotion_retry") > before_retry);
-    assert!(metric_count("promotion_no_fallback") > before_no_fallback);
+    assert!(metric_count(SemanticDuplicateLifecycleEvent::Park) > before_park);
+    assert!(metric_count(SemanticDuplicateLifecycleEvent::Supersede) > before_supersede);
+    assert!(metric_count(SemanticDuplicateLifecycleEvent::PromotionRetry) > before_retry);
+    assert!(
+        metric_count(SemanticDuplicateLifecycleEvent::PromotionNoFallback) > before_no_fallback
+    );
 }

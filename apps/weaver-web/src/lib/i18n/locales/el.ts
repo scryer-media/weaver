@@ -21,6 +21,26 @@ const el: LocaleDictionary = {
   "applicationUpgrade.install": "Εγκατάσταση v{{version}}",
   "applicationUpgrade.notEligible":
     "Το Weaver δεν μπορεί να ενημερώσει αυτή την εγκατάσταση μέσα από την εφαρμογή ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "οι ενημερώσεις εντός εφαρμογής είναι απενεργοποιημένες",
+  "applicationUpgrade.eligibility.managed_by_docker": "εκτελείται σε Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "τη διαχειρίζεται το Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "τη διαχειρίζεται επόπτης των Windows",
+  "applicationUpgrade.eligibility.managed_by_winget":
+    "τη διαχειρίζεται το WinGet",
+  "applicationUpgrade.eligibility.eligible": "μπορεί να ενημερωθεί",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "η δομή του φακέλου της δεν υποστηρίζεται",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "ο φάκελός της δεν είναι εγγράψιμος",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "το macOS εκτελεί την εφαρμογή από προσωρινό αντίγραφο",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "η εφαρμογή βρίσκεται σε τόμο μόνο για ανάγνωση",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "η εφαρμογή δεν ξεκίνησε από το εικονίδιό της στη γραμμή μενού",
   "applicationUpgrade.failed":
     "Η ενημέρωση στην v{{version}} απέτυχε: {{error}}",
   "applicationUpgrade.githubUnavailable":

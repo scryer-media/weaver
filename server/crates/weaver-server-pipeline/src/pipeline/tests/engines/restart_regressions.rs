@@ -10,6 +10,7 @@ use super::restart_fixtures;
 use crate::jobs::graph_checkpoint::{GraphCheckpoint, JobsGraphCheckpointInternalQueries};
 use crate::jobs::model::SchedulingMemoryEstimate;
 use crate::jobs::queries::JobsQueries;
+pub use crate::pipeline::diagnostics::CheckpointStanding;
 use crate::pipeline::graph::engine::Heard;
 use crate::{DownloadWork, JobId, JobSpec, JobState, Pipeline, SchedulerError};
 
@@ -119,11 +120,11 @@ pub fn admission_decision(
     id: JobId,
     work: &DownloadWork,
     open: &[DownloadWork],
-) -> &'static str {
+) -> CheckpointStanding {
     pipeline
         .checkpoint_admission(id)
         .decision(&work.view(), open)
-        .as_str()
+        .into()
 }
 
 pub fn holds_every_payload(pipeline: &Pipeline, id: JobId) -> bool {

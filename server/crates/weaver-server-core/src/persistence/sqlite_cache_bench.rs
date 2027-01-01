@@ -276,7 +276,7 @@ fn usage_rows(day: chrono::NaiveDate) -> Vec<UsageDayRow> {
         for consumer in 0..consumers {
             rows.push(UsageDayRow {
                 day: Some(day),
-                kind: kind.as_str().to_string(),
+                kind,
                 consumer_id: format!("{consumer}"),
                 counts: UsageCounts {
                     bytes: 5_000_000_000,

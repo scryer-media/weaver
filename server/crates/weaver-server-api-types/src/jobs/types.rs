@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_api_core::refusal_code::{RefusalCode, RefusalWord};
 use weaver_server_api_core::release_display::release_display_info;
 use weaver_server_core::history::attributes::set_apart;
+use weaver_server_core::jobs::control::HoldOrigin;
 use weaver_server_core::jobs::duplicate::DuplicateJobSnapshot;
 use weaver_server_core::jobs::duplicate_persistence::JobsDuplicatePersistenceAdmitDuplicateSubmissionQueries;
 use weaver_server_core::jobs::wait_reason::{WaitCode, WaitReason};
@@ -19,6 +20,7 @@ use weaver_server_core::jobs::{
     SemanticCandidateState, SemanticPromotionState, SemanticTerminalCause,
 };
 use weaver_server_core::operations::metrics::MetricsSnapshot;
+use weaver_server_core::persistence::RefusalReason;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
 pub use weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY;
@@ -276,6 +278,134 @@ impl From<weaver_server_core::jobs::share_send::SendWait> for QueueWaitReason {
     }
 }
 
+/// What a job's download waits for.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
+pub enum QueueDownloadWait {
+    /// Read back after a restart, not yet put together.
+    Restoring,
+    /// Its posting is younger than the propagation delay.
+    PropagationDelay,
+    /// Every download slot is taken.
+    NzbSlot,
+    /// Waits for room on a disk.
+    DiskSpace,
+    /// Its disk never holds what is left to fetch.
+    DiskTooSmall,
+    /// Too many fetched bytes wait to be written.
+    BytePressure,
+    /// No news server is set up.
+    NoServer,
+    /// Its articles wait for the restart checkpoint to catch up.
+    Checkpoint,
+    /// Posting fills every server the job may use.
+    ConnectionsPosting,
+    /// The provider has no connection free.
+    ConnectionCapacity,
+    /// The server's download quota is spent.
+    ServerQuota,
+    /// No server could take the article.
+    NoEligibleServer,
+    /// The server's network route is full.
+    RouteFull,
+    /// The connection was replaced before it was asked.
+    LaneReplaced,
+    /// A connection to the server could not be made.
+    Connecting,
+    /// The connection failed or no answer came.
+    Transport,
+    /// An article waits out a login refusal.
+    LoginBlocked,
+    /// A torrent whose write found no room: it fetches nothing.
+    DiskFull,
+    /// A torrent that met its seeding goal.
+    GoalMet,
+    /// The operator paused it.
+    Paused,
+    /// A schedule paused it.
+    Scheduled,
+    /// A speed test holds it.
+    SpeedTest,
+    /// The device is off Wi-Fi.
+    Wifi,
+    /// A magnet asking its trackers for peers.
+    FetchTrackers,
+    /// A magnet asking trackers, DHT and local discovery for peers.
+    FetchDiscovery,
+    /// A magnet no tracker has given peers for.
+    FetchWaiting,
+    /// Which other torrents list its files is not known yet.
+    ListersUnknown,
+    /// A file it has to copy before writing could not be copied.
+    CopyFailed,
+    /// A file it shares with something else changed or cannot be written.
+    LinkedFiles,
+    /// Another torrent lists one of its files.
+    ListedFiles,
+    /// The servers in `downloadWaitServers` refuse the login.
+    LoginRefused,
+    /// A torrent waits for what `downloadWaitDetail` says.
+    TorrentDetail,
+}
+
+impl From<&WaitReason> for QueueDownloadWait {
+    fn from(reason: &WaitReason) -> Self {
+        match reason {
+            WaitReason::Code(code) => match code {
+                WaitCode::Restoring => Self::Restoring,
+                WaitCode::Propagation => Self::PropagationDelay,
+                WaitCode::NzbSlot => Self::NzbSlot,
+                WaitCode::DiskSpace => Self::DiskSpace,
+                WaitCode::DiskTooSmall => Self::DiskTooSmall,
+                WaitCode::BytePressure => Self::BytePressure,
+                WaitCode::NoServer => Self::NoServer,
+                WaitCode::Checkpoint => Self::Checkpoint,
+                WaitCode::ConnectionsPosting => Self::ConnectionsPosting,
+                WaitCode::ConnectionCapacity => Self::ConnectionCapacity,
+                WaitCode::ServerQuota => Self::ServerQuota,
+                WaitCode::NoEligibleServer => Self::NoEligibleServer,
+                WaitCode::RouteFull => Self::RouteFull,
+                WaitCode::LaneReplaced => Self::LaneReplaced,
+                WaitCode::Connecting => Self::Connecting,
+                WaitCode::Transport => Self::Transport,
+                WaitCode::LoginBlocked => Self::LoginBlocked,
+                WaitCode::DiskFull => Self::DiskFull,
+                WaitCode::GoalMet => Self::GoalMet,
+                WaitCode::Held(HoldOrigin::Manual) => Self::Paused,
+                WaitCode::Held(HoldOrigin::Scheduled) => Self::Scheduled,
+                WaitCode::Held(HoldOrigin::SpeedTest) => Self::SpeedTest,
+                WaitCode::Held(HoldOrigin::Wifi) => Self::Wifi,
+                WaitCode::FetchTrackers => Self::FetchTrackers,
+                WaitCode::FetchDiscovery => Self::FetchDiscovery,
+                WaitCode::FetchWaiting => Self::FetchWaiting,
+                WaitCode::ListersUnknown => Self::ListersUnknown,
+                WaitCode::CopyFailed => Self::CopyFailed,
+                WaitCode::LinkedFiles => Self::LinkedFiles,
+                WaitCode::ListedFiles => Self::ListedFiles,
+            },
+            WaitReason::LoginRefused(_) => Self::LoginRefused,
+            WaitReason::TorrentDetail(_) => Self::TorrentDetail,
+        }
+    }
+}
+
+impl QueueDownloadWait {
+    // The servers refusing the login, in pool order; none for any other wait.
+    pub fn refusing_servers(reason: &WaitReason) -> Vec<String> {
+        match reason {
+            WaitReason::LoginRefused(servers) => servers.iter().map(ToString::to_string).collect(),
+            WaitReason::Code(_) | WaitReason::TorrentDetail(_) => Vec::new(),
+        }
+    }
+
+    // What a torrent says of its own wait.
+    pub fn detail(reason: &WaitReason) -> Option<String> {
+        match reason {
+            WaitReason::TorrentDetail(says) => Some(says.to_string()),
+            WaitReason::Code(_) | WaitReason::LoginRefused(_) => None,
+        }
+    }
+}
+
 /// Which part of its delivery a finished job is in.
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
 pub enum QueueDeliveryStage {
@@ -325,16 +455,16 @@ impl From<&weaver_server_core::jobs::share_send::OutputShare> for OutputShareGql
     }
 }
 
-// Why an item asks for attention.
-weaver_server_api_core::wire_word::wire_words! {
-    AttentionCode {
-        JobFailed => "JOB_FAILED",
-        Attention => "ATTENTION",
-        WaitingForVolumes => "WAITING_FOR_VOLUMES",
-        AwaitingRepair => "AWAITING_REPAIR",
-        UnhealthyArticles => "UNHEALTHY_ARTICLES",
-        Cancelled => "CANCELLED",
-    }
+/// Why an item asks for attention.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum AttentionCode {
+    JobFailed,
+    Attention,
+    WaitingForVolumes,
+    AwaitingRepair,
+    UnhealthyArticles,
+    Cancelled,
 }
 
 /// Why a job's files could not be sent to its SMB share.
@@ -729,10 +859,34 @@ pub struct QueueBatchRefusal {
     pub id: u64,
     pub code: String,
     pub message: String,
-    /// The bound an `INVALID_INPUT` refusal names, as the error extension
-    /// `reason` names it: `ATTRIBUTE_COUNT`, `ATTRIBUTE_KEY_BYTES` or
-    /// `ATTRIBUTE_BYTES`. Null for any other refusal.
-    pub reason: Option<String>,
+    /// What an `INVALID_INPUT` refusal names, as the error extension
+    /// `reason` names it. Null for any other refusal.
+    pub reason: Option<RefusalReasonGql>,
+}
+
+/// What a refusal under `INVALID_INPUT` is about.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
+#[graphql(name = "RefusalReason")]
+pub enum RefusalReasonGql {
+    /// More attributes than one job may carry.
+    AttributeCount,
+    /// An attribute key longer than it may be.
+    AttributeKeyBytes,
+    /// Attributes larger together than they may be.
+    AttributeBytes,
+    /// A named secret the input links is not there.
+    SecretUnknown,
+}
+
+impl From<RefusalReason> for RefusalReasonGql {
+    fn from(reason: RefusalReason) -> Self {
+        match reason {
+            RefusalReason::AttributeCount => Self::AttributeCount,
+            RefusalReason::AttributeKeyBytes => Self::AttributeKeyBytes,
+            RefusalReason::AttributeBytes => Self::AttributeBytes,
+            RefusalReason::SecretUnknown => Self::SecretUnknown,
+        }
+    }
 }
 
 /// What a batch did: how many jobs it named, how many took the change, and
@@ -2000,7 +2154,20 @@ pub struct QueueItem {
     #[serde(default)]
     pub delivery_stage: Option<QueueDeliveryStage>,
     pub wait_reason: Option<QueueWaitReason>,
+    /// The download's wait as one word or sentence, the servers refusing a
+    /// login or a torrent's own words included. `downloadWait`,
+    /// `downloadWaitServers` and `downloadWaitDetail` are its parts to decide
+    /// on.
     pub download_wait_reason: Option<String>,
+    #[serde(default)]
+    pub download_wait: Option<QueueDownloadWait>,
+    /// With `LOGIN_REFUSED`, the servers refusing the login, each as
+    /// `host:port`; empty for any other wait.
+    #[serde(default)]
+    pub download_wait_servers: Vec<String>,
+    /// With `TORRENT_DETAIL`, what the torrent says it waits for.
+    #[serde(default)]
+    pub download_wait_detail: Option<String>,
     pub download_retry_at_epoch_ms: Option<f64>,
     /// While the job waits to start for its disk (`DISK_SPACE` or
     /// `DISK_TOO_SMALL`): the bytes it still has to fetch.

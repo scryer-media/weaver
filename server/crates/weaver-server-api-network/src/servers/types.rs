@@ -6,8 +6,9 @@ use graphql_turbo::SimpleObject;
 use weaver_server_api_types::resolve::servers::certificate_fingerprint;
 
 use weaver_server_api_types::servers::types::{
-    AdoptableTlsNameMismatchCertificate, LatencyBandGql, LegConnectionTest,
+    AdoptableTlsNameMismatchCertificate, LegConnectionTest,
 };
+use weaver_server_api_types::system::types::LatencyBandGql;
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct TestConnectionResult {

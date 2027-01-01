@@ -420,11 +420,7 @@ pub(super) fn rows(
                     place,
                     clock,
                     ImportSchedulePreview {
-                        days: item
-                            .days
-                            .iter()
-                            .map(|day| day.as_str().to_owned())
-                            .collect(),
+                        days: item.days.iter().copied().map(Into::into).collect(),
                         time: clock_text(clock),
                         enabled: item.enabled,
                         action,

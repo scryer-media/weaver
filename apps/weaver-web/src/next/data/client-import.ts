@@ -10,6 +10,7 @@ import {
 import { toBase64 } from "../../lib/utils.ts";
 import type { Interests } from "./first-run-steps.ts";
 import { formatRate } from "./format.ts";
+import type { Weekday } from "./schedule-options.ts";
 import {
   pairProblemKey,
   type PairSide,
@@ -158,7 +159,7 @@ export interface ImportScript {
 
 export interface ImportSchedule {
   /** None is every day. */
-  days: string[];
+  days: Weekday[];
   time: string;
   enabled: boolean;
   action: ImportScheduleAction;

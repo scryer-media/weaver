@@ -6,6 +6,7 @@ use weaver_server_import::path_map::{PathMapError, PathPair};
 use weaver_server_import::{SkipReason, SourceClient};
 
 use weaver_server_api_types::post_processing::types::ScriptKindGql;
+use weaver_server_api_types::settings::types::WeekdayGql;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum ImportClient {
@@ -170,8 +171,8 @@ pub struct ImportLimitsPreview {
 /// One thing the client does at one time of day.
 #[derive(Debug, SimpleObject)]
 pub struct ImportSchedulePreview {
-    /// `mon` to `sun`; empty for every day.
-    pub days: Vec<String>,
+    /// Empty for every day.
+    pub days: Vec<WeekdayGql>,
     /// `HH:MM`, in 24-hour time.
     pub time: String,
     pub enabled: bool,

@@ -25,7 +25,18 @@ import { offerSetupSignIn } from "@/lib/setup-sign-in";
  * lives here in English.
  */
 
-export type AccessMode = "login_required" | "login_except_local" | "no_login";
+export type AccessMode = "LOGIN_REQUIRED" | "LOGIN_EXCEPT_LOCAL" | "NO_LOGIN";
+
+/// The admission in force: a mode the operator chose, or the environment's
+/// own networks, where no mode applies.
+export type PolicyMode = AccessMode | "ENVIRONMENT_PINNED";
+
+/// How `/api/auth/setup` names each mode.
+const SETUP_MODE_WORDS: Record<AccessMode, string> = {
+  LOGIN_REQUIRED: "login_required",
+  LOGIN_EXCEPT_LOCAL: "login_except_local",
+  NO_LOGIN: "no_login",
+};
 
 interface SetupResponse {
   ok?: boolean;
@@ -58,15 +69,15 @@ export const MODES: Array<{
   title: string;
 }> = [
   {
-    id: "login_required",
+    id: "LOGIN_REQUIRED",
     title: "Require login",
   },
   {
-    id: "login_except_local",
+    id: "LOGIN_EXCEPT_LOCAL",
     title: "Require login, except my local network",
   },
   {
-    id: "no_login",
+    id: "NO_LOGIN",
     title: "No login",
   },
 ];
@@ -269,12 +280,12 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const authenticatedAccess = environment?.authenticatedAccess === true;
   const codeRequired =
     authenticatedAccess && environment?.codeRequired === true;
-  const selectedMode = authenticatedAccess ? "login_required" : mode;
+  const selectedMode = authenticatedAccess ? "LOGIN_REQUIRED" : mode;
 
   const needsCredentials =
     authenticatedAccess ||
-    mode === "login_required" ||
-    mode === "login_except_local";
+    mode === "LOGIN_REQUIRED" ||
+    mode === "LOGIN_EXCEPT_LOCAL";
   const passwordsDiffer =
     password.length > 0 && confirm.length > 0 && password !== confirm;
   const credentialsValid =
@@ -292,7 +303,9 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     }
     setError(null);
     setSubmitting(true);
-    const body: Record<string, unknown> = { mode: selectedMode };
+    const body: Record<string, unknown> = {
+      mode: SETUP_MODE_WORDS[selectedMode],
+    };
     if (needsCredentials) {
       body.username = username.trim();
       body.password = password;

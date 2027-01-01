@@ -302,25 +302,23 @@ async fn run_jsonrpc(
     params: Option<Value>,
     allowed: Option<RequiredScope>,
 ) -> Response {
-    let method = requested_method.to_ascii_lowercase();
-    let required = method_required_scope(&method);
-    let Some(required) =
-        required.filter(|required| allowed.is_none_or(|allowed| *required == allowed))
-    else {
+    let method = RpcMethod::named(requested_method)
+        .filter(|method| allowed.is_none_or(|allowed| method.required_scope() == allowed));
+    let Some(method) = method else {
         return rpc_error_response(
             StatusCode::OK,
             id,
             RpcError::invalid_procedure(requested_method),
         );
     };
-    if !facade_method_allowed(scope, &method, required) {
+    if !facade_method_allowed(scope, method) {
         return rpc_error_response(StatusCode::FORBIDDEN, id, RpcError::access_denied());
     }
 
-    if method == "listgroups" {
+    if method == RpcMethod::ListGroups {
         return listgroups_response(ctx, id, scope).await;
     }
-    match dispatch_method(ctx, scope, &method, params).await {
+    match dispatch_method(ctx, scope, method, params).await {
         Ok(result) => rpc_success_response(id, result),
         Err(error) => rpc_error_response(StatusCode::OK, id, error),
     }
@@ -403,59 +401,156 @@ enum RequiredScope {
     Admin,
 }
 
-fn method_required_scope(method: &str) -> Option<RequiredScope> {
-    match method {
-        "version" | "status" | "listgroups" | "listfiles" | "history" | "config" | "loadconfig"
-        | "log" | "loadlog" | "postqueue" | "urlqueue" | "servervolumes" => {
-            Some(RequiredScope::Read)
+// Every procedure the facade answers. A name is read without its case.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RpcMethod {
+    Version,
+    Append,
+    AppendUrl,
+    Status,
+    ListGroups,
+    ListFiles,
+    History,
+    Config,
+    LoadConfig,
+    LoadExtensions,
+    EditQueue,
+    Log,
+    LoadLog,
+    PostQueue,
+    UrlQueue,
+    ServerVolumes,
+    ViewFeed,
+    PreviewFeed,
+    FetchFeeds,
+    PauseDownload,
+    PauseDownload2,
+    ResumeDownload,
+    ResumeDownload2,
+    PausePost,
+    ResumePost,
+    PauseScan,
+    ResumeScan,
+    ScheduleResume,
+    Rate,
+    WriteLog,
+}
+
+impl RpcMethod {
+    fn named(name: &str) -> Option<Self> {
+        Some(match name.to_ascii_lowercase().as_str() {
+            "version" => Self::Version,
+            "append" => Self::Append,
+            "appendurl" => Self::AppendUrl,
+            "status" => Self::Status,
+            "listgroups" => Self::ListGroups,
+            "listfiles" => Self::ListFiles,
+            "history" => Self::History,
+            "config" => Self::Config,
+            "loadconfig" => Self::LoadConfig,
+            "loadextensions" => Self::LoadExtensions,
+            "editqueue" => Self::EditQueue,
+            "log" => Self::Log,
+            "loadlog" => Self::LoadLog,
+            "postqueue" => Self::PostQueue,
+            "urlqueue" => Self::UrlQueue,
+            "servervolumes" => Self::ServerVolumes,
+            "viewfeed" => Self::ViewFeed,
+            "previewfeed" => Self::PreviewFeed,
+            "fetchfeeds" => Self::FetchFeeds,
+            "pausedownload" => Self::PauseDownload,
+            "pausedownload2" => Self::PauseDownload2,
+            "resumedownload" => Self::ResumeDownload,
+            "resumedownload2" => Self::ResumeDownload2,
+            "pausepost" => Self::PausePost,
+            "resumepost" => Self::ResumePost,
+            "pausescan" => Self::PauseScan,
+            "resumescan" => Self::ResumeScan,
+            "scheduleresume" => Self::ScheduleResume,
+            "rate" => Self::Rate,
+            "writelog" => Self::WriteLog,
+            _ => return None,
+        })
+    }
+
+    const fn required_scope(self) -> RequiredScope {
+        match self {
+            Self::Version
+            | Self::Status
+            | Self::ListGroups
+            | Self::ListFiles
+            | Self::History
+            | Self::Config
+            | Self::LoadConfig
+            | Self::Log
+            | Self::LoadLog
+            | Self::PostQueue
+            | Self::UrlQueue
+            | Self::ServerVolumes => RequiredScope::Read,
+            // viewfeed/previewfeed return RSS item download URLs, which routinely
+            // embed a site's API keys: only an Admin reads them whole, and any
+            // other caller their scheme, host and port.
+            Self::Append
+            | Self::AppendUrl
+            | Self::EditQueue
+            | Self::PauseDownload
+            | Self::PauseDownload2
+            | Self::ResumeDownload
+            | Self::ResumeDownload2
+            | Self::PausePost
+            | Self::ResumePost
+            | Self::PauseScan
+            | Self::ResumeScan
+            | Self::ScheduleResume
+            | Self::Rate
+            | Self::WriteLog
+            | Self::FetchFeeds
+            | Self::ViewFeed
+            | Self::PreviewFeed => RequiredScope::Control,
+            Self::LoadExtensions => RequiredScope::Admin,
         }
-        // viewfeed/previewfeed return RSS item download URLs, which routinely
-        // embed a site's API keys: only an Admin reads them whole, and any
-        // other caller their scheme, host and port.
-        "append" | "appendurl" | "editqueue" | "pausedownload" | "resumedownload"
-        | "pausedownload2" | "resumedownload2" | "pausepost" | "resumepost" | "pausescan"
-        | "resumescan" | "scheduleresume" | "rate" | "writelog" | "fetchfeeds" | "viewfeed"
-        | "previewfeed" => Some(RequiredScope::Control),
-        "loadextensions" => Some(RequiredScope::Admin),
-        _ => None,
+    }
+
+    // Callback credentials retain queue compatibility without inheriting
+    // feed access (including URLs containing a site's credentials).
+    const fn open_to_scripts(self) -> bool {
+        match self {
+            Self::Version
+            | Self::Status
+            | Self::ListGroups
+            | Self::ListFiles
+            | Self::History
+            | Self::Config
+            | Self::LoadConfig
+            | Self::Log
+            | Self::LoadLog
+            | Self::PostQueue
+            | Self::UrlQueue
+            | Self::ServerVolumes
+            | Self::Append
+            | Self::AppendUrl
+            | Self::EditQueue
+            | Self::PauseDownload
+            | Self::PauseDownload2
+            | Self::ResumeDownload
+            | Self::ResumeDownload2
+            | Self::PausePost
+            | Self::ResumePost
+            | Self::PauseScan
+            | Self::ResumeScan
+            | Self::ScheduleResume
+            | Self::Rate
+            | Self::WriteLog => true,
+            Self::FetchFeeds | Self::ViewFeed | Self::PreviewFeed | Self::LoadExtensions => false,
+        }
     }
 }
 
-fn facade_method_allowed(scope: CallerScope, method: &str, required: RequiredScope) -> bool {
+fn facade_method_allowed(scope: CallerScope, method: RpcMethod) -> bool {
     if scope == CallerScope::ScriptRun {
-        // Callback credentials retain queue compatibility without inheriting
-        // feed access (including URLs containing a site's credentials).
-        return matches!(
-            method,
-            "version"
-                | "status"
-                | "listgroups"
-                | "listfiles"
-                | "history"
-                | "config"
-                | "loadconfig"
-                | "log"
-                | "loadlog"
-                | "postqueue"
-                | "urlqueue"
-                | "servervolumes"
-                | "append"
-                | "appendurl"
-                | "editqueue"
-                | "pausedownload"
-                | "resumedownload"
-                | "pausedownload2"
-                | "resumedownload2"
-                | "pausepost"
-                | "resumepost"
-                | "pausescan"
-                | "resumescan"
-                | "scheduleresume"
-                | "rate"
-                | "writelog"
-        );
+        return method.open_to_scripts();
     }
-    match required {
+    match method.required_scope() {
         RequiredScope::Read => scope.can_read(),
         RequiredScope::Control => scope.can_control(),
         RequiredScope::Admin => scope.is_admin(),
@@ -465,43 +560,42 @@ fn facade_method_allowed(scope: CallerScope, method: &str, required: RequiredSco
 async fn dispatch_method(
     ctx: &NzbgetFacadeContext,
     scope: CallerScope,
-    method: &str,
+    method: RpcMethod,
     params: Option<Value>,
 ) -> Result<Value, RpcError> {
     match method {
-        "version" => Ok(json!(
+        RpcMethod::Version => Ok(json!(
             weaver_server_core::post_processing::runner::NZBGET_COMPAT_VERSION
         )),
-        "append" => append(ctx, params).await,
-        "appendurl" => append_url(ctx, params).await,
-        "status" => status(ctx).await,
-        "listgroups" => listgroups(ctx, scope).await,
-        "listfiles" => listfiles(ctx, params).await,
-        "history" => history(ctx, params, scope).await,
+        RpcMethod::Append => append(ctx, params).await,
+        RpcMethod::AppendUrl => append_url(ctx, params).await,
+        RpcMethod::Status => status(ctx).await,
+        RpcMethod::ListGroups => listgroups(ctx, scope).await,
+        RpcMethod::ListFiles => listfiles(ctx, params).await,
+        RpcMethod::History => history(ctx, params, scope).await,
         // NZBGet distinguishes current values (`config`) from on-disk values
         // (`loadconfig`); weaver has a single live config. nzb360 reads its
         // category list from `loadconfig`.
-        "config" | "loadconfig" => config(ctx).await,
-        "loadextensions" => loadextensions(ctx).await,
-        "editqueue" => editqueue(ctx, params).await,
-        "log" => log_entries(ctx, params).await,
-        "loadlog" => loadlog(ctx, params).await,
-        "postqueue" => postqueue(ctx).await,
-        "urlqueue" => Ok(Value::Array(Vec::new())),
-        "servervolumes" => servervolumes(ctx).await,
-        "viewfeed" => viewfeed(ctx, scope, params, false).await,
-        "previewfeed" => viewfeed(ctx, scope, params, true).await,
-        "fetchfeeds" => fetch_feeds(ctx),
-        "pausedownload" | "pausedownload2" => pause_download(ctx).await,
-        "resumedownload" | "resumedownload2" => resume_download(ctx).await,
-        "pausepost" => pause_post_processing(ctx).await,
-        "resumepost" => resume_post_processing(ctx).await,
-        "pausescan" => set_scan_paused(ctx, true).await,
-        "resumescan" => set_scan_paused(ctx, false).await,
-        "scheduleresume" => scheduleresume(ctx, params).await,
-        "rate" => rate(ctx, params).await,
-        "writelog" => writelog(params),
-        _ => Err(RpcError::invalid_procedure(method)),
+        RpcMethod::Config | RpcMethod::LoadConfig => config(ctx).await,
+        RpcMethod::LoadExtensions => loadextensions(ctx).await,
+        RpcMethod::EditQueue => editqueue(ctx, params).await,
+        RpcMethod::Log => log_entries(ctx, params).await,
+        RpcMethod::LoadLog => loadlog(ctx, params).await,
+        RpcMethod::PostQueue => postqueue(ctx).await,
+        RpcMethod::UrlQueue => Ok(Value::Array(Vec::new())),
+        RpcMethod::ServerVolumes => servervolumes(ctx).await,
+        RpcMethod::ViewFeed => viewfeed(ctx, scope, params, false).await,
+        RpcMethod::PreviewFeed => viewfeed(ctx, scope, params, true).await,
+        RpcMethod::FetchFeeds => fetch_feeds(ctx),
+        RpcMethod::PauseDownload | RpcMethod::PauseDownload2 => pause_download(ctx).await,
+        RpcMethod::ResumeDownload | RpcMethod::ResumeDownload2 => resume_download(ctx).await,
+        RpcMethod::PausePost => pause_post_processing(ctx).await,
+        RpcMethod::ResumePost => resume_post_processing(ctx).await,
+        RpcMethod::PauseScan => set_scan_paused(ctx, true).await,
+        RpcMethod::ResumeScan => set_scan_paused(ctx, false).await,
+        RpcMethod::ScheduleResume => scheduleresume(ctx, params).await,
+        RpcMethod::Rate => rate(ctx, params).await,
+        RpcMethod::WriteLog => writelog(params),
     }
 }
 
@@ -669,11 +763,10 @@ pub(super) async fn xmlrpc_handler(
         }
     };
 
-    let method = call.method.to_ascii_lowercase();
-    let Some(required) = method_required_scope(&method) else {
+    let Some(method) = RpcMethod::named(&call.method) else {
         return xmlrpc_fault_response(StatusCode::OK, RpcError::invalid_procedure(&call.method));
     };
-    if !facade_method_allowed(scope, &method, required) {
+    if !facade_method_allowed(scope, method) {
         return xmlrpc_fault_response(StatusCode::FORBIDDEN, RpcError::access_denied());
     }
 
@@ -682,7 +775,7 @@ pub(super) async fn xmlrpc_handler(
     } else {
         Some(Value::Array(call.params))
     };
-    match dispatch_method(&ctx, scope, &method, params).await {
+    match dispatch_method(&ctx, scope, method, params).await {
         Ok(result) => xmlrpc_success_response(&result),
         Err(error) => xmlrpc_fault_response(StatusCode::OK, error),
     }

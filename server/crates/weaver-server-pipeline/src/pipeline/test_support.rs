@@ -12,7 +12,7 @@ pub async fn idle_pipeline(
     config: crate::settings::SharedConfig,
 ) -> (Pipeline, crate::SchedulerHandle, crate::SharedPipelineState) {
     use weaver_server_base::runtime::system_profile::{
-        CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageClass,
+        CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageKind,
     };
     let settings = config.read().await.clone();
     let root = PathBuf::from(&settings.data_dir);
@@ -56,7 +56,7 @@ pub async fn idle_pipeline(
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Ssd,
+                storage_class: StorageKind::Solid,
                 filesystem: FilesystemType::Apfs,
                 sequential_write_mbps: 1000.0,
                 random_read_iops: 50_000.0,

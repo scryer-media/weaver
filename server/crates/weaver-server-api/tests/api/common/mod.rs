@@ -603,7 +603,7 @@ impl TestHarness {
                         },
                         disk: weaver_server_core::runtime::system_profile::DiskProfile {
                             storage_class:
-                                weaver_server_core::runtime::system_profile::StorageClass::Unknown,
+                                weaver_server_core::runtime::system_profile::StorageKind::Unknown,
                             filesystem:
                                 weaver_server_core::runtime::system_profile::FilesystemType::Unknown(
                                     String::new(),

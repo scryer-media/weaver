@@ -12,7 +12,7 @@
 // `compute_decode_backlog_budget_bytes`, which ask the functions below).
 // On Android both are the share in `AndroidMemory` instead.
 
-use crate::runtime::system_profile::{StorageClass, SystemProfile};
+use crate::runtime::system_profile::{StorageKind, SystemProfile};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct BacklogSizing {
@@ -88,7 +88,7 @@ pub fn backlog_memory_ceiling_bytes(profile: &SystemProfile) -> usize {
 // as added wall variance), while decode-side scaling is what prevents
 // pressure latch cycles during download waves.
 pub fn write_backlog_bytes(
-    storage_class: &StorageClass,
+    storage_class: &StorageKind,
     memory_ceiling_bytes: usize,
     backlog_base_bytes: usize,
 ) -> usize {
@@ -97,9 +97,11 @@ pub fn write_backlog_bytes(
         .min((memory_ceiling_bytes / 8).max(64 * 1024 * 1024));
 
     match storage_class {
-        StorageClass::Ssd => base,
-        StorageClass::Hdd => (base.saturating_mul(2)).min((memory_ceiling_bytes / 4).max(base)),
-        StorageClass::Network | StorageClass::Unknown => {
+        StorageKind::Solid => base,
+        StorageKind::Rotational => {
+            (base.saturating_mul(2)).min((memory_ceiling_bytes / 4).max(base))
+        }
+        StorageKind::Network | StorageKind::Unknown => {
             (base.saturating_mul(3) / 2).min((memory_ceiling_bytes / 5).max(base))
         }
     }

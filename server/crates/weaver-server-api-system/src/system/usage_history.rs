@@ -64,6 +64,19 @@ impl From<UsageConsumerKindGql> for CoreKind {
     }
 }
 
+impl From<CoreKind> for UsageConsumerKindGql {
+    fn from(value: CoreKind) -> Self {
+        match value {
+            CoreKind::Server => Self::Server,
+            CoreKind::Category => Self::Category,
+            CoreKind::Job => Self::Job,
+            CoreKind::Stage => Self::Stage,
+            CoreKind::Torrent => Self::Torrent,
+            CoreKind::Tracker => Self::Tracker,
+        }
+    }
+}
+
 #[derive(Debug, Clone, InputObject)]
 pub struct UsageRange {
     pub period: UsagePeriodGql,
@@ -116,7 +129,7 @@ pub struct UsageDay {
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct UsageConsumer {
-    pub kind: String,
+    pub kind: UsageConsumerKindGql,
     /// A server's saved id, or a category's name; empty for no category and
     /// for the queue-wide total.
     pub id: String,
@@ -136,7 +149,7 @@ pub struct UsageConsumer {
 impl From<UsageConsumerSummary> for UsageConsumer {
     fn from(value: UsageConsumerSummary) -> Self {
         Self {
-            kind: value.kind,
+            kind: value.kind.into(),
             id: value.consumer_id,
             today: value.today.into(),
             week: value.week.into(),
@@ -298,7 +311,7 @@ pub fn load_usage_history(
 
 /// Give each removed server's kept rows the name the server had.
 fn name_removed_servers(db: &Database, consumers: &mut [UsageConsumer]) -> Result<(), StateError> {
-    let server = CoreKind::Server.as_str();
+    let server = UsageConsumerKindGql::Server;
     if !consumers.iter().any(|consumer| {
         consumer.kind == server && consumer.id.starts_with(REMOVED_SERVER_ID_PREFIX)
     }) {
@@ -363,11 +376,43 @@ impl From<RecoveryBytes> for RecoveryTotals {
     }
 }
 
+/// What failed jobs are grouped by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "FailureGroup")]
+pub enum FailureGroupGql {
+    /// The recovery data could not restore the files.
+    Repair,
+    /// An archive password was wrong or missing.
+    Password,
+    DiskFull,
+    /// Any other failure between the download and the move.
+    Unpack,
+    /// Moving or sending the finished files failed.
+    Move,
+    /// The download could not finish.
+    Health,
+    /// Removed as a duplicate of another download.
+    Duplicate,
+}
+
+impl From<FailureGroup> for FailureGroupGql {
+    fn from(value: FailureGroup) -> Self {
+        match value {
+            FailureGroup::Repair => Self::Repair,
+            FailureGroup::Password => Self::Password,
+            FailureGroup::DiskFull => Self::DiskFull,
+            FailureGroup::Unpack => Self::Unpack,
+            FailureGroup::Move => Self::Move,
+            FailureGroup::Health => Self::Health,
+            FailureGroup::Duplicate => Self::Duplicate,
+        }
+    }
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 pub struct FailureCount {
-    /// `repair`, `password`, `disk_full`, `unpack`, `move`, `health` or
-    /// `duplicate`; empty when the job's row keeps no cause.
-    pub cause: String,
+    /// Null when the job's row keeps no cause.
+    pub cause: Option<FailureGroupGql>,
     pub count: u64,
 }
 
@@ -425,13 +470,13 @@ pub fn load_integrity_history(
     let recovery = db.sum_recovery_bytes(since, until)?;
     let failures = db.count_failures_by_cause(since, until)?;
     let job = |id: &str| -> UsageConsumer {
-        let mut row = jobs
+        let row = jobs
             .consumers
             .iter()
             .find(|consumer| consumer.consumer_id == id)
             .cloned()
             .unwrap_or_else(|| UsageConsumerSummary {
-                kind: String::new(),
+                kind: CoreKind::Job,
                 consumer_id: id.to_string(),
                 today: UsageCounts::default(),
                 week: UsageCounts::default(),
@@ -446,7 +491,6 @@ pub fn load_integrity_history(
                     .map(|(day, _)| (*day, UsageCounts::default()))
                     .collect(),
             });
-        row.kind = CoreKind::Job.as_str().to_string();
         row.into()
     };
     Ok(IntegrityHistory {
@@ -460,7 +504,7 @@ pub fn load_integrity_history(
         failures: failures
             .into_iter()
             .map(|(cause, count)| FailureCount {
-                cause: cause.map_or("", FailureGroup::as_str).to_owned(),
+                cause: cause.map(Into::into),
                 count,
             })
             .collect(),
@@ -719,7 +763,7 @@ mod tests {
         };
         let day = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
         UsageConsumerSummary {
-            kind: CoreKind::Tracker.as_str().to_owned(),
+            kind: CoreKind::Tracker,
             consumer_id: id.to_owned(),
             today: counts,
             week: counts,

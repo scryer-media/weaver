@@ -21,6 +21,24 @@ const hu: LocaleDictionary = {
   "applicationUpgrade.install": "A v{{version}} telepítése",
   "applicationUpgrade.notEligible":
     "A Weaver nem tudja az alkalmazáson belül frissíteni ezt a telepítést ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "az alkalmazáson belüli frissítések ki vannak kapcsolva",
+  "applicationUpgrade.eligibility.managed_by_docker": "Dockerben fut",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "a Homebrew kezeli",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "egy Windows-felügyelő kezeli",
+  "applicationUpgrade.eligibility.managed_by_winget": "a WinGet kezeli",
+  "applicationUpgrade.eligibility.eligible": "frissíthető",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "a mappaszerkezete nem támogatott",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "a mappája nem írható",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "a macOS ideiglenes másolatból futtatja az alkalmazást",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "az alkalmazás csak olvasható köteten van",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "az alkalmazást nem a menüsori ikonjáról indították",
   "applicationUpgrade.failed":
     "A v{{version}} verzióra való frissítés sikertelen: {{error}}",
   "applicationUpgrade.githubUnavailable":

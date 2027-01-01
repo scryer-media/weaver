@@ -124,7 +124,7 @@ const provider = (
   label: host,
   tier,
   state: "HEALTHY",
-  activity: "downloading",
+  activity: "DOWNLOADING",
   activityUntilEpochMs: null,
   connectionsOpen: open,
   connectionsBusy: busy,

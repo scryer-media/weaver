@@ -559,10 +559,7 @@ impl JobsQuery {
                 &root,
                 after.as_deref(),
                 limit,
-                |batch| {
-                    db.incomplete_history_files_among(job_id, batch)
-                        .map_err(std::io::Error::other)
-                },
+                |batch| db.incomplete_history_files_among(job_id, batch),
             )
         })
         .await?

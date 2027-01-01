@@ -11,7 +11,9 @@ use super::events::{About, EventContext, has_subscriber, run_event};
 use super::model::ScriptEventLabel;
 use super::runner::CompatibilityFacts;
 use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
-use weaver_server_ingest::ingest::submission_options::{SubmissionOptions, SubmitNzbError};
+use weaver_server_ingest::ingest::submission_options::{
+    IntakeStep, SubmissionOptions, SubmitNzbError,
+};
 use weaver_server_settings::settings::model::SharedConfig;
 
 const MAX_SCAN_INPUT_BYTES: u64 = 256 * 1024 * 1024;
@@ -141,7 +143,7 @@ pub async fn scan_reader<R: Read + Send + 'static, D: PostprocDatabase>(
         Ok::<_, std::io::Error>(scratch)
     })
     .await
-    .map_err(|error| SubmitNzbError::Save(std::io::Error::other(error)))?
+    .map_err(|error| SubmitNzbError::stopped(IntakeStep::Save, error))?
     .map_err(SubmitNzbError::Save)?;
     let input = scratch.path().join("input.nzb");
     context.cwd = scratch.path().to_path_buf();

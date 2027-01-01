@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::persistence::store_fault::{OpenFault, RowFault};
+use crate::persistence::store_fault::{CheckpointMode, OpenFault, PagePragma, RowFault};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -132,7 +132,7 @@ pub struct PostgresMaintenanceReport {
 impl DbMaintenanceSnapshot {
     pub async fn read(datastore: &StoreDatastore) -> Result<Self, StateError> {
         let page_stats = read_page_stats(datastore).await?;
-        let passive_checkpoint = wal_checkpoint(datastore, "PASSIVE").await?;
+        let passive_checkpoint = wal_checkpoint(datastore, CheckpointMode::Passive).await?;
         let db_path = main_database_path(datastore).await?;
         let wal_path = db_path.as_deref().map(wal_path_for);
         Ok(Self {
@@ -321,7 +321,7 @@ async fn run_sqlite_maintenance_pass(
     let mut wal_truncate_ran = false;
     let mut wal_truncate_result = None;
     if active_job_count == 0 && wal_size_for_truncate > options.wal_truncate_threshold_bytes {
-        match wal_checkpoint(datastore, "TRUNCATE").await {
+        match wal_checkpoint(datastore, CheckpointMode::Truncate).await {
             Ok(result) => {
                 wal_truncate_ran = true;
                 wal_truncate_result = Some(result);
@@ -455,13 +455,13 @@ fn maintenance_changed_something(report: &DbMaintenanceReport) -> bool {
 
 async fn read_page_stats(datastore: &StoreDatastore) -> Result<PageStats, StateError> {
     Ok(PageStats {
-        page_size: pragma_u64(datastore, "page_size").await?,
-        page_count: pragma_u64(datastore, "page_count").await?,
-        freelist_count: pragma_u64(datastore, "freelist_count").await?,
+        page_size: pragma_u64(datastore, PagePragma::PageSize).await?,
+        page_count: pragma_u64(datastore, PagePragma::PageCount).await?,
+        freelist_count: pragma_u64(datastore, PagePragma::FreelistCount).await?,
     })
 }
 
-async fn pragma_u64(datastore: &StoreDatastore, name: &'static str) -> Result<u64, StateError> {
+async fn pragma_u64(datastore: &StoreDatastore, name: PagePragma) -> Result<u64, StateError> {
     let row = SqlRuntime::fetch_optional(datastore.read_exec(), &format!("PRAGMA {name}"), &[])
         .await?
         .ok_or_else(|| StateError::from(RowFault::PragmaEmpty(name)))?;
@@ -470,7 +470,7 @@ async fn pragma_u64(datastore: &StoreDatastore, name: &'static str) -> Result<u6
 
 async fn wal_checkpoint(
     datastore: &StoreDatastore,
-    mode: &'static str,
+    mode: CheckpointMode,
 ) -> Result<WalCheckpointResult, StateError> {
     let row = SqlRuntime::fetch_optional(
         datastore.read_exec(),

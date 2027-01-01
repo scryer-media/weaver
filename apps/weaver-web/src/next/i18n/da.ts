@@ -82,6 +82,14 @@ export const nextDa: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} fejl i træk",
   "next.attention.quotaReached": "Udbyderens kvote er nået",
   "next.attention.scheduleHold": "Downloads holdes tilbage af en tidsplan",
+  "next.attention.hold.initial_replay":
+    "Downloads holdes tilbage, indtil tidsplanerne er anvendt",
+  "next.attention.hold.state_unavailable":
+    "Downloads holdes tilbage: tidsplanerne kunne ikke læses",
+  "next.attention.hold.action_failed":
+    "Downloads holdes tilbage: en tidsplanshandling mislykkedes",
+  "next.attention.hold.evaluation_failed":
+    "Downloads holdes tilbage: tidsplanerne kunne ikke evalueres",
   "next.attention.waitingForWifi": "Venter på wi-fi",
   "next.attention.resumes": "genoptages {{time}}",
   "next.provider.state.healthy": "i orden",
@@ -438,6 +446,9 @@ export const nextDa: LocaleDictionary = {
   "next.download.reason.too_large": "Kræver for meget hukommelse",
   "next.download.reason.over_machine":
     "Kræver mere hukommelse, end denne maskine har",
+  "next.download.reason.unfound": "Arkivdel mangler",
+  "next.download.reason.scattered": "Arkivdele i forskellige mapper",
+  "next.download.reason.packed": "Leveret som arkiv",
   "next.completed.outcome": "Resultat",
   "next.completed.done": "Færdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",
@@ -987,6 +998,31 @@ export const nextDa: LocaleDictionary = {
   "next.watchFolder.problems": "Problemer",
   "next.watchFolder.scanning": "Scanner…",
   "next.watchFolder.scanNow": "Scan nu",
+  "next.watchFolder.reason.unknown_category": "Undermappen er ikke en kategori",
+  "next.watchFolder.reason.marked": "Markeret af en tidligere scanning",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Venter på den første arkivdel",
+  "next.watchFolder.reason.unsupported": "Filen understøttes ikke",
+  "next.watchFolder.reason.not_utf8": "Filnavnet er ikke gyldig UTF-8",
+  "next.watchFolder.reason.not_stable": "Skrives stadig",
+  "next.watchFolder.reason.claim_failed": "Kunne ikke reserveres til læsning",
+  "next.watchFolder.reason.intake_failed": "Læsningen stoppede uventet",
+  "next.watchFolder.reason.not_readable": "Kunne ikke læses",
+  "next.watchFolder.reason.no_nzbs": "Ingen NZB i filen",
+  "next.watchFolder.reason.too_many_nzbs": "For mange NZB’er i filen",
+  "next.watchFolder.reason.too_large": "Over størrelsesgrænsen",
+  "next.watchFolder.reason.damaged": "Beskadiget arkiv",
+  "next.watchFolder.reason.unsafe_path": "Usikker sti i arkivet",
+  "next.watchFolder.reason.all_refused": "Alle NZB’er blev afvist",
+  "next.watchFolder.reason.entry_refused": "Ikke føjet til køen",
+  "next.watchFolder.reason.all_put_off": "Intet kunne tilføjes endnu",
+  "next.watchFolder.reason.put_off_too_long": "Udsat for længe",
+  "next.watchFolder.reason.restore_failed": "Kunne ikke få sit navn tilbage",
+  "next.watchFolder.reason.mark_failed": "Kunne ikke markeres som færdig",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mappeelementet kunne ikke læses",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest fra en tidligere kørsel kunne ikke gendannes",
   "next.proxies.needsPrivateKey": "WireGuard kræver en privat nøgle.",
   "next.proxies.malformedPrivateKey":
     "Den private nøgle ligner ikke en WireGuard-nøgle: 32 bytes i base64, præcis som wg genkey udskriver dem.",

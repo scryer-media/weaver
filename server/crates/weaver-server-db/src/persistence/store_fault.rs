@@ -6,6 +6,7 @@
 
 use super::database_target::DATABASE_URL_ENV;
 use super::error::{ServerChoiceFault, StateError};
+use weaver_server_base::closed_words::closed_words;
 
 // An error of a library this crate does not name, kept as the cause's source.
 pub type Source = Box<dyn std::error::Error + Send + Sync>;
@@ -611,6 +612,23 @@ pub enum CheckpointConnectionFault {
     Stopped,
 }
 
+closed_words! {
+    // The pragmas a maintenance snapshot reads its page counts from.
+    PagePragma {
+        PageSize => "page_size",
+        PageCount => "page_count",
+        FreelistCount => "freelist_count",
+    }
+}
+
+closed_words! {
+    // How a WAL checkpoint treats the writers.
+    CheckpointMode {
+        Passive => "PASSIVE",
+        Truncate => "TRUNCATE",
+    }
+}
+
 // Why a statement's row or value does not serve its reader.
 #[derive(Debug, thiserror::Error)]
 pub enum RowFault {
@@ -625,9 +643,9 @@ pub enum RowFault {
     #[error("value out of range for i32 column {column}: {value}")]
     PastI32 { column: String, value: i64 },
     #[error("PRAGMA {0} returned no rows")]
-    PragmaEmpty(&'static str),
+    PragmaEmpty(PagePragma),
     #[error("wal_checkpoint({0}) returned no rows")]
-    CheckpointEmpty(&'static str),
+    CheckpointEmpty(CheckpointMode),
     #[error("missing synchronous")]
     NoSynchronous,
 }

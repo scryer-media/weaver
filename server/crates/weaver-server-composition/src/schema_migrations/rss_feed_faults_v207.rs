@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 //! Migration 207 is SQL alone: a feed's row takes the cause of a failed poll.
-//! Upgraded from 206 a failure keeps its text, and 213 gives it its cause.
+//! Upgraded from 206 a failure keeps its text, and 214 gives it its cause.
 
 use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { PostingErrorCode } from "./codes";
 import {
   useCallback,
   useEffect,
@@ -54,7 +55,7 @@ interface PostingJobRow {
   totalBytes: number;
   totalArticles: number;
   postedArticles: number;
-  errorCode: string | null;
+  errorCode: PostingErrorCode | null;
   progress: {
     phase: UploadJobStatus;
     postedArticles: number;

@@ -20,6 +20,9 @@ use std::process::{Child, Command, ExitStatus, Stdio};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
+
+use graphql_turbo::resolver_utils::EnumType;
+use weaver_server_api_types::jobs::types::QueueItemState;
 use weaver_server_core::runtime::{
     log_delivery::{DeliveryGuard, LogDelivery},
     log_file::{LogCheckpoint, LogFilePolicy, open_log_delivery},
@@ -546,7 +549,7 @@ pub(crate) fn popover_content_from_graphql(body: &str) -> Option<PopoverContent>
         #[serde(default)]
         name: String,
         #[serde(default)]
-        state: String,
+        state: ItemState,
         #[serde(rename = "progressPercent", default)]
         progress_percent: f64,
         #[serde(rename = "phaseProgress", default)]
@@ -567,14 +570,14 @@ pub(crate) fn popover_content_from_graphql(body: &str) -> Option<PopoverContent>
     let speed: f64 = snapshot
         .items
         .iter()
-        .filter(|item| is_downloading_state(&item.state))
+        .filter(|item| item.state.downloading())
         .flat_map(|item| item.phase_progress.iter())
         .filter_map(|phase| phase.rate_bps)
         .filter(|rate| rate.is_finite() && *rate > 0.0)
         .sum();
     let status = queue_status_line(
         is_paused,
-        snapshot.items.iter().map(|item| item.state.as_str()),
+        snapshot.items.iter().map(|item| &item.state),
         speed,
     );
 
@@ -584,7 +587,7 @@ pub(crate) fn popover_content_from_graphql(body: &str) -> Option<PopoverContent>
         .take(POPOVER_ROWS)
         .map(|item| QueueRow {
             name: row_name(&item.display_title, &item.name),
-            state: humanize_state(&item.state),
+            state: humanize_state(&item.state.word),
             progress_percent: clamp_percent(item.progress_percent),
         })
         .collect();
@@ -596,25 +599,68 @@ pub(crate) fn popover_content_from_graphql(body: &str) -> Option<PopoverContent>
     })
 }
 
-// The states that mean bytes are moving. `FINALIZING_DOWNLOAD` counts: the
-// last articles of a job are still arriving while it is set.
-fn is_downloading_state(state: &str) -> bool {
-    ["DOWNLOADING", "FETCHING_REPAIR_DATA", "FINALIZING_DOWNLOAD"]
-        .iter()
-        .any(|known| state.eq_ignore_ascii_case(known))
+// An item's state as the server sent it: the state it names, when this
+// wrapper knows it, and the word a row shows.
+#[derive(Default, serde::Deserialize)]
+#[serde(from = "String")]
+struct ItemState {
+    known: Option<QueueItemState>,
+    word: String,
+}
+
+impl From<String> for ItemState {
+    fn from(word: String) -> Self {
+        let known = QueueItemState::NAMES
+            .iter()
+            .zip(QueueItemState::VALUES)
+            .find(|(name, _)| word.eq_ignore_ascii_case(name))
+            .map(|(_, state)| *state);
+        Self { known, word }
+    }
+}
+
+impl ItemState {
+    // Whether bytes are moving. `FINALIZING_DOWNLOAD` counts: the last
+    // articles of a job are still arriving while it is set.
+    fn downloading(&self) -> bool {
+        use QueueItemState as State;
+        match self.known {
+            Some(State::Downloading | State::FetchingRepairData | State::FinalizingDownload) => {
+                true
+            }
+            Some(
+                State::AwaitingQueueScripts
+                | State::Queued
+                | State::Checking
+                | State::Verifying
+                | State::Repairing
+                | State::Extracting
+                | State::Finalizing
+                | State::PostProcessing
+                | State::Completed
+                | State::Failed
+                | State::Paused
+                | State::FetchingMetadata
+                | State::CheckingFiles
+                | State::Seeding
+                | State::Stalled,
+            )
+            | None => false,
+        }
+    }
 }
 
 // The one line above the rows.
 fn queue_status_line<'a>(
     is_paused: bool,
-    states: impl Iterator<Item = &'a str>,
+    states: impl Iterator<Item = &'a ItemState>,
     speed_bytes_per_sec: f64,
 ) -> String {
     let mut any = false;
     let mut downloading = false;
     for state in states {
         any = true;
-        downloading |= is_downloading_state(state);
+        downloading |= state.downloading();
     }
     if is_paused {
         "Paused".to_string()

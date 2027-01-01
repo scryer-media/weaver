@@ -65,7 +65,7 @@ impl<T: Borrow<Database>> HistoryInternalQueries for T {
     ) -> Result<Vec<(i64, u64)>, StateError> {
         let database = self.borrow();
         let datastore = database.datastore();
-        let (sql, args) = history_status_ids_sql(status.as_str(), after, limit);
+        let (sql, args) = history_status_ids_sql(status, after, limit);
         database.run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
             rows.into_iter()

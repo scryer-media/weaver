@@ -13,8 +13,8 @@ use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_api_shared::uploads::normalize_uploaded_nzb_reader;
 use weaver_server_core::auth::generate_api_key;
 use weaver_server_core::ingest::{
-    PreparedPersistedNzb, StagedSubmissionPreparation, SubmitNzbError, nzb_to_submission_spec,
-    parse_and_hash_persisted_nzb_bytes, persist_decoded_nzb_reader_to_zstd,
+    IntakeStep, PreparedPersistedNzb, StagedSubmissionPreparation, SubmitNzbError,
+    nzb_to_submission_spec, parse_and_hash_persisted_nzb_bytes, persist_decoded_nzb_reader_to_zstd,
 };
 use weaver_server_core::jobs::FingerprintEvidence;
 
@@ -143,7 +143,7 @@ impl StagedUploadManager {
                 zstd::stream::encode_all(source, 3).map_err(SubmitNzbError::Save)
             })
             .await
-            .map_err(|error| SubmitNzbError::Upload(std::io::Error::other(error)))??;
+            .map_err(|error| SubmitNzbError::stopped(IntakeStep::Read, error))??;
             let staged_upload_id = generate_api_key();
             let now = Instant::now();
             self.restore_entry(StagedUploadEntry {
@@ -169,7 +169,7 @@ impl StagedUploadManager {
             persist_decoded_nzb_reader_to_zstd(&mut source)
         })
         .await
-        .map_err(|error| SubmitNzbError::Upload(std::io::Error::other(error.to_string())))?;
+        .map_err(|error| SubmitNzbError::stopped(IntakeStep::Read, error))?;
         let prepared = match persist_result {
             Ok(values) => values,
             Err(weaver_server_core::ingest::PersistedNzbError::Io(error)) => {

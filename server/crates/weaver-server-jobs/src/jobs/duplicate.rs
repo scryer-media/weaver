@@ -7,11 +7,13 @@
 // submitted XML bytes.  The raw NZB hash remains an archival integrity value;
 // it is not reused as a duplicate identity.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeSet, HashMap};
 use std::sync::{LazyLock, Mutex};
 
 use serde::{Deserialize, Serialize};
 use unicode_normalization::UnicodeNormalization;
+use weaver_server_base::closed_words::closed_words;
+pub use weaver_server_base::jobs::submission_origin::SubmissionOrigin;
 
 use super::job_failure::JobFailureCode;
 use super::{JobId, JobSpec};
@@ -25,61 +27,68 @@ pub const FINGERPRINT_VERSION: u16 = 1;
 // compares kind, version and digest together.
 pub const NAME_FINGERPRINT_VERSION: u16 = 2;
 
-static DUPLICATE_ADMISSION_METRICS: LazyLock<Mutex<BTreeMap<(&'static str, &'static str), u64>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
-static SEMANTIC_DUPLICATE_LIFECYCLE_METRICS: LazyLock<Mutex<BTreeMap<&'static str, u64>>> =
-    LazyLock::new(|| Mutex::new(BTreeMap::new()));
+type AdmissionCounts = HashMap<(SubmissionOrigin, DuplicateAdmissionStatus), u64>;
+
+static DUPLICATE_ADMISSION_METRICS: LazyLock<Mutex<AdmissionCounts>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static SEMANTIC_DUPLICATE_LIFECYCLE_METRICS: LazyLock<
+    Mutex<HashMap<SemanticDuplicateLifecycleEvent, u64>>,
+> = LazyLock::new(|| Mutex::new(HashMap::new()));
+
+closed_words! {
+    // What duplicate admission did with a submission.
+    DuplicateAdmissionStatus {
+        Accepted => "accepted",
+        Warned => "warned",
+        Paused => "paused",
+        Blocked => "blocked",
+        ForceAccepted => "force_accepted",
+        Parked => "parked",
+        IdempotentReplay => "idempotent_replay",
+        IdempotencyConflict => "idempotency_conflict",
+    }
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DuplicateAdmissionMetric {
-    pub origin: &'static str,
-    pub status: &'static str,
+    pub origin: SubmissionOrigin,
+    pub status: DuplicateAdmissionStatus,
     pub count: u64,
 }
 
-// Fixed semantic-arbitration lifecycle events. These are intentionally a
-// closed allowlist so Prometheus never receives a release name, key, digest,
-// job identifier, or caller identity as a label.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum SemanticDuplicateLifecycleEvent {
-    Park,
-    Supersede,
-    Promote,
-    PromotionRecovery,
-    PromotionRetry,
-    PromotionFailure,
-    PromotionNoFallback,
-}
-
-impl SemanticDuplicateLifecycleEvent {
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Park => "park",
-            Self::Supersede => "supersede",
-            Self::Promote => "promote",
-            Self::PromotionRecovery => "promotion_recovery",
-            Self::PromotionRetry => "promotion_retry",
-            Self::PromotionFailure => "promotion_failure",
-            Self::PromotionNoFallback => "promotion_no_fallback",
-        }
+closed_words! {
+    // Fixed semantic-arbitration lifecycle events. These are intentionally a
+    // closed allowlist so Prometheus never receives a release name, key, digest,
+    // job identifier, or caller identity as a label.
+    SemanticDuplicateLifecycleEvent {
+        Park => "park",
+        Supersede => "supersede",
+        Promote => "promote",
+        PromotionRecovery => "promotion_recovery",
+        PromotionRetry => "promotion_retry",
+        PromotionFailure => "promotion_failure",
+        PromotionNoFallback => "promotion_no_fallback",
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SemanticDuplicateLifecycleMetric {
-    pub event: &'static str,
+    pub event: SemanticDuplicateLifecycleEvent,
     pub count: u64,
 }
 
-pub fn record_duplicate_admission_metric(origin: &SubmissionOrigin, status: &'static str) {
+pub fn record_duplicate_admission_metric(
+    origin: &SubmissionOrigin,
+    status: DuplicateAdmissionStatus,
+) {
     let mut metrics = DUPLICATE_ADMISSION_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *metrics.entry((origin.as_str(), status)).or_insert(0) += 1;
+    *metrics.entry((*origin, status)).or_insert(0) += 1;
 }
 
 pub fn duplicate_admission_metrics_snapshot() -> Vec<DuplicateAdmissionMetric> {
-    DUPLICATE_ADMISSION_METRICS
+    let mut rows = DUPLICATE_ADMISSION_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
@@ -88,23 +97,27 @@ pub fn duplicate_admission_metrics_snapshot() -> Vec<DuplicateAdmissionMetric> {
             status,
             count,
         })
-        .collect()
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| (row.origin.as_str(), row.status.as_str()));
+    rows
 }
 
 pub fn record_semantic_duplicate_lifecycle_metric(event: SemanticDuplicateLifecycleEvent) {
     let mut metrics = SEMANTIC_DUPLICATE_LIFECYCLE_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
-    *metrics.entry(event.as_str()).or_insert(0) += 1;
+    *metrics.entry(event).or_insert(0) += 1;
 }
 
 pub fn semantic_duplicate_lifecycle_metrics_snapshot() -> Vec<SemanticDuplicateLifecycleMetric> {
-    SEMANTIC_DUPLICATE_LIFECYCLE_METRICS
+    let mut rows = SEMANTIC_DUPLICATE_LIFECYCLE_METRICS
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .iter()
         .map(|(&event, &count)| SemanticDuplicateLifecycleMetric { event, count })
-        .collect()
+        .collect::<Vec<_>>();
+    rows.sort_by_key(|row| row.event.as_str());
+    rows
 }
 
 // The independently versioned shapes used to compare two validated NZBs.
@@ -741,37 +754,6 @@ const fn default_article_layout_failed_or_cancelled_action() -> DuplicateAction 
 
 const fn default_warn_action() -> DuplicateAction {
     DuplicateAction::Warn
-}
-
-// Classifies the submitting boundary without making external transport text an
-// untyped policy input.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub enum SubmissionOrigin {
-    Api,
-    NzbGet,
-    Rss,
-    WatchFolder,
-    Cli,
-    InternalRedownload,
-    Recovery,
-}
-
-impl SubmissionOrigin {
-    pub const fn as_str(&self) -> &'static str {
-        match self {
-            Self::Api => "api",
-            Self::NzbGet => "nzbget",
-            Self::Rss => "rss",
-            Self::WatchFolder => "watch-folder",
-            Self::Cli => "cli",
-            Self::InternalRedownload => "internal-redownload",
-            Self::Recovery => "recovery",
-        }
-    }
-
-    pub const fn bypasses_duplicate_policy(&self) -> bool {
-        matches!(self, Self::InternalRedownload | Self::Recovery)
-    }
 }
 
 // An idempotency key only has meaning within the submitting caller's scope.

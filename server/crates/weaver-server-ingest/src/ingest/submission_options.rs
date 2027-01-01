@@ -85,6 +85,22 @@ pub enum SubmitMetadataError {
 #[error("invalid priority '{0}'; expected HIGH, NORMAL, or LOW")]
 pub struct UnknownPriority(pub String);
 
+/// What a submission's intake was doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum IntakeStep {
+    Read,
+    Save,
+}
+
+impl IntakeStep {
+    const fn failed(self) -> &'static str {
+        match self {
+            Self::Read => "failed to read uploaded NZB",
+            Self::Save => "failed to save NZB",
+        }
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SubmitNzbError {
     #[error("NZB parse error: {0}")]
@@ -95,6 +111,12 @@ pub enum SubmitNzbError {
     Save(std::io::Error),
     #[error("failed to read uploaded NZB: {0}")]
     Upload(std::io::Error),
+    /// The task that took the NZB in ended before it answered.
+    #[error("{}: {source}", step.failed())]
+    Stopped {
+        step: IntakeStep,
+        source: Box<dyn std::error::Error + Send + Sync>,
+    },
     #[error("scheduler error: {0}")]
     Scheduler(#[from] weaver_server_jobs::jobs::error::SchedulerError),
     #[error("state error: {0}")]
@@ -112,6 +134,19 @@ pub enum SubmitNzbError {
     DuplicateBlocked { decision: DuplicateDecision },
     #[error("idempotency key is already bound to job {job_id}")]
     IdempotencyConflict { job_id: u64 },
+}
+
+impl SubmitNzbError {
+    /// The task doing `step` ended, with `source`, before it answered.
+    pub fn stopped(
+        step: IntakeStep,
+        source: impl Into<Box<dyn std::error::Error + Send + Sync>>,
+    ) -> Self {
+        Self::Stopped {
+            step,
+            source: source.into(),
+        }
+    }
 }
 
 // The next job number a submission takes. Start-up recovery sets it past the

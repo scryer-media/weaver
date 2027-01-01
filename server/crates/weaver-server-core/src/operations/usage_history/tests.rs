@@ -50,14 +50,14 @@ fn reading(servers: Vec<ServerUsageReading>, categories: &[(&str, u64)]) -> Usag
     }
 }
 
-fn jobs(finished: u64, repaired: u64, stages: &[(&'static str, u64, u64)]) -> UsageReading {
+fn jobs(finished: u64, repaired: u64, stages: &[(JobStageKind, u64, u64)]) -> UsageReading {
     UsageReading {
         jobs_finished: finished,
         jobs_repaired: repaired,
         stages: stages
             .iter()
             .map(|(stage, runs, total_ms)| StageReading {
-                stage,
+                stage: *stage,
                 runs: *runs,
                 total_ms: *total_ms,
             })
@@ -102,7 +102,7 @@ fn all_torrents(readings: Vec<Vec<TorrentUsageReading>>) -> Vec<UsageCounts> {
                 .take(today)
                 .rows
                 .into_iter()
-                .find(|row| row.kind == UsageConsumerKind::Torrent.as_str())
+                .find(|row| row.kind == UsageConsumerKind::Torrent)
                 .map_or_else(UsageCounts::default, |row| row.counts)
         })
         .collect()
@@ -206,7 +206,7 @@ fn torrents(list: Vec<TorrentUsageReading>) -> UsageReading {
 fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: NaiveDate) -> UsageDayRow {
     UsageDayRow {
         day: Some(day),
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts,
     }
@@ -215,7 +215,7 @@ fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: NaiveDat
 fn row(day: NaiveDate, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
     UsageDayRow {
         day: Some(day),
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts: UsageCounts {
             bytes,
@@ -233,7 +233,9 @@ fn rows_only(flush: UsageFlush) -> UsageFlush {
 }
 
 fn sorted(mut rows: Vec<UsageDayRow>) -> Vec<UsageDayRow> {
-    rows.sort_by(|a, b| (a.day, &a.kind, &a.consumer_id).cmp(&(b.day, &b.kind, &b.consumer_id)));
+    rows.sort_by(|a, b| {
+        (a.day, a.kind.as_str(), &a.consumer_id).cmp(&(b.day, b.kind.as_str(), &b.consumer_id))
+    });
     rows
 }
 
@@ -452,8 +454,8 @@ fn removing_a_server_removes_its_data_used() {
     assert_eq!(
         kept,
         vec![
-            ("category".to_string(), "3".to_string()),
-            ("server".to_string(), "4".to_string()),
+            (UsageConsumerKind::Category, "3".to_string()),
+            (UsageConsumerKind::Server, "4".to_string()),
         ]
     );
 }
@@ -576,7 +578,7 @@ fn assert_range_sums(db: &Database) {
     let two = &summary.consumers[1];
     assert_eq!(two.year.bytes, 1_000);
     assert_eq!(two.all_time.bytes, 11_000);
-    assert_eq!(summary.total.kind, "server");
+    assert_eq!(summary.total.kind, UsageConsumerKind::Server);
     assert_eq!(summary.total.today.bytes, 1_100);
     assert_eq!(summary.total.all_time.bytes, 11_111);
     assert_eq!(
@@ -873,13 +875,20 @@ async fn postgres_keeps_the_same_ledger() {
 fn jobs_and_stages_count_once_at_their_event() {
     let today = date(2026, 3, 4);
     let recorder = UsageRecorder::new();
-    recorder.prime(&jobs(0, 0, &[("repair", 0, 0)]), 0);
-    recorder.observe(&jobs(2, 1, &[("repair", 1, 1_500)]), today, 5);
+    recorder.prime(&jobs(0, 0, &[(JobStageKind::Repair, 0, 0)]), 0);
+    recorder.observe(&jobs(2, 1, &[(JobStageKind::Repair, 1, 1_500)]), today, 5);
     // The same totals read again add nothing.
-    recorder.observe(&jobs(2, 1, &[("repair", 1, 1_500)]), today, 10);
+    recorder.observe(&jobs(2, 1, &[(JobStageKind::Repair, 1, 1_500)]), today, 10);
     // A stage first seen after priming counts from zero.
     recorder.observe(
-        &jobs(3, 1, &[("repair", 1, 1_500), ("extract", 2, 400)]),
+        &jobs(
+            3,
+            1,
+            &[
+                (JobStageKind::Repair, 1, 1_500),
+                (JobStageKind::Extract, 2, 400),
+            ],
+        ),
         today,
         15,
     );
@@ -1000,7 +1009,7 @@ fn assert_new_columns_survive_flush_and_fold(db: &Database) {
     let old = retention_cutoff(today).pred_opt().unwrap();
     let recorder = UsageRecorder::new();
     recorder.prime(&UsageReading::default(), 0);
-    let mut reading = jobs(4, 1, &[("verify", 3, 900)]);
+    let mut reading = jobs(4, 1, &[(JobStageKind::Verify, 3, 900)]);
     reading.torrents = vec![torrent(9, &["t.test"], 0, 0, 0)];
     recorder.observe(&reading, old, 5);
     reading.torrents = vec![torrent(9, &["t.test"], 200, 600, 30)];
@@ -1648,7 +1657,7 @@ fn an_idle_recorder_writes_nothing() {
     let idle = || UsageReading {
         jobs_finished: 4,
         stages: vec![StageReading {
-            stage: "repair",
+            stage: JobStageKind::Repair,
             runs: 2,
             total_ms: 900,
         }],

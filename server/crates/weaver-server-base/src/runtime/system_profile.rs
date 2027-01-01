@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub use crate::operations::storage::StorageKind;
+
 // Detected system capabilities, computed once at startup.
 //
 // Used by the adaptive runtime tuner to pick initial parameters and
@@ -55,7 +57,7 @@ pub struct MemoryProfile {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct DiskProfile {
     // Detected storage class.
-    pub storage_class: StorageClass,
+    pub storage_class: StorageKind,
     // Detected filesystem type.
     pub filesystem: FilesystemType,
     // Write throughput in MB/s of the volume the working directory is on,
@@ -65,15 +67,6 @@ pub struct DiskProfile {
     pub random_read_iops: f64,
     // Whether temp dir and final output dir are on the same filesystem.
     pub same_filesystem: bool,
-}
-
-// Storage medium classification.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub enum StorageClass {
-    Ssd,
-    Hdd,
-    Network,
-    Unknown,
 }
 
 // Filesystem type.

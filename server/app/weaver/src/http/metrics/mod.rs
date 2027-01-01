@@ -49,20 +49,6 @@ pub(super) use render::{
 #[cfg(test)]
 pub(super) use weaver_server_core::operations::metrics_store::JobStatusCounts;
 
-// Reasons the extraction guardrails refuse an archive entry, in the order
-// `SchedulerHandle::get_extraction_rejections` returns their counters.
-pub(super) const EXTRACTION_REJECTION_REASONS: [&str; 9] = [
-    "unsafe_path",
-    "unsupported_entry",
-    "member_bytes",
-    "job_bytes",
-    "ratio",
-    "entries",
-    "deadline",
-    "memory",
-    "disk_reserve",
-];
-
 // Process start, captured when the exporter is built during startup.
 static PROCESS_START_EPOCH_SECONDS: OnceLock<f64> = OnceLock::new();
 
@@ -183,7 +169,7 @@ impl PrometheusMetricsExporter {
         >,
         config: SharedConfig,
     ) -> Self {
-        let build = BuildInfo::new(db.engine_name());
+        let build = BuildInfo::new(db.engine().as_str());
         process_start_epoch_seconds();
         Self {
             handle,
@@ -241,10 +227,7 @@ impl PrometheusMetricsExporter {
         let server_transfers = self.transfer_policy.transfer_registry().snapshots();
         let egress_transfers = self.transfer_policy.egress_transfer_registry().snapshots();
 
-        let extraction_rejections: Vec<(&'static str, u64)> = EXTRACTION_REJECTION_REASONS
-            .into_iter()
-            .zip(self.handle.get_extraction_rejections())
-            .collect();
+        let extraction_rejections = self.handle.get_extraction_rejections();
 
         let post_processing =
             Some(weaver_server_core::post_processing::executor::metrics_snapshot());
@@ -304,16 +287,9 @@ impl PrometheusMetricsExporter {
         let process = weaver_server_core::runtime::process_metrics::sample();
         let http_metrics = http_metrics.snapshot();
 
-        let duplicate_admission: Vec<_> =
-            weaver_server_core::jobs::duplicate_admission_metrics_snapshot()
-                .into_iter()
-                .map(|metric| (metric.origin, metric.status, metric.count))
-                .collect();
-        let semantic_duplicate_lifecycle: Vec<_> =
-            weaver_server_core::jobs::semantic_duplicate_lifecycle_metrics_snapshot()
-                .into_iter()
-                .map(|metric| (metric.event, metric.count))
-                .collect();
+        let duplicate_admission = weaver_server_core::jobs::duplicate_admission_metrics_snapshot();
+        let semantic_duplicate_lifecycle =
+            weaver_server_core::jobs::semantic_duplicate_lifecycle_metrics_snapshot();
 
         let mut input = PrometheusRenderInput::new(&snapshot, &download_block);
         input.jobs = &jobs;

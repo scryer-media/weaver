@@ -19,6 +19,7 @@ use axum::extract::Request;
 use axum::middleware::Next;
 use axum::response::Response;
 
+use weaver_server_core::closed_words::closed_words;
 use weaver_server_core::operations::instrumentation::{
     AtomicHistogram, HTTP_REQUEST_DURATION_BOUNDS, HttpMetricsSnapshot, HttpRequestCount,
 };
@@ -243,7 +244,28 @@ impl RouteLabel {
 
 // HTTP methods that get their own label. Anything else is folded into `other`
 // so a scanner probing exotic verbs cannot mint series.
-const METHODS: [&str; 6] = ["GET", "POST", "PUT", "DELETE", "HEAD", "OPTIONS"];
+closed_words! {
+    MethodLabel {
+        Get => "GET",
+        Post => "POST",
+        Put => "PUT",
+        Delete => "DELETE",
+        Head => "HEAD",
+        Options => "OPTIONS",
+        Other => "other",
+    }
+}
+
+impl MethodLabel {
+    fn of(method: &str) -> Self {
+        Self::parse(method).unwrap_or(Self::Other)
+    }
+
+    const fn index(self) -> usize {
+        self as usize
+    }
+}
+
 // Status codes reported exactly. This is the closed set weaver's own handlers
 // and middleware produce (plus the class boundaries); anything outside it
 // collapses onto its class boundary (`200`, `300`, `400`, `500`) so a scanner
@@ -255,17 +277,6 @@ const STATUS_CODES: [u16; 23] = [
     500, 501, 502, 503,
 ];
 const STATUS_SLOTS: usize = STATUS_CODES.len();
-
-fn method_index(method: &str) -> usize {
-    METHODS
-        .iter()
-        .position(|candidate| *candidate == method)
-        .unwrap_or(METHODS.len())
-}
-
-fn method_label(index: usize) -> &'static str {
-    METHODS.get(index).copied().unwrap_or("other")
-}
 
 // Map a status code onto its slot: exact when it is in [`STATUS_CODES`],
 // otherwise the class boundary (`101` stands in for every 1xx, since the
@@ -310,7 +321,7 @@ impl Default for HttpMetrics {
 }
 
 impl HttpMetrics {
-    const METHOD_SLOTS: usize = METHODS.len() + 1;
+    const METHOD_SLOTS: usize = MethodLabel::ALL.len();
 
     pub(crate) fn new() -> Self {
         let cells = RouteLabel::ALL.len() * Self::METHOD_SLOTS * STATUS_SLOTS;
@@ -331,11 +342,11 @@ impl HttpMetrics {
     pub(crate) fn record(
         &self,
         route: RouteLabel,
-        method: &str,
+        method: MethodLabel,
         status: u16,
         elapsed: std::time::Duration,
     ) {
-        let cell = Self::cell(route.index(), method_index(method), status_slot(status));
+        let cell = Self::cell(route.index(), method.index(), status_slot(status));
         self.requests[cell].fetch_add(1, Ordering::Relaxed);
         self.duration[route.index()].observe(elapsed);
     }
@@ -346,16 +357,16 @@ impl HttpMetrics {
     pub(crate) fn snapshot(&self) -> HttpMetricsSnapshot {
         let mut requests = Vec::new();
         for route in RouteLabel::ALL {
-            for method in 0..Self::METHOD_SLOTS {
+            for method in MethodLabel::ALL {
                 for status in 0..STATUS_SLOTS {
-                    let count = self.requests[Self::cell(route.index(), method, status)]
+                    let count = self.requests[Self::cell(route.index(), method.index(), status)]
                         .load(Ordering::Relaxed);
                     if count == 0 {
                         continue;
                     }
                     requests.push(HttpRequestCount {
                         route: route.as_str(),
-                        method: method_label(method),
+                        method: method.as_str(),
                         status: status_label(status),
                         count,
                     });
@@ -410,7 +421,7 @@ pub(crate) async fn track_requests(
     let response = next.run(request).await;
     handle.metrics.record(
         route,
-        method.as_str(),
+        MethodLabel::of(method.as_str()),
         response.status().as_u16(),
         started.elapsed(),
     );
@@ -579,19 +590,19 @@ mod tests {
         let metrics = HttpMetrics::new();
         metrics.record(
             RouteLabel::Graphql,
-            "POST",
+            MethodLabel::Post,
             200,
             std::time::Duration::from_millis(12),
         );
         metrics.record(
             RouteLabel::Graphql,
-            "POST",
+            MethodLabel::Post,
             200,
             std::time::Duration::from_millis(8),
         );
         metrics.record(
             RouteLabel::Login,
-            "POST",
+            MethodLabel::Post,
             401,
             std::time::Duration::from_millis(3),
         );
@@ -629,7 +640,7 @@ mod tests {
         let metrics = HttpMetrics::new();
         metrics.record(
             RouteLabel::Other,
-            "PROPFIND",
+            MethodLabel::of("PROPFIND"),
             418,
             std::time::Duration::from_millis(1),
         );
@@ -645,7 +656,7 @@ mod tests {
         for status in [421u16, 413, 503, 401, 404, 304] {
             metrics.record(
                 RouteLabel::JsonRpc,
-                "POST",
+                MethodLabel::Post,
                 status,
                 std::time::Duration::from_millis(1),
             );

@@ -17,8 +17,8 @@ import {
 } from "../src/next/data/script-runs.ts";
 import { englishTranslate as t } from "./english-translate.ts";
 
-const label = (kind: string, event: string) =>
-  triggerLabel(t, readTrigger({ kind, event }));
+const label = (kind: string, event: string, queueEvent: string | null = null) =>
+  triggerLabel(t, readTrigger({ kind, queueEvent, event }));
 
 test("a trigger reads in words, whatever it was for", () => {
   assert.equal(label("POST_PROCESSING", "post_processing"), "Post-processing");
@@ -29,17 +29,22 @@ test("a trigger reads in words, whatever it was for", () => {
 });
 
 test("a queue trigger keeps the event that fired it", () => {
-  assert.equal(label("QUEUE", "queue:NZB_ADDED"), "Queue · NZB_ADDED");
   assert.equal(
-    label("QUEUE", "queue:FILE_DOWNLOADED"),
+    label("QUEUE", "queue:NZB_ADDED", "NZB_ADDED"),
+    "Queue · NZB_ADDED",
+  );
+  assert.equal(
+    label("QUEUE", "queue:FILE_DOWNLOADED", "FILE_DOWNLOADED"),
     "Queue · FILE_DOWNLOADED",
   );
   assert.equal(label("QUEUE", "queue"), "Queue");
-  assert.equal(label("QUEUE", "queue:"), "Queue");
 });
 
 test("a trigger the screen does not know is shown as the daemon named it", () => {
-  assert.equal(label("QUEUE", "queue:NEW_EVENT"), "Queue · NEW_EVENT");
+  assert.equal(
+    label("QUEUE", "queue:NEW_EVENT", "NEW_EVENT"),
+    "Queue · NEW_EVENT",
+  );
   assert.equal(label("IMPORT", "import:3"), "import:3");
   assert.equal(label("IMPORT", ""), "");
 });

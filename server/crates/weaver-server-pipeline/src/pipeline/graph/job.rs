@@ -1031,7 +1031,7 @@ impl GraphJob {
             return RootPhase::Downloading;
         }
         let extracting = phase::extracting(&self.tree) || self.runs.live();
-        RootPhase::derive(false, self.activity(), extracting)
+        phase::derive(false, self.activity(), extracting)
     }
 
     // The phase read the long way, every walk taken, for the tests that hold
@@ -1039,7 +1039,7 @@ impl GraphJob {
     #[cfg(any(test, feature = "pipeline-test-fixtures"))]
     fn full_phase(&self) -> RootPhase {
         let extracting = phase::extracting(&self.tree) || self.runs.live();
-        RootPhase::derive(self.payload_waiting(), self.activity(), extracting)
+        phase::derive(self.payload_waiting(), self.activity(), extracting)
     }
 
     // The phase, checked against the long way.

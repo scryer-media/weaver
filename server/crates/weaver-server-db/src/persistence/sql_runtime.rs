@@ -83,20 +83,7 @@ impl StoreDatastore {
     }
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum SqlEngine {
-    Sqlite,
-    Postgres,
-}
-
-impl SqlEngine {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Sqlite => "sqlite",
-            Self::Postgres => "postgres",
-        }
-    }
-}
+pub use weaver_server_base::sql_engine::SqlEngine;
 
 pub enum SqlTarget<'a> {
     Sqlite(&'a SqlitePool),
@@ -226,7 +213,7 @@ impl SqlRuntime {
         let _guard = writer_gate.lock().await;
         let result = run_with_sqlite_busy_retries(label.as_str(), || op(pool.clone())).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
-            "sqlite",
+            SqlEngine::Sqlite,
             label.as_str(),
             started.elapsed(),
         );
@@ -255,7 +242,7 @@ impl SqlRuntime {
         let conn = pool.acquire().await.map_err(db_err)?;
         let result = op(conn).await;
         weaver_server_base::runtime::perf_probe::record_sql_op(
-            "sqlite",
+            SqlEngine::Sqlite,
             label.as_str(),
             started.elapsed(),
         );
@@ -275,7 +262,7 @@ impl SqlRuntime {
                 let query = bind_sqlite(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                 let result = query.execute(pool).await.map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "execute",
                     template,
                     started.elapsed(),
@@ -290,7 +277,7 @@ impl SqlRuntime {
                     let query = bind_sqlite(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                     let outcome = query.execute(pool).await.map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "execute",
                         template,
                         started.elapsed(),
@@ -311,7 +298,7 @@ impl SqlRuntime {
                     let outcome = query.execute(pool).await.map_err(pg_db_err);
                     // Record each attempt's real query time, excluding retry sleeps.
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "execute",
                         template,
                         started.elapsed(),
@@ -347,7 +334,7 @@ impl SqlRuntime {
                     .map(|row| row.map(SqlRow::Sqlite))
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "execute_returning",
                     template,
                     started.elapsed(),
@@ -365,7 +352,7 @@ impl SqlRuntime {
                         .map(|row| row.map(SqlRow::Sqlite))
                         .map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "execute_returning",
                         template,
                         started.elapsed(),
@@ -389,7 +376,7 @@ impl SqlRuntime {
                         .map_err(pg_db_err);
                     // Record each attempt's real query time, excluding retry sleeps.
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "execute_returning",
                         template,
                         started.elapsed(),
@@ -419,7 +406,7 @@ impl SqlRuntime {
                     .map(|row| row.map(SqlRow::Sqlite))
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "fetch_optional",
                     template,
                     started.elapsed(),
@@ -437,7 +424,7 @@ impl SqlRuntime {
                         .map(|row| row.map(SqlRow::Sqlite))
                         .map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "fetch_optional",
                         template,
                         started.elapsed(),
@@ -458,7 +445,7 @@ impl SqlRuntime {
                         .map(|row| row.map(SqlRow::Postgres))
                         .map_err(pg_db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "fetch_optional",
                         template,
                         started.elapsed(),
@@ -488,7 +475,7 @@ impl SqlRuntime {
                     .map(|rows| rows.into_iter().map(SqlRow::Sqlite).collect())
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "fetch_all",
                     template,
                     started.elapsed(),
@@ -506,7 +493,7 @@ impl SqlRuntime {
                         .map(|rows| rows.into_iter().map(SqlRow::Sqlite).collect())
                         .map_err(db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "sqlite",
+                        SqlEngine::Sqlite,
                         "fetch_all",
                         template,
                         started.elapsed(),
@@ -527,7 +514,7 @@ impl SqlRuntime {
                         .map(|rows| rows.into_iter().map(SqlRow::Postgres).collect())
                         .map_err(pg_db_err);
                     weaver_server_base::runtime::perf_probe::record_sql_statement(
-                        "postgres",
+                        SqlEngine::Postgres,
                         "fetch_all",
                         template,
                         started.elapsed(),
@@ -596,7 +583,7 @@ impl SqlRuntime {
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        let engine = datastore.engine().as_str();
+        let engine = datastore.engine();
         match datastore {
             StoreDatastore::Sqlite { pool, writer_gate } => {
                 let started = Instant::now();
@@ -720,7 +707,7 @@ impl SqlRuntime {
         T: Send,
         F: for<'tx, 'db> Fn(&'tx mut SqlTx<'db>) -> TxFuture<'tx, T> + Send + Sync,
     {
-        let engine = datastore.engine().as_str();
+        let engine = datastore.engine();
         let started = Instant::now();
         let result = match datastore {
             StoreDatastore::Sqlite { pool, .. } => {
@@ -794,7 +781,7 @@ impl<'db> SqlTx<'db> {
                 let query = bind_sqlite(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                 let result = query.execute(&mut **tx).await.map_err(sqlite_write_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "tx_execute",
                     template,
                     started.elapsed(),
@@ -808,7 +795,7 @@ impl<'db> SqlTx<'db> {
                 let query = bind_postgres(sqlx::query(AssertSqlSafe(sql.as_str())), args);
                 let result = query.execute(&mut **tx).await.map_err(pg_db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "postgres",
+                    SqlEngine::Postgres,
                     "tx_execute",
                     template,
                     started.elapsed(),
@@ -835,7 +822,7 @@ impl<'db> SqlTx<'db> {
                     .map(|row| row.map(SqlRow::Sqlite))
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "tx_fetch_optional",
                     template,
                     started.elapsed(),
@@ -852,7 +839,7 @@ impl<'db> SqlTx<'db> {
                     .map(|row| row.map(SqlRow::Postgres))
                     .map_err(pg_db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "postgres",
+                    SqlEngine::Postgres,
                     "tx_fetch_optional",
                     template,
                     started.elapsed(),
@@ -874,7 +861,7 @@ impl<'db> SqlTx<'db> {
                     .map(|rows| rows.into_iter().map(SqlRow::Sqlite).collect())
                     .map_err(db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "sqlite",
+                    SqlEngine::Sqlite,
                     "tx_fetch_all",
                     template,
                     started.elapsed(),
@@ -891,7 +878,7 @@ impl<'db> SqlTx<'db> {
                     .map(|rows| rows.into_iter().map(SqlRow::Postgres).collect())
                     .map_err(pg_db_err);
                 weaver_server_base::runtime::perf_probe::record_sql_statement(
-                    "postgres",
+                    SqlEngine::Postgres,
                     "tx_fetch_all",
                     template,
                     started.elapsed(),

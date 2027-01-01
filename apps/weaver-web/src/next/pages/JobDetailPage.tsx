@@ -102,7 +102,13 @@ import {
 import { useNow } from "../data/clock";
 import { statusColor, WV } from "../data/palette";
 import { ratePhase } from "../data/phase-bars";
-import { eventTone, useStatusLabel } from "../data/status";
+import type {
+  DuplicateLifecycle,
+  SemanticCandidateState,
+  SemanticPromotionState,
+  SemanticTerminalCause,
+} from "../features/duplicates/duplicate-presentation";
+import { eventTone, useStatusLabel, type EventKind } from "../data/status";
 import {
   buildTimelineView,
   downloadingMs,
@@ -201,7 +207,7 @@ const PROVIDER_COLORS = [
 ] as const;
 
 interface JobEvent {
-  kind: string;
+  kind: EventKind;
   fileId: string | null;
   message: string;
   timestamp: number;
@@ -259,22 +265,22 @@ interface PagedEvents {
 }
 
 interface DuplicateSnapshot {
-  lifecycle: string | null;
+  lifecycle: DuplicateLifecycle | null;
   normalizedName: string | null;
   semantic: {
     groupId: number | null;
     normalizedKey: string | null;
     score: number | null;
-    state: string | null;
-    terminalCause: string | null;
-    promotionState: string | null;
+    state: SemanticCandidateState | null;
+    terminalCause: SemanticTerminalCause | null;
+    promotionState: SemanticPromotionState | null;
   } | null;
 }
 
 /** What the progress clock holds before the snapshot arrives. */
 const NO_JOB: Pick<JobData, "id" | "status" | "phaseProgress"> = {
   id: -1,
-  status: "",
+  status: "QUEUED",
   phaseProgress: [],
 };
 

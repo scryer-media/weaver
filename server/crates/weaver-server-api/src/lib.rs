@@ -42,7 +42,8 @@ pub use weaver_server_api_types::jobs::types::{
 };
 pub use weaver_server_api_types::system::types::PipelineEventGql;
 pub use weaver_server_core::ingest::{
-    SubmissionOptions, SubmitNzbError, fetch_nzb_from_url, submit_nzb_bytes_with_options,
+    IntakeStep, SubmissionOptions, SubmitNzbError, fetch_nzb_from_url,
+    submit_nzb_bytes_with_options,
 };
 pub use weaver_server_core::operations::{
     BackupService, BackupStatus, CategoryRemapInput, RestoreOptions,

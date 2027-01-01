@@ -8,6 +8,7 @@ use weaver_server_db::persistence::{
         SqlArg, SqlEngine, SqlRuntime, StoreDatastore, contains_pattern, max_rows_for_engine,
     },
 };
+use weaver_server_jobs::jobs::model::HistoryStatus;
 
 // The attribute filters match public pairs only, and a job once however
 // many times its list holds the pair. `public = 1` is written as the
@@ -497,12 +498,12 @@ pub fn archived_history_files_sql(job_id: u64, from: u64, limit: usize) -> (Stri
 // The scheduled retention read: ids of one status only, newest first, a
 // range of the status index, paged on `(completed_at, job_id)`.
 pub fn history_status_ids_sql(
-    status: &str,
+    status: HistoryStatus,
     after: Option<(i64, u64)>,
     limit: usize,
 ) -> (String, Vec<SqlArg>) {
     let mut sql = String::from("SELECT job_id, completed_at FROM job_history WHERE status = {}");
-    let mut args = vec![SqlArg::Text(status.to_owned())];
+    let mut args = vec![SqlArg::Text(status.as_str().to_owned())];
     if let Some((completed_at, job_id)) = after {
         // The upper bound keeps the read a range of the index.
         sql.push_str(" AND completed_at <= {} AND (completed_at < {} OR job_id < {})");

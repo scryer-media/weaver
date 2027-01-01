@@ -20,7 +20,7 @@ const SENTINEL: &str = "qvzsentinel";
 
 const ENVIRONMENT: ReportEnvironment = ReportEnvironment {
     weaver_version: "9.9.9",
-    datastore: "sqlite",
+    datastore: SqlEngine::Sqlite,
     os: "testos",
     arch: "testarch",
     hardware_profile: Some("balanced"),

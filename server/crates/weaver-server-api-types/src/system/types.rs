@@ -6,11 +6,15 @@ use crate::history::types::{
 };
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, SimpleObject};
 use serde::{Deserialize, Serialize};
+use weaver_server_core::jobs::give_up_reason::GiveUpReason;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
+use weaver_server_core::operations::disk::StorageKind;
 use weaver_server_core::operations::{
     DirectoryBrowseEntry as CoreDirectoryBrowseEntry,
     DirectoryBrowseListing as CoreDirectoryBrowseListing,
 };
+use weaver_server_core::persistence::sql_runtime::SqlEngine;
+use weaver_server_core::servers::latency_band::LatencyBand;
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct DirectoryBrowseEntry {
@@ -886,7 +890,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 kind: EventKindGql::ArchiveDemoted,
                 job_id: Some(job_id.0),
                 file_id: None,
-                message: archive_demoted_message(member, container, reason),
+                message: archive_demoted_message(member, container, *reason),
             },
             PipelineEvent::RecoverySetUnused {
                 job_id,
@@ -897,7 +901,7 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
                 job_id: Some(job_id.0),
                 file_id: None,
                 message: weaver_server_core::events::model::recovery_set_unused_message(
-                    set, reason,
+                    set, *reason,
                 ),
             },
             PipelineEvent::SfvMismatch {
@@ -975,22 +979,26 @@ impl From<&weaver_server_core::events::model::PipelineEvent> for PipelineEventGq
 // An archive demotion as the job's event log says it: the member, why the
 // archive was given up on in plain words, and the reason's label with the
 // archive's kind for anyone matching on them.
-pub fn archive_demoted_message(member: &str, container: &str, reason: &str) -> String {
+pub fn archive_demoted_message(member: &str, container: &str, reason: GiveUpReason) -> String {
     let why = match reason {
-        "compressed" => "its bytes are compressed",
-        "tail_unreachable" => "its index could not be reached",
-        "encrypted_header" => "its header is encrypted and no password opened it",
-        "encrypted" => "it is encrypted",
-        "unbounded_entry" => "its size is not declared",
-        "not_a_file" => "it is not a file",
-        "unrepairable" => "its damage could not be repaired",
-        "first_bytes_lost" => "its first bytes were lost",
-        "holds_breached" => "its held bytes went over budget",
-        "unsupported" => "the archive layout is not supported",
-        "unmapped" => "the archive never placed it",
-        "too_deep" => "the archive is nested too deep",
-        "invalid_archive" => "the archive failed validation",
-        _ => "of an unnamed reason",
+        GiveUpReason::Compressed => "its bytes are compressed",
+        GiveUpReason::TailUnreachable => "its index could not be reached",
+        GiveUpReason::EncryptedHeader => "its header is encrypted and no password opened it",
+        GiveUpReason::Encrypted => "it is encrypted",
+        GiveUpReason::UnboundedEntry => "its size is not declared",
+        GiveUpReason::NotAFile => "it is not a file",
+        GiveUpReason::Unrepairable => "its damage could not be repaired",
+        GiveUpReason::FirstBytesLost => "its first bytes were lost",
+        GiveUpReason::HoldsBreached => "its held bytes went over budget",
+        GiveUpReason::Unsupported => "the archive layout is not supported",
+        GiveUpReason::Unmapped => "the archive never placed it",
+        GiveUpReason::TooDeep => "the archive is nested too deep",
+        GiveUpReason::InvalidArchive => "the archive failed validation",
+        GiveUpReason::Unfound => "one of its volumes never came",
+        GiveUpReason::Scattered => "the other volumes of its set lie elsewhere",
+        GiveUpReason::TooLarge => "decoding it needs more memory than is allowed",
+        GiveUpReason::OverMachine => "decoding it needs more memory than the machine has",
+        GiveUpReason::Packed => "it is a file of the release, not a layer of it",
     };
     let name = if member.is_empty() {
         "a member"
@@ -1097,6 +1105,85 @@ impl From<weaver_server_core::application_upgrade::ManagementOwner>
     }
 }
 
+/// Why this installation can or cannot upgrade itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ApplicationUpgradeEligibilityValue {
+    /// Turned off by the operator.
+    DisabledByOperator,
+    /// A container: the image is replaced instead.
+    ManagedByDocker,
+    /// Homebrew owns the installation.
+    ManagedByHomebrew,
+    /// Runs under the Windows service.
+    WindowsSupervised,
+    /// WinGet owns the installation.
+    ManagedByWinget,
+    /// Nothing stands in the way.
+    Eligible,
+    /// An installation layout Weaver does not replace.
+    UnsupportedLayout,
+    /// The program folder cannot be written.
+    InstallDirNotWritable,
+    /// Runs from a read-only copy the system made of the bundle.
+    AppBundleTranslocated,
+    /// The bundle is on a read-only volume.
+    AppBundleReadOnlyVolume,
+    /// The tray in the bundle does not run Weaver, so nothing could restart it.
+    AppBundleNotTraySupervised,
+}
+
+impl From<weaver_server_core::application_upgrade::EligibilityReason>
+    for ApplicationUpgradeEligibilityValue
+{
+    fn from(value: weaver_server_core::application_upgrade::EligibilityReason) -> Self {
+        use weaver_server_core::application_upgrade::EligibilityReason;
+        match value {
+            EligibilityReason::DisabledByOperator => Self::DisabledByOperator,
+            EligibilityReason::ManagedByDocker => Self::ManagedByDocker,
+            EligibilityReason::ManagedByHomebrew => Self::ManagedByHomebrew,
+            EligibilityReason::WindowsSupervised => Self::WindowsSupervised,
+            EligibilityReason::ManagedByWinget => Self::ManagedByWinget,
+            EligibilityReason::Eligible => Self::Eligible,
+            EligibilityReason::UnsupportedLayout => Self::UnsupportedLayout,
+            EligibilityReason::InstallDirNotWritable => Self::InstallDirNotWritable,
+            EligibilityReason::AppBundleTranslocated => Self::AppBundleTranslocated,
+            EligibilityReason::AppBundleReadOnlyVolume => Self::AppBundleReadOnlyVolume,
+            EligibilityReason::AppBundleNotTraySupervised => Self::AppBundleNotTraySupervised,
+        }
+    }
+}
+
+/// How far an upgrade attempt has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ApplicationUpgradePhaseValue {
+    Checking,
+    Downloading,
+    Verifying,
+    Staging,
+    Applying,
+    AwaitingElevation,
+    Restarting,
+    RebootRequired,
+}
+
+impl From<weaver_server_core::application_upgrade::ApplicationUpgradePhase>
+    for ApplicationUpgradePhaseValue
+{
+    fn from(value: weaver_server_core::application_upgrade::ApplicationUpgradePhase) -> Self {
+        use weaver_server_core::application_upgrade::ApplicationUpgradePhase;
+        match value {
+            ApplicationUpgradePhase::Checking => Self::Checking,
+            ApplicationUpgradePhase::Downloading => Self::Downloading,
+            ApplicationUpgradePhase::Verifying => Self::Verifying,
+            ApplicationUpgradePhase::Staging => Self::Staging,
+            ApplicationUpgradePhase::Applying => Self::Applying,
+            ApplicationUpgradePhase::AwaitingElevation => Self::AwaitingElevation,
+            ApplicationUpgradePhase::Restarting => Self::Restarting,
+            ApplicationUpgradePhase::RebootRequired => Self::RebootRequired,
+        }
+    }
+}
+
 /// How an upgrade attempt ended, or that it is still going.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum ApplicationUpgradeRunStatusValue {
@@ -1118,20 +1205,54 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRunStatus>
     }
 }
 
+/// Why an upgrade attempt failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "ApplicationUpgradeFailure")]
+pub enum ApplicationUpgradeFailureValue {
+    /// The host the releases are on answered with a server error.
+    ReleaseHostUnavailable,
+    /// The boot after it was not the version it installed.
+    UnexpectedBoot,
+    /// Windows restarted, and the previous version still runs.
+    RebootDidNotInstall,
+    /// No Windows restart finished it in the time it may wait for one.
+    RebootWaitExpired,
+    /// Anything else, which `error` words.
+    Other,
+}
+
+impl From<weaver_server_core::application_upgrade::ApplicationUpgradeFailure>
+    for ApplicationUpgradeFailureValue
+{
+    fn from(value: weaver_server_core::application_upgrade::ApplicationUpgradeFailure) -> Self {
+        use weaver_server_core::application_upgrade::ApplicationUpgradeFailure;
+        match value {
+            ApplicationUpgradeFailure::ReleaseHostUnavailable => Self::ReleaseHostUnavailable,
+            ApplicationUpgradeFailure::UnexpectedBoot => Self::UnexpectedBoot,
+            ApplicationUpgradeFailure::RebootDidNotInstall => Self::RebootDidNotInstall,
+            ApplicationUpgradeFailure::RebootWaitExpired => Self::RebootWaitExpired,
+            ApplicationUpgradeFailure::Other => Self::Other,
+        }
+    }
+}
+
 /// One upgrade attempt, as the UI follows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
 pub struct ApplicationUpgradeRunPayload {
     pub run_id: String,
     pub status: ApplicationUpgradeRunStatusValue,
-    /// Stable phase name: checking, downloading, verifying, staging, applying,
-    /// awaiting_elevation, restarting or reboot_required.
-    pub phase: String,
+    /// Null for a phase this version does not know.
+    pub phase: Option<ApplicationUpgradePhaseValue>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub target_version: String,
     pub target_tag: String,
     pub from_version: String,
     pub error: Option<String>,
+    /// Why it failed; null for a run that did not, or for a cause this version
+    /// does not know.
+    #[serde(default)]
+    pub failure: Option<ApplicationUpgradeFailureValue>,
     pub started_at_epoch_ms: i64,
     pub completed_at_epoch_ms: Option<i64>,
     /// Where the Windows installer wrote its verbose log for this run, once it
@@ -1146,13 +1267,17 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRun>
         Self {
             run_id: value.run_id,
             status: value.status.into(),
-            phase: value.phase,
+            phase: value.phase.known().map(Into::into),
             downloaded_bytes: value.downloaded_bytes,
             total_bytes: value.total_bytes,
             target_version: value.target_version,
             target_tag: value.target_tag,
             from_version: value.from_version,
             error: value.error,
+            failure: value
+                .failure
+                .and_then(|failure| failure.known())
+                .map(Into::into),
             started_at_epoch_ms: value.started_at_epoch_ms,
             completed_at_epoch_ms: value.completed_at_epoch_ms,
             installer_log_path: value.installer_log_path,
@@ -1173,8 +1298,8 @@ pub struct ApplicationUpgradeStatus {
     pub installation_kind: ApplicationInstallationKindValue,
     pub management_owner: ApplicationUpgradeOwnerValue,
     pub eligible: bool,
-    /// Stable snake_case code explaining the eligibility verdict.
-    pub eligibility_reason: String,
+    /// Why this installation can or cannot upgrade itself.
+    pub eligibility_reason: ApplicationUpgradeEligibilityValue,
     /// The run in flight, if one is.
     pub active_run: Option<ApplicationUpgradeRunPayload>,
     /// The newest run, in flight or finished.
@@ -1193,7 +1318,7 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeSnapshot>
             installation_kind: value.installation_kind.into(),
             management_owner: value.management_owner.into(),
             eligible: value.eligible,
-            eligibility_reason: value.eligibility_reason.as_str().to_string(),
+            eligibility_reason: value.eligibility_reason.into(),
             active_run: value.active_run.map(Into::into),
             latest_run: value.latest_run.map(Into::into),
         }
@@ -1257,6 +1382,15 @@ pub enum OperatingSystemGql {
 pub enum DatabaseEngineGql {
     Sqlite,
     Postgres,
+}
+
+impl From<SqlEngine> for DatabaseEngineGql {
+    fn from(engine: SqlEngine) -> Self {
+        match engine {
+            SqlEngine::Sqlite => Self::Sqlite,
+            SqlEngine::Postgres => Self::Postgres,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
@@ -1332,9 +1466,30 @@ pub struct SystemMemoryInfo {
     pub effective_limit_bytes: u64,
 }
 
+/// What kind of disk the daemon found under its data at start-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "StorageClass")]
+pub enum StorageClassGql {
+    Ssd,
+    Hdd,
+    Network,
+    Unknown,
+}
+
+impl From<StorageKind> for StorageClassGql {
+    fn from(kind: StorageKind) -> Self {
+        match kind {
+            StorageKind::Solid => Self::Ssd,
+            StorageKind::Rotational => Self::Hdd,
+            StorageKind::Network => Self::Network,
+            StorageKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct SystemStorageProfile {
-    pub storage_class: String,
+    pub storage_class: StorageClassGql,
     pub filesystem: String,
     pub startup_random_read_iops: f64,
 }
@@ -1370,14 +1525,36 @@ pub enum StorageCapacityCaveat {
     DockerDesktopFileShare,
 }
 
+/// What kind of storage a volume is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "StorageKind")]
+pub enum StorageKindGql {
+    Ssd,
+    Platter,
+    /// A share over the network.
+    Network,
+    /// The operating system does not say.
+    Unknown,
+}
+
+impl From<StorageKind> for StorageKindGql {
+    fn from(kind: StorageKind) -> Self {
+        match kind {
+            StorageKind::Solid => Self::Ssd,
+            StorageKind::Rotational => Self::Platter,
+            StorageKind::Network => Self::Network,
+            StorageKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// One volume as the operating system presents it: what it takes and what
 /// is being written to it now.
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct StorageVolumeWriteRate {
     /// The mount path or drive root.
     pub label: String,
-    /// "ssd", "platter", "network" or "unknown".
-    pub storage_kind: String,
+    pub storage_kind: StorageKindGql,
     /// What the volume takes, in bytes per second; null until measured.
     pub write_rate_bytes_per_second: Option<u64>,
     /// What Weaver wrote to the volume over the last window, in bytes per
@@ -1424,7 +1601,7 @@ impl SystemInfo {
             .into_iter()
             .map(|volume| StorageVolumeWriteRate {
                 label: volume.label,
-                storage_kind: volume.kind.to_string(),
+                storage_kind: volume.kind.into(),
                 // Zero is "not measured" and "nothing written".
                 write_rate_bytes_per_second: (volume.write_rate > 0).then_some(volume.write_rate),
                 throughput_bytes_per_second: (volume.throughput > 0).then_some(volume.throughput),
@@ -1468,22 +1645,22 @@ pub struct DiskUsage {
     pub free_bytes: u64,
 }
 
-// Whether a news server is asked first.
-weaver_server_api_core::wire_word::wire_words! {
-    ServerTier {
-        Primary => "PRIMARY",
-        Backup => "BACKUP",
-    }
+/// Whether a news server is asked first.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ServerTier {
+    /// A fill server on the top priority level.
+    Primary,
+    /// Any other server: a lower level, or a backfill server.
+    Backup,
 }
 
-// How the pool holds a news server.
-weaver_server_api_core::wire_word::wire_words! {
-    ServerHealthState {
-        Healthy => "healthy",
-        Degraded => "degraded",
-        CoolingDown => "cooling_down",
-        Disabled => "disabled",
-    }
+/// How the pool holds a news server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ServerHealthState {
+    Healthy,
+    Degraded,
+    CoolingDown,
+    Disabled,
 }
 
 impl From<weaver_server_core::operations::RecordedServerState> for ServerHealthState {
@@ -1498,21 +1675,39 @@ impl From<weaver_server_core::operations::RecordedServerState> for ServerHealthS
     }
 }
 
-// What a news server is doing.
-weaver_server_api_core::wire_word::wire_words! {
-    ServerActivity {
-        Downloading => "downloading",
-        Idle => "idle",
-        Preparing => "preparing",
-        OverLimit => "over_limit",
-        CoolingDown => "cooling_down",
-        Degraded => "degraded",
-        Disabled => "disabled",
+/// What a news server is doing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ServerActivity {
+    Downloading,
+    Idle,
+    Preparing,
+    OverLimit,
+    CoolingDown,
+    Degraded,
+    Disabled,
+}
+
+/// How long a server takes to answer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "LatencyBand")]
+pub enum LatencyBandGql {
+    Good,
+    Moderate,
+    Slow,
+}
+
+impl From<LatencyBand> for LatencyBandGql {
+    fn from(band: LatencyBand) -> Self {
+        match band {
+            LatencyBand::Good => Self::Good,
+            LatencyBand::Moderate => Self::Moderate,
+            LatencyBand::Slow => Self::Slow,
+        }
     }
 }
 
 // Reduce one server's health state, holdoff and socket counts to the single
-// word `ServerHealth::activity` carries.
+// value `ServerHealth::activity` carries.
 //
 // The order matters more than any one arm: a server that is switched off, or
 // paused, or being held back by the provider is not "idle" and not "busy" —
@@ -1553,6 +1748,32 @@ pub fn server_activity(
     ServerActivity::Idle
 }
 
+/// Why the schedule holds new downloads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "ScheduleHoldReason")]
+pub enum ScheduleHoldReasonGql {
+    /// The schedules have not been applied since startup yet.
+    InitialReplay,
+    /// What the schedules need to read could not be read.
+    StateUnavailable,
+    /// A schedule's action could not be put in force.
+    ActionFailed,
+    /// Working out the schedules failed.
+    EvaluationFailed,
+}
+
+impl From<weaver_server_core::jobs::control::ScheduleHoldReason> for ScheduleHoldReasonGql {
+    fn from(reason: weaver_server_core::jobs::control::ScheduleHoldReason) -> Self {
+        use weaver_server_core::jobs::control::ScheduleHoldReason;
+        match reason {
+            ScheduleHoldReason::InitialReplay => Self::InitialReplay,
+            ScheduleHoldReason::StateUnavailable => Self::StateUnavailable,
+            ScheduleHoldReason::ActionFailed => Self::ActionFailed,
+            ScheduleHoldReason::EvaluationFailed => Self::EvaluationFailed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SimpleObject)]
 #[graphql(complex)]
 pub struct DownloadBlock {
@@ -1575,7 +1796,7 @@ pub struct DownloadBlock {
     /// Whether a schedule window sets the limit in force, even to unlimited.
     pub speed_limit_by_schedule: bool,
     /// Why a schedule rule is holding new downloads, while one is.
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<ScheduleHoldReasonGql>,
     /// Every destination disk a download is writing to or held by: whether it
     /// is slow, what it takes and what waits for it. A disk is slow when its
     /// write buffer held new articles back in most of the last 20 seconds.
@@ -1611,7 +1832,7 @@ impl From<&DownloadBlockState> for DownloadBlock {
             scheduled_speed_limit: value.scheduled_speed_limit,
             speed_limit_in_force: value.speed_limit_in_force,
             speed_limit_by_schedule: value.speed_limit_by_schedule,
-            schedule_hold_reason: value.schedule_hold_reason.clone(),
+            schedule_hold_reason: value.schedule_hold_reason.map(Into::into),
             disk_volumes: value.disk_volumes.iter().map(DiskVolume::from).collect(),
         }
     }
@@ -1708,31 +1929,22 @@ mod tests {
 #[cfg(test)]
 mod archive_demoted_tests {
     use super::archive_demoted_message;
+    use weaver_server_core::jobs::give_up_reason::GiveUpReason;
 
     // Every reason the graph can give an archive up for has words of its own.
     #[test]
     fn every_demotion_reason_is_said_in_words() {
-        for reason in [
-            "compressed",
-            "tail_unreachable",
-            "encrypted_header",
-            "encrypted",
-            "unbounded_entry",
-            "not_a_file",
-            "unrepairable",
-            "first_bytes_lost",
-            "holds_breached",
-            "unsupported",
-            "unmapped",
-            "too_deep",
-            "invalid_archive",
-        ] {
+        let mut said = std::collections::HashSet::new();
+        for &reason in GiveUpReason::ALL {
             let message = archive_demoted_message("pack.bin", "rar_store", reason);
             assert!(!message.contains("unnamed"), "{message}");
-            assert!(message.ends_with(&format!("({reason})")), "{message}");
+            let why = message
+                .strip_suffix(&format!(" ({reason})"))
+                .expect("the message ends with the reason's label");
+            assert!(said.insert(why.to_owned()), "said twice: {message}");
         }
         assert_eq!(
-            archive_demoted_message("notes.bin", "", "holds_breached"),
+            archive_demoted_message("notes.bin", "", GiveUpReason::HoldsBreached),
             "notes.bin: archive given up because its held bytes went over budget (holds_breached)"
         );
     }

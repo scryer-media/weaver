@@ -90,7 +90,7 @@ its own. Report it and stop.
      Cause outside Weaver (retention, takedown). Check **Server
      unreachable** only if `ServerHealth` shows a server down.
    - A node `givenUp` with `passwordNeeded` → needs a password.
-   - `givenUp` with `reason` `encrypted` or `compressed` → Weaver cannot read
+   - `givenUp` with `reason` `ENCRYPTED` or `COMPRESSED` → Weaver cannot read
      that archive.
    - `SFV_MISMATCH` events → a note, never the cause of a failure.
    - `EXTRACTION_FAILED` / `EXTRACTION_MEMBER_FAILED` events → unpack
@@ -115,11 +115,11 @@ its own. Report it and stop.
    ```
 
 2. Branch:
-   - `activity` `over_limit` or `capacityPenaltyUntilEpochMs` set → the
+   - `activity` `OVER_LIMIT` or `capacityPenaltyUntilEpochMs` set → the
      provider limits connections. Not down. Suggest the operator lowers
      that server's connection count.
    - `state` `disabled` → switched off. Report.
-   - `down` true or `cooling_down` → faulting. Step 3.
+   - `down` true or `COOLING_DOWN` → faulting. Step 3.
    - High `consecutiveFailures` with zero `successCount` → it never
      connected. Step 3.
    - `prematureDeaths` rising → connections die young (network, proxy, or
@@ -166,7 +166,7 @@ its own. Report it and stop.
    - Torrent `stateReason` `DISK_FULL` → a write found no room; it keeps
      seeding.
 3. Slow disk: `jq '.data.systemInfo.volumes[]' disk.json`. `storageKind`
-   `platter` or `network` with `bufferedBytes` near `bufferLimitBytes` → the
+   `PLATTER` or `NETWORK` with `bufferedBytes` near `bufferLimitBytes` → the
    disk limits speed. Report; no setting fixes the hardware.
 
 Never delete files to make room. Describe what could go; the operator

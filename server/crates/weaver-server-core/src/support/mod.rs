@@ -34,10 +34,13 @@ use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::ingest::decode_persisted_nzb_bytes;
 use crate::jobs::Protocol;
 use crate::jobs::job_failure::JobFailureCode;
-use crate::jobs::model::{ActiveStatus, HistoryStatus, TerminalDiscardKind};
+use crate::jobs::model::{
+    ActiveStatus, DownloadState, HistoryStatus, PostState, RunState, TerminalDiscardKind,
+};
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::torrents::service::{TorrentService, TorrentSupport};
 use crate::{JobHistoryRow, JobId, JobInfo, SchedulerHandle, StateError};
 
@@ -111,7 +114,7 @@ impl SupportReportError {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ReportEnvironment {
     pub weaver_version: &'static str,
-    pub datastore: &'static str,
+    pub datastore: SqlEngine,
     pub os: &'static str,
     pub arch: &'static str,
     pub hardware_profile: Option<&'static str>,
@@ -121,7 +124,7 @@ impl ReportEnvironment {
     pub fn current(db: &Database, handle: &SchedulerHandle) -> Self {
         Self {
             weaver_version: env!("CARGO_PKG_VERSION"),
-            datastore: db.engine_name(),
+            datastore: db.engine(),
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             hardware_profile: handle
@@ -474,7 +477,7 @@ pub struct ProviderOutcome {
 #[derive(Debug, Clone, Serialize)]
 pub struct DemotionOutcome {
     pub reason: String,
-    pub stage: &'static str,
+    pub stage: ReportedStatus,
     pub at_epoch_secs: u64,
     pub age_secs: u64,
     pub sets: u32,
@@ -526,7 +529,7 @@ impl DemotionOutcome {
             reason: demotion.reason.clone(),
             stage: ActiveStatus::parse(&demotion.stage)
                 .filter(|stage| *stage != ActiveStatus::Cancelled)
-                .map_or(OTHER_STATUS, ActiveStatus::as_str),
+                .map_or(ReportedStatus::Other, ReportedStatus::Active),
             at_epoch_secs: demotion.at_epoch_secs,
             age_secs: now_epoch_secs.saturating_sub(demotion.at_epoch_secs),
             sets: demotion.sets,
@@ -644,7 +647,7 @@ impl OutputShape {
 
 #[derive(Debug, Clone, Serialize)]
 pub struct DiscardCount {
-    pub kind: &'static str,
+    pub kind: TerminalDiscardKind,
     pub files: u32,
     pub bytes: u64,
 }
@@ -653,10 +656,13 @@ pub struct DiscardCount {
 #[derive(Debug, Clone, Serialize)]
 pub struct JobSection {
     pub source: JobSource,
-    pub status: &'static str,
-    pub download_state: Option<&'static str>,
-    pub post_state: Option<&'static str>,
-    pub run_state: Option<&'static str>,
+    pub status: ReportedStatus,
+    #[serde(serialize_with = "download_state_word")]
+    pub download_state: Option<DownloadState>,
+    #[serde(serialize_with = "post_state_word")]
+    pub post_state: Option<PostState>,
+    #[serde(serialize_with = "run_state_word")]
+    pub run_state: Option<RunState>,
     pub failure: Option<FailureVerdict>,
     // 0-1000.
     pub health: u32,
@@ -686,6 +692,51 @@ pub struct JobSection {
 // What a report says for a status it does not name.
 const OTHER_STATUS: &str = "other";
 
+// A job's status as a report says it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ReportedStatus {
+    Active(ActiveStatus),
+    History(HistoryStatus),
+    Other,
+}
+
+impl ReportedStatus {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Active(status) => status.as_str(),
+            Self::History(status) => status.as_str(),
+            Self::Other => OTHER_STATUS,
+        }
+    }
+}
+
+impl Serialize for ReportedStatus {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+fn download_state_word<S: serde::Serializer>(
+    state: &Option<DownloadState>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    state.map(DownloadState::as_str).serialize(serializer)
+}
+
+fn post_state_word<S: serde::Serializer>(
+    state: &Option<PostState>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    state.map(PostState::as_str).serialize(serializer)
+}
+
+fn run_state_word<S: serde::Serializer>(
+    state: &Option<RunState>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    state.map(RunState::as_str).serialize(serializer)
+}
+
 fn providers(contributions: &[JobServerContribution]) -> Vec<ProviderOutcome> {
     let mut providers: Vec<ProviderOutcome> = contributions
         .iter()
@@ -700,7 +751,7 @@ fn providers(contributions: &[JobServerContribution]) -> Vec<ProviderOutcome> {
 }
 
 impl JobSection {
-    fn empty(source: JobSource, status: &'static str) -> Self {
+    fn empty(source: JobSource, status: ReportedStatus) -> Self {
         Self {
             source,
             status,
@@ -734,10 +785,13 @@ impl JobSection {
     }
 
     pub fn from_live(info: &JobInfo) -> Self {
-        let mut section = Self::empty(JobSource::Queue, info.status.persisted_status());
-        section.download_state = Some(info.download_state.as_str());
-        section.post_state = Some(info.post_state.as_str());
-        section.run_state = Some(info.run_state.as_str());
+        let mut section = Self::empty(
+            JobSource::Queue,
+            ReportedStatus::Active(info.status.active()),
+        );
+        section.download_state = Some(info.download_state);
+        section.post_state = Some(info.post_state);
+        section.run_state = Some(info.run_state);
         section.failure = info.failure_cause.map(FailureVerdict::of);
         section.health = info.health;
         section.total_bytes = info.total_bytes;
@@ -750,17 +804,13 @@ impl JobSection {
         section.remaining_par_files = Some(info.remaining_par_files);
         for discard in &info.terminal_discards {
             let kind: TerminalDiscardKind = discard.kind;
-            match section
-                .discards
-                .iter_mut()
-                .find(|count| count.kind == kind.as_str())
-            {
+            match section.discards.iter_mut().find(|count| count.kind == kind) {
                 Some(count) => {
                     count.files += 1;
                     count.bytes += discard.bytes;
                 }
                 None => section.discards.push(DiscardCount {
-                    kind: kind.as_str(),
+                    kind,
                     files: 1,
                     bytes: discard.bytes,
                 }),
@@ -774,7 +824,7 @@ impl JobSection {
     }
 
     pub fn from_history(row: &JobHistoryRow) -> Self {
-        let mut section = Self::empty(JobSource::History, row.status.as_str());
+        let mut section = Self::empty(JobSource::History, ReportedStatus::History(row.status));
         section.failure = FailureVerdict::of_history(row);
         section.health = row.health;
         section.total_bytes = row.total_bytes;
@@ -895,7 +945,7 @@ impl JobSection {
             JobSource::History => "history",
         };
         let _ = writeln!(text, "job ({source})");
-        let mut status = format!("  status {}", self.status);
+        let mut status = format!("  status {}", self.status.as_str());
         if let Some(failure) = self.failure {
             let _ = write!(status, "  verdict {}", failure.as_str());
         }
@@ -912,7 +962,13 @@ impl JobSection {
         if let (Some(download), Some(post), Some(run)) =
             (self.download_state, self.post_state, self.run_state)
         {
-            let _ = writeln!(text, "  states download {download}  post {post}  run {run}");
+            let _ = writeln!(
+                text,
+                "  states download {}  post {}  run {}",
+                download.as_str(),
+                post.as_str(),
+                run.as_str()
+            );
         }
         let _ = writeln!(
             text,
@@ -933,7 +989,7 @@ impl JobSection {
                 let _ = write!(
                     files,
                     "  discard {} x{} {}",
-                    discard.kind,
+                    discard.kind.as_str(),
                     discard.files,
                     human_bytes(discard.bytes)
                 );
@@ -965,7 +1021,7 @@ impl JobSection {
                 clip(&format!(
                     "  demoted {}  in {}  sets {}  {} ago",
                     demotion.reason,
-                    demotion.stage,
+                    demotion.stage.as_str(),
                     demotion.sets,
                     human_age(demotion.age_secs)
                 ))

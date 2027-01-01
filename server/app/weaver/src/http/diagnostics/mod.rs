@@ -71,6 +71,7 @@ use axum::response::{IntoResponse, Response};
 use serde::Serialize;
 
 use weaver_server_api::WeaverSchema;
+use weaver_server_core::closed_words::{closed_words, serialize_as_word};
 use weaver_server_core::operations::disk::{OnDemandSpace, Reach, StorageCapacity};
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
@@ -112,10 +113,29 @@ const GRAPHQL_WAIT: Duration = nzb_reports::REPORT_BUDGET;
 const SERVICE_LOG_ARGUMENTS: &str = "limit: 100000";
 const JOBS_ARGUMENTS: &str = "limit: 2000";
 
+closed_words! {
+    // The folders `host.json` reports.
+    HostFolder {
+        Data => "data",
+        Intermediate => "intermediate",
+        Complete => "complete",
+    }
+}
+
+closed_words! {
+    // Why a folder's figures may be another disk's.
+    HostCaveat {
+        DockerDesktop => "docker_desktop_file_share",
+    }
+}
+
+serialize_as_word!(HostFolder);
+serialize_as_word!(HostCaveat);
+
 // Per-directory host facts.
 #[derive(Debug, Serialize)]
 struct HostStorage {
-    role: &'static str,
+    role: HostFolder,
     path: String,
     storage_class: Option<String>,
     filesystem: Option<String>,
@@ -124,7 +144,7 @@ struct HostStorage {
     free_bytes: Option<u64>,
     // Why the three figures above may be another disk's, when the disk
     // owner can tell.
-    capacity_caveat: Option<&'static str>,
+    capacity_caveat: Option<HostCaveat>,
     error: Option<String>,
 }
 
@@ -507,7 +527,7 @@ async fn collect_host(disk_space: Option<&StorageCapacity>, dirs: &ConfiguredDir
         disk_space
             .and_then(|disk_space| disk_space.volume(path).host_share())
             .map(|share| match share {
-                HostShare::DockerDesktop => "docker_desktop_file_share",
+                HostShare::DockerDesktop => HostCaveat::DockerDesktop,
             })
     });
     let host = tokio::task::spawn_blocking(move || {
@@ -703,7 +723,7 @@ where
         if !timed_out.is_empty() && (empty || group.file == SERVICE_LOG_FILE) {
             components.push(Component::failed_because(
                 group.file,
-                bounded::REASON_TIMED_OUT,
+                bounded::ComponentReason::TimedOut,
                 errors.join("; "),
             ));
             continue;
@@ -713,7 +733,7 @@ where
             // those fields, and the manifest records the file as timed out.
             components.push(Component::failed_because(
                 group.file,
-                bounded::REASON_TIMED_OUT,
+                bounded::ComponentReason::TimedOut,
                 format!("{} did not answer in time", timed_out.join(", ")),
             ));
             components.push(Component::json(
@@ -850,11 +870,11 @@ fn collect_host_facts(
     spaces: Vec<OnDemandSpace>,
     classes: Vec<
         Option<(
-            weaver_server_core::runtime::system_profile::StorageClass,
+            weaver_server_core::runtime::system_profile::StorageKind,
             weaver_server_core::runtime::system_profile::FilesystemType,
         )>,
     >,
-    caveats: [Option<&'static str>; 3],
+    caveats: [Option<HostCaveat>; 3],
 ) -> HostFacts {
     use weaver_server_core::runtime::{environment, system_probe};
 
@@ -864,9 +884,9 @@ fn collect_host_facts(
     let deployment = environment::detect_runtime_environment();
 
     let storage = [
-        ("data", data_dir),
-        ("intermediate", intermediate_dir),
-        ("complete", complete_dir),
+        (HostFolder::Data, data_dir),
+        (HostFolder::Intermediate, intermediate_dir),
+        (HostFolder::Complete, complete_dir),
     ]
     .into_iter()
     .zip(spaces)
@@ -878,7 +898,7 @@ fn collect_host_facts(
             path: path.display().to_string(),
             storage_class: class
                 .as_ref()
-                .map(|(storage_class, _)| format!("{storage_class:?}")),
+                .map(|(storage_class, _)| storage_class.profile_name().to_string()),
             filesystem: class
                 .as_ref()
                 .map(|(_, filesystem)| format!("{filesystem:?}")),

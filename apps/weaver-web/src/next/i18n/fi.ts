@@ -84,6 +84,14 @@ export const nextFi: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} peräkkäistä virhettä",
   "next.attention.quotaReached": "Palveluntarjoajan kiintiö täynnä",
   "next.attention.scheduleHold": "Aikataulu pitää lataukset odottamassa",
+  "next.attention.hold.initial_replay":
+    "Lataukset odottavat, kunnes aikataulut on otettu käyttöön",
+  "next.attention.hold.state_unavailable":
+    "Lataukset odottavat: aikatauluja ei voitu lukea",
+  "next.attention.hold.action_failed":
+    "Lataukset odottavat: aikataulun toiminto epäonnistui",
+  "next.attention.hold.evaluation_failed":
+    "Lataukset odottavat: aikatauluja ei voitu arvioida",
   "next.attention.waitingForWifi": "Odotetaan Wi-Fi-yhteyttä",
   "next.attention.resumes": "jatkuu {{time}}",
   "next.provider.state.healthy": "kunnossa",
@@ -441,6 +449,9 @@ export const nextFi: LocaleDictionary = {
   "next.download.reason.too_large": "Vaatii liikaa muistia",
   "next.download.reason.over_machine":
     "Vaatii enemmän muistia kuin tässä koneessa on",
+  "next.download.reason.unfound": "Arkiston osa puuttuu",
+  "next.download.reason.scattered": "Arkiston osat eri kansioissa",
+  "next.download.reason.packed": "Toimitettu arkistona",
   "next.completed.outcome": "Lopputulos",
   "next.completed.done": "Valmis",
   "next.completed.freeOn": "{{size}} vapaana (taltio {{volume}})",
@@ -1001,6 +1012,33 @@ export const nextFi: LocaleDictionary = {
   "next.watchFolder.problems": "Ongelmat",
   "next.watchFolder.scanning": "Tarkistetaan…",
   "next.watchFolder.scanNow": "Tarkista nyt",
+  "next.watchFolder.reason.unknown_category": "Alikansio ei ole luokka",
+  "next.watchFolder.reason.marked": "Merkitty aiemmassa tarkistuksessa",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Odottaa arkiston ensimmäistä osaa",
+  "next.watchFolder.reason.unsupported": "Tiedostoa ei tueta",
+  "next.watchFolder.reason.not_utf8":
+    "Tiedostonimi ei ole kelvollista UTF-8:aa",
+  "next.watchFolder.reason.not_stable": "Kirjoitetaan yhä",
+  "next.watchFolder.reason.claim_failed": "Ei voitu varata lukemista varten",
+  "next.watchFolder.reason.intake_failed": "Lukeminen päättyi odottamatta",
+  "next.watchFolder.reason.not_readable": "Ei voitu lukea",
+  "next.watchFolder.reason.no_nzbs": "Ei sisällä NZB-tiedostoa",
+  "next.watchFolder.reason.too_many_nzbs": "Sisältää liikaa NZB-tiedostoja",
+  "next.watchFolder.reason.too_large": "Ylittää kokorajan",
+  "next.watchFolder.reason.damaged": "Vioittunut arkisto",
+  "next.watchFolder.reason.unsafe_path": "Vaarallinen polku arkistossa",
+  "next.watchFolder.reason.all_refused": "Kaikki NZB-tiedostot hylättiin",
+  "next.watchFolder.reason.entry_refused": "Ei lisätty jonoon",
+  "next.watchFolder.reason.all_put_off": "Mitään ei voitu vielä lisätä",
+  "next.watchFolder.reason.put_off_too_long": "Lykätty liian kauan",
+  "next.watchFolder.reason.restore_failed":
+    "Alkuperäistä nimeä ei voitu palauttaa",
+  "next.watchFolder.reason.mark_failed": "Ei voitu merkitä valmiiksi",
+  "next.watchFolder.reason.folder_not_readable":
+    "Kansion kohdetta ei voitu lukea",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Aiemman ajon jäännöstä ei voitu palauttaa",
   "next.proxies.needsPrivateKey": "WireGuard tarvitsee yksityisen avaimen.",
   "next.proxies.malformedPrivateKey":
     "Yksityinen avain ei näytä WireGuard-avaimelta: 32 tavua base64-muodossa, täsmälleen niin kuin wg genkey ne tulostaa.",

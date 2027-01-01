@@ -9,6 +9,7 @@ use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
 use weaver_server_core::settings::{Leaf, Level};
+use weaver_server_core::watch_folder::WatchFolderMode;
 
 #[derive(SimpleObject)]
 pub struct ArchivePasswordSettings {
@@ -228,9 +229,40 @@ pub struct DuplicatePolicySettingsInput {
     pub normalized_name: Option<DuplicateActionGql>,
 }
 
+/// How the watch folder is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "WatchFolderMode")]
+pub enum WatchFolderModeGql {
+    Off,
+    /// Listed every poll interval.
+    Polling,
+    /// Read as the system tells of a change.
+    Realtime,
+}
+
+impl From<WatchFolderMode> for WatchFolderModeGql {
+    fn from(mode: WatchFolderMode) -> Self {
+        match mode {
+            WatchFolderMode::Off => Self::Off,
+            WatchFolderMode::Polling => Self::Polling,
+            WatchFolderMode::Realtime => Self::Realtime,
+        }
+    }
+}
+
+impl From<WatchFolderModeGql> for WatchFolderMode {
+    fn from(mode: WatchFolderModeGql) -> Self {
+        match mode {
+            WatchFolderModeGql::Off => Self::Off,
+            WatchFolderModeGql::Polling => Self::Polling,
+            WatchFolderModeGql::Realtime => Self::Realtime,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct WatchFolderSettings {
-    pub mode: String,
+    pub mode: WatchFolderModeGql,
     pub path: Option<String>,
     pub poll_interval_secs: u64,
     pub stability_secs: u64,
@@ -241,7 +273,7 @@ pub struct WatchFolderSettings {
 impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderSettings {
     fn from(value: &weaver_server_core::watch_folder::WatchFolderConfig) -> Self {
         Self {
-            mode: value.mode.as_str().to_string(),
+            mode: value.mode.into(),
             path: value.path.clone(),
             poll_interval_secs: value.poll_interval_secs,
             stability_secs: value.stability_secs,
@@ -253,7 +285,7 @@ impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderS
 
 #[derive(Debug, Clone, Default, InputObject)]
 pub struct WatchFolderSettingsInput {
-    pub mode: Option<String>,
+    pub mode: Option<WatchFolderModeGql>,
     pub path: MaybeUndefined<String>,
     pub poll_interval_secs: Option<u64>,
     pub stability_secs: Option<u64>,
@@ -261,17 +293,126 @@ pub struct WatchFolderSettingsInput {
     pub scanning_paused: Option<bool>,
 }
 
+/// Why a scan skipped, refused or put off an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "WatchFolderScanReason")]
+pub enum WatchFolderScanReasonGql {
+    /// Its subfolder names no category.
+    UnknownCategory,
+    /// Its name carries a marker of an earlier scan.
+    Marked,
+    /// A later part of an archive set whose first part is not here.
+    AwaitsFirstVolume,
+    /// Not a kind of input that is taken.
+    Unsupported,
+    /// Its name is not valid UTF-8.
+    NotUtf8,
+    /// It is still being written.
+    NotStable,
+    /// It could not be renamed while it is read.
+    ClaimFailed,
+    /// Reading it ended before it had an answer.
+    IntakeFailed,
+    /// It could not be read this time.
+    NotReadable,
+    /// It holds no NZB.
+    NoNzbs,
+    /// It holds more NZBs than one input may.
+    TooManyNzbs,
+    /// What it holds is over the size limit.
+    TooLarge,
+    /// Its archive or compression could not be read.
+    Damaged,
+    /// An entry's path leads out of its archive.
+    UnsafePath,
+    /// Every NZB it holds was refused.
+    AllRefused,
+    /// One NZB or torrent of it made no job.
+    EntryRefused,
+    /// No NZB of it could be added this time.
+    AllPutOff,
+    /// It was put off for as long as an input may be.
+    PutOffTooLong,
+    /// Its own name could not be given back.
+    RestoreFailed,
+    /// It could not be marked as done.
+    MarkFailed,
+    /// An entry of the folder could not be read.
+    FolderNotReadable,
+    /// A claim left by an earlier run could not be undone.
+    ClaimRecoveryFailed,
+}
+
+impl From<weaver_server_core::watch_folder::ScanReason> for WatchFolderScanReasonGql {
+    fn from(reason: weaver_server_core::watch_folder::ScanReason) -> Self {
+        use weaver_server_core::watch_folder::ScanReason;
+        match reason {
+            ScanReason::UnknownCategory => Self::UnknownCategory,
+            ScanReason::Marked => Self::Marked,
+            ScanReason::AwaitsFirstVolume => Self::AwaitsFirstVolume,
+            ScanReason::Unsupported => Self::Unsupported,
+            ScanReason::NotUtf8 => Self::NotUtf8,
+            ScanReason::NotStable => Self::NotStable,
+            ScanReason::ClaimFailed => Self::ClaimFailed,
+            ScanReason::IntakeFailed => Self::IntakeFailed,
+            ScanReason::NotReadable => Self::NotReadable,
+            ScanReason::NoNzbs => Self::NoNzbs,
+            ScanReason::TooManyNzbs => Self::TooManyNzbs,
+            ScanReason::TooLarge => Self::TooLarge,
+            ScanReason::Damaged => Self::Damaged,
+            ScanReason::UnsafePath => Self::UnsafePath,
+            ScanReason::AllRefused => Self::AllRefused,
+            ScanReason::EntryRefused => Self::EntryRefused,
+            ScanReason::AllPutOff => Self::AllPutOff,
+            ScanReason::PutOffTooLong => Self::PutOffTooLong,
+            ScanReason::RestoreFailed => Self::RestoreFailed,
+            ScanReason::MarkFailed => Self::MarkFailed,
+            ScanReason::FolderNotReadable => Self::FolderNotReadable,
+            ScanReason::ClaimRecoveryFailed => Self::ClaimRecoveryFailed,
+        }
+    }
+}
+
+/// What a scan renamed a source for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "WatchFolderMarker")]
+pub enum WatchFolderMarkerGql {
+    /// Its NZBs are in the queue.
+    Queued,
+    /// None of it was taken.
+    Error,
+    /// A part of it was taken.
+    Partial,
+    /// A claim left by an earlier run was given its name back.
+    Recovered,
+}
+
+impl From<weaver_server_core::watch_folder::RenamedAs> for WatchFolderMarkerGql {
+    fn from(renamed: weaver_server_core::watch_folder::RenamedAs) -> Self {
+        use weaver_server_core::watch_folder::{Marker, RenamedAs};
+        match renamed {
+            RenamedAs::Marked(Marker::Queued) => Self::Queued,
+            RenamedAs::Marked(Marker::Error) => Self::Error,
+            RenamedAs::Marked(Marker::Partial) => Self::Partial,
+            RenamedAs::Recovered => Self::Recovered,
+        }
+    }
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 pub struct WatchFolderScanIssue {
     pub path: String,
-    pub reason: String,
+    pub reason: WatchFolderScanReasonGql,
+    /// The file, size or error the reason is about, in words; null where the
+    /// reason says it all.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct WatchFolderMarkerRename {
     pub from: String,
     pub to: String,
-    pub marker: String,
+    pub marker: WatchFolderMarkerGql,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -321,7 +462,8 @@ impl From<weaver_server_core::watch_folder::ScanIssue> for WatchFolderScanIssue 
     fn from(value: weaver_server_core::watch_folder::ScanIssue) -> Self {
         Self {
             path: value.path,
-            reason: value.reason.to_string(),
+            reason: value.reason.reason().into(),
+            detail: value.reason.detail(),
         }
     }
 }
@@ -331,7 +473,7 @@ impl From<weaver_server_core::watch_folder::MarkerRename> for WatchFolderMarkerR
         Self {
             from: value.from,
             to: value.to,
-            marker: value.marker.to_string(),
+            marker: value.marker.into(),
         }
     }
 }
@@ -435,12 +577,55 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
     }
 }
 
+/// A day of the week a schedule runs on, or a weekly quota starts anew on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Enum)]
+#[graphql(name = "Weekday")]
+pub enum WeekdayGql {
+    #[default]
+    Mon,
+    Tue,
+    Wed,
+    Thu,
+    Fri,
+    Sat,
+    Sun,
+}
+
+impl From<weaver_server_core::bandwidth::Weekday> for WeekdayGql {
+    fn from(day: weaver_server_core::bandwidth::Weekday) -> Self {
+        use weaver_server_core::bandwidth::Weekday;
+        match day {
+            Weekday::Mon => Self::Mon,
+            Weekday::Tue => Self::Tue,
+            Weekday::Wed => Self::Wed,
+            Weekday::Thu => Self::Thu,
+            Weekday::Fri => Self::Fri,
+            Weekday::Sat => Self::Sat,
+            Weekday::Sun => Self::Sun,
+        }
+    }
+}
+
+impl From<WeekdayGql> for weaver_server_core::bandwidth::Weekday {
+    fn from(day: WeekdayGql) -> Self {
+        match day {
+            WeekdayGql::Mon => Self::Mon,
+            WeekdayGql::Tue => Self::Tue,
+            WeekdayGql::Wed => Self::Wed,
+            WeekdayGql::Thu => Self::Thu,
+            WeekdayGql::Fri => Self::Fri,
+            WeekdayGql::Sat => Self::Sat,
+            WeekdayGql::Sun => Self::Sun,
+        }
+    }
+}
+
 #[derive(SimpleObject)]
 pub struct Schedule {
     pub id: String,
     pub enabled: bool,
     pub label: String,
-    pub days: Vec<String>,
+    pub days: Vec<WeekdayGql>,
     pub time: String,
     pub times: Vec<String>,
     pub every_hour_at_minute: Option<u8>,
@@ -453,7 +638,7 @@ pub struct Schedule {
     pub prune_failed: Option<SchedulePruneFiles>,
     pub prune_completed: Option<SchedulePruneFiles>,
     pub prune_cancelled: Option<SchedulePruneFiles>,
-    pub action_type: String,
+    pub action_type: ActionWord,
     /// The class of job a `pause_class` or `resume_class` rule holds; null
     /// for every other action.
     #[graphql(name = "class")]
@@ -575,7 +760,7 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
             track,
             enabled: e.enabled,
             label: e.label,
-            days: e.days.iter().map(|d| d.as_str().to_string()).collect(),
+            days: e.days.into_iter().map(Into::into).collect(),
             time: e.time,
             times: e.times,
             every_hour_at_minute: e.every_hour_at_minute,
@@ -586,7 +771,7 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
             prune_failed,
             prune_completed,
             prune_cancelled,
-            action_type: action_type.as_str().to_string(),
+            action_type,
             held_class,
             speed_limit_bytes,
             speed_limits,
@@ -600,7 +785,7 @@ impl From<weaver_server_core::bandwidth::ScheduleEntry> for Schedule {
 pub struct ScheduleInput {
     pub enabled: Option<bool>,
     pub label: Option<String>,
-    pub days: Option<Vec<String>>,
+    pub days: Option<Vec<WeekdayGql>>,
     pub time: String,
     pub times: Option<Vec<String>>,
     pub every_hour_at_minute: Option<u8>,
@@ -613,7 +798,7 @@ pub struct ScheduleInput {
     pub prune_failed: Option<SchedulePruneFiles>,
     pub prune_completed: Option<SchedulePruneFiles>,
     pub prune_cancelled: Option<SchedulePruneFiles>,
-    pub action_type: String,
+    pub action_type: ActionWord,
     /// The class of job a `pause_class` or `resume_class` rule holds, one
     /// with a hold of its own; refused for every other action.
     #[graphql(name = "class")]
@@ -633,8 +818,9 @@ pub struct ScheduleInput {
     pub split_usenet_pct: Option<u8>,
 }
 
-/// What a schedule rule does, as `actionType` spells it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// What a schedule rule does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "ScheduleActionType")]
 pub enum ActionWord {
     Pause,
     Resume,
@@ -656,27 +842,8 @@ pub enum ActionWord {
 }
 
 impl ActionWord {
-    const ALL: [Self; 17] = [
-        Self::Pause,
-        Self::Resume,
-        Self::PauseAll,
-        Self::PauseClass,
-        Self::ResumeClass,
-        Self::PausePostProcessing,
-        Self::ResumePostProcessing,
-        Self::PauseWatchFolderScanning,
-        Self::ResumeWatchFolderScanning,
-        Self::PauseRss,
-        Self::ResumeRss,
-        Self::SetServerActive,
-        Self::SetQuotaMetering,
-        Self::PruneHistory,
-        Self::SpeedLimit,
-        Self::HardwareProfile,
-        Self::BandwidthSplit,
-    ];
-
-    pub const fn as_str(self) -> &'static str {
+    /// The name a refusal calls it by.
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Pause => "pause",
             Self::Resume => "resume",
@@ -697,19 +864,11 @@ impl ActionWord {
             Self::BandwidthSplit => "bandwidth_split",
         }
     }
-
-    fn from_wire(word: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|action| action.as_str() == word)
-    }
 }
 
 /// Why a schedule rule was not taken as entered.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ScheduleRefused {
-    #[error("unknown schedule actionType: {0}")]
-    UnknownAction(String),
-    #[error("unknown schedule day: {0}")]
-    UnknownDay(String),
     #[error("hourly schedules are only supported for pruning history")]
     HourlyOnlyForPruning,
     #[error("hourly minute must be between 0 and 59")]
@@ -745,8 +904,8 @@ pub enum ScheduleRefused {
     /// This machine cannot offer the profile.
     #[error("{0}")]
     Profile(weaver_server_core::runtime::hardware_profile::ProfileUnmet),
-    #[error("a {0} schedule takes no class")]
-    TakesNoClass(String),
+    #[error("a {} schedule takes no class", .0.as_str())]
+    TakesNoClass(ActionWord),
     #[error("a {} schedule needs a class", .0.as_str())]
     NeedsClass(ActionWord),
     #[error("the {} class has no pause of its own", .0.as_str())]
@@ -754,11 +913,6 @@ pub enum ScheduleRefused {
 }
 
 impl ScheduleInput {
-    fn action(&self) -> Result<ActionWord, ScheduleRefused> {
-        ActionWord::from_wire(&self.action_type)
-            .ok_or_else(|| ScheduleRefused::UnknownAction(self.action_type.clone()))
-    }
-
     // The changes a `speed_limit` rule makes, global first, then each egress,
     // then each provider. A target named twice keeps its last value.
     fn speed_limit_changes(
@@ -807,7 +961,7 @@ impl ScheduleInput {
     // than saved and skipped every time it fires.
     pub fn validate(&self, probe: &SystemProfile) -> Result<(), ScheduleRefused> {
         self.class_action()?;
-        let action = self.action()?;
+        let action = self.action_type;
         let one_shot = action == ActionWord::PruneHistory;
         if let Some(minute) = self.every_hour_at_minute {
             if !one_shot {
@@ -878,11 +1032,11 @@ impl ScheduleInput {
         &self,
     ) -> Result<Option<weaver_server_core::bandwidth::ScheduleAction>, ScheduleRefused> {
         use weaver_server_core::bandwidth::ScheduleAction;
-        let word = match ActionWord::from_wire(&self.action_type) {
-            Some(word @ (ActionWord::PauseClass | ActionWord::ResumeClass)) => word,
+        let word = match self.action_type {
+            word @ (ActionWord::PauseClass | ActionWord::ResumeClass) => word,
             _ => {
                 return match self.held_class {
-                    Some(_) => Err(ScheduleRefused::TakesNoClass(self.action_type.clone())),
+                    Some(_) => Err(ScheduleRefused::TakesNoClass(self.action_type)),
                     None => Ok(None),
                 };
             }
@@ -899,11 +1053,11 @@ impl ScheduleInput {
     pub fn into_entry(
         self,
     ) -> Result<weaver_server_core::bandwidth::ScheduleEntry, ScheduleRefused> {
-        use weaver_server_core::bandwidth::{QuotaTarget, ScheduleAction, Weekday};
+        use weaver_server_core::bandwidth::{QuotaTarget, ScheduleAction};
 
         let action = match self.class_action()? {
             Some(action) => action,
-            None => match self.action()? {
+            None => match self.action_type {
                 ActionWord::Pause => ScheduleAction::Pause,
                 ActionWord::Resume => ScheduleAction::Resume,
                 ActionWord::PauseAll => ScheduleAction::PauseAll,
@@ -954,17 +1108,12 @@ impl ScheduleInput {
                 }
             },
         };
-        // A day the rule names must be a weekday; dropping an unknown one
-        // would quietly widen or narrow when the rule fires.
         let days = self
             .days
             .unwrap_or_default()
-            .iter()
-            .map(|day| {
-                Weekday::parse(&day.to_lowercase())
-                    .ok_or_else(|| ScheduleRefused::UnknownDay(day.clone()))
-            })
-            .collect::<Result<Vec<Weekday>, ScheduleRefused>>()?;
+            .into_iter()
+            .map(Into::into)
+            .collect();
         Ok(weaver_server_core::bandwidth::ScheduleEntry {
             id: format!(
                 "sched-{:x}",
@@ -1950,7 +2099,7 @@ mod schedule_input_tests {
 
     fn probe() -> SystemProfile {
         use weaver_server_core::runtime::system_profile::{
-            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageKind,
         };
         SystemProfile {
             cpu: CpuProfile {
@@ -1966,7 +2115,7 @@ mod schedule_input_tests {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Unknown,
+                storage_class: StorageKind::Unknown,
                 filesystem: FilesystemType::Unknown("test".into()),
                 sequential_write_mbps: 0.0,
                 random_read_iops: 0.0,
@@ -1975,7 +2124,7 @@ mod schedule_input_tests {
         }
     }
 
-    fn input(action_type: &str) -> ScheduleInput {
+    fn input(action_type: ActionWord) -> ScheduleInput {
         ScheduleInput {
             enabled: Some(true),
             label: None,
@@ -1990,7 +2139,7 @@ mod schedule_input_tests {
             prune_failed: None,
             prune_completed: None,
             prune_cancelled: None,
-            action_type: action_type.into(),
+            action_type,
             held_class: None,
             speed_limit_bytes: None,
             speed_limits: None,
@@ -2010,7 +2159,7 @@ mod schedule_input_tests {
 
     #[test]
     fn a_speed_rule_sets_each_target_it_names_in_global_egress_provider_order() {
-        let mut rule = input("speed_limit");
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limits = Some(vec![
             limit(ScheduleTargetKind::Server, Some(4), 1_000_000),
             limit(ScheduleTargetKind::Egress, Some(2), 2_000_000),
@@ -2048,7 +2197,7 @@ mod schedule_input_tests {
 
     #[test]
     fn the_old_single_rate_field_still_saves_a_global_limit() {
-        let mut rule = input("speed_limit");
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limit_bytes = Some(1024);
         let entry = rule.into_entry().unwrap();
         assert_eq!(
@@ -2062,7 +2211,7 @@ mod schedule_input_tests {
             }
         );
         // The old field's 0 was no limit.
-        let mut rule = input("speed_limit");
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limit_bytes = Some(0);
         assert_eq!(
             rule.into_entry().unwrap().action,
@@ -2078,7 +2227,7 @@ mod schedule_input_tests {
 
     #[test]
     fn only_the_global_target_takes_an_upload_limit_and_a_provider_no_zero() {
-        let mut rule = input("speed_limit");
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limits = Some(vec![ScheduleSpeedLimit {
             kind: ScheduleTargetKind::Global,
             id: None,
@@ -2103,7 +2252,7 @@ mod schedule_input_tests {
             (ScheduleTargetKind::Server, None, Some(1)),
             (ScheduleTargetKind::Server, Some(0), None),
         ] {
-            let mut rule = input("speed_limit");
+            let mut rule = input(ActionWord::SpeedLimit);
             rule.speed_limits = Some(vec![ScheduleSpeedLimit {
                 kind,
                 id: Some(1),
@@ -2116,11 +2265,11 @@ mod schedule_input_tests {
 
     #[test]
     fn a_speed_rule_with_no_target_or_an_unnamed_egress_is_refused() {
-        assert!(input("speed_limit").validate(&probe()).is_err());
-        let mut rule = input("speed_limit");
+        assert!(input(ActionWord::SpeedLimit).validate(&probe()).is_err());
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limits = Some(vec![limit(ScheduleTargetKind::Egress, None, 1)]);
         assert!(rule.validate(&probe()).is_err());
-        let mut rule = input("speed_limit");
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limits = Some(vec![limit(ScheduleTargetKind::Global, None, 1)]);
         rule.times = Some(vec!["01:00".into(), "02:00".into()]);
         assert!(rule.validate(&probe()).is_err(), "one time of day per rule");
@@ -2135,7 +2284,7 @@ mod schedule_input_tests {
             ScheduleTargetKind::Server,
         ] {
             let id = (kind != ScheduleTargetKind::Global).then_some(1);
-            let mut rule = input("speed_limit");
+            let mut rule = input(ActionWord::SpeedLimit);
             rule.speed_limits = Some(vec![limit(kind, id, largest + 1)]);
             assert_eq!(
                 rule.validate(&probe()).unwrap_err(),
@@ -2144,7 +2293,7 @@ mod schedule_input_tests {
             rule.speed_limits = Some(vec![limit(kind, id, largest)]);
             assert!(rule.validate(&probe()).is_ok());
         }
-        let mut rule = input("speed_limit");
+        let mut rule = input(ActionWord::SpeedLimit);
         rule.speed_limit_bytes = Some(u64::MAX);
         assert!(rule.validate(&probe()).is_err());
         assert!(rule.into_entry().is_err());
@@ -2152,7 +2301,7 @@ mod schedule_input_tests {
 
     #[test]
     fn quota_metering_applies_to_every_egress_unless_one_is_named() {
-        let mut rule = input("set_quota_metering");
+        let mut rule = input(ActionWord::SetQuotaMetering);
         rule.quota_metering_enabled = Some(false);
         let entry = rule.into_entry().unwrap();
         assert_eq!(
@@ -2162,7 +2311,7 @@ mod schedule_input_tests {
                 target: QuotaTarget::AllEgresses,
             }
         );
-        let mut rule = input("set_quota_metering");
+        let mut rule = input(ActionWord::SetQuotaMetering);
         rule.quota_metering_enabled = Some(true);
         rule.quota_egress_id = Some(3);
         let shown = Schedule::from(rule.into_entry().unwrap());
@@ -2171,30 +2320,22 @@ mod schedule_input_tests {
     }
 
     #[test]
-    fn rss_pair_is_offered_and_removed_actions_are_refused() {
-        for action in ["pause_rss", "resume_rss"] {
+    fn rss_pair_is_offered() {
+        for action in [ActionWord::PauseRss, ActionWord::ResumeRss] {
             input(action).validate(&probe()).unwrap();
         }
         assert_eq!(
-            input("pause_rss").into_entry().unwrap().action,
+            input(ActionWord::PauseRss).into_entry().unwrap().action,
             ScheduleAction::PauseRss
         );
-        for action in [
-            "run_script",
-            "scan_watch_folder",
-            "fetch_rss",
-            "configured_speed_limit",
-        ] {
-            assert!(input(action).validate(&probe()).is_err(), "{action}");
-        }
     }
 
     #[test]
     fn only_pruning_runs_hourly() {
-        let mut rule = input("pause");
+        let mut rule = input(ActionWord::Pause);
         rule.every_hour_at_minute = Some(5);
         assert!(rule.validate(&probe()).is_err());
-        let mut rule = input("prune_history");
+        let mut rule = input(ActionWord::PruneHistory);
         rule.every_hour_at_minute = Some(5);
         rule.prune_failed = Some(SchedulePruneFiles {
             delete_files: false,
@@ -2204,7 +2345,7 @@ mod schedule_input_tests {
 
     #[test]
     fn a_split_rule_sets_a_percentage_or_lifts_and_refuses_one_out_of_range() {
-        let mut rule = input("bandwidth_split");
+        let mut rule = input(ActionWord::BandwidthSplit);
         rule.split_usenet_pct = Some(80);
         rule.validate(&probe()).unwrap();
         let entry = rule.into_entry().unwrap();
@@ -2215,11 +2356,11 @@ mod schedule_input_tests {
             }
         );
         let shown = Schedule::from(entry);
-        assert_eq!(shown.action_type, "bandwidth_split");
+        assert_eq!(shown.action_type, ActionWord::BandwidthSplit);
         assert_eq!(shown.track, ScheduleTrackGql::Split);
         assert_eq!(shown.split_usenet_pct, Some(80));
 
-        let lift = input("bandwidth_split");
+        let lift = input(ActionWord::BandwidthSplit);
         lift.validate(&probe()).unwrap();
         assert_eq!(
             lift.into_entry().unwrap().action,
@@ -2227,7 +2368,7 @@ mod schedule_input_tests {
         );
 
         for usenet_pct in [0, 100] {
-            let mut rule = input("bandwidth_split");
+            let mut rule = input(ActionWord::BandwidthSplit);
             rule.split_usenet_pct = Some(usenet_pct);
             assert!(rule.validate(&probe()).is_err());
         }

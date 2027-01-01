@@ -8,6 +8,7 @@ use std::path::PathBuf;
 
 use weaver_server_disk::store::DiskError;
 
+use super::keystore::KeySource;
 use crate::persistence::store_fault::Source;
 
 // Why text is not an encryption key.
@@ -157,13 +158,10 @@ pub enum MasterKeyFault {
     #[error("invalid WEAVER_ENCRYPTION_KEY: {0}")]
     Variable(KeyFault),
     #[error("invalid key in {store}: {error}")]
-    Stored {
-        store: &'static str,
-        error: KeyFault,
-    },
+    Stored { store: KeySource, error: KeyFault },
     #[error("failed to read encryption key from {store}: {error}")]
     Unread {
-        store: &'static str,
+        store: KeySource,
         error: KeyStoreFault,
     },
     // Secrets are stored under a key no store has any more.
@@ -172,13 +170,10 @@ pub enum MasterKeyFault {
     )]
     Lost,
     #[error("invalid generated key in {store}: {error}")]
-    Generated {
-        store: &'static str,
-        error: KeyFault,
-    },
+    Generated { store: KeySource, error: KeyFault },
     #[error("failed to persist generated encryption key in {store}: {error}")]
     NotPersisted {
-        store: &'static str,
+        store: KeySource,
         error: KeyStoreFault,
     },
 }
@@ -193,9 +188,9 @@ pub enum RestoreKeyFault {
     #[error("WEAVER_ENCRYPTION_KEY does not match the backup key")]
     VariableDiffers,
     #[error("{0} does not match the backup key")]
-    StoreDiffers(&'static str),
+    StoreDiffers(KeySource),
     #[error("{0} is externally managed and does not match")]
-    StoreExternal(&'static str),
+    StoreExternal(KeySource),
     #[error("no persistent Weaver-managed encryption keystore is available")]
     NoStore,
 }

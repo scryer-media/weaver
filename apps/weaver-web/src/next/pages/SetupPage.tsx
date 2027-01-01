@@ -167,7 +167,7 @@ export default function SetupPage({
               onSelect={() => form.setBindWide(choice === "network")}
             />
           ))}
-          {form.bindWide && form.mode === "no_login" ? (
+          {form.bindWide && form.mode === "NO_LOGIN" ? (
             <p className="pt-1 text-[12px] leading-[1.5] text-wv-warn">
               {NO_LOGIN_NETWORK_WARNING}
             </p>

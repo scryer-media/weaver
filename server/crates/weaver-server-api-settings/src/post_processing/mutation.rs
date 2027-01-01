@@ -479,7 +479,9 @@ impl PostProcessingMutation {
         input: ScriptInstanceInput,
     ) -> Result<ScriptInstanceGql> {
         require_scripts_offered(ctx.data::<Database>()?)?;
-        let draft = input.into_draft().map_err(invalid_input)?;
+        let draft = input
+            .into_draft()
+            .map_err(|fault| invalid_input(fault.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         require_script(ctx, &draft.script).await?;
         let instance =
@@ -561,7 +563,9 @@ impl PostProcessingMutation {
     ) -> Result<ScriptInstanceGql> {
         require_scripts_offered(ctx.data::<Database>()?)?;
         let keep_schedule = input.schedule.is_none();
-        let mut draft = input.into_draft().map_err(invalid_input)?;
+        let mut draft = input
+            .into_draft()
+            .map_err(|fault| invalid_input(fault.to_string()))?;
         let db = ctx.data::<Database>()?.clone();
         let existing = blocking({
             let (db, id) = (db.clone(), id.clone());

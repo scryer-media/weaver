@@ -28,7 +28,7 @@ import { copyText } from "@/lib/clipboard";
 import { saveBlobAsDownload } from "@/lib/download";
 import { jobFailureText, type ShareSendFailure } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
-import { statusToken } from "@/lib/status-tokens";
+import { statusToken, type JobStatus } from "@/lib/status-tokens";
 import {
   EmptyState,
   MetricCell,
@@ -222,7 +222,7 @@ interface HistoryRow {
   protocol?: JobProtocol;
   displayTitle: string;
   originalTitle: string;
-  status: string;
+  status: JobStatus;
   error: string | null;
   failure: ShareSendFailure | null;
   totalBytes: number;

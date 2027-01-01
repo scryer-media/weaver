@@ -21,7 +21,9 @@ use weaver_server_core::{Database, SchedulerHandle};
 use weaver_server_api_core::auth::{CallerIdentity, graphql_error};
 use weaver_server_api_core::refusal_code::RefusalCode;
 use weaver_server_api_types::jobs::types::Job;
-use weaver_server_api_types::post_processing::types::ScriptKindGql;
+use weaver_server_api_types::post_processing::types::{
+    QueueEventGql, ScriptKindGql, label_queue_event,
+};
 
 // The run the caller is, or why the caller is none.
 pub(crate) fn calling_run(ctx: &Context<'_>) -> Result<LiveScriptRun> {
@@ -117,6 +119,11 @@ impl LiveScriptRunGql {
 
     async fn kind(&self) -> ScriptKindGql {
         self.0.event.kind().into()
+    }
+
+    /// Set when `kind` is `QUEUE`.
+    async fn queue_event(&self) -> Option<QueueEventGql> {
+        label_queue_event(&self.0.event)
     }
 
     /// A test run. What it asks for is reported to whoever is testing and

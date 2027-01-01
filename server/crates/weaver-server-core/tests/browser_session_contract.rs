@@ -170,7 +170,10 @@ fn postgres_browser_session_lifecycle_and_reopening() {
     let directory = tempfile::tempdir().unwrap();
     let result = std::panic::catch_unwind(|| {
         let db = weaver_server_core::persistence::open_database(directory.path()).unwrap();
-        assert_eq!(db.engine_name(), "postgres");
+        assert_eq!(
+            db.engine(),
+            weaver_server_core::persistence::sql_runtime::SqlEngine::Postgres
+        );
         assert_session_lifecycle(&db);
         db.revoke_all_browser_sessions(1_506).unwrap();
         drop(db);

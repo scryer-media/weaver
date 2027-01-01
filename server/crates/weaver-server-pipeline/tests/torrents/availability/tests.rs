@@ -28,7 +28,7 @@ fn turning_torrents_on_is_refused_by_the_variables_name_while_unavailable() {
     let refusal = TorrentAvailability::UNAVAILABLE
         .may_turn_on()
         .expect_err("unavailable");
-    assert!(refusal.contains(TORRENTS_ENV));
+    assert!(refusal.to_string().contains(TORRENTS_ENV));
     assert!(TorrentAvailability::AVAILABLE.on(true));
     assert!(!TorrentAvailability::AVAILABLE.on(false));
     assert!(!TorrentAvailability::UNAVAILABLE.on(true));

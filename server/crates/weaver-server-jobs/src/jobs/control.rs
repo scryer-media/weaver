@@ -19,6 +19,7 @@ use crate::jobs::model::{
     StoredState, StoredStatus,
 };
 use crate::jobs::wait_reason::WaitReason;
+use weaver_server_base::operations::latency_band::LatencyBand;
 
 pub const FINISHED_JOBS_RUNTIME_CAP: usize = 1_000;
 // What the download lanes have learned about one server's BODY transport.
@@ -30,8 +31,8 @@ pub struct ServerTransportHealth {
     pub latency_ms: Option<f64>,
     // Status-line-to-terminator wait for one article.
     pub transfer_ms: Option<f64>,
-    // "good", "moderate" or "slow"; absent until a latency is measured.
-    pub latency_band: Option<String>,
+    // Absent until a latency is measured.
+    pub latency_band: Option<LatencyBand>,
     // BODY pipelining depth in use, where 1 means sequential.
     pub pipeline_depth: u32,
     // Set while a server is held sequential after twice failing a pipelined
@@ -286,6 +287,34 @@ impl HoldSet {
     }
 }
 
+// Why the schedule holds new downloads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduleHoldReason {
+    // The schedules have not been applied since startup yet.
+    InitialReplay,
+    StateUnavailable,
+    ActionFailed,
+    EvaluationFailed,
+}
+
+impl ScheduleHoldReason {
+    pub const ALL: [Self; 4] = [
+        Self::InitialReplay,
+        Self::StateUnavailable,
+        Self::ActionFailed,
+        Self::EvaluationFailed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InitialReplay => "initial_replay",
+            Self::StateUnavailable => "state_unavailable",
+            Self::ActionFailed => "action_failed",
+            Self::EvaluationFailed => "evaluation_failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadBlockState {
     pub kind: DownloadBlockKind,
@@ -313,7 +342,7 @@ pub struct DownloadBlockState {
     pub speed_limit_by_schedule: bool,
     // Why a schedule rule is holding new downloads, while one is.
     #[serde(default)]
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<ScheduleHoldReason>,
     // Every volume whose writer holds the downloads back, as the vote of
     // the last seconds has it, and every volume a job with nothing left to
     // fetch is still writing to, each with its figures as last published.
@@ -538,8 +567,7 @@ impl ArchiveHistoryOutcome {
         }
     }
 
-    // The outcome a kept code names; `None` for any other code, such as a
-    // archive a delete superseded.
+    // The outcome a kept code names; `None` for any other code.
     pub fn parse(code: &str) -> Option<Self> {
         Some(match code {
             "archived" => Self::Archived,

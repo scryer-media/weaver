@@ -14,10 +14,10 @@ use weaver_server_api_core::observability::with_timed_config_read;
 use weaver_server_api_types::jobs::types::metrics_from_snapshot;
 use weaver_server_api_types::resolve::queue::global_queue_state;
 use weaver_server_api_types::system::types::{
-    ApplicationUpgradeStatus, ConfiguredStorage, DatabaseEngineGql, DecoderTierGql,
-    DeploymentEnvironmentGql, DiskCapacity, KernelComponentGql, KernelSelectionInfo,
-    MetricsHistoryRangeGql, OperatingSystemGql, ScriptOfferGql, ServerRestartCapability,
-    StorageCapacityCaveat, SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
+    ApplicationUpgradeStatus, ConfiguredStorage, DecoderTierGql, DeploymentEnvironmentGql,
+    DiskCapacity, KernelComponentGql, KernelSelectionInfo, MetricsHistoryRangeGql,
+    OperatingSystemGql, ScriptOfferGql, ServerRestartCapability, StorageCapacityCaveat,
+    SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
 use weaver_server_api_types::system::types::{
     DirectoryBrowseResult, DiskUsage, DownloadBlock, Metrics, MetricsHistoryResult,
@@ -154,11 +154,7 @@ impl SystemQuery {
             deployment: deployment_environment_gql(environment.deployment),
             operating_system: operating_system_gql(environment.operating_system),
             architecture: environment.architecture.to_string(),
-            database_engine: if database.engine_name() == "postgres" {
-                DatabaseEngineGql::Postgres
-            } else {
-                DatabaseEngineGql::Sqlite
-            },
+            database_engine: database.engine().into(),
             compute: SystemComputeInfo {
                 physical_cores: u32::try_from(profile.cpu.physical_cores).unwrap_or(u32::MAX),
                 logical_cores: u32::try_from(profile.cpu.logical_cores).unwrap_or(u32::MAX),
@@ -177,7 +173,7 @@ impl SystemQuery {
                 effective_limit_bytes,
             },
             primary_storage: SystemStorageProfile {
-                storage_class: storage_class_name(&profile.disk.storage_class).to_string(),
+                storage_class: profile.disk.storage_class.into(),
                 filesystem: profile.disk.filesystem.label().to_owned(),
                 startup_random_read_iops: profile.disk.random_read_iops,
             },
@@ -294,14 +290,12 @@ impl SystemQuery {
         let tier = tier_for_range(range);
 
         tokio::task::spawn_blocking(move || {
-            let history = db
-                .read_metrics_history(tier, since_epoch_sec, now_epoch_sec)
-                .map_err(|error| error.to_string())?;
-            build_metrics_history(history)
+            db.read_metrics_history(tier, since_epoch_sec, now_epoch_sec)
+                .map(build_metrics_history)
         })
         .await
         .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?
-        .map_err(|error| graphql_error(RefusalCode::Internal, error))
+        .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))
     }
     /// Data used per day by each server or category: today, this week (from
     /// Monday), this month, this year, all time and the asked range, each
@@ -792,18 +786,6 @@ fn decoder_tier_gql(value: weaver_yenc::simd::SelectedDecoderTier) -> DecoderTie
     }
 }
 
-fn storage_class_name(
-    value: &weaver_server_core::runtime::system_profile::StorageClass,
-) -> &'static str {
-    use weaver_server_core::runtime::system_profile::StorageClass;
-    match value {
-        StorageClass::Ssd => "SSD",
-        StorageClass::Hdd => "HDD",
-        StorageClass::Network => "Network",
-        StorageClass::Unknown => "Unknown",
-    }
-}
-
 // Rebase a monotonic deadline on the wall clock, so a browser can count down
 // to it. A deadline already in the past has nothing left to show.
 fn instant_to_epoch_ms(until: std::time::Instant) -> Option<u64> {
@@ -962,7 +944,7 @@ async fn collect_server_health(
                 measured_latency_ms: health.measured_latency_ms(idx),
                 body_latency_ms: body.and_then(|entry| entry.latency_ms),
                 body_transfer_ms: body.and_then(|entry| entry.transfer_ms),
-                body_latency_band: body.and_then(|entry| entry.latency_band.clone()),
+                body_latency_band: body.and_then(|entry| entry.latency_band.map(Into::into)),
                 // A server the lanes have not touched yet reads as sequential
                 // rather than as a hole in the card.
                 body_pipeline_depth: body.map_or(1, |entry| entry.pipeline_depth),

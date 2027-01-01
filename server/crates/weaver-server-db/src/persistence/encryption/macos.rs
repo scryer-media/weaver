@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::fault::{CredentialStoreAct, KeyStoreFault};
-use super::keystore::KeyStore;
+use super::keystore::{KeySource, KeyStore};
 
 const SERVICE: &str = if cfg!(debug_assertions) {
     "media.weaver.app.dev"
@@ -108,8 +108,8 @@ impl KeyStore for MacOSKeychain {
         }
     }
 
-    fn name(&self) -> &'static str {
-        "macOS Keychain"
+    fn name(&self) -> KeySource {
+        KeySource::MacosKeychain
     }
 }
 

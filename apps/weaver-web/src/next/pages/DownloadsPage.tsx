@@ -60,7 +60,7 @@ import {
 } from "@/lib/hooks/use-stable-queue-eta";
 import { useTranslate } from "@/lib/context/translate-context";
 import { oidcReasonText } from "@/lib/oidc";
-import { statusToken } from "@/lib/status-tokens";
+import { statusToken, type JobStatus } from "@/lib/status-tokens";
 import {
   crossSeedSearchNowKey,
   type CrossSeedSearchNow,
@@ -645,7 +645,7 @@ export function DownloadsPage() {
         ? [
             {
               id: 0,
-              status: "DOWNLOADING",
+              status: "DOWNLOADING" as const,
               totalBytes: page.etaTotalBytes,
               downloadedBytes: page.etaDownloadedBytes,
               remainingBytes: page.etaTotalBytes - page.etaDownloadedBytes,
@@ -2267,7 +2267,7 @@ interface QueueGroupProps {
   /** Open a job's own screen, the one the inspector's detail link goes to. */
   onOpen: (id: number) => void;
   onPick: (id: number) => void;
-  statusLabel: (status: string) => string;
+  statusLabel: (status: JobStatus) => string;
   onPause: (id: number, paused: boolean) => void;
   onCancel: (id: number) => void;
   /** Open the menu of a row, or of the selection it is in, at a point. */

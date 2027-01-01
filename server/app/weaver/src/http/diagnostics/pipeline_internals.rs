@@ -21,7 +21,7 @@ use weaver_server_core::SchedulerHandle;
 use weaver_server_core::operations::instrumentation::PipelineTurnReading;
 
 use super::archive::Component;
-use super::bounded::REASON_TIMED_OUT;
+use super::bounded::ComponentReason;
 
 pub(super) const FILE: &str = "pipeline-internals.json";
 
@@ -29,9 +29,6 @@ pub(super) const FILE: &str = "pipeline-internals.json";
 // pipeline answers within one turn, which is milliseconds; one that has not
 // answered in this long is in a turn the fallback describes.
 pub(super) const ANSWER_WAIT: Duration = Duration::from_secs(3);
-
-// Why the full snapshot is missing.
-const REASON_PIPELINE_STOPPED: &str = "pipeline_stopped";
 
 // The file written in place of the snapshot when the pipeline does not
 // answer. Every field is a number, a boolean or a fixed code, never text read
@@ -41,7 +38,7 @@ const REASON_PIPELINE_STOPPED: &str = "pipeline_stopped";
 struct UnansweredInternals {
     // Always false: this is not the pipeline's snapshot.
     answered: bool,
-    reason: &'static str,
+    reason: ComponentReason,
     timeout_ms: u64,
     captured_at_epoch_ms: f64,
     turn: TurnFacts,
@@ -108,9 +105,9 @@ pub(super) async fn collect_pipeline_internals_within(
 ) -> Vec<Component> {
     let (reason, error) = match tokio::time::timeout(wait, handle.pipeline_diagnostics()).await {
         Ok(Ok(diagnostics)) => return vec![Component::json(FILE, &diagnostics)],
-        Ok(Err(error)) => (REASON_PIPELINE_STOPPED, error.to_string()),
+        Ok(Err(error)) => (ComponentReason::PipelineStopped, error.to_string()),
         Err(_) => (
-            REASON_TIMED_OUT,
+            ComponentReason::TimedOut,
             format!(
                 "the pipeline did not answer the diagnostics request within {}; {FILE} holds \
                  what could be read without it",
@@ -146,7 +143,7 @@ fn millis(duration: Duration) -> u64 {
 
 fn unanswered(
     handle: &SchedulerHandle,
-    reason: &'static str,
+    reason: ComponentReason,
     wait: Duration,
     now: Instant,
 ) -> UnansweredInternals {

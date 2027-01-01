@@ -349,7 +349,7 @@ pub struct EgressQuota {
     pub upload_hard_bytes: Option<u64>,
     pub period: crate::servers::ServerDownloadQuotaPeriod,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: crate::bandwidth::QuotaWeekday,
+    pub weekly_reset_weekday: crate::bandwidth::Weekday,
     pub monthly_reset_day: u8,
 }
 
@@ -362,7 +362,7 @@ impl Default for EgressQuota {
             upload_hard_bytes: None,
             period: crate::servers::ServerDownloadQuotaPeriod::OneTime,
             reset_time_minutes_local: 0,
-            weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Mon,
+            weekly_reset_weekday: crate::bandwidth::Weekday::Mon,
             monthly_reset_day: 1,
         }
     }

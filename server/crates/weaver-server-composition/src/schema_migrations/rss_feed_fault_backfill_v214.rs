@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Migration 213 is SQL alone: a failed poll stored with its text and no cause
+//! Migration 214 is SQL alone: a failed poll stored with its text and no cause
 //! takes the code of a cause not known.
 
 use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
 
-/// A feed as 212 held it that never failed, one that failed before its cause
+/// A feed as 213 held it that never failed, one that failed before its cause
 /// was stored, and one that failed since.
 pub(crate) const FEEDS: &str = "
     INSERT INTO rss_feeds (id, name, url, last_error, last_fault, consecutive_failures)
@@ -45,6 +45,6 @@ pub(crate) async fn only_a_failure_without_a_cause_takes_one(db: &StoreDatastore
 #[tokio::test]
 async fn a_failure_stored_without_a_cause_has_one_not_known() {
     let directory = tempfile::tempdir().unwrap();
-    let db = upgraded_from(212, &directory, FEEDS).await;
+    let db = upgraded_from(213, &directory, FEEDS).await;
     only_a_failure_without_a_cause_takes_one(&db.datastore()).await;
 }

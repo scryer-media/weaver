@@ -64,9 +64,18 @@ export interface CrossSeedRow {
 }
 
 /** The label key of a state in a source's list, as the queue names it. */
-export const crossSeedStateKey = (state: TorrentState): string =>
-  torrentStateLabelKey(state) ??
-  (state === "STOPPED" ? "next.quota.stopped" : statusI18nKey(state));
+export const crossSeedStateKey = (state: TorrentState): string => {
+  switch (state) {
+    case "NEEDS_CERTIFICATE":
+    case "CHECKING_RESUME_DATA":
+    case "FILES_MISSING":
+      return torrentStateLabelKey(state) ?? "status.queued";
+    case "STOPPED":
+      return "next.quota.stopped";
+    default:
+      return statusI18nKey(state);
+  }
+};
 
 export interface CrossSeedPage {
   items: CrossSeedRow[];

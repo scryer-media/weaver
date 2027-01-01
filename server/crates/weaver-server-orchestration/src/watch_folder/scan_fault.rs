@@ -3,7 +3,7 @@
 
 use weaver_server_disk::store::DiskError;
 
-use super::intake::{IntakeError, PermanentFault, TransientFault};
+use super::intake::{IntakeError, MemberRejected, PermanentFault, TransientFault};
 use crate::ingest::SubmitNzbError;
 use crate::jobs::class::AddRefusal;
 
@@ -55,6 +55,151 @@ pub enum ScanFault {
     ClaimNotInspected(DiskError),
     #[error("failed to recover stale processing claim: {0}")]
     ClaimNotRecovered(RenameFault),
+}
+
+/// What a `ScanFault` is, without its details.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanReason {
+    /// Its subfolder names no category.
+    UnknownCategory,
+    /// Its name carries a marker of an earlier scan.
+    Marked,
+    /// A later part of an archive set whose first part is not here.
+    AwaitsFirstVolume,
+    /// Not a kind of input that is taken.
+    Unsupported,
+    /// Its name is not valid UTF-8.
+    NotUtf8,
+    /// It is still being written.
+    NotStable,
+    /// It could not be renamed while it is read.
+    ClaimFailed,
+    /// Reading it ended before it had an answer.
+    IntakeFailed,
+    /// It could not be read this time.
+    NotReadable,
+    /// It holds no NZB.
+    NoNzbs,
+    /// It holds more NZBs than one input may.
+    TooManyNzbs,
+    /// What it holds is over the size limit.
+    TooLarge,
+    /// Its archive or compression could not be read.
+    Damaged,
+    /// An entry's path leads out of its archive.
+    UnsafePath,
+    /// Every NZB it holds was refused.
+    AllRefused,
+    /// One NZB or torrent of it made no job.
+    EntryRefused,
+    /// No NZB of it could be added this time.
+    AllPutOff,
+    /// It was put off for as long as an input may be.
+    PutOffTooLong,
+    /// Its own name could not be given back.
+    RestoreFailed,
+    /// It could not be marked as done.
+    MarkFailed,
+    /// An entry of the folder could not be read.
+    FolderNotReadable,
+    /// A claim left by an earlier run could not be undone.
+    ClaimRecoveryFailed,
+}
+
+impl ScanFault {
+    /// The file, size or error the reason is about, in words; none where the
+    /// reason says it all.
+    pub fn detail(&self) -> Option<String> {
+        match self {
+            Self::UnknownCategory
+            | Self::Marked
+            | Self::AwaitsFirstVolume
+            | Self::Unsupported
+            | Self::NotUtf8
+            | Self::NotStable
+            | Self::AllPutOff
+            | Self::NoNzbs
+            | Self::Transient(TransientFault::NotFirstVolume)
+            | Self::Permanent(
+                PermanentFault::NoNzbs | PermanentFault::Rejected(MemberRejected::TooMany),
+            ) => None,
+            Self::Claim(_)
+            | Self::IntakeTask(_)
+            | Self::Transient(_)
+            | Self::Permanent(_)
+            | Self::Entry { .. }
+            | Self::PutOffTooLong { .. }
+            | Self::Restore(_)
+            | Self::Mark { .. }
+            | Self::EntryUnread { .. }
+            | Self::EntryNotInspected { .. }
+            | Self::ClaimNotInspected(_)
+            | Self::ClaimNotRecovered(_) => Some(self.to_string()),
+        }
+    }
+
+    pub fn reason(&self) -> ScanReason {
+        match self {
+            Self::UnknownCategory => ScanReason::UnknownCategory,
+            Self::Marked => ScanReason::Marked,
+            Self::AwaitsFirstVolume => ScanReason::AwaitsFirstVolume,
+            Self::Unsupported => ScanReason::Unsupported,
+            Self::NotUtf8 => ScanReason::NotUtf8,
+            Self::NotStable => ScanReason::NotStable,
+            Self::Claim(_) => ScanReason::ClaimFailed,
+            Self::IntakeTask(_) => ScanReason::IntakeFailed,
+            Self::Transient(fault) => match fault {
+                TransientFault::NotFirstVolume => ScanReason::AwaitsFirstVolume,
+                TransientFault::Io(_)
+                | TransientFault::NoTempDir(_)
+                | TransientFault::NoParent
+                | TransientFault::SevenZip(_)
+                | TransientFault::Rar(_) => ScanReason::NotReadable,
+            },
+            Self::Permanent(fault) => permanent_reason(fault),
+            Self::Entry { .. } => ScanReason::EntryRefused,
+            Self::AllPutOff => ScanReason::AllPutOff,
+            Self::NoNzbs => ScanReason::NoNzbs,
+            Self::PutOffTooLong { .. } => ScanReason::PutOffTooLong,
+            Self::Restore(_) => ScanReason::RestoreFailed,
+            Self::Mark { .. } => ScanReason::MarkFailed,
+            Self::EntryUnread { .. } | Self::EntryNotInspected { .. } => {
+                ScanReason::FolderNotReadable
+            }
+            Self::ClaimNotInspected(_) | Self::ClaimNotRecovered(_) => {
+                ScanReason::ClaimRecoveryFailed
+            }
+        }
+    }
+}
+
+fn permanent_reason(fault: &PermanentFault) -> ScanReason {
+    match fault {
+        PermanentFault::Rejected(MemberRejected::TooMany) => ScanReason::TooManyNzbs,
+        PermanentFault::Rejected(MemberRejected::TooLarge { .. })
+        | PermanentFault::RarMemberTooLarge { .. } => ScanReason::TooLarge,
+        PermanentFault::UnsupportedInput(_)
+        | PermanentFault::UnsupportedArchive(_)
+        | PermanentFault::NoArchiveSet(_) => ScanReason::Unsupported,
+        PermanentFault::NoNzbs => ScanReason::NoNzbs,
+        PermanentFault::AllRefused(_) => ScanReason::AllRefused,
+        PermanentFault::Xz(_)
+        | PermanentFault::Zstd(_)
+        | PermanentFault::Decompress { .. }
+        | PermanentFault::Zip(_)
+        | PermanentFault::ZipEntry { .. }
+        | PermanentFault::ZipEntryName { .. }
+        | PermanentFault::Tar(_)
+        | PermanentFault::TarEntry(_)
+        | PermanentFault::TarEntryPath(_)
+        | PermanentFault::SevenZip(_)
+        | PermanentFault::Rar(_)
+        | PermanentFault::RarVolume(_)
+        | PermanentFault::RarMember { .. }
+        | PermanentFault::RarMemberDecompress { .. }
+        | PermanentFault::Member { .. } => ScanReason::Damaged,
+        PermanentFault::UnsafeEntry(_) | PermanentFault::Backslash(_) => ScanReason::UnsafePath,
+    }
 }
 
 impl From<IntakeError> for ScanFault {
@@ -168,6 +313,44 @@ impl std::fmt::Display for RenamedAs {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // A cause inside a wrapping fault is the reason, not the wrapper.
+    #[test]
+    fn a_scan_fault_names_its_cause() {
+        for (fault, reason) in [
+            (
+                ScanFault::Transient(TransientFault::NotFirstVolume),
+                ScanReason::AwaitsFirstVolume,
+            ),
+            (
+                ScanFault::Transient(TransientFault::NoParent),
+                ScanReason::NotReadable,
+            ),
+            (
+                ScanFault::Permanent(MemberRejected::TooMany.into()),
+                ScanReason::TooManyNzbs,
+            ),
+            (
+                ScanFault::Permanent(PermanentFault::NoNzbs),
+                ScanReason::NoNzbs,
+            ),
+            (ScanFault::NoNzbs, ScanReason::NoNzbs),
+            (
+                ScanFault::PutOffTooLong {
+                    after_secs: 1,
+                    fault: Box::new(ScanFault::AllPutOff),
+                },
+                ScanReason::PutOffTooLong,
+            ),
+        ] {
+            assert_eq!(fault.reason(), reason);
+        }
+        assert_eq!(ScanFault::NoNzbs.detail(), None);
+        assert_eq!(
+            ScanFault::Claim(RenameFault::NoParent).detail().as_deref(),
+            Some("failed to claim source: source path has no parent")
+        );
+    }
 
     // What a scan's report says, on the watch folder page and to an API.
     #[test]

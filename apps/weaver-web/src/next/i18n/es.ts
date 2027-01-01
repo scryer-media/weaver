@@ -85,6 +85,14 @@ export const nextEs: LocaleDictionary = {
   "next.attention.quotaReached": "Se alcanzó la cuota del proveedor",
   "next.attention.scheduleHold":
     "Las descargas están retenidas por una programación",
+  "next.attention.hold.initial_replay":
+    "Las descargas están retenidas hasta que se apliquen las programaciones",
+  "next.attention.hold.state_unavailable":
+    "Descargas retenidas: no se pudieron leer las programaciones",
+  "next.attention.hold.action_failed":
+    "Descargas retenidas: falló una acción programada",
+  "next.attention.hold.evaluation_failed":
+    "Descargas retenidas: no se pudieron evaluar las programaciones",
   "next.attention.waitingForWifi": "Esperando la Wi-Fi",
   "next.attention.resumes": "se reanuda a las {{time}}",
   "next.provider.state.healthy": "en buen estado",
@@ -448,6 +456,9 @@ export const nextEs: LocaleDictionary = {
   "next.download.reason.too_large": "Necesita demasiada memoria",
   "next.download.reason.over_machine":
     "Necesita más memoria de la que tiene este equipo",
+  "next.download.reason.unfound": "Falta un volumen",
+  "next.download.reason.scattered": "Volúmenes en carpetas distintas",
+  "next.download.reason.packed": "Entregado como archivo comprimido",
   "next.completed.outcome": "Resultado",
   "next.completed.done": "Hecho",
   "next.completed.freeOn": "{{size}} libres en {{volume}}",
@@ -1007,6 +1018,34 @@ export const nextEs: LocaleDictionary = {
   "next.watchFolder.problems": "Problemas",
   "next.watchFolder.scanning": "Escaneando…",
   "next.watchFolder.scanNow": "Escanear ahora",
+  "next.watchFolder.reason.unknown_category":
+    "La subcarpeta no es una categoría",
+  "next.watchFolder.reason.marked": "Marcado por un análisis anterior",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Esperando el primer volumen del archivo",
+  "next.watchFolder.reason.unsupported": "Archivo no compatible",
+  "next.watchFolder.reason.not_utf8":
+    "El nombre del archivo no es UTF-8 válido",
+  "next.watchFolder.reason.not_stable": "Aún se está escribiendo",
+  "next.watchFolder.reason.claim_failed": "No se pudo reservar para leerlo",
+  "next.watchFolder.reason.intake_failed":
+    "La lectura se detuvo inesperadamente",
+  "next.watchFolder.reason.not_readable": "No se pudo leer",
+  "next.watchFolder.reason.no_nzbs": "No contiene ningún NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Contiene demasiados NZB",
+  "next.watchFolder.reason.too_large": "Supera el límite de tamaño",
+  "next.watchFolder.reason.damaged": "Archivo comprimido dañado",
+  "next.watchFolder.reason.unsafe_path": "Ruta no segura dentro del archivo",
+  "next.watchFolder.reason.all_refused": "Se rechazaron todos los NZB",
+  "next.watchFolder.reason.entry_refused": "No se añadió a la cola",
+  "next.watchFolder.reason.all_put_off": "Aún no se pudo añadir nada",
+  "next.watchFolder.reason.put_off_too_long": "Aplazado demasiado tiempo",
+  "next.watchFolder.reason.restore_failed": "No se pudo devolverle su nombre",
+  "next.watchFolder.reason.mark_failed": "No se pudo marcar como procesado",
+  "next.watchFolder.reason.folder_not_readable":
+    "No se pudo leer una entrada de la carpeta",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "No se pudo recuperar el resto de una ejecución anterior",
   "next.proxies.needsPrivateKey": "WireGuard necesita una clave privada.",
   "next.proxies.malformedPrivateKey":
     "La clave privada no parece una clave de WireGuard: 32 bytes en base64, tal como los imprime wg genkey.",

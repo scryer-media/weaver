@@ -232,8 +232,7 @@ pub struct EgressQuotaInput {
     #[graphql(default = 0)]
     pub reset_time_minutes_local: u16,
     #[graphql(default)]
-    pub weekly_reset_weekday:
-        weaver_server_api_types::servers::types::ServerDownloadQuotaWeekdayGql,
+    pub weekly_reset_weekday: weaver_server_api_types::settings::types::WeekdayGql,
     #[graphql(default = 1)]
     pub monthly_reset_day: u8,
 }

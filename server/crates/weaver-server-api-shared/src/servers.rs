@@ -549,8 +549,7 @@ mod tests {
                 period:
                     weaver_server_api_types::servers::types::ServerDownloadQuotaPeriodGql::OneTime,
                 reset_time_minutes_local: 0,
-                weekly_reset_weekday:
-                    weaver_server_api_types::servers::types::ServerDownloadQuotaWeekdayGql::Mon,
+                weekly_reset_weekday: weaver_server_api_types::settings::types::WeekdayGql::Mon,
                 monthly_reset_day: 1,
             },
         );

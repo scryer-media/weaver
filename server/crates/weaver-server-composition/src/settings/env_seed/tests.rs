@@ -59,10 +59,7 @@ fn parses_server_download_limits() {
         ServerDownloadQuotaPeriod::Weekly
     );
     assert_eq!(server.download_quota.reset_time_minutes_local, 375);
-    assert_eq!(
-        server.download_quota.weekly_reset_weekday,
-        QuotaWeekday::Thu
-    );
+    assert_eq!(server.download_quota.weekly_reset_weekday, Weekday::Thu);
     assert_eq!(server.download_quota.monthly_reset_day, 31);
 }
 

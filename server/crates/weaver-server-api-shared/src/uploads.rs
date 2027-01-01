@@ -11,7 +11,7 @@ use weaver_server_core::ingest::classify::{
     SUBMISSION_TEXT_LIMIT_BYTES, magnet_too_long, oversized_magnet,
 };
 use weaver_server_core::ingest::{
-    Kind, SubmissionInvalid, SubmitNzbError, XZ_DECODER_MEMORY_LIMIT_BYTES,
+    IntakeStep, Kind, SubmissionInvalid, SubmitNzbError, XZ_DECODER_MEMORY_LIMIT_BYTES,
     bzip2_multistream_decoder, classify, xz_multistream_decoder,
 };
 use weaver_server_core::security::RuntimeSecurityConfig;
@@ -164,7 +164,11 @@ pub fn is_upload_too_large(error: &Error) -> bool {
 pub fn upload_refusal(error: SubmitNzbError) -> graphql_turbo::Error {
     let code = match &error {
         SubmitNzbError::Upload(io) if is_upload_too_large(io) => RefusalCode::UploadTooLarge,
-        SubmitNzbError::Save(_) => RefusalCode::Internal,
+        SubmitNzbError::Save(_)
+        | SubmitNzbError::Stopped {
+            step: IntakeStep::Save,
+            ..
+        } => RefusalCode::Internal,
         SubmitNzbError::Fetch(_) => RefusalCode::FetchFailed,
         SubmitNzbError::State(state) => weaver_server_api_core::observability::state_code(state),
         SubmitNzbError::Scheduler(scheduler) => {
@@ -173,6 +177,10 @@ pub fn upload_refusal(error: SubmitNzbError) -> graphql_turbo::Error {
         SubmitNzbError::Parse(_)
         | SubmitNzbError::Empty
         | SubmitNzbError::Upload(_)
+        | SubmitNzbError::Stopped {
+            step: IntakeStep::Read,
+            ..
+        }
         | SubmitNzbError::NotXml
         | SubmitNzbError::Invalid(_)
         | SubmitNzbError::InvalidCategory(_)
@@ -296,7 +304,7 @@ pub async fn classify_upload(
         )
     })
     .await
-    .map_err(|error| SubmitNzbError::Upload(Error::other(error)))?
+    .map_err(|error| SubmitNzbError::stopped(IntakeStep::Read, error))?
 }
 
 fn classify_decoded_upload(

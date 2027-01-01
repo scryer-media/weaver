@@ -111,7 +111,7 @@ fn section_result(section: DiagnosticsSection, read: SectionRead, max_bytes: usi
                 entry.insert("withheld_for_size_bytes".into(), json!(bytes));
             }
             if let Some(reason) = file.reason {
-                entry.insert("reason".into(), json!(reason));
+                entry.insert("reason".into(), json!(reason.as_str()));
             }
             if let Some(partial) = file.partial {
                 entry.insert("partial".into(), json!(partial));

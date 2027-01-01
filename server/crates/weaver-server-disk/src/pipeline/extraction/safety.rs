@@ -8,6 +8,7 @@ use tracing::info;
 
 use crate::operations::StorageCapacity;
 use crate::store::Location;
+use weaver_server_base::operations::metrics::ExtractionRejectionClass;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -199,6 +200,19 @@ impl ExtractionRejectionReason {
             Self::Deadline => "deadline",
             Self::Memory => "memory",
             Self::ContentPolicy => "content_policy",
+        }
+    }
+
+    // The class the rejection counter counts it under.
+    pub const fn counted_as(self) -> ExtractionRejectionClass {
+        match self {
+            Self::MemberBytes => ExtractionRejectionClass::MemberBytes,
+            Self::JobBytes => ExtractionRejectionClass::JobBytes,
+            Self::Ratio => ExtractionRejectionClass::Ratio,
+            Self::Entries => ExtractionRejectionClass::Entries,
+            Self::Deadline => ExtractionRejectionClass::Deadline,
+            Self::Memory => ExtractionRejectionClass::Memory,
+            Self::ContentPolicy => ExtractionRejectionClass::ContentPolicy,
         }
     }
 }

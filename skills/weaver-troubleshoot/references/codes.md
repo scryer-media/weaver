@@ -131,6 +131,12 @@ server's, relative to the job's folder for `NAME_INVALID`, `VERIFY_FAILED` and
 | `SERVER_QUOTA` | A news server's data quota is spent | same |
 | `WIFI` | Android: **Wi-Fi only** is on and the device is off Wi-Fi; a resume does not lift it | |
 
+`scheduleHoldReason` is set while the schedule holds every new download:
+`INITIAL_REPLAY` (the schedules have not been applied since startup yet),
+`STATE_UNAVAILABLE` (they could not be read), `ACTION_FAILED` (an action
+failed), `EVALUATION_FAILED` (they could not be evaluated). `ServiceLogs`
+has the rule and the error.
+
 `pausedClasses` lists the job classes (`NZB`, `TORRENT`) paused on their own.
 `classResumes` gives the ones whose pause lifts by itself, and when
 (`resumeAtEpochMs`); one not in it waits to be
@@ -138,11 +144,11 @@ resumed, or for the schedule that paused it.
 
 ## News servers (`ServerHealth`)
 
-- `state`: `healthy`, `degraded`, `cooling_down`, `disabled`.
-- `activity`: `downloading`, `idle`, `preparing`, `over_limit`,
-  `cooling_down`, `degraded`, `disabled`.
+- `state`: `HEALTHY`, `DEGRADED`, `COOLING_DOWN`, `DISABLED`.
+- `activity`: `DOWNLOADING`, `IDLE`, `PREPARING`, `OVER_LIMIT`,
+  `COOLING_DOWN`, `DEGRADED`, `DISABLED`.
 - `down`: out of use (a fault or a transport cooldown). A capacity hold
-  (`over_limit`, `capacityPenaltyUntilEpochMs`) is not down.
+  (`OVER_LIMIT`, `capacityPenaltyUntilEpochMs`) is not down.
 - `failureCount`: refused, timed out, dropped or out-of-protocol requests.
   "No such article" is not a failure; it counts in `articlesNotFound`.
 - `prematureDeaths`: connections that died young, recently.
@@ -172,10 +178,10 @@ The ones that explain a failure:
 ## Archive and recovery (`downloadSummary`)
 
 - `layout`: `PLAIN`, `ARCHIVE`, `MIXED`.
-- Node `givenUp` true with `reason` (e.g. `encrypted`, `compressed`): Weaver
-  stopped trying that archive. `passwordNeeded` true: it needs a password.
-- Recovery `kind`: `par2`, `par3`, `sfv`, `rar_recovery`, `rar_record`.
-  `outcome`: `clean`, `repaired`, `impossible`, `waiting`, `unread`, or null.
+- Node `givenUp` true with `reason` (e.g. `ENCRYPTED`, `COMPRESSED`):
+  Weaver stopped trying that archive. `passwordNeeded` true: it needs a password.
+- Recovery `kind`: `PAR2`, `PAR3`, `SFV`, `RAR_RECOVERY`, `RAR_RECORD`.
+  `outcome`: `CLEAN`, `REPAIRED`, `IMPOSSIBLE`, `WAITING`, `UNREAD`, or null.
   An SFV never rules: its `outcome` is null (jobs that ended before 0.17.6
   may show one), and it fails or vouches for nothing.
 - `post.missingArticles`, `post.failedArticles`: article losses in the

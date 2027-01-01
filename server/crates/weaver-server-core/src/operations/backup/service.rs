@@ -22,8 +22,8 @@ use super::archive::{
 use super::logical::{read_table_objects, validate_legacy_encryption_key, verify_table_parts};
 use super::manifest::{
     BackupArtifact, BackupInspectResult, BackupInstanceSecrets, BackupManifest, BackupServiceError,
-    BackupSourcePaths, BackupStatus, CategoryRemapRequirement, RestoreOptions, RestoreReport,
-    build_bundle_manifest, io_err, required_category_remaps, validate_manifest,
+    BackupSourcePaths, BackupStatus, CategoryRemapRequirement, RecordedKeySource, RestoreOptions,
+    RestoreReport, build_bundle_manifest, io_err, required_category_remaps, validate_manifest,
 };
 use super::pending::{PendingRestoreMetadata, pending_restore_status, stage_pending_restore};
 use super::restore::{
@@ -220,7 +220,7 @@ impl BackupService {
         let temporary_directory = super::create_backup_temp_dir().map_err(io_err)?;
         let info = super::stored::new_backup_info(
             super::stored::BackupTrigger::Manual,
-            self.inner.db.engine_name(),
+            self.inner.db.engine(),
             env!("CARGO_PKG_VERSION"),
         )?;
         let path = temporary_directory.path().join(&info.filename);
@@ -292,10 +292,11 @@ impl BackupService {
             .clone();
         let secrets = BackupInstanceSecrets {
             encryption_master_key: key.to_base64(),
-            key_source: crate::persistence::encryption::backup_key_source_name(
+            key_source: RecordedKeySource(crate::persistence::encryption::backup_key_source(
                 Some(PathBuf::from(&source_paths.data_dir)),
                 &key,
-            ),
+            ))
+            .into(),
         };
         let secrets_path = export.staging.path().join("instance-secrets.json");
         write_json(&secrets_path, &secrets)?;

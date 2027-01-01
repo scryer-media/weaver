@@ -49,7 +49,7 @@ pub(crate) mod nzb_tables_v85;
 pub(crate) mod proxy_dns_v125;
 pub(crate) mod proxy_resolver_v64;
 #[cfg(test)]
-pub(crate) mod rss_feed_fault_backfill_v213;
+pub(crate) mod rss_feed_fault_backfill_v214;
 #[cfg(test)]
 pub(crate) mod rss_feed_faults_v207;
 pub(crate) mod script_concurrency_v58;
@@ -63,6 +63,8 @@ pub(crate) use weaver_server_migrations::schema_migrations::rss_attributes_v158;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_saved_peers_v156;
 pub mod torrent_private_v126;
+#[cfg(test)]
+pub(crate) mod upgrade_run_failure_v213;
 pub(crate) use weaver_server_migrations::schema_migrations::tracker_hosts_v105;
 pub(crate) mod unwanted_extensions_v56;
 
@@ -1994,7 +1996,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 213);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 214);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

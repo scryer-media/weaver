@@ -33,6 +33,7 @@ use weaver_server_core::settings::SettingsSchedulesQueries;
 
 use weaver_nzb::NzbNames;
 use weaver_server_core::Database;
+use weaver_server_core::closed_words::{closed_words, deserialize_as_word, serialize_as_word};
 use weaver_server_core::jobs::diagnostic_names::{
     DIAGNOSTIC_NAME_PAGE, DiagnosticJobs, DiagnosticNzbSize,
 };
@@ -64,63 +65,62 @@ pub(super) const NZB_BYTES_IN_FLIGHT: u64 = 64 * 1024 * 1024;
 // The buffer each worker reads a decompressed NZB through.
 const PARSE_BUFFER: usize = 64 * 1024;
 
-pub(super) const STEP_SERVERS: &str = "servers";
-pub(super) const STEP_CATEGORIES: &str = "categories";
-pub(super) const STEP_LOGIN: &str = "login";
-pub(super) const STEP_SIGN_IN_PROVIDER: &str = "sign-in provider";
-pub(super) const STEP_SCHEDULES: &str = "schedules";
-pub(super) const STEP_PROXIES: &str = "proxy profiles";
-pub(super) const STEP_SHARES: &str = "SMB shares";
-pub(super) const STEP_EGRESS: &str = "egress interfaces";
-pub(super) const STEP_POOLS: &str = "proxy pools";
-pub(super) const STEP_DNS_LISTS: &str = "DNS server lists";
-pub(super) const STEP_DNS_PROFILES: &str = "DNS profiles";
-pub(super) const STEP_FEEDS: &str = "RSS feeds";
-pub(super) const STEP_WEBHOOKS: &str = "webhooks";
-pub(super) const STEP_SCRIPT_DIR: &str = "scripts directory";
-pub(super) const STEP_SCRIPT_INSTANCES: &str = "script instances";
-pub(super) const STEP_RULES: &str = "rules";
-pub(super) const STEP_HISTORY_TOTAL: &str = "history total";
-pub(super) const STEP_RECENT_HISTORY: &str = "recent history";
-pub(super) const STEP_ACTIVE_NAMES: &str = "active job names";
-pub(super) const STEP_HISTORY_NAMES: &str = "finished job names";
-pub(super) const STEP_ACTIVE_NZBS: &str = "active job NZBs";
-pub(super) const STEP_HISTORY_NZBS: &str = "finished job NZBs";
+closed_words! {
+    // Every step, in the order the read takes them.
+    ReadStep {
+        Servers => "servers",
+        Categories => "categories",
+        Login => "login",
+        SignInProvider => "sign-in provider",
+        Schedules => "schedules",
+        Proxies => "proxy profiles",
+        Shares => "SMB shares",
+        Egress => "egress interfaces",
+        Pools => "proxy pools",
+        DnsLists => "DNS server lists",
+        DnsProfiles => "DNS profiles",
+        Feeds => "RSS feeds",
+        Webhooks => "webhooks",
+        ScriptDir => "scripts directory",
+        ScriptInstances => "script instances",
+        Rules => "rules",
+        HistoryTotal => "history total",
+        RecentHistory => "recent history",
+        ActiveNames => "active job names",
+        HistoryNames => "finished job names",
+        ActiveNzbs => "active job NZBs",
+        HistoryNzbs => "finished job NZBs",
+    }
+}
 
-// Every step, in the order the read takes them.
-pub(super) const STEPS: [&str; 22] = [
-    STEP_SERVERS,
-    STEP_CATEGORIES,
-    STEP_LOGIN,
-    STEP_SIGN_IN_PROVIDER,
-    STEP_SCHEDULES,
-    STEP_PROXIES,
-    STEP_SHARES,
-    STEP_EGRESS,
-    STEP_POOLS,
-    STEP_DNS_LISTS,
-    STEP_DNS_PROFILES,
-    STEP_FEEDS,
-    STEP_WEBHOOKS,
-    STEP_SCRIPT_DIR,
-    STEP_SCRIPT_INSTANCES,
-    STEP_RULES,
-    STEP_HISTORY_TOTAL,
-    STEP_RECENT_HISTORY,
-    STEP_ACTIVE_NAMES,
-    STEP_HISTORY_NAMES,
-    STEP_ACTIVE_NZBS,
-    STEP_HISTORY_NZBS,
-];
+closed_words! {
+    // How far a step got.
+    StepState {
+        Complete => "complete",
+        Partial => "partial",
+        Failed => "failed",
+        NotReached => "not_reached",
+    }
+}
 
-pub(super) const STATE_COMPLETE: &str = "complete";
-pub(super) const STATE_PARTIAL: &str = "partial";
-pub(super) const STATE_FAILED: &str = "failed";
-pub(super) const STATE_NOT_REACHED: &str = "not_reached";
+closed_words! {
+    // Why a step is not complete.
+    StepReason {
+        // The read's time ran out.
+        Stopped => "stopped",
+        // The read answered with an error.
+        ReadFailed => "read_failed",
+        // Stored NZBs larger than the read holds at once.
+        TooLarge => "too_large",
+    }
+}
 
-const REASON_STOPPED: &str = "stopped";
-const REASON_READ_FAILED: &str = super::bounded::REASON_READ_FAILED;
-const REASON_TOO_LARGE: &str = "too_large";
+serialize_as_word!(ReadStep);
+deserialize_as_word!(ReadStep);
+serialize_as_word!(StepState);
+deserialize_as_word!(StepState);
+serialize_as_word!(StepReason);
+deserialize_as_word!(StepReason);
 
 // Why a step ends before it has read everything, from outside the read.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -135,7 +135,7 @@ pub(super) enum Cut {
     Fail(&'static str),
 }
 
-type CutHook = Box<dyn Fn(&str, u64) -> Option<Cut> + Send + Sync>;
+type CutHook = Box<dyn Fn(ReadStep, u64) -> Option<Cut> + Send + Sync>;
 type QueueNames = Box<dyn Fn() -> Vec<(u64, JobNameRecord)> + Send + Sync>;
 
 // What the read has gathered so far, shared with the request that waits on
@@ -172,14 +172,14 @@ impl ReadState {
             && (!self.with_nzb.contains(&job_id) || self.opened.contains(&job_id))
     }
 
-    fn step(&self, step: &str) -> Option<&ManifestStep> {
+    fn step(&self, step: ReadStep) -> Option<&ManifestStep> {
         self.steps.iter().find(|entry| entry.step == step)
     }
 
     // Whether a step read everything it set out to.
-    pub(super) fn complete(&self, step: &str) -> bool {
+    pub(super) fn complete(&self, step: ReadStep) -> bool {
         self.step(step)
-            .is_some_and(|entry| entry.state == STATE_COMPLETE)
+            .is_some_and(|entry| entry.state == StepState::Complete)
     }
 }
 
@@ -219,7 +219,9 @@ impl NameRead {
     // A read that asks `cut` before each statement of each step, given the
     // step and how many of its statements have run, whether to end it there.
     #[cfg(test)]
-    pub(super) fn with_cut(cut: impl Fn(&str, u64) -> Option<Cut> + Send + Sync + 'static) -> Self {
+    pub(super) fn with_cut(
+        cut: impl Fn(ReadStep, u64) -> Option<Cut> + Send + Sync + 'static,
+    ) -> Self {
         Self {
             cut: Some(Box::new(cut)),
             ..Self::new()
@@ -231,18 +233,21 @@ impl NameRead {
     pub(super) fn finish(&self) -> ReadState {
         self.stop.store(true, Ordering::SeqCst);
         let mut state = std::mem::take(&mut *self.lock());
-        for step in STEPS {
+        for &step in ReadStep::ALL {
             if state.step(step).is_none() {
                 state.steps.push(ManifestStep {
-                    step: step.to_string(),
-                    state: STATE_NOT_REACHED.to_string(),
-                    ..ManifestStep::default()
+                    step,
+                    state: StepState::NotReached,
+                    read: None,
+                    of: None,
+                    error: None,
+                    reason: None,
                 });
             }
         }
         state
             .steps
-            .sort_by_key(|entry| STEPS.iter().position(|step| *step == entry.step));
+            .sort_by_key(|entry| ReadStep::ALL.iter().position(|step| *step == entry.step));
         state.read_ms = u64::try_from(self.started.elapsed().as_millis()).unwrap_or(u64::MAX);
         state
     }
@@ -257,7 +262,7 @@ impl NameRead {
         self.stop.load(Ordering::SeqCst)
     }
 
-    fn check(&self, step: &str, statements: u64) -> Option<Cut> {
+    fn check(&self, step: ReadStep, statements: u64) -> Option<Cut> {
         if self.stopped() {
             return Some(Cut::Stop);
         }
@@ -270,47 +275,47 @@ impl NameRead {
 
     fn report(
         &self,
-        step: &str,
-        state: &str,
+        step: ReadStep,
+        state: StepState,
         read: Option<u64>,
         of: Option<u64>,
         error: Option<String>,
-        reason: Option<&str>,
+        reason: Option<StepReason>,
     ) {
         self.lock().steps.push(ManifestStep {
-            step: step.to_string(),
-            state: state.to_string(),
+            step,
+            state,
             read,
             of,
             error,
-            reason: reason.map(str::to_string),
+            reason,
         });
     }
 
     // A step cut before or between its statements: stopped (partial when
     // some ran), or failed with the hook's error.
-    fn cut_short(&self, step: &str, cut: Cut, ran: u64, read: Option<u64>, of: Option<u64>) {
+    fn cut_short(&self, step: ReadStep, cut: Cut, ran: u64, read: Option<u64>, of: Option<u64>) {
         match cut {
             Cut::Stop if ran == 0 => {}
             Cut::Stop => self.report(
                 step,
-                STATE_PARTIAL,
+                StepState::Partial,
                 read,
                 of,
                 Some("the read's time ran out".to_string()),
-                Some(REASON_STOPPED),
+                Some(StepReason::Stopped),
             ),
             Cut::Fail(error) => self.report(
                 step,
                 if ran == 0 {
-                    STATE_FAILED
+                    StepState::Failed
                 } else {
-                    STATE_PARTIAL
+                    StepState::Partial
                 },
                 read,
                 of,
                 Some(error.to_string()),
-                Some(REASON_READ_FAILED),
+                Some(StepReason::ReadFailed),
             ),
         }
     }
@@ -319,7 +324,7 @@ impl NameRead {
     // Returns whether the read goes on.
     fn one<T, E: std::fmt::Display>(
         &self,
-        step: &'static str,
+        step: ReadStep,
         fetch: impl FnOnce() -> Result<T, E>,
         put: impl FnOnce(&mut StoredNames, T),
     ) -> bool {
@@ -333,15 +338,15 @@ impl NameRead {
                 state.statements += 1;
                 put(&mut state.stored, value);
                 drop(state);
-                self.report(step, STATE_COMPLETE, None, None, None, None);
+                self.report(step, StepState::Complete, None, None, None, None);
             }
             Err(error) => self.report(
                 step,
-                STATE_FAILED,
+                StepState::Failed,
                 None,
                 None,
                 Some(error.to_string()),
-                Some(REASON_READ_FAILED),
+                Some(StepReason::ReadFailed),
             ),
         }
         !self.stopped()
@@ -359,21 +364,21 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
     let queue = read.queue.as_ref().map_or_default(|queue| queue());
     read.lock().queue_at_start = queue;
     go(read.one(
-        STEP_SERVERS,
+        ReadStep::Servers,
         || db.list_servers(),
         |stored, servers| {
             stored.servers = servers;
         },
     ))?;
     go(read.one(
-        STEP_CATEGORIES,
+        ReadStep::Categories,
         || db.list_categories(),
         |stored, value| {
             stored.categories = value;
         },
     ))?;
     go(read.one(
-        STEP_LOGIN,
+        ReadStep::Login,
         || db.get_auth_credentials(),
         |stored, value| {
             stored.logins = value
@@ -383,77 +388,77 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         },
     ))?;
     go(read.one(
-        STEP_SIGN_IN_PROVIDER,
+        ReadStep::SignInProvider,
         || db.oidc_provider_names(),
         |stored, value| {
             stored.sign_in_provider = value;
         },
     ))?;
     go(read.one(
-        STEP_SCHEDULES,
+        ReadStep::Schedules,
         || db.list_schedules(),
         |stored, value| {
             stored.schedules = value;
         },
     ))?;
     go(read.one(
-        STEP_PROXIES,
+        ReadStep::Proxies,
         || db.list_proxy_profiles(),
         |stored, value| {
             stored.proxies = value;
         },
     ))?;
     go(read.one(
-        STEP_SHARES,
+        ReadStep::Shares,
         || db.list_shares(),
         |stored, value| {
             stored.shares = value;
         },
     ))?;
     go(read.one(
-        STEP_EGRESS,
+        ReadStep::Egress,
         || db.list_egress_interfaces(),
         |stored, value| {
             stored.egress = value;
         },
     ))?;
     go(read.one(
-        STEP_POOLS,
+        ReadStep::Pools,
         || db.list_proxy_pools(),
         |stored, value| {
             stored.pools = value;
         },
     ))?;
     go(read.one(
-        STEP_DNS_LISTS,
+        ReadStep::DnsLists,
         || db.list_dns_server_lists(),
         |stored, value| {
             stored.dns_lists = value;
         },
     ))?;
     go(read.one(
-        STEP_DNS_PROFILES,
+        ReadStep::DnsProfiles,
         || db.list_dns_profiles(),
         |stored, value| {
             stored.dns_profiles = value;
         },
     ))?;
     go(read.one(
-        STEP_FEEDS,
+        ReadStep::Feeds,
         || db.list_rss_feeds(),
         |stored, value| {
             stored.feeds = value;
         },
     ))?;
     go(read.one(
-        STEP_WEBHOOKS,
+        ReadStep::Webhooks,
         || weaver_server_core::webhooks::webhook_identities(db),
         |stored, value| {
             stored.webhooks = value;
         },
     ))?;
     go(read.one(
-        STEP_SCRIPT_DIR,
+        ReadStep::ScriptDir,
         || script_directory(db),
         |stored, (dir, files)| {
             stored.script_dirs = dir.into_iter().collect();
@@ -461,7 +466,7 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         },
     ))?;
     go(read.one(
-        STEP_SCRIPT_INSTANCES,
+        ReadStep::ScriptInstances,
         || db.script_instances(),
         |stored, instances| {
             for instance in instances {
@@ -471,14 +476,14 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
         },
     ))?;
     go(read.one(
-        STEP_RULES,
+        ReadStep::Rules,
         || RulesStore::new(db.clone()).rules(),
         |stored, rules| {
             stored.rules = rules.into_iter().map(|rule| (rule.id, rule.name)).collect();
         },
     ))?;
     go(read.one(
-        STEP_HISTORY_TOTAL,
+        ReadStep::HistoryTotal,
         || db.diagnostic_history_total(),
         |stored, total| {
             stored.history_total = total;
@@ -486,7 +491,7 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
     ))?;
     let mut recent = Vec::new();
     go(read.one(
-        STEP_RECENT_HISTORY,
+        ReadStep::RecentHistory,
         || db.diagnostic_recent_history_ids(),
         |_, ids| {
             recent = ids;
@@ -501,8 +506,8 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
     let mut named = 0u64;
     let mut ended = false;
     for chunk in recent.chunks(DIAGNOSTIC_NAME_PAGE) {
-        if let Some(cut) = read.check(STEP_HISTORY_NAMES, ran) {
-            read.cut_short(STEP_HISTORY_NAMES, cut, ran, Some(named), of);
+        if let Some(cut) = read.check(ReadStep::HistoryNames, ran) {
+            read.cut_short(ReadStep::HistoryNames, cut, ran, Some(named), of);
             go(cut != Cut::Stop)?;
             ended = true;
             break;
@@ -519,16 +524,16 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
             }
             Err(error) => {
                 read.report(
-                    STEP_HISTORY_NAMES,
+                    ReadStep::HistoryNames,
                     if named == 0 {
-                        STATE_FAILED
+                        StepState::Failed
                     } else {
-                        STATE_PARTIAL
+                        StepState::Partial
                     },
                     Some(named),
                     of,
                     Some(error.to_string()),
-                    Some(REASON_READ_FAILED),
+                    Some(StepReason::ReadFailed),
                 );
                 ended = true;
                 break;
@@ -537,8 +542,8 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
     }
     if !ended {
         read.report(
-            STEP_HISTORY_NAMES,
-            STATE_COMPLETE,
+            ReadStep::HistoryNames,
+            StepState::Complete,
             Some(named),
             of,
             None,
@@ -547,8 +552,8 @@ fn read_steps(db: &Database, read: &NameRead) -> Option<()> {
     }
     go(!read.stopped())?;
 
-    go(posted(db, read, STEP_ACTIVE_NZBS, &active))?;
-    go(posted(db, read, STEP_HISTORY_NZBS, &recent))?;
+    go(posted(db, read, ReadStep::ActiveNzbs, &active))?;
+    go(posted(db, read, ReadStep::HistoryNzbs, &recent))?;
     Some(())
 }
 
@@ -602,8 +607,14 @@ fn active_names(db: &Database, read: &NameRead) -> Option<Vec<u64>> {
     let mut after = 0;
     let mut ran = 0;
     loop {
-        if let Some(cut) = read.check(STEP_ACTIVE_NAMES, ran) {
-            read.cut_short(STEP_ACTIVE_NAMES, cut, ran, Some(ids.len() as u64), None);
+        if let Some(cut) = read.check(ReadStep::ActiveNames, ran) {
+            read.cut_short(
+                ReadStep::ActiveNames,
+                cut,
+                ran,
+                Some(ids.len() as u64),
+                None,
+            );
             go(cut != Cut::Stop)?;
             return Some(ids);
         }
@@ -621,8 +632,8 @@ fn active_names(db: &Database, read: &NameRead) -> Option<Vec<u64>> {
                     Some(last) => after = last,
                     None => {
                         read.report(
-                            STEP_ACTIVE_NAMES,
-                            STATE_COMPLETE,
+                            ReadStep::ActiveNames,
+                            StepState::Complete,
                             Some(ids.len() as u64),
                             Some(ids.len() as u64),
                             None,
@@ -634,16 +645,16 @@ fn active_names(db: &Database, read: &NameRead) -> Option<Vec<u64>> {
             }
             Err(error) => {
                 read.report(
-                    STEP_ACTIVE_NAMES,
+                    ReadStep::ActiveNames,
                     if ids.is_empty() {
-                        STATE_FAILED
+                        StepState::Failed
                     } else {
-                        STATE_PARTIAL
+                        StepState::Partial
                     },
                     Some(ids.len() as u64),
                     None,
                     Some(error.to_string()),
-                    Some(REASON_READ_FAILED),
+                    Some(StepReason::ReadFailed),
                 );
                 return Some(ids);
             }
@@ -693,7 +704,7 @@ pub(super) fn parse_workers() -> usize {
 // The NZBs of `ids` into the table: sized a chunk at a time, read in
 // batches under the byte budget, opened by the workers. Returns whether the
 // read goes on.
-fn posted(db: &Database, read: &NameRead, step: &'static str, ids: &[u64]) -> bool {
+fn posted(db: &Database, read: &NameRead, step: ReadStep, ids: &[u64]) -> bool {
     let budget = Budget {
         held: Mutex::new(0),
         freed: Condvar::new(),
@@ -815,14 +826,14 @@ fn posted(db: &Database, read: &NameRead, step: &'static str, ids: &[u64]) -> bo
             read.report(
                 step,
                 if opened == 0 {
-                    STATE_FAILED
+                    StepState::Failed
                 } else {
-                    STATE_PARTIAL
+                    StepState::Partial
                 },
                 Some(opened),
                 of,
                 Some(error),
-                Some(REASON_READ_FAILED),
+                Some(StepReason::ReadFailed),
             );
             !read.stopped()
         }
@@ -831,7 +842,7 @@ fn posted(db: &Database, read: &NameRead, step: &'static str, ids: &[u64]) -> bo
             cut != Cut::Stop
         }
         None if failures.is_empty() && too_large == 0 && opened == total => {
-            read.report(step, STATE_COMPLETE, Some(opened), of, None, None);
+            read.report(step, StepState::Complete, Some(opened), of, None, None);
             true
         }
         None => {
@@ -850,14 +861,14 @@ fn posted(db: &Database, read: &NameRead, step: &'static str, ids: &[u64]) -> bo
             }
             read.report(
                 step,
-                STATE_PARTIAL,
+                StepState::Partial,
                 Some(opened),
                 of,
                 Some(errors.join("; ")),
                 Some(if failures.is_empty() {
-                    REASON_TOO_LARGE
+                    StepReason::TooLarge
                 } else {
-                    REASON_READ_FAILED
+                    StepReason::ReadFailed
                 }),
             );
             !read.stopped()
@@ -1012,15 +1023,18 @@ impl TableNames {
                 "{from_memory} jobs were named from the queue in memory"
             ));
         }
-        if !state.complete(STEP_SERVERS) {
+        if !state.complete(ReadStep::Servers) {
             stored.servers = memory.servers;
             fallback.push("the servers came from the loaded configuration".to_string());
         }
-        if !state.complete(STEP_CATEGORIES) {
+        if !state.complete(ReadStep::Categories) {
             stored.categories = memory.categories;
             fallback.push("the categories came from the loaded configuration".to_string());
         }
-        let steps_complete = state.steps.iter().all(|step| step.state == STATE_COMPLETE);
+        let steps_complete = state
+            .steps
+            .iter()
+            .all(|step| step.state == StepState::Complete);
         let complete = steps_complete && uncovered.jobs.is_empty();
         if !complete {
             fallback.push(format!(
@@ -1030,7 +1044,7 @@ impl TableNames {
             ));
         }
         let history_total = state
-            .complete(STEP_HISTORY_TOTAL)
+            .complete(ReadStep::HistoryTotal)
             .then_some(stored.history_total);
         Self {
             stored,

@@ -10,8 +10,10 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use weaver_server_core::bandwidth::schedule_metrics::{
-    ActionOutcome, HoldReason, ScheduleMetricsSnapshot,
+use weaver_server_core::bandwidth::schedule_metrics::{ActionOutcome, ScheduleMetricsSnapshot};
+use weaver_server_core::jobs::control::ScheduleHoldReason;
+use weaver_server_core::jobs::duplicate::{
+    DuplicateAdmissionMetric, SemanticDuplicateLifecycleMetric,
 };
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::jobs::ids::JobId;
@@ -20,6 +22,7 @@ use weaver_server_core::operations::instrumentation::{
     HttpMetricsSnapshot, JobLifecycleMetricsSnapshot, LOOP_WAIT_KINDS, LOOP_WAIT_SITES,
     PipelineHistogramsSnapshot, ProcessMetricsSnapshot, ServerMetricsSnapshot, VolumeSnapshot,
 };
+use weaver_server_core::operations::metrics::ExtractionRejectionClass;
 use weaver_server_core::operations::metrics_store::{JOB_STATUS_KEYS, JobStatusCounts};
 use weaver_server_core::persistence::WalCheckpointMetricsSnapshot;
 use weaver_server_core::post_processing::executor::PostProcessingMetricsSnapshot;
@@ -89,9 +92,9 @@ pub(crate) struct PrometheusRenderInput<'a> {
     pub(crate) runtime_generation: u64,
     pub(crate) server_transfers: &'a [weaver_nntp::transfer::ServerTransferSnapshot],
     pub(crate) egress_transfers: &'a [weaver_nntp::transfer::ServerTransferSnapshot],
-    pub(crate) duplicate_admission: &'a [(&'static str, &'static str, u64)],
-    pub(crate) semantic_duplicate_lifecycle: &'a [(&'static str, u64)],
-    pub(crate) extraction_rejections: &'a [(&'static str, u64)],
+    pub(crate) duplicate_admission: &'a [DuplicateAdmissionMetric],
+    pub(crate) semantic_duplicate_lifecycle: &'a [SemanticDuplicateLifecycleMetric],
+    pub(crate) extraction_rejections: &'a [(ExtractionRejectionClass, u64)],
     pub(crate) post_processing: Option<&'a PostProcessingMetricsSnapshot>,
     pub(crate) script_runs: Option<&'a ScriptRunMetricsSnapshot>,
     pub(crate) schedules: Option<&'a ScheduleMetricsSnapshot>,
@@ -269,15 +272,22 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     render_queues(&mut out, snapshot);
     render_lanes(&mut out, snapshot);
 
-    for &(origin, status, count) in duplicate_admission {
+    for admission in duplicate_admission {
         out.sample(
             &f::DUPLICATE_ADMISSION,
-            &[("origin", origin), ("status", status)],
-            count,
+            &[
+                ("origin", admission.origin.as_str()),
+                ("status", admission.status.as_str()),
+            ],
+            admission.count,
         );
     }
-    for &(event, count) in semantic_duplicate_lifecycle {
-        out.sample(&f::SEMANTIC_DUPLICATE_LIFECYCLE, &[("event", event)], count);
+    for lifecycle in semantic_duplicate_lifecycle {
+        out.sample(
+            &f::SEMANTIC_DUPLICATE_LIFECYCLE,
+            &[("event", lifecycle.event.as_str())],
+            lifecycle.count,
+        );
     }
 
     for status in JOB_STATUS_KEYS {
@@ -342,7 +352,11 @@ pub(crate) fn render_prometheus_metrics_input(input: &PrometheusRenderInput<'_>)
     }
 
     for &(reason, count) in extraction_rejections {
-        out.sample(&f::EXTRACTION_REJECTIONS, &[("reason", reason)], count);
+        out.sample(
+            &f::EXTRACTION_REJECTIONS,
+            &[("reason", reason.as_str())],
+            count,
+        );
     }
     if let Some(metrics) = post_processing {
         render_post_processing(&mut out, metrics);
@@ -1455,7 +1469,7 @@ fn render_server_articles(
                 &[
                     ("server_id", server_id.as_str()),
                     ("server", label),
-                    ("outcome", attempt.outcome),
+                    ("outcome", attempt.outcome.as_str()),
                     ("recovery", bool_label(attempt.recovery)),
                 ],
                 attempt.count,
@@ -1470,7 +1484,7 @@ fn render_job_lifecycle(out: &mut Encoder, lifecycle: &JobLifecycleMetricsSnapsh
         out.sample(
             &f::JOBS_SUBMITTED,
             &[
-                ("origin", submission.origin),
+                ("origin", submission.origin.as_str()),
                 ("category", submission.category.as_str()),
             ],
             submission.count,
@@ -1480,23 +1494,33 @@ fn render_job_lifecycle(out: &mut Encoder, lifecycle: &JobLifecycleMetricsSnapsh
         out.sample(
             &f::JOBS_FINISHED,
             &[
-                ("result", finish.result),
+                ("result", finish.result.as_str()),
                 ("category", finish.category.as_str()),
             ],
             finish.count,
         );
     }
     for (result, histogram) in &lifecycle.job_duration {
-        render_histogram(out, &f::JOB_DURATION, &[("result", result)], histogram);
+        render_histogram(
+            out,
+            &f::JOB_DURATION,
+            &[("result", result.as_str())],
+            histogram,
+        );
     }
     for (stage, histogram) in &lifecycle.stage_duration {
-        render_histogram(out, &f::JOB_STAGE_DURATION, &[("stage", stage)], histogram);
+        render_histogram(
+            out,
+            &f::JOB_STAGE_DURATION,
+            &[("stage", stage.as_str())],
+            histogram,
+        );
     }
     for &(result, count) in &lifecycle.verifications {
-        out.sample(&f::VERIFICATIONS, &[("result", result)], count);
+        out.sample(&f::VERIFICATIONS, &[("result", result.as_str())], count);
     }
     for &(result, count) in &lifecycle.repairs {
-        out.sample(&f::REPAIRS, &[("result", result)], count);
+        out.sample(&f::REPAIRS, &[("result", result.as_str())], count);
     }
     out.sample(
         &f::REPAIR_SLICES_REPAIRED,
@@ -1504,7 +1528,7 @@ fn render_job_lifecycle(out: &mut Encoder, lifecycle: &JobLifecycleMetricsSnapsh
         lifecycle.repair_slices_repaired_total,
     );
     for &(result, count) in &lifecycle.extractions {
-        out.sample(&f::EXTRACTIONS, &[("result", result)], count);
+        out.sample(&f::EXTRACTIONS, &[("result", result.as_str())], count);
     }
     out.sample(&f::FILES_MISSING, &[], lifecycle.files_missing_total);
     out.sample(&f::MISSING_SEGMENTS, &[], lifecycle.missing_segments_total);
@@ -1531,7 +1555,7 @@ fn render_pipeline_histograms(out: &mut Encoder, histograms: &PipelineHistograms
 }
 
 fn render_db_runtime(out: &mut Encoder, db: &DbRuntimeMetricsSnapshot) {
-    out.sample(&f::DB_RUNTIME_INFO, &[("engine", db.engine)], 1);
+    out.sample(&f::DB_RUNTIME_INFO, &[("engine", db.engine.as_str())], 1);
     out.sample(&f::DB_RUNTIME_CONCURRENCY, &[], db.concurrency);
     out.sample(&f::DB_RUNTIME_IN_FLIGHT, &[], db.in_flight);
     out.sample(
@@ -1542,7 +1566,7 @@ fn render_db_runtime(out: &mut Encoder, db: &DbRuntimeMetricsSnapshot) {
     render_histogram(
         out,
         &f::DB_OP_DURATION,
-        &[("engine", db.engine)],
+        &[("engine", db.engine.as_str())],
         &db.op_duration,
     );
 }
@@ -1599,7 +1623,7 @@ fn render_process(out: &mut Encoder, process: &ProcessMetricsSnapshot, exporter_
 
 fn render_disk_space(out: &mut Encoder, disk_space: &[DiskSpaceSnapshot]) {
     for disk in disk_space {
-        let labels: &[(&str, &str)] = &[("role", disk.role), ("path", disk.path.as_str())];
+        let labels: &[(&str, &str)] = &[("role", disk.role.as_str()), ("path", disk.path.as_str())];
         out.sample(&f::DISK_TOTAL_BYTES, labels, disk.total_bytes);
         out.sample(&f::DISK_AVAILABLE_BYTES, labels, disk.available_bytes);
     }
@@ -2084,11 +2108,11 @@ pub(crate) fn render_schedules(out: &mut Encoder, metrics: &ScheduleMetricsSnaps
             count,
         );
     }
-    for reason in HoldReason::ALL {
+    for reason in std::iter::once(None).chain(ScheduleHoldReason::ALL.map(Some)) {
         out.sample(
             &f::SCHEDULE_ADMISSION_HOLD,
-            &[("reason", reason.as_str())],
-            u8::from(metrics.hold.unwrap_or(HoldReason::None) == reason),
+            &[("reason", reason.map_or("none", ScheduleHoldReason::as_str))],
+            u8::from(metrics.hold == reason),
         );
     }
     for &(action, total, _) in &metrics.rules_by_action {

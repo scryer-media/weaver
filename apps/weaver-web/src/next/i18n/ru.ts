@@ -86,6 +86,14 @@ export const nextRu: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} сбоев подряд",
   "next.attention.quotaReached": "Исчерпана квота провайдера",
   "next.attention.scheduleHold": "Загрузки остановлены расписанием",
+  "next.attention.hold.initial_replay":
+    "Загрузки удерживаются, пока не применены расписания",
+  "next.attention.hold.state_unavailable":
+    "Загрузки удерживаются: не удалось прочитать расписания",
+  "next.attention.hold.action_failed":
+    "Загрузки удерживаются: действие расписания не выполнено",
+  "next.attention.hold.evaluation_failed":
+    "Загрузки удерживаются: не удалось вычислить расписания",
   "next.attention.waitingForWifi": "Ожидание Wi-Fi",
   "next.attention.resumes": "возобновление {{time}}",
   "next.provider.state.healthy": "исправен",
@@ -465,6 +473,9 @@ export const nextRu: LocaleDictionary = {
   "next.download.reason.too_large": "Требует слишком много памяти",
   "next.download.reason.over_machine":
     "Требует больше памяти, чем есть на этом компьютере",
+  "next.download.reason.unfound": "Отсутствует том",
+  "next.download.reason.scattered": "Тома в разных папках",
+  "next.download.reason.packed": "Доставлено как архив",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Завершено",
   "next.completed.freeOn": "свободно {{size}} на {{volume}}",
@@ -1047,6 +1058,30 @@ export const nextRu: LocaleDictionary = {
   "next.watchFolder.problems": "Проблемы",
   "next.watchFolder.scanning": "Сканирование…",
   "next.watchFolder.scanNow": "Сканировать сейчас",
+  "next.watchFolder.reason.unknown_category": "Подпапка не является категорией",
+  "next.watchFolder.reason.marked": "Помечено при предыдущем сканировании",
+  "next.watchFolder.reason.awaits_first_volume": "Ожидание первого тома архива",
+  "next.watchFolder.reason.unsupported": "Неподдерживаемый файл",
+  "next.watchFolder.reason.not_utf8": "Имя файла не является корректным UTF-8",
+  "next.watchFolder.reason.not_stable": "Ещё записывается",
+  "next.watchFolder.reason.claim_failed": "Не удалось занять для чтения",
+  "next.watchFolder.reason.intake_failed": "Чтение неожиданно прервано",
+  "next.watchFolder.reason.not_readable": "Не удалось прочитать",
+  "next.watchFolder.reason.no_nzbs": "Внутри нет NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Внутри слишком много NZB",
+  "next.watchFolder.reason.too_large": "Превышен предельный размер",
+  "next.watchFolder.reason.damaged": "Повреждённый архив",
+  "next.watchFolder.reason.unsafe_path": "Небезопасный путь в архиве",
+  "next.watchFolder.reason.all_refused": "Все NZB отклонены",
+  "next.watchFolder.reason.entry_refused": "Не добавлено в очередь",
+  "next.watchFolder.reason.all_put_off": "Пока ничего не удалось добавить",
+  "next.watchFolder.reason.put_off_too_long": "Откладывалось слишком долго",
+  "next.watchFolder.reason.restore_failed": "Не удалось вернуть исходное имя",
+  "next.watchFolder.reason.mark_failed": "Не удалось пометить как обработанное",
+  "next.watchFolder.reason.folder_not_readable":
+    "Не удалось прочитать элемент папки",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Не удалось восстановить остаток предыдущего запуска",
   "next.proxies.needsPrivateKey": "Для WireGuard нужен закрытый ключ.",
   "next.proxies.malformedPrivateKey":
     "Закрытый ключ не похож на ключ WireGuard: 32 байта в base64, в точности как их выводит wg genkey.",

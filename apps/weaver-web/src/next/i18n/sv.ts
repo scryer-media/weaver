@@ -83,6 +83,14 @@ export const nextSv: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} misslyckanden i rad",
   "next.attention.quotaReached": "Leverantörskvoten är nådd",
   "next.attention.scheduleHold": "Nedladdningar hålls kvar av ett schema",
+  "next.attention.hold.initial_replay":
+    "Nedladdningar hålls tills schemana har tillämpats",
+  "next.attention.hold.state_unavailable":
+    "Nedladdningar hålls: schemana kunde inte läsas",
+  "next.attention.hold.action_failed":
+    "Nedladdningar hålls: en schemaåtgärd misslyckades",
+  "next.attention.hold.evaluation_failed":
+    "Nedladdningar hålls: schemana kunde inte utvärderas",
   "next.attention.waitingForWifi": "Väntar på wifi",
   "next.attention.resumes": "återupptas {{time}}",
   "next.provider.state.healthy": "felfri",
@@ -439,6 +447,9 @@ export const nextSv: LocaleDictionary = {
   "next.download.reason.invalid_archive": "Ogiltigt arkiv",
   "next.download.reason.too_large": "Kräver för mycket minne",
   "next.download.reason.over_machine": "Kräver mer minne än den här datorn har",
+  "next.download.reason.unfound": "Arkivdel saknas",
+  "next.download.reason.scattered": "Arkivdelar i olika mappar",
+  "next.download.reason.packed": "Levererad som arkiv",
   "next.completed.outcome": "Resultat",
   "next.completed.done": "Klar",
   "next.completed.freeOn": "{{size}} ledigt på {{volume}}",
@@ -987,6 +998,31 @@ export const nextSv: LocaleDictionary = {
   "next.watchFolder.problems": "Problem",
   "next.watchFolder.scanning": "Skannar…",
   "next.watchFolder.scanNow": "Skanna nu",
+  "next.watchFolder.reason.unknown_category": "Undermappen är ingen kategori",
+  "next.watchFolder.reason.marked": "Markerad av en tidigare genomsökning",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Väntar på den första arkivdelen",
+  "next.watchFolder.reason.unsupported": "Filen stöds inte",
+  "next.watchFolder.reason.not_utf8": "Filnamnet är inte giltig UTF-8",
+  "next.watchFolder.reason.not_stable": "Skrivs fortfarande",
+  "next.watchFolder.reason.claim_failed": "Kunde inte reserveras för läsning",
+  "next.watchFolder.reason.intake_failed": "Läsningen avbröts oväntat",
+  "next.watchFolder.reason.not_readable": "Kunde inte läsas",
+  "next.watchFolder.reason.no_nzbs": "Ingen NZB i filen",
+  "next.watchFolder.reason.too_many_nzbs": "För många NZB-filer i filen",
+  "next.watchFolder.reason.too_large": "Över storleksgränsen",
+  "next.watchFolder.reason.damaged": "Skadat arkiv",
+  "next.watchFolder.reason.unsafe_path": "Osäker sökväg i arkivet",
+  "next.watchFolder.reason.all_refused": "Alla NZB-filer nekades",
+  "next.watchFolder.reason.entry_refused": "Inte tillagd i kön",
+  "next.watchFolder.reason.all_put_off": "Inget kunde läggas till ännu",
+  "next.watchFolder.reason.put_off_too_long": "Uppskjuten för länge",
+  "next.watchFolder.reason.restore_failed": "Kunde inte återfå sitt namn",
+  "next.watchFolder.reason.mark_failed": "Kunde inte markeras som klar",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mappobjektet kunde inte läsas",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest från en tidigare körning kunde inte återställas",
   "next.proxies.needsPrivateKey": "WireGuard behöver en privat nyckel.",
   "next.proxies.malformedPrivateKey":
     "Den privata nyckeln ser inte ut som en WireGuard-nyckel: 32 byte i base64, precis som wg genkey skriver ut dem.",

@@ -147,19 +147,6 @@ pub enum UnboundReason {
     Unmatched,
 }
 
-impl UnboundReason {
-    // The reason's stable label.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::NoSet => "no_set",
-            Self::Undescribed => "undescribed",
-            Self::Unreadable => "unreadable",
-            Self::TooLarge => "too_large",
-            Self::Unmatched => "unmatched",
-        }
-    }
-}
-
 // One set an object holds that bound no member, by its own identifier when
 // it has one: an object that holds no set names none.
 #[derive(Clone, Debug, PartialEq, Eq)]

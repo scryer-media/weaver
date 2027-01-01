@@ -84,6 +84,14 @@ export const nextTr: LocaleDictionary = {
   "next.attention.quotaReached": "Sağlayıcı kotasına ulaşıldı",
   "next.attention.scheduleHold":
     "İndirmeler bir zamanlama tarafından bekletiliyor",
+  "next.attention.hold.initial_replay":
+    "Zamanlamalar uygulanana kadar indirmeler bekletiliyor",
+  "next.attention.hold.state_unavailable":
+    "İndirmeler bekletiliyor: zamanlamalar okunamadı",
+  "next.attention.hold.action_failed":
+    "İndirmeler bekletiliyor: bir zamanlama eylemi başarısız oldu",
+  "next.attention.hold.evaluation_failed":
+    "İndirmeler bekletiliyor: zamanlamalar değerlendirilemedi",
   "next.attention.waitingForWifi": "Wi-Fi bekleniyor",
   "next.attention.resumes": "sürme zamanı: {{time}}",
   "next.provider.state.healthy": "sağlıklı",
@@ -444,6 +452,9 @@ export const nextTr: LocaleDictionary = {
   "next.download.reason.too_large": "Çok fazla bellek gerekiyor",
   "next.download.reason.over_machine":
     "Bu makinedekinden fazla bellek gerekiyor",
+  "next.download.reason.unfound": "Birim eksik",
+  "next.download.reason.scattered": "Birimler farklı klasörlerde",
+  "next.download.reason.packed": "Arşiv olarak teslim edildi",
   "next.completed.outcome": "Sonuç",
   "next.completed.done": "Bitiş",
   "next.completed.freeOn": "{{volume}} üzerinde {{size}} boş",
@@ -994,6 +1005,29 @@ export const nextTr: LocaleDictionary = {
   "next.watchFolder.problems": "Sorunlar",
   "next.watchFolder.scanning": "Taranıyor…",
   "next.watchFolder.scanNow": "Şimdi tara",
+  "next.watchFolder.reason.unknown_category": "Alt klasör bir kategori değil",
+  "next.watchFolder.reason.marked": "Önceki bir tarama işaretledi",
+  "next.watchFolder.reason.awaits_first_volume": "İlk arşiv birimi bekleniyor",
+  "next.watchFolder.reason.unsupported": "Desteklenmeyen dosya",
+  "next.watchFolder.reason.not_utf8": "Dosya adı geçerli UTF-8 değil",
+  "next.watchFolder.reason.not_stable": "Hâlâ yazılıyor",
+  "next.watchFolder.reason.claim_failed": "Okumak için ayrılamadı",
+  "next.watchFolder.reason.intake_failed": "Okuma beklenmedik şekilde durdu",
+  "next.watchFolder.reason.not_readable": "Okunamadı",
+  "next.watchFolder.reason.no_nzbs": "İçinde NZB yok",
+  "next.watchFolder.reason.too_many_nzbs": "İçinde çok fazla NZB var",
+  "next.watchFolder.reason.too_large": "Boyut sınırının üzerinde",
+  "next.watchFolder.reason.damaged": "Bozuk arşiv",
+  "next.watchFolder.reason.unsafe_path": "Arşivde güvenli olmayan yol",
+  "next.watchFolder.reason.all_refused": "Tüm NZB’ler reddedildi",
+  "next.watchFolder.reason.entry_refused": "Kuyruğa eklenmedi",
+  "next.watchFolder.reason.all_put_off": "Henüz hiçbir şey eklenemedi",
+  "next.watchFolder.reason.put_off_too_long": "Çok uzun süre ertelendi",
+  "next.watchFolder.reason.restore_failed": "Adı geri verilemedi",
+  "next.watchFolder.reason.mark_failed": "Tamamlandı olarak işaretlenemedi",
+  "next.watchFolder.reason.folder_not_readable": "Klasör öğesi okunamadı",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Önceki çalışmadan kalan öğe kurtarılamadı",
   "next.proxies.needsPrivateKey": "WireGuard için özel anahtar gerekir.",
   "next.proxies.malformedPrivateKey":
     "Özel anahtar bir WireGuard anahtarına benzemiyor: wg genkey'in yazdığı biçimde tam 32 baytlık base64 olmalı.",

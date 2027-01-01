@@ -14,6 +14,7 @@ import {
 import {
   SCHEDULE_ACTIONS,
   scheduleActionShown,
+  type ScheduleActionKey,
 } from "../src/next/data/schedule-options.ts";
 
 const WHOLE: PartsInBuild = {
@@ -73,15 +74,18 @@ test("a schedule's actions show for what the server has", () => {
       (value) => !scheduleActionShown(value, { torrents, rssFeeds }),
     );
   assert.deepEqual(gone(true, true), []);
-  assert.deepEqual(gone(true, false), ["pause_rss", "resume_rss"]);
+  assert.deepEqual(gone(true, false), ["PAUSE_RSS", "RESUME_RSS"]);
   assert.deepEqual(gone(false, true), [
-    "pause_class:TORRENT",
-    "resume_class:TORRENT",
-    "bandwidth_split",
+    "PAUSE_CLASS:TORRENT",
+    "RESUME_CLASS:TORRENT",
+    "BANDWIDTH_SPLIT",
   ]);
   // One this build does not know is shown as it is.
   assert.equal(
-    scheduleActionShown("newer", { torrents: false, rssFeeds: false }),
+    scheduleActionShown("NEWER" as ScheduleActionKey, {
+      torrents: false,
+      rssFeeds: false,
+    }),
     true,
   );
 });

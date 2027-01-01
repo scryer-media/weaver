@@ -344,7 +344,7 @@ const state = {
         instance("6", "Nightly report", "nightly.py", "SCHEDULER", {
           timeoutSeconds: 3600,
           schedule: {
-            days: ["sat", "sun"],
+            days: ["SAT", "SUN"],
             times: ["*:20", "04:00"],
             runAtStartup: true,
           },

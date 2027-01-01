@@ -587,7 +587,7 @@ test("a split rule puts a percentage in force, or lifts back to the stored split
     const [rule] = await storedSchedules(page);
     assert.deepEqual(
       [rule.actionType, rule.splitUsenetPct],
-      ["bandwidth_split", 80],
+      ["BANDWIDTH_SPLIT", 80],
     );
     // A split rule holds its own group, apart from the speed limits.
     const row = groupRow(page, "Bandwidth split", "fixture evening split");

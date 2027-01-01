@@ -17,8 +17,7 @@ use weaver_server_core::proxies::{
     EgressBinding, LegPath, ResolvedBy, RoutingPolicy, SYSTEM_EGRESS_ID, TorrentScope,
 };
 use weaver_server_core::runtime::system_profile::{
-    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageClass,
-    SystemProfile,
+    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageKind, SystemProfile,
 };
 use weaver_server_core::security::RuntimeSecurityConfig;
 use weaver_server_core::settings::{
@@ -140,7 +139,7 @@ fn profile() -> SystemProfile {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Unknown,
+            storage_class: StorageKind::Unknown,
             filesystem: FilesystemType::Unknown(String::new()),
             sequential_write_mbps: 0.0,
             random_read_iops: 0.0,

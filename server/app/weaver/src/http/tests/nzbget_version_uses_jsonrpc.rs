@@ -5504,7 +5504,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
                     guessed: false,
                 },
                 disk: sp::DiskProfile {
-                    storage_class: sp::StorageClass::Unknown,
+                    storage_class: sp::StorageKind::Unknown,
                     filesystem: sp::FilesystemType::Unknown(String::new()),
                     sequential_write_mbps: 0.0,
                     random_read_iops: 0.0,

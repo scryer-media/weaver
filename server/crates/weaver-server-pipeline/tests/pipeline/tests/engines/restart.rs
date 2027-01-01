@@ -1430,11 +1430,11 @@ async fn a_restored_graph_job_advances_its_durable_floor_with_its_checkpoints() 
     let work = next_work(&mut pipeline, &scenario).expect("the post has articles to come");
     assert_eq!(
         admission_decision(&pipeline, JOB, &work, &[]),
-        "within_limit"
+        CheckpointStanding::WithinLimit
     );
     assert_eq!(
         admission_decision(&pipeline, JOB, &work, std::slice::from_ref(&work)),
-        "within_limit",
+        CheckpointStanding::WithinLimit,
         "a restored graph job must not drop to one article at a time"
     );
     retire_pipeline_database(pipeline).await;

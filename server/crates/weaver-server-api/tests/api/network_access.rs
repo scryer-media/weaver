@@ -338,7 +338,7 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
     let legacy = harness
         .schema
         .execute(
-            Request::new(r#"mutation { setAccessPolicy(mode: "no_login") }"#)
+            Request::new(r#"mutation { setAccessPolicy(mode: NO_LOGIN) }"#)
                 .data(CallerScope::Admin)
                 .data(CallerIdentity::Jwt([7; 32])),
         )
@@ -356,7 +356,7 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
 #[tokio::test]
 async fn a_linked_app_is_refused_in_every_access_mode_and_the_others_as_before() {
     const CREATE: &str = r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#;
-    const POLICY: &str = r#"mutation { setAccessPolicy(mode: "nonsense") }"#;
+    const POLICY: &str = r#"mutation { setAccessPolicy(mode: NO_LOGIN) }"#;
     let legacy = RuntimeSecurityConfig::default();
     assert!(!legacy.authenticated_access_mode());
     let authenticated = RuntimeSecurityConfig::default();

@@ -18,7 +18,7 @@ use crate::servers::{
     ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
 };
 use weaver_server_db::persistence::StateError;
-use weaver_server_net::bandwidth::QuotaWeekday;
+use weaver_server_net::bandwidth::Weekday;
 use weaver_server_settings::settings::model::Config;
 
 pub const ENV_DATA_DIR: &str = "WEAVER_DATA_DIR";
@@ -222,7 +222,7 @@ struct PartialServerSeed {
     download_quota_limit_bytes: Option<u64>,
     download_quota_period: Option<ServerDownloadQuotaPeriod>,
     download_quota_reset_time_minutes_local: Option<u16>,
-    download_quota_weekly_reset_weekday: Option<QuotaWeekday>,
+    download_quota_weekly_reset_weekday: Option<Weekday>,
     download_quota_monthly_reset_day: Option<u8>,
     tls_ca_cert: Option<PathBuf>,
     pipelining: Option<bool>,
@@ -549,7 +549,7 @@ fn parse_servers(vars: &HashMap<String, String>) -> Result<Vec<EnvSeedServer>, E
             reset_time_minutes_local: partial.download_quota_reset_time_minutes_local.unwrap_or(0),
             weekly_reset_weekday: partial
                 .download_quota_weekly_reset_weekday
-                .unwrap_or(QuotaWeekday::Mon),
+                .unwrap_or(Weekday::Mon),
             monthly_reset_day: partial.download_quota_monthly_reset_day.unwrap_or(1),
         };
         let server = ServerConfig {
@@ -668,10 +668,9 @@ fn parse_quota_period_value(
     ServerDownloadQuotaPeriod::parse(&value).ok_or_else(|| SeedValue::QuotaPeriod.refused(name))
 }
 
-fn parse_quota_weekday_value(name: &str, value: &str) -> Result<QuotaWeekday, EnvSeedError> {
+fn parse_quota_weekday_value(name: &str, value: &str) -> Result<Weekday, EnvSeedError> {
     let value = value.trim().to_ascii_lowercase();
-    crate::servers::record::parse_quota_weekday(&value)
-        .ok_or_else(|| SeedValue::Weekday.refused(name))
+    Weekday::parse(&value).ok_or_else(|| SeedValue::Weekday.refused(name))
 }
 
 fn parse_reset_minutes_value(name: &str, value: &str) -> Result<u16, EnvSeedError> {

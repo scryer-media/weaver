@@ -334,7 +334,7 @@ pub struct EgressQuotaGql {
     pub upload_hard_bytes: Option<u64>,
     pub period: crate::servers::types::ServerDownloadQuotaPeriodGql,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: crate::servers::types::ServerDownloadQuotaWeekdayGql,
+    pub weekly_reset_weekday: crate::settings::types::WeekdayGql,
     pub monthly_reset_day: u8,
 }
 
