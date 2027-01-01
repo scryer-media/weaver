@@ -5,8 +5,8 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-pub mod info;
 mod allowed_fast;
+pub mod info;
 mod refused;
 pub mod stats;
 mod withdrawn;

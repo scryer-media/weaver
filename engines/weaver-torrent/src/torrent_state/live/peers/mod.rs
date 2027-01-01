@@ -48,8 +48,8 @@ use super::smart_ban::{SentBlock, SmartBan};
 use crate::session_stats::incoming::{Already, Held};
 
 use super::peer::{
-    ConnectionNo, Counted, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx,
-    listen_address, stats::atomic::PeerCountersAtomic,
+    ConnectionNo, Counted, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState,
+    PeerTx, listen_address, stats::atomic::PeerCountersAtomic,
 };
 
 pub mod availability;
@@ -2831,8 +2831,7 @@ impl PeerStates {
     pub(crate) fn says_again(&self, handle: PeerHandle, all: bool) -> Option<bool> {
         let total = self.total_pieces as usize;
         self.with_live_mut(handle, "says_again", |live| {
-            let again =
-                live.bitfield.len() >= total && live.held == if all { total } else { 0 };
+            let again = live.bitfield.len() >= total && live.held == if all { total } else { 0 };
             if again {
                 live.forget_refusals();
             }
