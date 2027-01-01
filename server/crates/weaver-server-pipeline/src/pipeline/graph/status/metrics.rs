@@ -8,6 +8,7 @@ use weaver_graph::recovery::RepairOutcome;
 use super::claims::{Claim, ClaimedMember};
 use super::summary::RecoverySummary;
 use crate::pipeline::graph::root::phase::RootPhase;
+use crate::pipeline::graph::summary::recovery_outcome;
 use weaver_server_base::runtime::perf_probe::record_value_owned;
 
 pub(super) fn phase(phase: RootPhase) {
@@ -17,13 +18,7 @@ pub(super) fn phase(phase: RootPhase) {
 // One count per recovery object's outcome, keyed by the object's kind.
 pub(super) fn repaired(summary: &RecoverySummary, outcomes: &[RepairOutcome]) {
     for (set, outcome) in summary.sets.iter().zip(outcomes) {
-        let reason = match outcome {
-            RepairOutcome::Clean => "clean",
-            RepairOutcome::Repaired { .. } => "repaired",
-            RepairOutcome::Impossible { .. } => "impossible",
-            RepairOutcome::Waiting => "waiting",
-            RepairOutcome::Unread => "unread",
-        };
+        let (reason, _) = recovery_outcome(*outcome);
         record_value_owned(format!("graph.repair.{reason}.{}", set.kind), 1);
     }
 }

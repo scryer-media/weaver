@@ -15,6 +15,12 @@
 // one that opened it came from.
 
 use serde::{Deserialize, Serialize};
+pub use weaver_graph::Kind;
+use weaver_server_base::closed_words::closed_words;
+use weaver_server_base::jobs::give_up_reason::GiveUpReason;
+
+use crate::jobs::model::ArchivePasswordSource;
+use crate::jobs::stored_word::{ClosedWord, StoredWord};
 
 pub const DOWNLOAD_SUMMARY_VERSION: u32 = 1;
 pub const NODES_KEPT: usize = 200;
@@ -65,14 +71,64 @@ pub enum NodeMode {
     Extracted,
 }
 
+closed_words! {
+    // What a recovery object's last repair came to.
+    RecoveryOutcome {
+        Clean => "clean",
+        Repaired => "repaired",
+        Impossible => "impossible",
+        Waiting => "waiting",
+        Unread => "unread",
+    }
+}
+
+impl ClosedWord for RecoveryOutcome {
+    fn word(self) -> &'static str {
+        self.as_str()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        Self::parse(word)
+    }
+}
+
+impl ClosedWord for GiveUpReason {
+    fn word(self) -> &'static str {
+        self.as_str()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        Self::parse(word)
+    }
+}
+
+impl ClosedWord for Kind {
+    fn word(self) -> &'static str {
+        self.name()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        Self::named(word)
+    }
+}
+
+impl ClosedWord for ArchivePasswordSource {
+    fn word(self) -> &'static str {
+        self.as_str()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        Self::from_label(word)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryNode {
     pub id: u32,
     // `None` for a node inside the post itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<u32>,
-    // The engine's kind name, such as `rar_store`.
-    pub kind: String,
+    pub kind: StoredWord<Kind>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name: Option<String>,
     pub volumes: u32,
@@ -82,32 +138,29 @@ pub struct SummaryNode {
     #[serde(default, skip_serializing_if = "is_false")]
     pub given_up: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub reason: Option<String>,
+    pub reason: Option<StoredWord<GiveUpReason>>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub encrypted_headers: bool,
     #[serde(default, skip_serializing_if = "is_false")]
     pub password_needed: bool,
-    // Where the password that opened it came from, as
-    // `ArchivePasswordSource::as_str` names it.
+    // Where the password that opened it came from.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub password_source: Option<String>,
+    pub password_source: Option<StoredWord<ArchivePasswordSource>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SummaryRecovery {
     pub node: u32,
-    // `par2`, `par3`, `sfv`, `rar_recovery` or `rar_record`.
-    pub kind: String,
+    pub kind: StoredWord<Kind>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sets: Vec<SummarySet>,
     #[serde(default)]
     pub set_count: u32,
-    // What its last repair came to: `clean`, `repaired`, `impossible`,
-    // `waiting` or `unread`; `None` before it ran one.
+    // What its last repair came to; `None` before it ran one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<String>,
+    pub outcome: Option<StoredWord<RecoveryOutcome>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -115,7 +168,7 @@ pub struct SummarySet {
     pub blocks_reachable: u64,
     pub damaged_slices: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub outcome: Option<String>,
+    pub outcome: Option<StoredWord<RecoveryOutcome>>,
     #[serde(default)]
     pub slices_repaired: u64,
     // A clean ruling that read the bytes back, rather than the evidence fed
@@ -177,7 +230,7 @@ mod tests {
             nodes: vec![SummaryNode {
                 id: 1,
                 parent: None,
-                kind: "rar_store".into(),
+                kind: Kind::RarStore.into(),
                 name: Some("a.rar".into()),
                 volumes: 3,
                 depth: 1,
@@ -187,7 +240,7 @@ mod tests {
                 encrypted: true,
                 encrypted_headers: false,
                 password_needed: true,
-                password_source: Some("settings".into()),
+                password_source: Some(ArchivePasswordSource::Settings.into()),
             }],
             ..DownloadSummary::default()
         };
@@ -199,6 +252,15 @@ mod tests {
             None
         );
         assert_eq!(DownloadSummary::from_storage_json("not json"), None);
+    }
+
+    // A later version's kind and reason are kept as written.
+    #[test]
+    fn a_word_this_version_does_not_know_is_written_back() {
+        let json = r#"{"v":1,"nodes":[{"id":1,"kind":"later_kind","volumes":1,"depth":1,"mode":"streamed","given_up":true,"reason":"later_reason"}],"node_count":1,"max_depth":1,"recovery_count":0,"post":{"files":0,"articles":0,"missing_articles":0,"failed_articles":0,"groups":0}}"#;
+        let summary = DownloadSummary::from_storage_json(json).unwrap();
+        assert_eq!(summary.nodes[0].kind.known(), None);
+        assert_eq!(summary.to_storage_json().unwrap(), json);
     }
 
     #[test]

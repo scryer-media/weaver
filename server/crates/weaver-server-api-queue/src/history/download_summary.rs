@@ -5,7 +5,9 @@
 
 use graphql_turbo::{Enum, SimpleObject};
 use weaver_server_core::jobs::ArchivePasswordSource;
-use weaver_server_core::jobs::download_summary as stored;
+use weaver_server_core::jobs::download_summary::{self as stored, Kind, RecoveryOutcome};
+use weaver_server_core::jobs::give_up_reason::GiveUpReason;
+use weaver_server_core::jobs::stored_word::StoredWord;
 
 #[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
 pub enum DownloadLayout {
@@ -30,22 +32,148 @@ pub enum ArchivePasswordOrigin {
 }
 
 impl ArchivePasswordOrigin {
-    fn named(name: &str) -> Option<Self> {
-        [
-            (ArchivePasswordSource::Explicit, Self::Explicit),
-            (ArchivePasswordSource::Integration, Self::Integration),
-            (ArchivePasswordSource::DnzbHeader, Self::DnzbHeader),
-            (ArchivePasswordSource::NzbMeta, Self::NzbMeta),
-            (
-                ArchivePasswordSource::FilenameConvention,
-                Self::FilenameConvention,
-            ),
-            (ArchivePasswordSource::Settings, Self::Settings),
-            (ArchivePasswordSource::PasswordFile, Self::PasswordFile),
-        ]
-        .into_iter()
-        .find(|(source, _)| source.as_str() == name)
-        .map(|(_, origin)| origin)
+    // No job's summary names a tracker rule's password: only a torrent's
+    // service makes one.
+    fn of(source: ArchivePasswordSource) -> Option<Self> {
+        match source {
+            ArchivePasswordSource::Explicit => Some(Self::Explicit),
+            ArchivePasswordSource::Integration => Some(Self::Integration),
+            ArchivePasswordSource::DnzbHeader => Some(Self::DnzbHeader),
+            ArchivePasswordSource::NzbMeta => Some(Self::NzbMeta),
+            ArchivePasswordSource::FilenameConvention => Some(Self::FilenameConvention),
+            ArchivePasswordSource::Settings => Some(Self::Settings),
+            ArchivePasswordSource::PasswordFile => Some(Self::PasswordFile),
+            ArchivePasswordSource::Tracker => None,
+        }
+    }
+}
+
+/// What an archive is read as, or what a recovery set is.
+#[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ArchiveObjectKind {
+    RarStore,
+    SevenZipStore,
+    Zip,
+    Tar,
+    Xz,
+    Gzip,
+    Bzip2,
+    Zstd,
+    Brotli,
+    Deflate,
+    Split,
+    RarEngine,
+    SevenZipEngine,
+    ZipEngine,
+    Par2,
+    Par3,
+    Sfv,
+    RarRecovery,
+    RarRecord,
+    /// A kind a later version stored.
+    Unknown,
+}
+
+impl From<&StoredWord<Kind>> for ArchiveObjectKind {
+    fn from(stored: &StoredWord<Kind>) -> Self {
+        match stored {
+            StoredWord::Known(Kind::RarStore) => Self::RarStore,
+            StoredWord::Known(Kind::SevenZipStore) => Self::SevenZipStore,
+            StoredWord::Known(Kind::Zip) => Self::Zip,
+            StoredWord::Known(Kind::Tar) => Self::Tar,
+            StoredWord::Known(Kind::Xz) => Self::Xz,
+            StoredWord::Known(Kind::Gzip) => Self::Gzip,
+            StoredWord::Known(Kind::Bzip2) => Self::Bzip2,
+            StoredWord::Known(Kind::Zstd) => Self::Zstd,
+            StoredWord::Known(Kind::Brotli) => Self::Brotli,
+            StoredWord::Known(Kind::Deflate) => Self::Deflate,
+            StoredWord::Known(Kind::Split) => Self::Split,
+            StoredWord::Known(Kind::RarEngine) => Self::RarEngine,
+            StoredWord::Known(Kind::SevenZipEngine) => Self::SevenZipEngine,
+            StoredWord::Known(Kind::ZipEngine) => Self::ZipEngine,
+            StoredWord::Known(Kind::Par2) => Self::Par2,
+            StoredWord::Known(Kind::Par3) => Self::Par3,
+            StoredWord::Known(Kind::Sfv) => Self::Sfv,
+            StoredWord::Known(Kind::RarRecovery) => Self::RarRecovery,
+            StoredWord::Known(Kind::RarRecord) => Self::RarRecord,
+            StoredWord::Unknown(_) => Self::Unknown,
+        }
+    }
+}
+
+/// Why an archive was given up on as an archive.
+#[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+pub enum ArchiveGiveUpReason {
+    Compressed,
+    TailUnreachable,
+    EncryptedHeader,
+    Encrypted,
+    UnboundedEntry,
+    NotAFile,
+    Unrepairable,
+    FirstBytesLost,
+    HoldsBreached,
+    Unsupported,
+    Unmapped,
+    Unfound,
+    TooDeep,
+    InvalidArchive,
+    Scattered,
+    TooLarge,
+    OverMachine,
+    Packed,
+    /// A reason a later version stored.
+    Unknown,
+}
+
+impl From<&StoredWord<GiveUpReason>> for ArchiveGiveUpReason {
+    fn from(stored: &StoredWord<GiveUpReason>) -> Self {
+        match stored {
+            StoredWord::Known(GiveUpReason::Compressed) => Self::Compressed,
+            StoredWord::Known(GiveUpReason::TailUnreachable) => Self::TailUnreachable,
+            StoredWord::Known(GiveUpReason::EncryptedHeader) => Self::EncryptedHeader,
+            StoredWord::Known(GiveUpReason::Encrypted) => Self::Encrypted,
+            StoredWord::Known(GiveUpReason::UnboundedEntry) => Self::UnboundedEntry,
+            StoredWord::Known(GiveUpReason::NotAFile) => Self::NotAFile,
+            StoredWord::Known(GiveUpReason::Unrepairable) => Self::Unrepairable,
+            StoredWord::Known(GiveUpReason::FirstBytesLost) => Self::FirstBytesLost,
+            StoredWord::Known(GiveUpReason::HoldsBreached) => Self::HoldsBreached,
+            StoredWord::Known(GiveUpReason::Unsupported) => Self::Unsupported,
+            StoredWord::Known(GiveUpReason::Unmapped) => Self::Unmapped,
+            StoredWord::Known(GiveUpReason::Unfound) => Self::Unfound,
+            StoredWord::Known(GiveUpReason::TooDeep) => Self::TooDeep,
+            StoredWord::Known(GiveUpReason::InvalidArchive) => Self::InvalidArchive,
+            StoredWord::Known(GiveUpReason::Scattered) => Self::Scattered,
+            StoredWord::Known(GiveUpReason::TooLarge) => Self::TooLarge,
+            StoredWord::Known(GiveUpReason::OverMachine) => Self::OverMachine,
+            StoredWord::Known(GiveUpReason::Packed) => Self::Packed,
+            StoredWord::Unknown(_) => Self::Unknown,
+        }
+    }
+}
+
+/// What a recovery set's last repair came to.
+#[derive(Enum, Copy, Clone, Debug, Eq, PartialEq)]
+pub enum RecoveryOutcomeKind {
+    Clean,
+    Repaired,
+    Impossible,
+    Waiting,
+    Unread,
+    /// An outcome a later version stored.
+    Unknown,
+}
+
+impl From<&StoredWord<RecoveryOutcome>> for RecoveryOutcomeKind {
+    fn from(stored: &StoredWord<RecoveryOutcome>) -> Self {
+        match stored {
+            StoredWord::Known(RecoveryOutcome::Clean) => Self::Clean,
+            StoredWord::Known(RecoveryOutcome::Repaired) => Self::Repaired,
+            StoredWord::Known(RecoveryOutcome::Impossible) => Self::Impossible,
+            StoredWord::Known(RecoveryOutcome::Waiting) => Self::Waiting,
+            StoredWord::Known(RecoveryOutcome::Unread) => Self::Unread,
+            StoredWord::Unknown(_) => Self::Unknown,
+        }
     }
 }
 
@@ -70,16 +198,15 @@ pub struct DownloadNode {
     pub id: u32,
     /// Null for an archive inside the post itself.
     pub parent_id: Option<u32>,
-    /// The container's kind, such as `rar_store` or `sevenz_engine`.
-    pub kind: String,
+    pub kind: ArchiveObjectKind,
     pub name: Option<String>,
     pub volumes: u32,
     pub depth: u32,
     /// Read once its volumes were on disk, rather than as they arrived.
     pub extracted: bool,
     pub given_up: bool,
-    /// Why it gave up, such as `encrypted` or `compressed`.
-    pub reason: Option<String>,
+    /// Why it gave up.
+    pub reason: Option<ArchiveGiveUpReason>,
     pub encrypted: bool,
     pub encrypted_headers: bool,
     pub password_needed: bool,
@@ -89,10 +216,9 @@ pub struct DownloadNode {
 #[derive(SimpleObject, Clone, Debug)]
 pub struct DownloadRecovery {
     pub node_id: u32,
-    /// `par2`, `par3`, `sfv`, `rar_recovery` or `rar_record`.
-    pub kind: String,
-    /// `clean`, `repaired`, `impossible`, `waiting` or `unread`.
-    pub outcome: Option<String>,
+    pub kind: ArchiveObjectKind,
+    /// What its last repair came to; null before it ran one.
+    pub outcome: Option<RecoveryOutcomeKind>,
     pub sets: Vec<DownloadRecoverySet>,
     pub set_count: u32,
 }
@@ -101,7 +227,7 @@ pub struct DownloadRecovery {
 pub struct DownloadRecoverySet {
     pub blocks_reachable: u64,
     pub damaged_slices: u64,
-    pub outcome: Option<String>,
+    pub outcome: Option<RecoveryOutcomeKind>,
     pub slices_repaired: u64,
     pub read_back: bool,
 }
@@ -132,20 +258,20 @@ impl From<stored::DownloadSummary> for DownloadSummary {
                 .map(|node| DownloadNode {
                     id: node.id,
                     parent_id: node.parent,
-                    kind: node.kind,
+                    kind: (&node.kind).into(),
                     name: node.name,
                     volumes: node.volumes,
                     depth: node.depth,
                     extracted: node.mode == stored::NodeMode::Extracted,
                     given_up: node.given_up,
-                    reason: node.reason,
+                    reason: node.reason.as_ref().map(Into::into),
                     encrypted: node.encrypted,
                     encrypted_headers: node.encrypted_headers,
                     password_needed: node.password_needed,
                     password_origin: node
                         .password_source
-                        .as_deref()
-                        .and_then(ArchivePasswordOrigin::named),
+                        .and_then(|source| source.known())
+                        .and_then(ArchivePasswordOrigin::of),
                 })
                 .collect(),
             node_count: summary.node_count,
@@ -155,15 +281,15 @@ impl From<stored::DownloadSummary> for DownloadSummary {
                 .into_iter()
                 .map(|object| DownloadRecovery {
                     node_id: object.node,
-                    kind: object.kind,
-                    outcome: object.outcome,
+                    kind: (&object.kind).into(),
+                    outcome: object.outcome.as_ref().map(Into::into),
                     sets: object
                         .sets
                         .into_iter()
                         .map(|set| DownloadRecoverySet {
                             blocks_reachable: set.blocks_reachable,
                             damaged_slices: set.damaged_slices,
-                            outcome: set.outcome,
+                            outcome: set.outcome.as_ref().map(Into::into),
                             slices_repaired: set.slices_repaired,
                             read_back: set.read_back,
                         })
@@ -189,22 +315,13 @@ impl From<stored::DownloadSummary> for DownloadSummary {
 mod tests {
     use super::*;
 
+    // A word a later version stored reads as unknown.
     #[test]
-    fn every_password_source_maps_to_an_origin_and_nothing_else_does() {
-        for source in [
-            ArchivePasswordSource::Explicit,
-            ArchivePasswordSource::Integration,
-            ArchivePasswordSource::DnzbHeader,
-            ArchivePasswordSource::NzbMeta,
-            ArchivePasswordSource::FilenameConvention,
-            ArchivePasswordSource::Settings,
-            ArchivePasswordSource::PasswordFile,
-        ] {
-            assert!(
-                ArchivePasswordOrigin::named(source.as_str()).is_some(),
-                "{source:?}"
-            );
-        }
-        assert_eq!(ArchivePasswordOrigin::named("hunter2"), None);
+    fn a_stored_word_this_version_does_not_know_is_unknown() {
+        let stored = StoredWord::<GiveUpReason>::Unknown("later".to_owned());
+        assert_eq!(
+            ArchiveGiveUpReason::from(&stored),
+            ArchiveGiveUpReason::Unknown
+        );
     }
 }

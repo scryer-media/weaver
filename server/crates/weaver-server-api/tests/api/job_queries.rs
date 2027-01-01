@@ -2646,8 +2646,9 @@ async fn download_summary_is_null_for_a_legacy_entry_and_a_queued_job() {
 // password itself.
 #[tokio::test]
 async fn download_summary_reads_back_with_the_password_origin_and_never_the_password() {
+    use weaver_server_core::jobs::ArchivePasswordSource;
     use weaver_server_core::jobs::download_summary::{
-        DOWNLOAD_SUMMARY_VERSION, DownloadSummary, Layout, NodeMode, SummaryNode, SummaryPost,
+        DOWNLOAD_SUMMARY_VERSION, DownloadSummary, Kind, Layout, NodeMode, SummaryNode, SummaryPost,
     };
 
     let h = TestHarness::new().await;
@@ -2659,26 +2660,28 @@ async fn download_summary_reads_back_with_the_password_origin_and_never_the_pass
     )]
     .into();
     h.insert_history_row(&row);
-    let node = |id: u32, parent: Option<u32>, depth: u32, source: Option<&str>| SummaryNode {
-        id,
-        parent,
-        kind: "rar_store".into(),
-        name: Some(format!("volume{id}.rar")),
-        volumes: 2,
-        depth,
-        mode: NodeMode::Streamed,
-        given_up: false,
-        reason: None,
-        encrypted: source.is_some(),
-        encrypted_headers: false,
-        password_needed: source.is_some(),
-        password_source: source.map(str::to_string),
+    let node = |id: u32, parent: Option<u32>, depth: u32, source: Option<ArchivePasswordSource>| {
+        SummaryNode {
+            id,
+            parent,
+            kind: Kind::RarStore.into(),
+            name: Some(format!("volume{id}.rar")),
+            volumes: 2,
+            depth,
+            mode: NodeMode::Streamed,
+            given_up: false,
+            reason: None,
+            encrypted: source.is_some(),
+            encrypted_headers: false,
+            password_needed: source.is_some(),
+            password_source: source.map(Into::into),
+        }
     };
     let summary = DownloadSummary {
         version: DOWNLOAD_SUMMARY_VERSION,
         layout: Some(Layout::Archive),
         nodes: vec![
-            node(1, None, 1, Some("settings")),
+            node(1, None, 1, Some(ArchivePasswordSource::Settings)),
             node(2, Some(1), 2, None),
         ],
         node_count: 2,
@@ -2733,6 +2736,7 @@ async fn download_summary_reads_back_with_the_password_origin_and_never_the_pass
             (2, Some(1), 2, false, false, None),
         ]
     );
+    assert_eq!(got["nodes"][0]["kind"], "RAR_STORE");
     assert_eq!(got["post"]["files"], 4);
     assert_eq!(got["post"]["articles"], 40);
     assert_eq!(

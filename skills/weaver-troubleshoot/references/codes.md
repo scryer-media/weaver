@@ -172,10 +172,10 @@ The ones that explain a failure:
 ## Archive and recovery (`downloadSummary`)
 
 - `layout`: `PLAIN`, `ARCHIVE`, `MIXED`.
-- Node `givenUp` true with `reason` (e.g. `encrypted`, `compressed`): Weaver
-  stopped trying that archive. `passwordNeeded` true: it needs a password.
-- Recovery `kind`: `par2`, `par3`, `sfv`, `rar_recovery`, `rar_record`.
-  `outcome`: `clean`, `repaired`, `impossible`, `waiting`, `unread`, or null.
+- Node `givenUp` true with `reason` (e.g. `ENCRYPTED`, `COMPRESSED`):
+  Weaver stopped trying that archive. `passwordNeeded` true: it needs a password.
+- Recovery `kind`: `PAR2`, `PAR3`, `SFV`, `RAR_RECOVERY`, `RAR_RECORD`.
+  `outcome`: `CLEAN`, `REPAIRED`, `IMPOSSIBLE`, `WAITING`, `UNREAD`, or null.
   An SFV never rules: its `outcome` is null (jobs that ended before 0.17.6
   may show one), and it fails or vouches for nothing.
 - `post.missingArticles`, `post.failedArticles`: article losses in the

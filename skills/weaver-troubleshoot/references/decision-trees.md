@@ -90,7 +90,7 @@ its own. Report it and stop.
      Cause outside Weaver (retention, takedown). Check **Server
      unreachable** only if `ServerHealth` shows a server down.
    - A node `givenUp` with `passwordNeeded` → needs a password.
-   - `givenUp` with `reason` `encrypted` or `compressed` → Weaver cannot read
+   - `givenUp` with `reason` `ENCRYPTED` or `COMPRESSED` → Weaver cannot read
      that archive.
    - `SFV_MISMATCH` events → a note, never the cause of a failure.
    - `EXTRACTION_FAILED` / `EXTRACTION_MEMBER_FAILED` events → unpack
