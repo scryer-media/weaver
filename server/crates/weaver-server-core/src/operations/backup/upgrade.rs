@@ -9,7 +9,9 @@ use std::sync::Arc;
 use sqlx::Connection;
 
 use super::automatic::{AUTO_SETTINGS_KEY, decode_auto_settings};
-use super::manifest::{BackupInstanceSecrets, BackupServiceError, build_bundle_manifest, io_err};
+use super::manifest::{
+    BackupInstanceSecrets, BackupServiceError, RecordedKeySource, build_bundle_manifest, io_err,
+};
 use super::stored::{
     BackupTrigger, STORAGE_KEY, complete_backup, new_backup_info, prune_retained_backups,
     validate_storage_dir, write_metadata,
@@ -289,10 +291,11 @@ pub(super) async fn prepare_upgrade_backup_for_target(
         )?;
         let secrets = BackupInstanceSecrets {
             encryption_master_key: key.to_base64(),
-            key_source: crate::persistence::encryption::backup_key_source_name(
+            key_source: RecordedKeySource(crate::persistence::encryption::backup_key_source(
                 Some(data_dir),
                 &key,
-            ),
+            ))
+            .into(),
         };
         let secrets_path = export.staging.path().join("instance-secrets.json");
         super::service::write_json(&secrets_path, &secrets)?;

@@ -820,9 +820,9 @@ mod tests {
         write_metadata(dir.path(), &info).unwrap();
         let manifest = super::super::manifest::BackupManifest {
             format_version: super::super::manifest::BackupFormatVersion::Named(
-                BACKUP_FORMAT_VERSION.into(),
+                super::super::manifest::BundleFormat::V2.into(),
             ),
-            scope: String::new(),
+            scope: Default::default(),
             created_at_epoch_ms: 0,
             weaver_schema_version: 0,
             source_weaver_version: "1.0.0".into(),

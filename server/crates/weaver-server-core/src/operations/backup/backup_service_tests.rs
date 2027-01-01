@@ -24,6 +24,7 @@ use weaver_server_db::persistence::WriteLabel;
 
 use crate::JobHistoryRow;
 use crate::categories::CategoryConfig;
+use crate::jobs::stored_word::StoredWord;
 use crate::operations::backup::manifest::BackupInstanceSecrets;
 use crate::persistence::sql_runtime::{SqlConn, SqlEngine, SqlRuntime};
 use crate::settings::Config;
@@ -268,7 +269,10 @@ async fn password_protected_backup_roundtrip_inspects() {
         .inspect_backup(temp.path(), Some("secret-pass".into()))
         .await
         .unwrap();
-    assert_eq!(inspect.manifest.scope, BACKUP_SCOPE);
+    assert_eq!(
+        inspect.manifest.scope.known(),
+        Some(BackupScope::StableState)
+    );
     assert_eq!(inspect.required_category_remaps.len(), 1);
     assert_eq!(inspect.required_category_remaps[0].category_name, "movies");
 
@@ -421,7 +425,7 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
     let secrets = BackupInstanceSecrets {
         encryption_master_key: crate::persistence::encryption::EncryptionKey::generate()
             .to_base64(),
-        key_source: "test".into(),
+        key_source: StoredWord::read("test".into()),
     };
     let secrets_bytes = weaver_json::to_vec_pretty(&secrets).unwrap();
     std::fs::write(
@@ -729,7 +733,7 @@ async fn plaintext_archive_cannot_claim_the_bundle_v2_format() {
     source_db.export_stable_state(&exported_db).unwrap();
     let mut manifest: BackupManifest = weaver_json::from_slice(&plain_test_manifest()).unwrap();
     manifest.format_version =
-        super::manifest::BackupFormatVersion::Named(super::manifest::BACKUP_FORMAT_VERSION.into());
+        super::manifest::BackupFormatVersion::Named(super::manifest::BundleFormat::V2.into());
     let archive_path = root.path().join("ambiguous-v2.tar.zst");
     archive::write_plain_archive(&archive_path, &manifest, &exported_db).unwrap();
 
@@ -1167,7 +1171,7 @@ fn write_plain_test_archive_with_extra_entry(
 fn plain_test_manifest() -> Vec<u8> {
     weaver_json::to_vec(&weaver_json::json!({
         "format_version": 1,
-        "scope": BACKUP_SCOPE,
+        "scope": BackupScope::StableState.as_str(),
         "created_at_epoch_ms": 0,
         "weaver_schema_version": 0,
         "included_tables": [],

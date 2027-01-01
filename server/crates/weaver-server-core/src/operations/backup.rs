@@ -34,12 +34,12 @@ pub use self::faults::{
     BackupFault, BackupIoFault, BackupSource, RestoreBlocked, RestoreFolder, RestoreKeyRefused,
     RestoreWarning,
 };
-#[cfg(test)]
-pub(crate) use self::manifest::{BACKUP_SCOPE, required_category_remaps};
 pub use self::manifest::{
     BackupArtifact, BackupInspectResult, BackupManifest, BackupServiceError, BackupSourcePaths,
     BackupStatus, CategoryRemapInput, CategoryRemapRequirement, RestoreOptions, RestoreReport,
 };
+#[cfg(test)]
+pub(crate) use self::manifest::{BackupScope, required_category_remaps};
 pub use self::service::BackupService;
 pub use automatic::{AutoBackupSettings, AutoBackupSettingsInput, compute_next_auto_backup_run_at};
 pub use logical::TablePartMetadata;

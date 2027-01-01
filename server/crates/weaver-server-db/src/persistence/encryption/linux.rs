@@ -4,7 +4,7 @@
 use weaver_server_disk::store::{Cause, Disk, Location};
 
 use super::fault::KeyStoreFault;
-use super::keystore::KeyStore;
+use super::keystore::{KeySource, KeyStore};
 
 const DOCKER_SECRET_PATH: &str = "/run/secrets/weaver_encryption_key";
 
@@ -33,7 +33,7 @@ impl KeyStore for DockerSecret {
         Err(KeyStoreFault::SecretReadOnly)
     }
 
-    fn name(&self) -> &'static str {
-        "Docker secret"
+    fn name(&self) -> KeySource {
+        KeySource::DockerSecret
     }
 }

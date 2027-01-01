@@ -25,6 +25,7 @@ use base64::{Engine, engine::general_purpose::STANDARD};
 use std::path::PathBuf;
 
 pub use fault::{KeyFault, KeyStoreFault, MasterKeyFault, RestoreKeyFault};
+pub use keystore::KeySource;
 
 const ENCRYPTED_PREFIX: &str = "enc:v1:";
 const NONCE_LEN: usize = 12;
@@ -284,7 +285,7 @@ pub fn ensure_encryption_key(data_dir: Option<PathBuf>) -> Result<EncryptionKey,
 pub fn key_store_description(data_dir: Option<PathBuf>) -> String {
     let names = keystore::platform_keystores(data_dir)
         .iter()
-        .map(|store| store.name())
+        .map(|store| store.name().as_str())
         .collect::<Vec<_>>();
     if names.is_empty() {
         "no persistent platform keystore".to_string()
@@ -385,13 +386,13 @@ pub fn ensure_encryption_key_for_state(
     Ok(key.ephemeral())
 }
 
-pub fn backup_key_source_name(data_dir: Option<PathBuf>, current_key: &EncryptionKey) -> String {
+pub fn backup_key_source(data_dir: Option<PathBuf>, current_key: &EncryptionKey) -> KeySource {
     let encoded = current_key.to_base64();
     if std::env::var("WEAVER_ENCRYPTION_KEY")
         .ok()
         .is_some_and(|value| value.trim() == encoded)
     {
-        return "WEAVER_ENCRYPTION_KEY".into();
+        return KeySource::Variable;
     }
     for store in keystore::platform_keystores(data_dir) {
         if store
@@ -400,10 +401,10 @@ pub fn backup_key_source_name(data_dir: Option<PathBuf>, current_key: &Encryptio
             .flatten()
             .is_some_and(|value| value.trim() == encoded)
         {
-            return store.name().to_string();
+            return store.name();
         }
     }
-    "ephemeral".into()
+    KeySource::Ephemeral
 }
 
 pub fn validate_restore_encryption_key(

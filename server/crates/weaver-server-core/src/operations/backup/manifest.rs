@@ -9,23 +9,57 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
+use weaver_server_base::closed_words::closed_words;
 
 use super::catalog::{BackupTableClassification, catalog_tables};
 use super::logical::{LogicalBackupExport, TablePartMetadata};
 use crate::Database;
-use crate::jobs::stored_word::StoredWord;
+use crate::jobs::stored_word::{ClosedWord, StoredWord, closed_word};
+use crate::persistence::encryption::KeySource;
 use crate::persistence::sql_runtime::SqlEngine;
 use crate::settings::Config;
 
 pub(crate) const LEGACY_BACKUP_FORMAT_VERSION: u32 = 1;
-pub(crate) const BACKUP_FORMAT_VERSION: &str = "weaver-backup-bundle-v2";
-pub(crate) const BACKUP_SCOPE: &str = "stable_state";
+pub(crate) const BACKUP_FORMAT_VERSION: &str = BundleFormat::V2.as_str();
+
+closed_words! {
+    // The bundle formats with a name.
+    BundleFormat {
+        V2 => "weaver-backup-bundle-v2",
+    }
+}
+
+closed_words! {
+    // What a backup holds.
+    BackupScope {
+        // The database, and nothing of the queue's work on disk.
+        StableState => "stable_state",
+    }
+}
+
+closed_word!(BundleFormat);
+closed_word!(BackupScope);
+
+// Where a bundle's key came from, as its secrets record it. Nothing decides
+// on it: it is there for whoever opens the bundle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct RecordedKeySource(pub(crate) KeySource);
+
+impl ClosedWord for RecordedKeySource {
+    fn word(self) -> &'static str {
+        self.0.as_str()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        KeySource::parse(word).map(Self)
+    }
+}
 
 #[derive(Debug, Clone, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum BackupFormatVersion {
     Legacy(u32),
-    Named(String),
+    Named(StoredWord<BundleFormat>),
 }
 
 impl BackupFormatVersion {
@@ -34,7 +68,13 @@ impl BackupFormatVersion {
     }
 
     pub fn is_bundle_v2(&self) -> bool {
-        matches!(self, Self::Named(value) if value == BACKUP_FORMAT_VERSION)
+        match self {
+            Self::Legacy(_) => false,
+            Self::Named(format) => match format.known() {
+                Some(BundleFormat::V2) => true,
+                None => false,
+            },
+        }
     }
 }
 
@@ -42,7 +82,7 @@ impl std::fmt::Display for BackupFormatVersion {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Legacy(version) => version.fmt(formatter),
-            Self::Named(version) => version.fmt(formatter),
+            Self::Named(version) => version.as_str().fmt(formatter),
         }
     }
 }
@@ -57,7 +97,7 @@ pub struct BackupSourcePaths {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct BackupManifest {
     pub format_version: BackupFormatVersion,
-    pub scope: String,
+    pub scope: StoredWord<BackupScope>,
     pub created_at_epoch_ms: u64,
     pub weaver_schema_version: i64,
     #[serde(default)]
@@ -97,7 +137,7 @@ impl BackupManifest {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub(crate) struct BackupInstanceSecrets {
     pub encryption_master_key: String,
-    pub key_source: String,
+    pub key_source: StoredWord<RecordedKeySource>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -217,8 +257,8 @@ pub(crate) fn build_bundle_manifest(
         .collect::<BTreeMap<_, _>>();
     part_checksums.insert("instance-secrets.json".into(), instance_secrets_checksum);
     BackupManifest {
-        format_version: BackupFormatVersion::Named(BACKUP_FORMAT_VERSION.into()),
-        scope: BACKUP_SCOPE.to_string(),
+        format_version: BackupFormatVersion::Named(BundleFormat::V2.into()),
+        scope: BackupScope::StableState.into(),
         created_at_epoch_ms: epoch_ms_now(),
         weaver_schema_version: export.schema_version,
         source_weaver_version: env!("CARGO_PKG_VERSION").to_string(),
@@ -259,8 +299,13 @@ pub(crate) fn validate_manifest_structure(
             manifest.format_version.to_string(),
         ));
     }
-    if manifest.scope != BACKUP_SCOPE {
-        return Err(BackupServiceError::UnsupportedScope(manifest.scope.clone()));
+    match manifest.scope.known() {
+        Some(BackupScope::StableState) => {}
+        None => {
+            return Err(BackupServiceError::UnsupportedScope(
+                manifest.scope.as_str().to_string(),
+            ));
+        }
     }
     // The legacy format never carried packages, and its unpacker refuses every
     // entry outside manifest.json and backup.db, so a declaration here means
@@ -350,8 +395,8 @@ mod tests {
     #[test]
     fn a_manifest_is_written_byte_for_byte() {
         let manifest = BackupManifest {
-            format_version: BackupFormatVersion::Named(BACKUP_FORMAT_VERSION.into()),
-            scope: BACKUP_SCOPE.into(),
+            format_version: BackupFormatVersion::Named(BundleFormat::V2.into()),
+            scope: BackupScope::StableState.into(),
             created_at_epoch_ms: 1_800_000_000_123,
             weaver_schema_version: 196,
             source_weaver_version: "0.18.2".into(),
@@ -374,7 +419,7 @@ mod tests {
             format!(
                 r#"{{
   "format_version": "{BACKUP_FORMAT_VERSION}",
-  "scope": "{BACKUP_SCOPE}",
+  "scope": "stable_state",
   "created_at_epoch_ms": 1800000000123,
   "weaver_schema_version": 196,
   "source_weaver_version": "0.18.2",
