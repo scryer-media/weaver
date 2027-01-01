@@ -1700,6 +1700,42 @@ fn a_recorded_folder_that_is_a_link_is_not_managed() {
     assert!(real.join("a.bin").exists());
 }
 
+// A file also listed in a folder listed whole counts as removed when it is
+// listed before the folder, and went with it when after; either way the files
+// of other folders between them count.
+#[test]
+fn a_history_removal_counts_a_file_listed_before_its_whole_folder() {
+    let removed = |order: [&str; 5]| {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("torrent");
+        std::fs::create_dir_all(dir.join("made/in")).unwrap();
+        std::fs::create_dir_all(dir.join("z")).unwrap();
+        for file in ["made/a.bin", "made/in/b.bin", "top.bin", "z/c.bin"] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        // With no marker its folder stays, and is not counted.
+        let removal = remove_history_files(
+            JobId(1),
+            &Location::local(root.path().join("work")),
+            &Location::local(&dir),
+            &Location::local(&dir),
+            &order.map(|name| HistoryFile {
+                path: dir.join(name).to_string_lossy().into_owned(),
+                whole: name == "made",
+            }),
+            &LiveHeld::default(),
+            &Default::default(),
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        removal.removed
+    };
+    let (a, b, top, c) = ("made/a.bin", "made/in/b.bin", "top.bin", "z/c.bin");
+    assert_eq!(removed([a, b, "made", top, c]), 5);
+    assert_eq!(removed([c, a, top, b, "made"]), 5);
+    assert_eq!(removed([top, a, "made", b, c]), 4);
+    assert_eq!(removed(["made", a, c, b, top]), 3);
+}
+
 // A removal of a history entry's files takes the hidden copies a move of
 // its job left beside them, as a live removal does: a regular file under
 // one of that job's own names, never another job's and never a folder of

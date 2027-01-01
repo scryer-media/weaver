@@ -635,9 +635,12 @@ pub fn remove_history_files(
     // One walk to each folder: what is listed in it goes while it is held.
     // Each is swept of the hidden copies its job's moves left there
     // (`JobMoves`), as a live removal sweeps them (`delete_written`). What
-    // goes whole goes first, and the files listed in it with it.
+    // goes whole keeps its place in the list: a file listed in it is one of
+    // those removed when it is listed before it, and gone with it when after.
     inside.retain(|(path, whole)| !(*whole && held.holds(path, true)));
-    inside.sort_by_cached_key(|(path, whole)| (!whole, path.parent()));
+    for listed in inside.chunk_by_mut(|(_, one), (_, next)| !one && !next) {
+        listed.sort_by_cached_key(|(path, _)| path.parent());
+    }
     let mut holding = Holding::default();
     let mut reached = None;
     for (path, whole) in inside {
