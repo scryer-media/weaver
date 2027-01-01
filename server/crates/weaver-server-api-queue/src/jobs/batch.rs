@@ -155,7 +155,7 @@ pub(crate) fn batch_result(outcome: BatchOutcome) -> QueueBatchResult {
                     QueueBatchRefusal {
                         id: id.0,
                         code: refusal.code.as_str().to_string(),
-                        reason: refusal.reason.map(|reason| reason.as_str().to_owned()),
+                        reason: refusal.reason.map(Into::into),
                         message: refusal.message,
                     }
                 }

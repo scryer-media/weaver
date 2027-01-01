@@ -19,6 +19,7 @@ use weaver_server_core::jobs::{
     SemanticCandidateState, SemanticPromotionState, SemanticTerminalCause,
 };
 use weaver_server_core::operations::metrics::MetricsSnapshot;
+use weaver_server_core::persistence::RefusalReason;
 use weaver_server_core::{is_public_history_attribute_key, split_history_metadata};
 
 pub use weaver_server_core::CLIENT_REQUEST_ID_ATTRIBUTE_KEY;
@@ -729,10 +730,34 @@ pub struct QueueBatchRefusal {
     pub id: u64,
     pub code: String,
     pub message: String,
-    /// The bound an `INVALID_INPUT` refusal names, as the error extension
-    /// `reason` names it: `ATTRIBUTE_COUNT`, `ATTRIBUTE_KEY_BYTES` or
-    /// `ATTRIBUTE_BYTES`. Null for any other refusal.
-    pub reason: Option<String>,
+    /// What an `INVALID_INPUT` refusal names, as the error extension
+    /// `reason` names it. Null for any other refusal.
+    pub reason: Option<RefusalReasonGql>,
+}
+
+/// What a refusal under `INVALID_INPUT` is about.
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
+#[graphql(name = "RefusalReason")]
+pub enum RefusalReasonGql {
+    /// More attributes than one job may carry.
+    AttributeCount,
+    /// An attribute key longer than it may be.
+    AttributeKeyBytes,
+    /// Attributes larger together than they may be.
+    AttributeBytes,
+    /// A named secret the input links is not there.
+    SecretUnknown,
+}
+
+impl From<RefusalReason> for RefusalReasonGql {
+    fn from(reason: RefusalReason) -> Self {
+        match reason {
+            RefusalReason::AttributeCount => Self::AttributeCount,
+            RefusalReason::AttributeKeyBytes => Self::AttributeKeyBytes,
+            RefusalReason::AttributeBytes => Self::AttributeBytes,
+            RefusalReason::SecretUnknown => Self::SecretUnknown,
+        }
+    }
 }
 
 /// What a batch did: how many jobs it named, how many took the change, and
