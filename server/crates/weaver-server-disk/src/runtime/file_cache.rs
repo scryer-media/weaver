@@ -29,46 +29,50 @@ pub(crate) fn copy_on(
     disk: &Disk,
     src: &Location,
     dst: &Location,
-    mut on_copied: impl FnMut(u64) -> io::Result<()>,
+    on_copied: impl FnMut(u64) -> io::Result<()>,
 ) -> io::Result<u64> {
-    let source = disk.stat_blocking(src)?;
     let input = disk.open_blocking(src, OpenMode::Read)?;
-    advise_open_file_sequential(&input, src, 0, source.len);
-
     if let Some(parent) = dst.above() {
         disk.create_dir_all_blocking(parent)?;
     }
     let output = disk.open_blocking(dst, OpenMode::CreateNew)?;
 
-    let result = (|| {
-        let mut copied = 0u64;
-        let mut buf = vec![0u8; COPY_BUFFER_BYTES];
-        loop {
-            let read = input.read_at(copied, &mut buf)?;
-            if read == 0 {
-                break;
-            }
-            output.write_all_at(copied, &buf[..read])?;
-            copied += read as u64;
-            // What has landed is told before the next read, and a stop
-            // there discards the copy as a failed write does.
-            on_copied(read as u64)?;
-        }
-        if let Some(permissions) = source.permissions.clone() {
-            super::fs::apply_metadata_change(
-                dst,
-                "copied mode",
-                output.set_permissions(permissions),
-            )?;
-        }
-        drop_open_file_cache(&input, src, 0, copied);
-        drop_open_file_cache(&output, dst, 0, copied);
-        Ok(copied)
-    })();
+    let result = copy_opened((&input, src), (&output, dst), on_copied);
     if result.is_err() {
         discard_on(disk, output, dst);
     }
     result
+}
+
+// What `input` holds written to `output`, a file made new, with its mode:
+// each the file at the path given with it. One that fails is its caller's to
+// take away (`discard_by`).
+pub(crate) fn copy_opened(
+    (input, src): (&DiskFile, &Location),
+    (output, dst): (&DiskFile, &Location),
+    mut on_copied: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<u64> {
+    let source = input.stat()?;
+    advise_open_file_sequential(input, src, 0, source.len);
+    let mut copied = 0u64;
+    let mut buf = vec![0u8; COPY_BUFFER_BYTES];
+    loop {
+        let read = input.read_at(copied, &mut buf)?;
+        if read == 0 {
+            break;
+        }
+        output.write_all_at(copied, &buf[..read])?;
+        copied += read as u64;
+        // What has landed is told before the next read, and a stop
+        // there discards the copy as a failed write does.
+        on_copied(read as u64)?;
+    }
+    if let Some(permissions) = source.permissions.clone() {
+        super::fs::apply_metadata_change(dst, "copied mode", output.set_permissions(permissions))?;
+    }
+    drop_open_file_cache(input, src, 0, copied);
+    drop_open_file_cache(output, dst, 0, copied);
+    Ok(copied)
 }
 
 // Cleanup belongs to the operation that exclusively created the file.
@@ -80,10 +84,20 @@ pub fn discard_created_file(file: File, at: &Location) {
 }
 
 fn discard_on(disk: &Disk, file: DiskFile, at: &Location) {
+    discard_by(disk, file, at, || disk.remove_file_blocking(at));
+}
+
+// The same, the file removed by `remove`.
+pub(crate) fn discard_by(
+    disk: &Disk,
+    file: DiskFile,
+    at: &Location,
+    remove: impl FnOnce() -> crate::store::Result<()>,
+) {
     let expected = file.identity().ok().filter(|id| id.file != 0);
     drop(file);
     if expected.is_some() && disk.identity_blocking(at).ok() == expected {
-        let _ = disk.remove_file_blocking(at);
+        let _ = remove();
     }
 }
 

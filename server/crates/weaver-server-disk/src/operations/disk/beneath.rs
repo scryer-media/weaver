@@ -16,11 +16,19 @@
 //
 // The cost is the folder's handle, once per open or look: a file kept open
 // is read and written with no further call.
+//
+// An entry is made new or removed the same way: from a handle on the folder
+// it is directly in, which was opened folder by folder with no link followed,
+// so the entry is that folder's whatever its path leads to since. The entry
+// itself is never followed: a link in its place is what is removed, and is in
+// the way of what would be made.
 
 use std::borrow::Cow;
+use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use crate::runtime::file_cache;
 pub use crate::store::Look;
 use crate::store::{
     Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, Folder, Handle, Location, OpenMode,
@@ -169,6 +177,115 @@ pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
         return Ok(true);
     }
     Ok(resolved(root, &name)?.is_some())
+}
+
+// The file `at` under `root`, made new, to write: what holds its name already
+// refuses it. The folder it is in must be there.
+pub fn create_new(root: &Location, at: &Location) -> Result<DiskFile, BeneathError> {
+    let (folder, name) = holder(root, at)?;
+    Ok(folder.create_new(name)?)
+}
+
+// The folder `at` under `root`, made new, in one that is there.
+pub fn create_dir(root: &Location, at: &Location) -> Result<(), BeneathError> {
+    let (folder, name) = holder(root, at)?;
+    Ok(folder.create_dir(name)?)
+}
+
+// The folder `at`, `root` or one under it, made with those it is in when it
+// is not there, `root` among them.
+pub fn create_dir_all(root: &Location, at: &Location) -> Result<(), BeneathError> {
+    let name = name_under(root, at)?;
+    let dir = folder(root, Access::Write)?;
+    if name.as_os_str().is_empty() {
+        return Ok(());
+    }
+    match beneath(root, &name, |name| dir.create_dir_all(name)) {
+        // The walk sees no folder in a link that leaves it, or in one with an
+        // absolute target, which may lead inside.
+        Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::AlreadyExists => {
+            match inner(root, &name) {
+                Ok(_) => Ok(()),
+                Err(outside @ BeneathError::Outside { .. }) => Err(outside),
+                Err(_) => Err(error.into()),
+            }
+        }
+        made => made,
+    }
+}
+
+// The file `at` under `root` removed, or the link in its place.
+pub fn remove_file(root: &Location, at: &Location) -> Result<(), BeneathError> {
+    let (folder, name) = holder(root, at)?;
+    Ok(folder.remove_file(name)?)
+}
+
+// The folder `at` under `root` removed, when it is empty.
+pub fn remove_dir(root: &Location, at: &Location) -> Result<(), BeneathError> {
+    let (folder, name) = holder(root, at)?;
+    Ok(folder.remove_dir(name)?)
+}
+
+// The folder `at` under `root` removed with all in it, no link in it
+// followed.
+pub fn remove_dir_all(root: &Location, at: &Location) -> Result<(), BeneathError> {
+    let (folder, name) = holder(root, at)?;
+    Ok(folder.remove_dir_all(name)?)
+}
+
+// The file `from` under `from_root` copied into `to` under `to_root`, a file
+// made new with the folders it is in. A copy that fails is taken away.
+pub fn copy_new(
+    (from_root, from): (&Location, &Location),
+    (to_root, to): (&Location, &Location),
+) -> Result<u64, BeneathError> {
+    let input = open_path(from_root, from, Access::Read)?;
+    if let Some(parent) = to.parent().filter(|_| to != to_root) {
+        create_dir_all(to_root, &parent)?;
+    }
+    let output = create_new(to_root, to)?;
+    let copied = file_cache::copy_opened((&input, from), (&output, to), |_| Ok(()));
+    if copied.is_err() {
+        file_cache::discard_by(Disk::local(), output, to, || {
+            remove_file(to_root, to).map_err(DiskError::from)
+        });
+    }
+    Ok(copied?)
+}
+
+// The folder `at` under `root` is directly in, held open, and the name of
+// `at` there.
+fn holder(root: &Location, at: &Location) -> Result<(DiskFolder, OsString), BeneathError> {
+    let name = name_under(root, at)?;
+    let (Some(Component::Normal(last)), Some(above)) =
+        (name.components().next_back(), name.parent())
+    else {
+        return Err(BeneathError::outside(root, &name));
+    };
+    Ok((inner(root, above)?, last.to_os_string()))
+}
+
+// The folder `at`, `root` or one under it, held open: a link on the way that
+// stays inside is followed, which `folder_under` refuses.
+pub(crate) fn folder_inside(root: &Location, at: &Location) -> Result<DiskFolder, BeneathError> {
+    inner(root, &name_under(root, at)?)
+}
+
+// The folder `name` under `root`, or `root` for an empty name, held open: a
+// link on the way that stays inside is followed, by the path it resolves to.
+fn inner(root: &Location, name: &Path) -> Result<DiskFolder, BeneathError> {
+    let top = || Disk::local().folder_blocking(root);
+    match descend(root, top()?, name) {
+        Err(BeneathError::Outside { .. })
+            if name
+                .components()
+                .all(|part| matches!(part, Component::Normal(_))) =>
+        {
+            let inside = resolved(root, name)?.ok_or_else(|| BeneathError::outside(root, name))?;
+            descend(root, top()?, &inside)
+        }
+        held => held,
+    }
 }
 
 // The folder `at`, which lies under `root`, held open: `root` is opened where
@@ -544,6 +661,122 @@ mod tests {
         assert!(held.open_under("sub/../leaf").is_err());
     }
 
+    // An entry is made or removed in the folder its name is in, and nowhere
+    // through a link that leads outside: one in the middle of the name, one
+    // that is the folder, and a name that climbs. What is outside is as it
+    // was, read from the disk.
+    #[test]
+    fn nothing_is_made_or_removed_through_a_link_that_leads_outside() {
+        let (top, save, away) = places();
+        std::fs::create_dir(away.join("empty")).unwrap();
+        std::fs::write(away.join("held.bin"), b"theirs").unwrap();
+        // The root may be a link itself.
+        let linked = top.path().join("by-link");
+        symlink(&save, &linked).unwrap();
+        let root = Location::local(&linked);
+        symlink(&away, save.join("link")).unwrap();
+        symlink("../away", save.join("relative")).unwrap();
+        let source = root.join("ours.bin");
+        std::fs::write(&source, b"ours").unwrap();
+        for folder in ["link", "relative", "../away"] {
+            let at = |name: &str| root.join(folder).join(name);
+            let refused = [
+                create_new(&root, &at("new.bin")).map(drop),
+                create_dir(&root, &at("new")),
+                create_dir_all(&root, &at("new/deep")),
+                remove_file(&root, &at("held.bin")),
+                remove_dir(&root, &at("empty")),
+                remove_dir_all(&root, &at("empty")),
+                copy_new((&root, &source), (&root, &at("new.bin"))).map(drop),
+                copy_new((&root, &at("held.bin")), (&root, &root.join("taken"))).map(drop),
+            ];
+            for (step, refused) in refused.into_iter().enumerate() {
+                let refused = refused.unwrap_err();
+                assert!(refused_outside(&refused), "{folder} {step}: {refused}");
+            }
+        }
+        assert_eq!(std::fs::read(away.join("held.bin")).unwrap(), b"theirs");
+        assert!(away.join("empty").is_dir());
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 2);
+        assert!(!save.join("taken").exists());
+        let stranger = Location::local(away.join("held.bin"));
+        assert!(matches!(
+            remove_file(&root, &stranger),
+            Err(BeneathError::NotUnder { .. })
+        ));
+    }
+
+    // The entry itself is never followed: a link is what is removed, and is
+    // in the way of a file made new.
+    #[test]
+    fn a_link_in_an_entrys_place_is_the_entry() {
+        let (_top, save, away) = places();
+        std::fs::write(away.join("held.bin"), b"theirs").unwrap();
+        symlink(away.join("held.bin"), save.join("leaf")).unwrap();
+        symlink(away.join("none"), save.join("dangling")).unwrap();
+        symlink(&away, save.join("folder")).unwrap();
+        let root = Location::local(&save);
+        for name in ["leaf", "dangling"] {
+            let BeneathError::Io(taken) = create_new(&root, &root.join(name)).unwrap_err() else {
+                panic!("{name}");
+            };
+            assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists, "{name}");
+        }
+        assert!(remove_dir(&root, &root.join("folder")).is_err());
+        for name in ["leaf", "dangling", "folder"] {
+            remove_file(&root, &root.join(name)).unwrap();
+        }
+        assert_eq!(std::fs::read_dir(&save).unwrap().count(), 0);
+        assert_eq!(std::fs::read(away.join("held.bin")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1);
+    }
+
+    // Plain names, and links that stay inside, relative or absolute.
+    #[test]
+    fn entries_are_made_copied_and_removed_inside() {
+        let (_top, save, _away) = places();
+        let root = Location::local(save.join("fresh"));
+        create_dir_all(&root, &root).unwrap();
+        create_dir_all(&root, &root.join("real/deep")).unwrap();
+        symlink("real", root.join("relative")).unwrap();
+        symlink(root.join("real"), root.join("absolute")).unwrap();
+        for folder in ["real", "relative", "absolute"] {
+            let dir = root.join(folder);
+            create_dir_all(&root, &dir).unwrap();
+            create_dir_all(&root, &dir.join("a/b")).unwrap();
+            create_dir(&root, &dir.join("a/b/c")).unwrap();
+            let file = dir.join("a/file.bin");
+            create_new(&root, &file)
+                .unwrap()
+                .write_all_at(0, b"ours")
+                .unwrap();
+            assert!(create_new(&root, &file).is_err(), "{folder}");
+            let copy = dir.join("new/copy.bin");
+            assert_eq!(copy_new((&root, &file), (&root, &copy)).unwrap(), 4);
+            assert_eq!(
+                std::fs::read(root.join("real/new/copy.bin")).unwrap(),
+                b"ours"
+            );
+            assert!(
+                copy_new((&root, &file), (&root, &copy)).is_err(),
+                "{folder}"
+            );
+            assert_eq!(
+                std::fs::read(&copy).unwrap(),
+                b"ours",
+                "the one there stays"
+            );
+            assert!(remove_dir(&root, &dir.join("a")).is_err(), "not empty");
+            remove_file(&root, &copy).unwrap();
+            remove_dir(&root, &dir.join("new")).unwrap();
+            remove_dir_all(&root, &dir.join("a")).unwrap();
+            let gone = DiskError::from(remove_file(&root, &file).unwrap_err());
+            assert_eq!(gone.cause(), Cause::NotFound, "{folder}");
+        }
+        assert!(root.join("real/deep").is_dir());
+        assert_eq!(std::fs::read_dir(root.join("real")).unwrap().count(), 1);
+    }
+
     // What a move asks: a path that resolves inside, through a link or not,
     // and one that leaves.
     #[test]
@@ -587,6 +820,45 @@ mod tests {
 mod share_tests {
     use super::*;
     use crate::store::test_shares::TestShare;
+
+    // Entries are made and removed on a share as on a disk, and none through
+    // a link.
+    #[test]
+    fn entries_of_a_share_are_made_and_removed_through_no_link() {
+        let share = TestShare::installed(1 << 20);
+        let root = share.root().join("ours");
+        let theirs = share.root().join("theirs");
+        let disk = Disk::local();
+        disk.create_dir_all_blocking(&theirs).unwrap();
+        disk.write_blocking(&theirs.join("a.bin"), b"theirs")
+            .unwrap();
+        create_dir_all(&root, &root.join("sub/deep")).unwrap();
+        create_new(&root, &root.join("sub/deep/a.bin"))
+            .unwrap()
+            .write_all_at(0, b"ours")
+            .unwrap();
+        let copy = root.join("new/copy.bin");
+        copy_new((&root, &root.join("sub/deep/a.bin")), (&root, &copy)).unwrap();
+        assert!(share.add_link("ours/link", "theirs"));
+        let under = |name: &str| root.join("link").join(name);
+        assert!(create_new(&root, &under("new.bin")).is_err());
+        assert!(create_dir(&root, &under("new")).is_err());
+        assert!(create_dir_all(&root, &under("new/deep")).is_err());
+        assert!(remove_file(&root, &under("a.bin")).is_err());
+
+        remove_file(&root, &copy).unwrap();
+        remove_dir(&root, &root.join("new")).unwrap();
+        remove_dir_all(&root, &root.join("sub")).unwrap();
+        let left = share.everything();
+        assert_eq!(
+            left.get("theirs/a.bin"),
+            Some(&Some(b"theirs".to_vec())),
+            "{left:?}"
+        );
+        assert!(!left.keys().any(|at| at.starts_with("ours/sub")
+            || at.starts_with("ours/new")
+            || at.starts_with("theirs/new")));
+    }
 
     // On a share a link met on the way, or at the name itself, leads out;
     // what is there, and what is not there yet, stays in.
