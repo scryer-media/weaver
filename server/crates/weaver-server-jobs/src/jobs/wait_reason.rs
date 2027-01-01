@@ -51,6 +51,8 @@ pub enum WaitCode {
     CopyFailed,
     LinkedFiles,
     ListedFiles,
+    // A torrent's save folder leads elsewhere, until it is rechecked.
+    FolderChanged,
 }
 
 impl WaitCode {
@@ -85,6 +87,7 @@ impl WaitCode {
         Self::CopyFailed,
         Self::LinkedFiles,
         Self::ListedFiles,
+        Self::FolderChanged,
     ];
 
     pub const fn as_str(self) -> &'static str {
@@ -116,6 +119,7 @@ impl WaitCode {
             Self::CopyFailed => "copy_failed",
             Self::LinkedFiles => "linked_files",
             Self::ListedFiles => "listed_files",
+            Self::FolderChanged => "folder_changed",
         }
     }
 
@@ -268,6 +272,7 @@ mod tests {
             (WaitCode::CopyFailed, "copy_failed"),
             (WaitCode::LinkedFiles, "linked_files"),
             (WaitCode::ListedFiles, "listed_files"),
+            (WaitCode::FolderChanged, "folder_changed"),
             (WaitCode::Held(HoldOrigin::Manual), "paused"),
             (WaitCode::Held(HoldOrigin::Scheduled), "scheduled"),
             (WaitCode::Held(HoldOrigin::SpeedTest), "speed test"),

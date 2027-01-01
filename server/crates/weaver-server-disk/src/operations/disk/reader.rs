@@ -511,7 +511,7 @@ mod tests {
         fn open(
             at: &crate::store::Location,
             _length: Option<u64>,
-            _: Option<&crate::store::Location>,
+            _: Option<&crate::operations::disk::save_folder::SaveFolder>,
         ) -> std::io::Result<Opened> {
             Ok(Opened {
                 file: crate::store::Disk::local()

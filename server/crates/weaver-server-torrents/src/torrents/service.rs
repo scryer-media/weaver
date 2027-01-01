@@ -561,8 +561,8 @@ pub fn queued(settings: &TorrentSettings, rules: &live::Rules, torrent: &Live, n
         job_id: torrent.record.job_id,
         seeding,
         forced: torrent.record.forced,
-        // One whose files are missing runs nowhere, so takes no slot.
-        paused: !torrent.resumed() || torrent.files_missing,
+        // One held for its files runs nowhere, so takes no slot.
+        paused: !torrent.resumed() || torrent.files_held().is_some(),
         runs_through_schedule,
         // Marked only while slow torrents take no slot; a mark left from
         // before they did counts for nothing.

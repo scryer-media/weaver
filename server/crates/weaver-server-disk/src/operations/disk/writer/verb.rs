@@ -6,9 +6,10 @@
 // the operation and never hands the writer code that touches a file.
 
 use std::io;
-use std::sync::mpsc;
+use std::sync::{Arc, mpsc};
 
-use crate::operations::disk::beneath::{self, Access};
+use crate::operations::disk::beneath::Access;
+use crate::operations::disk::save_folder::SaveFolder;
 use crate::runtime::fs::{Placement, Placing, place_for_delivery, rename_exclusive};
 use crate::store::{Cause, Disk, Location, OpenMode, Result};
 
@@ -60,7 +61,7 @@ pub(super) enum Verb {
     // The file made at least `length` long, opened inside `within`.
     Grow {
         at: Location,
-        within: Location,
+        within: Arc<SaveFolder>,
         length: u64,
         answer: Answer<()>,
     },
@@ -201,8 +202,8 @@ fn remove_folder(disk: &Disk, at: &Location) -> Result<()> {
 // The file made `length` long when it is shorter, so a file whose pieces
 // are all had is there whole, an empty one among them. A longer one stays
 // as it is.
-fn grow(at: &Location, within: &Location, length: u64) -> Result<()> {
-    let file = beneath::open_path(within, at, Access::Write)?;
+fn grow(at: &Location, within: &SaveFolder, length: u64) -> Result<()> {
+    let file = within.open_path(at, Access::Write)?;
     if file.len()? < length {
         file.set_len(length)?;
     }

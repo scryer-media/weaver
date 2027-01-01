@@ -479,7 +479,10 @@ impl Entries {
     // The same in the source's folder, at the source's own path of the file.
     fn empty_in_source(&mut self, file: u32, place: Place) -> Result<(), Refusal> {
         let Place { path, within } = place;
-        let inside = beneath::resolves_inside(&within, &path)
+        within
+            .check()
+            .map_err(|changed| source_failed(file, &changed.into()))?;
+        let inside = beneath::resolves_inside(within.dir(), &path)
             .map_err(|error| source_failed(file, &error))?;
         if !inside {
             return Err(Refusal::SourceOutside { file });
@@ -947,13 +950,15 @@ pub fn there(layout: &PieceLayout, pairs: &[Pair], source: &Files) -> Result<(),
 fn source_file(source: &Place, file: u32, length: u64) -> Result<DiskFile, Refusal> {
     let Place { path, within } = source;
     let name = path
-        .strip_prefix(within)
+        .strip_prefix(within.dir())
         .ok_or(Refusal::SourceOutside { file })?;
-    let opened = beneath::open_file(within, &name, Access::Read).map_err(|error| match error {
-        BeneathError::Outside { .. } => Refusal::SourceOutside { file },
-        BeneathError::Io(error) => source_failed(file, &error),
-        error @ BeneathError::NotUnder { .. } => source_failed(file, &error.into()),
-    })?;
+    let opened = within
+        .open_file(&name, Access::Read)
+        .map_err(|error| match error {
+            BeneathError::Outside { .. } => Refusal::SourceOutside { file },
+            BeneathError::Io(error) => source_failed(file, &error),
+            error @ BeneathError::NotUnder { .. } => source_failed(file, &error.into()),
+        })?;
     let found = opened
         .stat()
         .map_err(|error| source_failed(file, error.io()))?;
@@ -991,7 +996,9 @@ fn source_linked(
             // symbolic link, not of the file it leads to.
             let disk = Disk::local();
             let real = disk.canonicalize_blocking(path).map_err(source_failed)?;
-            let within = disk.canonicalize_blocking(within).map_err(source_failed)?;
+            let within = disk
+                .canonicalize_blocking(within.dir())
+                .map_err(source_failed)?;
             if !real.lies_in(&within) {
                 return Err(Refusal::SourceOutside { file });
             }

@@ -40,6 +40,7 @@ use crate::clock::{Clock, SystemClock};
 use crate::runtime::fs::{Placement, Placing};
 use crate::store::{Disk, DiskFile, Location};
 
+use super::save_folder::SaveFolder;
 use super::volume::{LoopSite, LoopWait, OWNERS, Reservation, Volume, WriterCounts};
 use super::volume_rate::RateSignal;
 
@@ -54,7 +55,7 @@ use verb::{Verb, answer};
 // How a file that is not open is opened, made when it is not there, at the
 // length it is declared to reach when one is given, and under the folder it
 // must not leave when one is given (`Create::within`).
-pub(crate) type OpenFn = fn(&Location, Option<u64>, Option<&Location>) -> io::Result<Opened>;
+pub(crate) type OpenFn = fn(&Location, Option<u64>, Option<&SaveFolder>) -> io::Result<Opened>;
 
 // A file an `OpenFn` opened, and the length it left the file at when the
 // opener knows it without another call to the file system; `None` when it
@@ -125,7 +126,7 @@ pub struct Create {
     // The folder `path` lies under and must resolve inside, links and all,
     // for an opener that holds it there (`super::beneath`); None for one
     // whose path is its own.
-    pub within: Option<Arc<Location>>,
+    pub within: Option<Arc<SaveFolder>>,
 }
 
 // Whoever writes through the volumes' writers: a caller obtains its
@@ -1310,7 +1311,7 @@ impl Submitter {
 
     // The file at `at`, which must resolve inside `within`, made at least
     // `length` long. The caller judges the result, as of `place`.
-    pub fn grow(&self, at: Location, within: Location, length: u64) -> Answered<()> {
+    pub fn grow(&self, at: Location, within: Arc<SaveFolder>, length: u64) -> Answered<()> {
         let (answer, answered) = answer();
         self.make(
             None,

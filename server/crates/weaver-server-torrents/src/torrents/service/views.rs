@@ -1041,6 +1041,7 @@ impl TorrentService {
                 | status::Stated::Held(_)
                 | status::Stated::Fetching(_)
                 | status::Stated::ListersUnknown
+                | status::Stated::FolderChanged
                 | status::Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }),
             )
             | None => detail,
@@ -2054,6 +2055,8 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
         TorrentState::FilesMissing => JobStatus::Paused,
         TorrentState::Stopped => match view.stop_cause {
             Some(status::StopCause::GoalMet) => JobStatus::Complete,
+            // Held stopped until it is rechecked.
+            Some(status::StopCause::FolderChanged) => JobStatus::Paused,
             // Once torrents are on it goes on from where it is.
             Some(status::StopCause::TorrentsOff | status::StopCause::WoundDown)
                 if view.completed_at_ms.is_none() =>

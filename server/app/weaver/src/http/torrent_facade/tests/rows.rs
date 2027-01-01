@@ -544,6 +544,7 @@ fn stored_torrents(db: &Database, count: u64) {
             save_path: None,
             content_layout: None,
             files_dir: None,
+            resolved_dir: None,
             seed_mode: false,
             cross_seed: None,
             move_to: None,

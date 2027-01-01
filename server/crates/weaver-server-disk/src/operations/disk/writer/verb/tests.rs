@@ -70,7 +70,7 @@ fn a_file_grows_and_is_never_cut() {
         let (tell, told) = answer();
         let grow = Verb::Grow {
             at: Location::local(&path),
-            within: Location::local(dir.path()),
+            within: Arc::new(Location::local(dir.path()).into()),
             length,
             answer: tell,
         };

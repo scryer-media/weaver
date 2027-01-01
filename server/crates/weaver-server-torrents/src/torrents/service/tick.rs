@@ -6,7 +6,7 @@ use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
 use super::live::{LeftRun, LettingGo, Live, runs_closed};
-use super::restore::Attached;
+use super::restore::{Attached, Note};
 use super::{
     ActionError, FailCause, PeerTerms, StateFault, TICK, TorrentService, ignored_of, load_of,
     locked, state_error,
@@ -20,7 +20,7 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::sessions::{
     OPENING, Placements, RouteFailure, RouteKey, RoutePlan, SessionError, SessionView,
 };
-use crate::torrents::status::{Engine, Held};
+use crate::torrents::status::{Engine, FilesHeld, Held};
 use crate::torrents::store::TorrentStore;
 use crate::torrents::{FilePriority, KeptIntent, UnpackEnd};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -346,6 +346,12 @@ impl TorrentService {
                 self.inner.signal.forget_writes(job_id);
                 continue;
             };
+            // Its folder leads elsewhere: it is out of its session from here,
+            // and nothing it wrote or owes is looked at until a recheck.
+            if store.folder_changed() {
+                self.hold_for_folder(job_id, &store).await;
+                continue;
+            }
             if let Some(fault) = self.inner.signal.take_refused(job_id) {
                 self.inner.signal.forget_writes(job_id);
                 // Its history entry keeps the words.
@@ -423,6 +429,35 @@ impl TorrentService {
         self.settle_over(&dirty).await;
     }
 
+    // A torrent whose save folder leads elsewhere leaves its session, its
+    // pieces kept: its trackers hear `stopped`, and it joins none until a
+    // recheck (`Live::files_held`).
+    async fn hold_for_folder(&self, job_id: JobId, store: &TorrentStore) {
+        // A write refused for it is no failure of the torrent's.
+        self.inner.signal.take_refused(job_id);
+        self.inner.signal.forget_writes(job_id);
+        let left = {
+            let mut live = self.inner.live.lock().await;
+            match live
+                .get_mut(&job_id)
+                .filter(|torrent| torrent.attached.is_some() && torrent.files_held().is_some())
+            {
+                Some(torrent) => {
+                    self.detach(torrent).await;
+                    true
+                }
+                None => false,
+            }
+        };
+        if left {
+            Note::FolderChanged {
+                pieces: store.count(),
+            }
+            .say(job_id);
+            self.keep_last_readings(&[job_id]).await;
+        }
+    }
+
     // `asked` of `job_id` as it stands now: false for one gone, which
     // completes no more.
     async fn as_it_stands(&self, job_id: JobId, asked: impl Fn(&Live) -> bool) -> bool {
@@ -444,6 +479,7 @@ impl TorrentService {
                 .filter(|(job_id, torrent)| {
                     torrent.completion_due()
                         && !torrent.removing
+                        && torrent.files_held() != Some(FilesHeld::FolderChanged)
                         && !self.inner.signal.holds_refused(**job_id)
                 })
                 .map(|(&job_id, _)| job_id)

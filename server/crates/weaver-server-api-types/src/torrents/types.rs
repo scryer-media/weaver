@@ -477,6 +477,10 @@ pub enum TorrentStateReasonGql {
     /// Writing nothing until it is known whether another torrent has its
     /// files: it fetches nothing and keeps seeding.
     ListersUnknown,
+    /// Stopped, as its save folder leads to another place than when its files
+    /// were written there. Nothing is read or written there until it is
+    /// rechecked.
+    FolderChanged,
 }
 
 impl From<Stated> for TorrentStateReasonGql {
@@ -497,6 +501,7 @@ impl From<Stated> for TorrentStateReasonGql {
             Stated::Linked(LinkedFault::ListedByAnother { .. }) => Self::ListedFiles,
             Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => Self::LinkedFiles,
             Stated::ListersUnknown => Self::ListersUnknown,
+            Stated::FolderChanged => Self::FolderChanged,
         }
     }
 }
@@ -1864,6 +1869,7 @@ mod tests {
                 "COPY_FAILED",
                 "LINKED_FILES",
                 "LISTED_FILES",
+                "FOLDER_CHANGED",
             ]
         );
     }

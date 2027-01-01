@@ -429,12 +429,12 @@ impl TorrentService {
             self.resolve(job_id).await;
         }
         // A start looks again for files that were missing.
-        let mut found = Vec::new();
-        for (&job_id, _) in outcome.iter().filter(|(_, result)| result.is_ok()) {
-            if self.look_again(job_id).await {
-                found.push(job_id);
-            }
-        }
+        let started = outcome
+            .iter()
+            .filter(|(_, result)| result.is_ok())
+            .map(|(&job_id, _)| job_id)
+            .collect();
+        let found = self.look_again_each(started).await;
         self.apply_queue().await;
         for job_id in found {
             self.spawn_attach(job_id).await;

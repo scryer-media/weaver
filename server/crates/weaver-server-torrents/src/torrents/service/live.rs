@@ -21,7 +21,7 @@ use crate::torrents::layout::PieceLayout;
 use crate::torrents::metrics::LedgerTotals;
 use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::RouteKey;
-use crate::torrents::status::{CheckCause, Engine, Held, Observed};
+use crate::torrents::status::{CheckCause, Engine, FilesHeld, Held, Observed};
 use crate::torrents::store::{Kept, TorrentStore};
 use crate::torrents::{
     FilePriority, KeptIntent, TorrentCounters, TorrentFile, TorrentIntent, TorrentRecord,
@@ -1232,6 +1232,19 @@ impl Live {
         self.record.move_to.is_some() && !self.complete()
     }
 
+    // Why it is held out of every session for its files. Its store says so
+    // for a folder that leads elsewhere, until a recheck.
+    pub(super) fn files_held(&self) -> Option<FilesHeld> {
+        if self
+            .store
+            .as_ref()
+            .is_some_and(|store| store.folder_changed())
+        {
+            return Some(FilesHeld::FolderChanged);
+        }
+        self.files_missing.then_some(FilesHeld::Missing)
+    }
+
     // It owes no move to its save folder from here.
     pub(super) fn landed(&mut self) {
         self.record.move_to = None;
@@ -1322,7 +1335,7 @@ impl Live {
             moving: self.moving.is_some(),
             restore_held: self.restore_held.clone(),
             move_failed: self.move_failed.clone(),
-            files_missing: self.files_missing,
+            files_held: self.files_held(),
             disk_space,
             listers_unknown: self
                 .store

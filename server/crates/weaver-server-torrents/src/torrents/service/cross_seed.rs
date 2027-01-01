@@ -588,7 +588,7 @@ struct Standing {
 fn standing(torrent: &Live) -> Option<Standing> {
     let store = torrent.store.as_ref().filter(|_| !torrent.removing)?;
     let pieces = store.layout().piece_count();
-    let had = store.count() == pieces && !store.unvouched() && !torrent.files_missing;
+    let had = store.count() == pieces && !store.unvouched() && torrent.files_held().is_none();
     let state = if torrent.record.seed_mode {
         // Its store takes every piece as had, on the word of its add: those
         // its session has checked are the ones known.
@@ -611,7 +611,7 @@ fn standing(torrent: &Live) -> Option<Standing> {
                 None => torrent.seed_verified,
             },
         };
-        if !torrent.files_missing && checked >= pieces as usize {
+        if torrent.files_held().is_none() && checked >= pieces as usize {
             SearcheeState::Complete
         } else {
             SearcheeState::SeedModeUnchecked

@@ -341,6 +341,9 @@ pub enum QueueDownloadWait {
     LinkedFiles,
     /// Another torrent lists one of its files.
     ListedFiles,
+    /// A torrent whose save folder leads to another place than when its files
+    /// were written there, until it is rechecked.
+    FolderChanged,
     /// The servers in `downloadWaitServers` refuse the login.
     LoginRefused,
     /// A torrent waits for what `downloadWaitDetail` says.
@@ -381,6 +384,7 @@ impl From<&WaitReason> for QueueDownloadWait {
                 WaitCode::CopyFailed => Self::CopyFailed,
                 WaitCode::LinkedFiles => Self::LinkedFiles,
                 WaitCode::ListedFiles => Self::ListedFiles,
+                WaitCode::FolderChanged => Self::FolderChanged,
             },
             WaitReason::LoginRefused(_) => Self::LoginRefused,
             WaitReason::TorrentDetail(_) => Self::TorrentDetail,

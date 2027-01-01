@@ -3101,7 +3101,7 @@ fn a_row_records_where_its_save_folder_leads() {
     }
     std::os::unix::fs::symlink(real.join("a"), real.join("to-a")).unwrap();
     let db = Database::open_in_memory().unwrap();
-    let leads = |job_id| db.torrent(JobId(job_id)).unwrap().unwrap().resolved_dir;
+    let leads = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().resolved_dir;
 
     let mut linked = torrent(1, Some([1; 20]), None);
     linked.storage_dir = Some(text("to-a"));
@@ -3141,7 +3141,7 @@ fn folders_found_are_recorded_past_the_bind_limit() {
         db.insert_torrent(&torrent(job_id, Some([job_id as u8; 20]), None), &[])
             .unwrap();
     }
-    let leads = |job_id| db.torrent(JobId(job_id)).unwrap().unwrap().resolved_dir;
+    let leads = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().resolved_dir;
     db.write_torrent_folders(&[(JobId(2), "/first".to_owned())])
         .unwrap();
     let found: Vec<_> = (1..=20_000)

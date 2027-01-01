@@ -524,7 +524,7 @@ impl TorrentJobSection {
             Some(StopCause::RestoreHeld | StopCause::Error | StopCause::Linked) => {
                 view.detail.as_deref().map(verdict_of)
             }
-            Some(StopCause::CopyFailed) => Some(FailureVerdict::Disk),
+            Some(StopCause::CopyFailed | StopCause::FolderChanged) => Some(FailureVerdict::Disk),
             Some(
                 StopCause::Asked
                 | StopCause::GoalMet

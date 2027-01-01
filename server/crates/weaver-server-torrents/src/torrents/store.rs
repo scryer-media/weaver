@@ -477,7 +477,9 @@ impl TorrentStore {
     // move holds the files: a checkpoint never waits out a move, and the
     // times stay due for the one after it.
     pub(crate) fn stamping(&self) -> Option<Stamping> {
-        if !self.have().stale.any() {
+        // Where its folder leads by now are files that are not its own: none
+        // of their times is taken.
+        if !self.have().stale.any() || self.folder_changed() {
             return None;
         }
         let dir = self.files.dir_unless_moving()?;
@@ -538,10 +540,16 @@ impl TorrentStore {
         };
         let mut written = copied_to(&opened);
         if !written.is_empty() {
-            let listed = self.look()?;
             // A share of a file another torrent lists is not copied to it:
             // its piece is had no longer, and the torrent stops as it is
-            // fetched or checked again.
+            // fetched or checked again. Nor is any copied to a folder that
+            // leads elsewhere by now.
+            let elsewhere = self.folder_changed();
+            let listed = if elsewhere {
+                Arc::default()
+            } else {
+                self.look()?
+            };
             let refused: Vec<u32> = opened
                 .pieces()
                 .into_iter()
@@ -549,7 +557,7 @@ impl TorrentStore {
                     self.layout.spans(*piece).iter().any(|span| {
                         opened.recorded(span.file)
                             && !aside[span.file]
-                            && listed.by.contains_key(&span.file)
+                            && (elsewhere || listed.by.contains_key(&span.file))
                     })
                 })
                 .collect();
@@ -869,6 +877,12 @@ impl TorrentStore {
 
     pub fn files(&self) -> &Files {
         &self.files
+    }
+
+    // Whether its folder was found to lead elsewhere than when its files were
+    // written there: nothing is read or written there until a recheck.
+    pub fn folder_changed(&self) -> bool {
+        self.files.folder_changed()
     }
 
     // The same files, to read while the store may go.
@@ -1773,7 +1787,7 @@ impl TorrentStore {
                     || {
                         placed.place(span.file).unwrap_or_else(|_| Place {
                             path: Location::local(""),
-                            within: Location::local(""),
+                            within: Arc::new(Location::local("").into()),
                         })
                     },
                 );
@@ -1844,7 +1858,7 @@ impl TorrentStore {
                 batch.write(block.file, block.offset, held.clone(), || {
                     placed.place(block.file).unwrap_or_else(|_| Place {
                         path: Location::local(""),
-                        within: Location::local(""),
+                        within: Arc::new(Location::local("").into()),
                     })
                 });
             }

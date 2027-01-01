@@ -286,7 +286,7 @@ fn of_unmade(fault: &UnmadeFault) -> JobFailureCode {
 fn of_restore(fault: &RestoreFault) -> JobFailureCode {
     match fault {
         RestoreFault::Store(error) | RestoreFault::Rows(error) => of_state(error),
-        RestoreFault::Listers(error) => JobFailureCode::of_io(error),
+        RestoreFault::Listers(error) | RestoreFault::Folder(error) => JobFailureCode::of_io(error),
         RestoreFault::Rebuild(unrestored) => match unrestored {
             Unrestored::Rows(_) => JobFailureCode::StoreUnavailable,
             Unrestored::Job(_) => JobFailureCode::Internal,

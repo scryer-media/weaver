@@ -58,9 +58,9 @@ use std::net::IpAddr;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_disk::operations::disk::save_folder::{FolderChanged, Found, SaveFolder};
 use weaver_server_disk::store::Location;
 use weaver_server_torrent_store::torrents::listed::{ListersUnknown, listed_by_others};
-use weaver_server_torrent_store::torrents::service::recorded_folder;
 use weaver_torrent::api::TorrentIdOrHash;
 use weaver_torrent::limits::LimitsConfig;
 use weaver_torrent::{
@@ -413,13 +413,12 @@ impl TorrentService {
         } else {
             HashMap::new()
         };
-        if recorded.is_none()
-            && let Some(leads) = recorded_folder(&files)
-        {
-            self.inner.signal.folder_found(job_id, leads);
-        }
+        let folder = self.followed(job_id, files.clone(), recorded);
+        // Looked at before anything reads or writes there. One that leads
+        // elsewhere leaves the pieces as they were kept.
+        let elsewhere = folder.check().is_err();
         let writes = self.inner.env.disk.writes(job_id.0, &files);
-        let files = Files::new(&layout, &renamed, files)
+        let files = Files::new(&layout, &renamed, folder)
             .map_err(|error| Unmade::Fails(UnmadeFault::Files(error)))?;
         let mut notes = Vec::new();
         // Pieces too large for the resident budget are written block by
@@ -463,6 +462,14 @@ impl TorrentService {
                 Ok(wait) => return Err(Unmade::Waits(wait)),
                 Err(error) => return Err(Unmade::Fails(UnmadeFault::Held(error))),
             },
+            // Its folder came to lead elsewhere as it was written to: the
+            // next look at it holds the torrent.
+            Err(error) if !elsewhere && FolderChanged::is_io(&error) => {
+                match hold(RestoreFault::Folder(error)) {
+                    Ok(wait) => return Err(Unmade::Waits(wait)),
+                    Err(error) => return Err(Unmade::Fails(UnmadeFault::Held(error))),
+                }
+            }
             Err(error) => {
                 return Err(Unmade::Fails(UnmadeFault::SideStore(error)));
             }
@@ -475,7 +482,11 @@ impl TorrentService {
                 "a torrent's side store was not valid and was removed; its pieces are checked again"
             );
         }
-        let unbacked = store.drop_unbacked();
+        let unbacked = if elsewhere {
+            None
+        } else {
+            store.drop_unbacked()
+        };
         if let Some(tee) = store.tee() {
             // With none of its files there, nothing is read from them: the
             // pieces stay for when they are.
@@ -509,11 +520,28 @@ impl TorrentService {
                 notes.push(Note::Missing { pieces: missing });
                 self.inner.signal.marked(job_id, missing);
             }
+            None if elsewhere => notes.push(Note::FolderChanged {
+                pieces: store.count(),
+            }),
             None => notes.push(Note::Absent {
                 pieces: store.count(),
             }),
         }
         Ok((store, notes))
+    }
+
+    // The save folder `dir` of a torrent, which led to `recorded` when that is
+    // known. What is found of it is told to the torrent's settle and its row.
+    fn followed(&self, job_id: JobId, dir: Location, recorded: Option<String>) -> SaveFolder {
+        let signal = Arc::clone(&self.inner.signal);
+        SaveFolder::followed(
+            dir,
+            recorded.map(|recorded| Location::from_text(&recorded)),
+            Arc::new(move |found| match found {
+                Found::Leads(leads) => signal.folder_found(job_id, leads.into_text()),
+                Found::Changed => signal.look(job_id),
+            }),
+        )
     }
 
     // The tee of a torrent whose files `plan` names, restored from its
@@ -1166,7 +1194,10 @@ impl TorrentService {
                     self.inner.signal.look(job_id);
                 }
                 let copy = self.catch_up_levels(torrent).await;
-                (torrent.held.is_none() && !missing, copy)
+                (
+                    torrent.held.is_none() && torrent.files_held().is_none(),
+                    copy,
+                )
             }
             None => {
                 // Never handed to a session: it has nothing queued, and the
@@ -1369,7 +1400,7 @@ impl TorrentService {
 
     // The route a torrent that may join a session runs on, and who opens
     // that route's session for it: none when it is gone, in a session
-    // already, has no metainfo yet, or its files are missing. From here it
+    // already, has no metainfo yet, or is held for its files. From here it
     // reads as that route.
     async fn route_for(&self, job_id: JobId) -> Option<(RoutePlan, Identity)> {
         let settings = self.settings();
@@ -1380,7 +1411,7 @@ impl TorrentService {
             if torrent.attached.is_some()
                 || torrent.sealed.is_some()
                 || matches!(torrent.resolving, Some(Resolving::Adding))
-                || torrent.files_missing
+                || torrent.files_held().is_some()
                 || torrent.record.metainfo.is_none()
                 || torrent.layout.is_none()
                 || torrent.intake.is_none()
@@ -1485,11 +1516,11 @@ impl TorrentService {
                 store.listers_anew();
             }
             let torrent = live.get_mut(&job_id)?;
-            // One whose files are missing joins no session: it would claim
-            // pieces it cannot read and write where its files are not.
+            // One held for its files joins no session: it would claim pieces
+            // it cannot read and write where its files are not.
             if torrent.attached.is_some()
                 || torrent.sealed.is_some()
-                || torrent.files_missing
+                || torrent.files_held().is_some()
                 || (!by_add && matches!(torrent.resolving, Some(Resolving::Adding)))
             {
                 return None;
@@ -1935,6 +1966,11 @@ impl TorrentService {
                     };
                     torrent.ran(result);
                 }
+                // Its folder was found to lead elsewhere while the session
+                // took it: the settle takes it out again.
+                if torrent.files_held().is_some() {
+                    self.inner.signal.look(job_id);
+                }
             }
             None => {
                 drop(live);
@@ -2192,26 +2228,32 @@ impl TorrentService {
         self.end_disk_room(torrent);
     }
 
-    // A torrent held for its files missing looks at them again, off the
-    // runtime, as its store did when it was made. Still not one there, it
-    // stays held; otherwise the pieces its files lost are checked or
-    // fetched again and it is let go. Whether it was let go, and so may
-    // join its session now.
+    // A torrent's folder is looked at again, off the runtime: one that leads
+    // elsewhere by now holds it until a recheck. One held for its files
+    // missing then looks at them, as its store did when it was made. Still
+    // not one there, it stays held; otherwise the pieces its files lost are
+    // checked or fetched again and it is let go. Whether it was let go, and
+    // so may join its session now.
     pub(super) async fn look_again(&self, job_id: JobId) -> bool {
-        let store = self
+        let found = self
             .inner
             .live
             .lock()
             .await
             .get(&job_id)
-            .filter(|torrent| torrent.files_missing)
-            .and_then(|torrent| torrent.store.clone());
-        let Some(store) = store else {
+            .and_then(|torrent| Some((torrent.store.clone()?, torrent.files_missing)));
+        let Some((store, missing)) = found else {
             return false;
         };
         let looking = Arc::clone(&store);
-        let Ok(unbacked) = tokio::task::spawn_blocking(move || looking.drop_unbacked()).await
-        else {
+        let looked = tokio::task::spawn_blocking(move || {
+            // One a move holds is looked at once it is over.
+            let folder = looking.files().folder_unless_moving();
+            let changed = folder.is_some_and(|folder| folder.check().is_err());
+            (missing && !changed).then(|| looking.drop_unbacked())
+        })
+        .await;
+        let Ok(Some(unbacked)) = looked else {
             return false;
         };
         let mut live = self.inner.live.lock().await;
@@ -2256,12 +2298,23 @@ impl TorrentService {
             .filter(|torrent| torrent.files_missing && torrent.resumed())
             .map(|torrent| torrent.record.job_id)
             .collect();
-        if held.is_empty() {
+        let found = self.look_again_each(held).await;
+        if found.is_empty() {
             return;
         }
+        self.apply_queue().await;
+        for job_id in found {
+            self.spawn_attach(job_id).await;
+        }
+        self.publish().await;
+    }
+
+    // `look_again` of each of `job_ids`, RESTORES_AT_ONCE at a time, and those
+    // let go.
+    pub(super) async fn look_again_each(&self, job_ids: Vec<JobId>) -> Vec<JobId> {
         let mut looking = tokio::task::JoinSet::new();
         let mut found = Vec::new();
-        for job_id in held {
+        for job_id in job_ids {
             if looking.len() >= RESTORES_AT_ONCE
                 && let Some(Ok(Some(job_id))) = looking.join_next().await
             {
@@ -2275,14 +2328,7 @@ impl TorrentService {
                 found.push(job_id);
             }
         }
-        if found.is_empty() {
-            return;
-        }
-        self.apply_queue().await;
-        for job_id in found {
-            self.spawn_attach(job_id).await;
-        }
-        self.publish().await;
+        found
     }
 
     // Bring back every stored torrent, its record only, a page of them at a
@@ -3112,6 +3158,9 @@ pub enum RestoreFault {
     // Who else lists its files is not known yet.
     #[error("{0}")]
     Listers(std::io::Error),
+    // Its save folder came to lead elsewhere as the restore wrote there.
+    #[error("{0}")]
+    Folder(std::io::Error),
     #[error("{0}")]
     Rebuild(Unrestored),
 }
@@ -3132,6 +3181,7 @@ pub enum Note {
     Dropped { pieces: u32, error: std::io::Error },
     Missing { pieces: u32 },
     Absent { pieces: u32 },
+    FolderChanged { pieces: u32 },
 }
 
 impl Note {
@@ -3140,7 +3190,7 @@ impl Note {
         notes.iter().any(|note| matches!(note, Self::Absent { .. }))
     }
 
-    fn say(&self, job_id: JobId) {
+    pub(super) fn say(&self, job_id: JobId) {
         match self {
             Self::Unread(error) => {
                 tracing::warn!(job_id = job_id.0, error = %error, "a torrent's unpacking checkpoint could not be read; it starts fresh");
@@ -3163,6 +3213,13 @@ impl Note {
                     job_id = job_id.0,
                     pieces,
                     "none of a torrent's files is there; its pieces are kept and it is held until a start, a recheck or a move"
+                );
+            }
+            Self::FolderChanged { pieces } => {
+                tracing::warn!(
+                    job_id = job_id.0,
+                    pieces,
+                    "a torrent's save folder leads to another place than when its files were written; nothing is read or written there until it is rechecked"
                 );
             }
         }

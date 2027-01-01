@@ -455,7 +455,8 @@ fn wait_reason_for(info: &weaver_server_core::JobInfo) -> Option<QueueWaitReason
             | WaitCode::ListersUnknown
             | WaitCode::CopyFailed
             | WaitCode::LinkedFiles
-            | WaitCode::ListedFiles,
+            | WaitCode::ListedFiles
+            | WaitCode::FolderChanged,
         ) => {}
     }
     match info.post_state {

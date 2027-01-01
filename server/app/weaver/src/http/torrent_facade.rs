@@ -1944,7 +1944,8 @@ fn client_state(view: &TorrentView) -> ClientState {
                 StopCause::CopyFailed
                 | StopCause::RestoreHeld
                 | StopCause::Error
-                | StopCause::Linked,
+                | StopCause::Linked
+                | StopCause::FolderChanged,
             ) => ClientState::Error,
             Some(StopCause::GoalMet) => stopped(),
             Some(StopCause::Asked | StopCause::TorrentsOff | StopCause::WoundDown) | None => {

@@ -280,7 +280,10 @@ impl TorrentService {
         let found = self
             .with_torrent(job_id, |torrent| {
                 Ok((
-                    torrent.store.clone().filter(|_| !torrent.files_missing),
+                    torrent
+                        .store
+                        .clone()
+                        .filter(|_| torrent.files_held().is_none()),
                     torrent.layout.clone(),
                     torrent.record.metainfo.clone(),
                 ))

@@ -1109,6 +1109,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         save_path: None,
         content_layout: None,
         files_dir: None,
+        resolved_dir: None,
         seed_mode: false,
         move_to: None,
         queue_position: 0,

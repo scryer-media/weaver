@@ -75,7 +75,7 @@ fn queue_piece(writes: &Writes, paid: Paid, path: &Path, done: Done) -> mpsc::Re
     };
     writes.queue_paying(paying, move |batch| {
         batch.write(0, 0, Bytes::from_static(b"abcdefgh"), || Place {
-            within: Location::local(path.parent().unwrap_or(Path::new(""))),
+            within: Arc::new(Location::local(path.parent().unwrap_or(Path::new(""))).into()),
             path: Location::local(path),
         });
         batch.then(done, move |done| {
@@ -231,7 +231,7 @@ fn write_under(writes: &Writes, save: &Path, name: &str) -> anyhow::Result<()> {
     let (done, heard) = told();
     let place = Place {
         path: Location::local(save.join(name)),
-        within: Location::local(save.to_path_buf()),
+        within: Arc::new(Location::local(save.to_path_buf()).into()),
     };
     writes.queue(move |batch| {
         batch.write(0, 0, Bytes::from_static(b"ours"), || place);
@@ -277,7 +277,7 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
             .grow(
                 Place {
                     path: Location::local(save.join(name)),
-                    within: Location::local(save.clone()),
+                    within: Arc::new(Location::local(save.clone()).into()),
                 },
                 4,
             )
