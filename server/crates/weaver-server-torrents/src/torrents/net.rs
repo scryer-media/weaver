@@ -1960,9 +1960,13 @@ where
                     plain_builder(&self.kind)
                 }
             };
+            // A gateway is asked at the address it was found at and no other:
+            // what it answers names no host, so a redirect is its answer and
+            // is not followed.
             return shape.apply(
                 builder
                     .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
                     .dns_resolver(Arc::new(NoLookups { _keep: None })),
             );
         }
@@ -2403,6 +2407,52 @@ mod tests {
         assert!(format!("{error:#}").contains("no such device"), "{error:#}");
         let system = LegClients::new(failing, None, LegKind::System, system_dialer());
         assert!(system.client(None, &ClientShape::GATEWAY).is_ok());
+    }
+
+    // A gateway that redirects its description or a SOAP call is not followed
+    // to another service: the redirect is the answer.
+    #[tokio::test]
+    async fn a_gateways_redirect_is_not_followed() {
+        use axum::http::{StatusCode, header};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn serve(app: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (addr, task)
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let (other, other_task) = serve(axum::Router::new().fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                "another service"
+            }
+        }))
+        .await;
+        let (gateway, gateway_task) = serve(axum::Router::new().fallback(
+            move |method: axum::http::Method| async move {
+                let status = if method == axum::http::Method::POST {
+                    StatusCode::TEMPORARY_REDIRECT
+                } else {
+                    StatusCode::FOUND
+                };
+                (status, [(header::LOCATION, format!("http://{other}/"))])
+            },
+        ))
+        .await;
+        let clients = tracker_client(&LegKind::System, system_dialer(), None, None).unwrap();
+        let client = clients.client(None, &ClientShape::GATEWAY).unwrap();
+        let url = format!("http://{gateway}/");
+        let described = client.get(&url).send().await.unwrap();
+        assert_eq!(described.status().as_u16(), 302);
+        let posted = client.post(&url).body("soap").send().await.unwrap();
+        assert_eq!(posted.status().as_u16(), 307);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        gateway_task.abort();
+        other_task.abort();
     }
 
     #[test]
