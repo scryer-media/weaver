@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useClient } from "urql";
 import type { Translate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
@@ -19,6 +19,7 @@ import {
   type RulesClient,
 } from "@/next/data/rules-client";
 import { useVisibleInterval } from "@/next/data/timers";
+import { createJobNames } from "./job-names";
 import type { RuleMode } from "./rules-model";
 
 /** How often a page of rules is read again while it shows. */
@@ -129,37 +130,16 @@ export function useRuleMode<Rule>({
   return { enabling, busy, choose, confirm, cancel: () => setEnabling(null) };
 }
 
-/** Most jobs named by one request. */
-const NAMES_AT_ONCE = 100;
-
 export type JobNames = {
   /** Null while it is not known, or when no job has the id. */
   of: (jobId: string) => string | null;
   want: (jobIds: readonly string[]) => void;
 };
 
-/** The names of the jobs asked for; each is asked for once. */
+/** The names of the jobs the page asks for. */
 export function useJobNames(api: RulesClient): JobNames {
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
-  const asked = useRef(new Set<string>());
-  const want = useCallback(
-    async (jobIds: readonly string[]) => {
-      const missing = [...new Set(jobIds)].filter(
-        (id) => !asked.current.has(id),
-      );
-      missing.forEach((id) => asked.current.add(id));
-      for (let at = 0; at < missing.length; at += NAMES_AT_ONCE) {
-        const ids = missing.slice(at, at + NAMES_AT_ONCE);
-        const answer = await api.jobNames(ids);
-        if (answer.ok) {
-          setNames((current) => new Map([...current, ...answer.value]));
-        } else {
-          ids.forEach((id) => asked.current.delete(id));
-        }
-      }
-    },
-    [api],
-  );
+  const want = useMemo(() => createJobNames(api.jobNames, setNames), [api]);
   return useMemo(
     () => ({
       of: (jobId) => names.get(jobId) ?? null,
