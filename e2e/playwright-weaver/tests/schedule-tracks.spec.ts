@@ -60,13 +60,13 @@ type Probe = {
 const PROBE_SPEED = 3 * MiB + 17;
 // A null download lifts the limit at that level.
 const speedRule = (kind: "GLOBAL" | "EGRESS" | "SERVER", id: number | null, download: number | null) =>
-  ({ actionType: "speed_limit", speedLimits: [{ kind, id, download }] });
+  ({ actionType: "SPEED_LIMIT", speedLimits: [{ kind, id, download }] });
 
 async function probeFor(request: APIRequestContext, name: ProbeName, key: string): Promise<Probe | null> {
   switch (name) {
     case "downloads":
       return {
-        track: "DOWNLOADS", on: { actionType: "pause" }, off: { actionType: "resume" }, witness: "speed", multipleTimes: true,
+        track: "DOWNLOADS", on: { actionType: "PAUSE" }, off: { actionType: "RESUME" }, witness: "speed", multipleTimes: true,
         isOn: async () => {
           const state = await queueState(request);
           return state.isPaused && state.downloadBlock.kind === "SCHEDULED";
@@ -74,20 +74,20 @@ async function probeFor(request: APIRequestContext, name: ProbeName, key: string
       };
     case "post-processing":
       return {
-        track: "POST_PROCESSING", on: { actionType: "pause_post_processing" }, off: { actionType: "resume_post_processing" },
+        track: "POST_PROCESSING", on: { actionType: "PAUSE_POST_PROCESSING" }, off: { actionType: "RESUME_POST_PROCESSING" },
         witness: "speed", multipleTimes: true, isOn: () => postPaused(request, key),
       };
     case "watch-folder":
       return {
-        track: "WATCH_FOLDER", on: { actionType: "pause_watch_folder_scanning" }, off: { actionType: "resume_watch_folder_scanning" },
+        track: "WATCH_FOLDER", on: { actionType: "PAUSE_WATCH_FOLDER_SCANNING" }, off: { actionType: "RESUME_WATCH_FOLDER_SCANNING" },
         witness: "speed", multipleTimes: true, isOn: () => watchFolderPaused(request),
       };
     case "server": {
       const backup = await serverRow(request, "nntp2");
       return {
         track: "SERVER",
-        on: { actionType: "set_server_active", serverId: backup.id, serverActive: false },
-        off: { actionType: "set_server_active", serverId: backup.id, serverActive: true },
+        on: { actionType: "SET_SERVER_ACTIVE", serverId: backup.id, serverActive: false },
+        off: { actionType: "SET_SERVER_ACTIVE", serverId: backup.id, serverActive: true },
         witness: "speed", multipleTimes: true,
         isOn: async () => !(await serverRow(request, "nntp2")).active,
       };
@@ -119,8 +119,8 @@ async function probeFor(request: APIRequestContext, name: ProbeName, key: string
       if (other === undefined) return null;
       return {
         track: "PROFILE",
-        on: { actionType: "hardware_profile", hardwareProfile: other },
-        off: { actionType: "hardware_profile", hardwareProfile: home },
+        on: { actionType: "HARDWARE_PROFILE", hardwareProfile: other },
+        off: { actionType: "HARDWARE_PROFILE", hardwareProfile: home },
         witness: "speed", multipleTimes: true,
         isOn: async () => {
           const now = await profileState(request);
@@ -187,17 +187,17 @@ test("S01 every action saves in the UI's input shape with its track and fields",
   const nntp2 = await serverRow(request, "nntp2");
   const profile = (await profileState(request)).available[0]!;
   const cases: Array<{ input: Record<string, unknown>; expected: Partial<ScheduleRow> }> = [
-    { input: { actionType: "pause" }, expected: { track: "DOWNLOADS" } },
-    { input: { actionType: "resume" }, expected: { track: "DOWNLOADS" } },
-    { input: { actionType: "pause_all" }, expected: { track: "DOWNLOADS" } },
-    { input: { actionType: "pause_post_processing" }, expected: { track: "POST_PROCESSING" } },
-    { input: { actionType: "resume_post_processing" }, expected: { track: "POST_PROCESSING" } },
-    { input: { actionType: "pause_watch_folder_scanning" }, expected: { track: "WATCH_FOLDER" } },
-    { input: { actionType: "resume_watch_folder_scanning" }, expected: { track: "WATCH_FOLDER" } },
-    { input: { actionType: "pause_rss" }, expected: { track: "RSS" } },
-    { input: { actionType: "resume_rss" }, expected: { track: "RSS" } },
+    { input: { actionType: "PAUSE" }, expected: { track: "DOWNLOADS" } },
+    { input: { actionType: "RESUME" }, expected: { track: "DOWNLOADS" } },
+    { input: { actionType: "PAUSE_ALL" }, expected: { track: "DOWNLOADS" } },
+    { input: { actionType: "PAUSE_POST_PROCESSING" }, expected: { track: "POST_PROCESSING" } },
+    { input: { actionType: "RESUME_POST_PROCESSING" }, expected: { track: "POST_PROCESSING" } },
+    { input: { actionType: "PAUSE_WATCH_FOLDER_SCANNING" }, expected: { track: "WATCH_FOLDER" } },
+    { input: { actionType: "RESUME_WATCH_FOLDER_SCANNING" }, expected: { track: "WATCH_FOLDER" } },
+    { input: { actionType: "PAUSE_RSS" }, expected: { track: "RSS" } },
+    { input: { actionType: "RESUME_RSS" }, expected: { track: "RSS" } },
     {
-      input: { actionType: "speed_limit", speedLimits: [
+      input: { actionType: "SPEED_LIMIT", speedLimits: [
         { kind: "GLOBAL", id: null, download: 1 * MiB }, { kind: "EGRESS", id: SYSTEM_EGRESS_ID, download: 2 * MiB },
         { kind: "SERVER", id: nntp.id, download: 3 * MiB }, { kind: "GLOBAL", id: null, download: 4 * MiB },
       ] },
@@ -207,31 +207,31 @@ test("S01 every action saves in the UI's input shape with its track and fields",
         { kind: "SERVER", id: nntp.id, download: 3 * MiB },
       ] },
     },
-    { input: { actionType: "speed_limit", speedLimitBytes: 5 * MiB }, expected: { track: "SPEED", speedLimitBytes: 5 * MiB } },
-    { input: { actionType: "hardware_profile", hardwareProfile: profile }, expected: { track: "PROFILE", hardwareProfile: profile } },
+    { input: { actionType: "SPEED_LIMIT", speedLimitBytes: 5 * MiB }, expected: { track: "SPEED", speedLimitBytes: 5 * MiB } },
+    { input: { actionType: "HARDWARE_PROFILE", hardwareProfile: profile }, expected: { track: "PROFILE", hardwareProfile: profile } },
     {
-      input: { actionType: "set_server_active", serverId: nntp2.id, serverActive: false },
+      input: { actionType: "SET_SERVER_ACTIVE", serverId: nntp2.id, serverActive: false },
       expected: { track: "SERVER", serverId: nntp2.id, serverActive: false },
     },
     {
-      input: { actionType: "set_quota_metering", quotaMeteringEnabled: false },
+      input: { actionType: "SET_QUOTA_METERING", quotaMeteringEnabled: false },
       expected: { track: "QUOTA", quotaMeteringEnabled: false, quotaEgressId: null },
     },
     {
-      input: { actionType: "set_quota_metering", quotaMeteringEnabled: true, quotaEgressId: SYSTEM_EGRESS_ID },
+      input: { actionType: "SET_QUOTA_METERING", quotaMeteringEnabled: true, quotaEgressId: SYSTEM_EGRESS_ID },
       expected: { track: "QUOTA", quotaMeteringEnabled: true, quotaEgressId: SYSTEM_EGRESS_ID },
     },
     {
-      input: { actionType: "prune_history", pruneFailed: { deleteFiles: false }, pruneCompleted: { deleteFiles: true }, pruneCancelled: null },
+      input: { actionType: "PRUNE_HISTORY", pruneFailed: { deleteFiles: false }, pruneCompleted: { deleteFiles: true }, pruneCancelled: null },
       expected: { track: "ONE_SHOT", pruneFailed: { deleteFiles: false }, pruneCompleted: { deleteFiles: true }, pruneCancelled: null },
     },
     {
-      input: { actionType: "prune_history", time: "00:15", everyHourAtMinute: 15, pruneCancelled: { deleteFiles: false } },
+      input: { actionType: "PRUNE_HISTORY", time: "00:15", everyHourAtMinute: 15, pruneCancelled: { deleteFiles: false } },
       expected: { track: "ONE_SHOT", everyHourAtMinute: 15 },
     },
     {
-      input: { actionType: "pause", time: "08:00", times: ["08:00", "12:30", "23:59"], days: ["mon", "sun"] },
-      expected: { track: "DOWNLOADS", times: ["08:00", "12:30", "23:59"], days: ["mon", "sun"] },
+      input: { actionType: "PAUSE", time: "08:00", times: ["08:00", "12:30", "23:59"], days: ["MON", "SUN"] },
+      expected: { track: "DOWNLOADS", times: ["08:00", "12:30", "23:59"], days: ["MON", "SUN"] },
     },
   ];
   const created: string[] = [];
@@ -263,25 +263,25 @@ test("S02 malformed rules are refused and leave the schedules unchanged", async 
   const egresses = await graphql<{ egressInterfaces: Array<{ id: number }> }>(request, "query { egressInterfaces { id } }");
   const missingEgress = Math.max(...egresses.egressInterfaces.map(egress => egress.id)) + 1;
   const refusals: Array<[Record<string, unknown>, string]> = [
-    [{ actionType: "fetch_rss" }, "unknown schedule actionType: fetch_rss"],
-    [{ actionType: "pause", everyHourAtMinute: 5 }, "hourly schedules are only supported for pruning history"],
-    [{ actionType: "prune_history", everyHourAtMinute: 60, pruneFailed: { deleteFiles: false } }, "hourly minute must be between 0 and 59"],
-    [{ actionType: "prune_history", everyHourAtMinute: 5, times: ["01:00"], pruneFailed: { deleteFiles: false } }, "choose multiple times or hourly, not both"],
-    [{ actionType: "speed_limit", times: ["01:00", "02:00"], speedLimitBytes: MiB }, "a speed_limit schedule takes one time of day"],
-    [{ actionType: "speed_limit" }, "a speed_limit schedule needs at least one limit"],
-    [{ actionType: "speed_limit", speedLimits: [] }, "a speed_limit schedule needs at least one limit"],
-    [{ actionType: "pause", time: "24:00" }, "schedule times must be HH:MM"],
-    [{ actionType: "pause", times: ["07:60"] }, "schedule times must be HH:MM"],
-    [{ actionType: "pause", times: Array.from({ length: 25 }, (_, index) => `${String(index % 24).padStart(2, "0")}:${String(index).padStart(2, "0")}`) }, "at most 24 times per rule"],
-    [{ actionType: "set_server_active", serverActive: false }, "set_server_active requires serverId and serverActive"],
-    [{ actionType: "set_server_active", serverId: missingServer }, "set_server_active requires serverId and serverActive"],
-    [{ actionType: "set_quota_metering" }, "set_quota_metering requires quotaMeteringEnabled"],
-    [{ actionType: "prune_history" }, "prune_history requires at least one status"],
-    [{ actionType: "hardware_profile" }, "a hardware_profile schedule needs a hardwareProfile"],
-    [{ actionType: "set_server_active", serverId: missingServer, serverActive: true }, `server ${missingServer} not found`],
-    [{ actionType: "speed_limit", speedLimits: [{ kind: "SERVER", id: missingServer, download: MiB }] }, `server ${missingServer} not found`],
-    [{ actionType: "speed_limit", speedLimits: [{ kind: "EGRESS", id: missingEgress, download: MiB }] }, `egress ${missingEgress} not found`],
-    [{ actionType: "set_quota_metering", quotaMeteringEnabled: true, quotaEgressId: missingEgress }, `egress ${missingEgress} not found`],
+    [{ actionType: "FETCH_RSS" }, 'enumeration type "ScheduleActionType" does not contain the value "FETCH_RSS"'],
+    [{ actionType: "PAUSE", everyHourAtMinute: 5 }, "hourly schedules are only supported for pruning history"],
+    [{ actionType: "PRUNE_HISTORY", everyHourAtMinute: 60, pruneFailed: { deleteFiles: false } }, "hourly minute must be between 0 and 59"],
+    [{ actionType: "PRUNE_HISTORY", everyHourAtMinute: 5, times: ["01:00"], pruneFailed: { deleteFiles: false } }, "choose multiple times or hourly, not both"],
+    [{ actionType: "SPEED_LIMIT", times: ["01:00", "02:00"], speedLimitBytes: MiB }, "a speed_limit schedule takes one time of day"],
+    [{ actionType: "SPEED_LIMIT" }, "a speed_limit schedule needs at least one limit"],
+    [{ actionType: "SPEED_LIMIT", speedLimits: [] }, "a speed_limit schedule needs at least one limit"],
+    [{ actionType: "PAUSE", time: "24:00" }, "schedule times must be HH:MM"],
+    [{ actionType: "PAUSE", times: ["07:60"] }, "schedule times must be HH:MM"],
+    [{ actionType: "PAUSE", times: Array.from({ length: 25 }, (_, index) => `${String(index % 24).padStart(2, "0")}:${String(index).padStart(2, "0")}`) }, "at most 24 times per rule"],
+    [{ actionType: "SET_SERVER_ACTIVE", serverActive: false }, "set_server_active requires serverId and serverActive"],
+    [{ actionType: "SET_SERVER_ACTIVE", serverId: missingServer }, "set_server_active requires serverId and serverActive"],
+    [{ actionType: "SET_QUOTA_METERING" }, "set_quota_metering requires quotaMeteringEnabled"],
+    [{ actionType: "PRUNE_HISTORY" }, "prune_history requires at least one status"],
+    [{ actionType: "HARDWARE_PROFILE" }, "a hardware_profile schedule needs a hardwareProfile"],
+    [{ actionType: "SET_SERVER_ACTIVE", serverId: missingServer, serverActive: true }, `server ${missingServer} not found`],
+    [{ actionType: "SPEED_LIMIT", speedLimits: [{ kind: "SERVER", id: missingServer, download: MiB }] }, `server ${missingServer} not found`],
+    [{ actionType: "SPEED_LIMIT", speedLimits: [{ kind: "EGRESS", id: missingEgress, download: MiB }] }, `egress ${missingEgress} not found`],
+    [{ actionType: "SET_QUOTA_METERING", quotaMeteringEnabled: true, quotaEgressId: missingEgress }, `egress ${missingEgress} not found`],
   ];
   const before = await schedules(request);
   for (const [input, message] of refusals) {
@@ -299,7 +299,7 @@ test("S03 a rule naming an unknown weekday is refused, not widened to every day"
   const label = `s03-${token}`;
   const errors = await graphqlErrors(request,
     `mutation($input: ScheduleInput!) { createSchedule(input: $input) { ${SCHEDULE_FIELDS} } }`,
-    { input: { ...UI_NULLS, enabled: false, time: "03:00", label, actionType: "pause", days: ["mon", "funday"] } });
+    { input: { ...UI_NULLS, enabled: false, time: "03:00", label, actionType: "PAUSE", days: ["MON", "FUNDAY"] } });
   const saved = (await schedules(request)).filter(row => row.label === label);
   for (const row of saved) await graphql(request, "mutation($id: String!) { deleteSchedule(id: $id) { id } }", { id: row.id });
   expect(saved.map(row => row.days), "an unknown day must not be dropped from the rule").toEqual([]);
@@ -325,13 +325,13 @@ test("C01 a downloads rule leaves post-processing, watch intake, speed, servers 
   await withControlKey(request, async key => {
     await withRules(request, "c01", async rules => {
       try {
-        await rules.create({ actionType: "resume", time: "10:30" });
-        await rules.create({ actionType: "pause", time: "10:00" });
-        await rules.create({ actionType: "pause_post_processing", time: "09:00" });
-        await rules.create({ actionType: "pause_watch_folder_scanning", time: "09:00" });
-        await rules.create({ actionType: "speed_limit", time: "09:00", speedLimits: [{ kind: "GLOBAL", id: null, download: speed }] });
-        await rules.create({ actionType: "set_server_active", time: "09:00", serverId: backup.id, serverActive: false });
-        if (other !== undefined) await rules.create({ actionType: "hardware_profile", time: "09:00", hardwareProfile: other });
+        await rules.create({ actionType: "RESUME", time: "10:30" });
+        await rules.create({ actionType: "PAUSE", time: "10:00" });
+        await rules.create({ actionType: "PAUSE_POST_PROCESSING", time: "09:00" });
+        await rules.create({ actionType: "PAUSE_WATCH_FOLDER_SCANNING", time: "09:00" });
+        await rules.create({ actionType: "SPEED_LIMIT", time: "09:00", speedLimits: [{ kind: "GLOBAL", id: null, download: speed }] });
+        await rules.create({ actionType: "SET_SERVER_ACTIVE", time: "09:00", serverId: backup.id, serverActive: false });
+        if (other !== undefined) await rules.create({ actionType: "HARDWARE_PROFILE", time: "09:00", hardwareProfile: other });
 
         const othersHeld = async () => {
           const state = await queueState(request);
@@ -348,16 +348,16 @@ test("C01 a downloads rule leaves post-processing, watch intake, speed, servers 
         await waitPaused(request, false, "C01 downloads resumed at 10:30");
         // A pause rule at the current minute is the witness: it needs a later
         // tick than the one that resumed downloads, so that tick finished.
-        await rules.create({ actionType: "pause", time: "10:30" });
+        await rules.create({ actionType: "PAUSE", time: "10:30" });
         await waitPaused(request, true, "C01 witness pause");
         expect(await othersHeld(), "the downloads rules ended no other track").toBe(true);
 
         // The other way round: releasing every other track leaves downloads paused.
-        await rules.create({ actionType: "resume_post_processing", time: "10:31" });
-        await rules.create({ actionType: "resume_watch_folder_scanning", time: "10:31" });
-        await rules.create({ actionType: "speed_limit", time: "10:31", speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
-        await rules.create({ actionType: "set_server_active", time: "10:31", serverId: backup.id, serverActive: true });
-        if (other !== undefined) await rules.create({ actionType: "hardware_profile", time: "10:31", hardwareProfile: home });
+        await rules.create({ actionType: "RESUME_POST_PROCESSING", time: "10:31" });
+        await rules.create({ actionType: "RESUME_WATCH_FOLDER_SCANNING", time: "10:31" });
+        await rules.create({ actionType: "SPEED_LIMIT", time: "10:31", speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
+        await rules.create({ actionType: "SET_SERVER_ACTIVE", time: "10:31", serverId: backup.id, serverActive: true });
+        if (other !== undefined) await rules.create({ actionType: "HARDWARE_PROFILE", time: "10:31", hardwareProfile: home });
         setClock(at(day, 10, 31));
         await expect.poll(async () => !(await postPaused(request, key)) && !(await watchFolderPaused(request))
           && (await queueState(request)).downloadBlock.scheduledSpeedLimit === null && (await serverRow(request, "nntp2")).active
@@ -423,14 +423,14 @@ for (const name of PROBES) {
 
   test(`M03 ${name}: a day filter holds it to its weekday`, async ({ request }) => {
     initialOnly();
-    const monday = freshDay("mon");
+    const monday = freshDay("MON");
     const tuesday = new Date(monday.getTime() + DAY_MS);
     const wednesday = new Date(tuesday.getTime() + DAY_MS);
     setClock(at(monday, 9, 59));
     await withProbe(request, name, `m03-${name}`, async (probe, rules) => {
       await rules.create({ ...probe.off, time: "09:00" });
-      const on = await rules.create({ ...probe.on, time: "10:00", days: ["tue"] });
-      expect(on.days).toEqual(["tue"]);
+      const on = await rules.create({ ...probe.on, time: "10:00", days: ["TUE"] });
+      expect(on.days).toEqual(["TUE"]);
       setClock(at(monday, 10, 0));
       await holdsAfterTick(request, probe, false, "a Tuesday rule does not fire on Monday");
       setClock(at(tuesday, 9, 59));
@@ -496,12 +496,12 @@ test("C02 at the same minute the later rule in the list wins", async ({ request 
   await withControlKey(request, async key => {
     await withRules(request, "c02", async rules => {
       try {
-        await rules.create({ actionType: "pause", time: "09:00" });
-        await rules.create({ actionType: "pause", time: "10:00" });
-        await rules.create({ actionType: "resume", time: "10:00" });
-        await rules.create({ actionType: "resume_post_processing", time: "09:00" });
-        await rules.create({ actionType: "resume_post_processing", time: "10:00" });
-        await rules.create({ actionType: "pause_post_processing", time: "10:00" });
+        await rules.create({ actionType: "PAUSE", time: "09:00" });
+        await rules.create({ actionType: "PAUSE", time: "10:00" });
+        await rules.create({ actionType: "RESUME", time: "10:00" });
+        await rules.create({ actionType: "RESUME_POST_PROCESSING", time: "09:00" });
+        await rules.create({ actionType: "RESUME_POST_PROCESSING", time: "10:00" });
+        await rules.create({ actionType: "PAUSE_POST_PROCESSING", time: "10:00" });
         await waitPaused(request, true, "C02 the 09:00 pause holds downloads");
         await expect.poll(() => postPaused(request, key), { message: "C02 post-processing runs before 10:00", timeout: 0 }).toBe(false);
         setClock(at(day, 10, 0));
@@ -531,21 +531,21 @@ test("C03 each speed target is its own track", async ({ request }) => {
     expect.poll(read, { message, timeout: 0 }).toEqual(expected);
   await withRules(request, "c03", async rules => {
     try {
-      await rules.create({ actionType: "speed_limit", time: "09:00", speedLimits: [
+      await rules.create({ actionType: "SPEED_LIMIT", time: "09:00", speedLimits: [
         { kind: "GLOBAL", id: null, download: null }, { kind: "EGRESS", id: SYSTEM_EGRESS_ID, download: null },
         { kind: "SERVER", id: nntp.id, download: null },
       ] });
       // No limit: null on the global and egress targets, 0 on a provider's own field.
       await waitSpeeds({ global: null, egress: null, server: 0 }, "C03 no limits before 10:00");
-      const all = await rules.create({ actionType: "speed_limit", time: "10:00", speedLimits: [
+      const all = await rules.create({ actionType: "SPEED_LIMIT", time: "10:00", speedLimits: [
         { kind: "GLOBAL", id: null, download: 7 * MiB }, { kind: "EGRESS", id: SYSTEM_EGRESS_ID, download: 8 * MiB },
         { kind: "SERVER", id: nntp.id, download: 9 * MiB },
       ] });
       expect(all.track).toBe("SPEED");
-      const egressOnly = await rules.create({ actionType: "speed_limit", time: "10:30", speedLimits: [
+      const egressOnly = await rules.create({ actionType: "SPEED_LIMIT", time: "10:30", speedLimits: [
         { kind: "EGRESS", id: SYSTEM_EGRESS_ID, download: 5 * MiB },
       ] });
-      const serverOnly = await rules.create({ actionType: "speed_limit", time: "10:45", speedLimits: [
+      const serverOnly = await rules.create({ actionType: "SPEED_LIMIT", time: "10:45", speedLimits: [
         { kind: "SERVER", id: nntp.id, download: 4 * MiB },
       ] });
       expect([egressOnly.track, serverOnly.track]).toEqual(["SPEED", "SPEED"]);
@@ -562,7 +562,7 @@ test("C03 each speed target is its own track", async ({ request }) => {
       await witnessTick(request, "watch");
       expect(await read(), "nothing else moved").toEqual({ global: 7 * MiB, egress: 5 * MiB, server: 4 * MiB });
     } finally {
-      await rules.create({ actionType: "speed_limit", time: hhmm(readClock()), speedLimits: [
+      await rules.create({ actionType: "SPEED_LIMIT", time: hhmm(readClock()), speedLimits: [
         { kind: "GLOBAL", id: null, download: null }, { kind: "EGRESS", id: SYSTEM_EGRESS_ID, download: null },
         { kind: "SERVER", id: nntp.id, download: null },
       ] });
@@ -582,8 +582,8 @@ test("C04 quota tracks apply in order: one egress's rule after the rule for ever
       await setSystemEgressQuota(request, { downloadBytes: 2_000_000_000, period: "DAILY" });
       // The single-egress rule comes first in the list; it still wins because
       // its track is applied after the rule for every egress.
-      const single = await rules.create({ actionType: "set_quota_metering", time: "10:00", quotaMeteringEnabled: false, quotaEgressId: SYSTEM_EGRESS_ID });
-      const every = await rules.create({ actionType: "set_quota_metering", time: "10:00", quotaMeteringEnabled: true });
+      const single = await rules.create({ actionType: "SET_QUOTA_METERING", time: "10:00", quotaMeteringEnabled: false, quotaEgressId: SYSTEM_EGRESS_ID });
+      const every = await rules.create({ actionType: "SET_QUOTA_METERING", time: "10:00", quotaMeteringEnabled: true });
       expect([single.track, every.track]).toEqual(["QUOTA", "QUOTA"]);
       expect([single.quotaEgressId, every.quotaEgressId]).toEqual([SYSTEM_EGRESS_ID, null]);
       setClock(at(day, 10, 0));
@@ -634,7 +634,7 @@ test("C05 the effective rate is the lowest of the global, egress and provider li
     // Null lifts a limit; a provider's own field reads 0 for none.
     const set = async (global: number | null, egress: number | null, server: number | null) => {
       // Editing the action of the occurrence in force applies it again.
-      await rules.update(rule.id, { actionType: "speed_limit", time, label: rule.label, speedLimits: [
+      await rules.update(rule.id, { actionType: "SPEED_LIMIT", time, label: rule.label, speedLimits: [
         { kind: "GLOBAL", id: null, download: global }, { kind: "EGRESS", id: SYSTEM_EGRESS_ID, download: egress },
         { kind: "SERVER", id: nntp.id, download: server },
       ] });
@@ -643,7 +643,7 @@ test("C05 the effective rate is the lowest of the global, egress and provider li
         (await serverRow(request, "nntp")).maxDownloadSpeed,
       ], { message: `C05 limits ${global}/${egress}/${server}`, timeout: 0 }).toEqual([global, egress, server ?? 0]);
     };
-    const rule = await rules.create({ actionType: "speed_limit", time, speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
+    const rule = await rules.create({ actionType: "SPEED_LIMIT", time, speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
     try {
       for (const [label, limits] of [
         ["global", [tight, loose, loose]], ["egress", [loose, tight, loose]], ["provider", [loose, loose, tight]],
@@ -666,8 +666,8 @@ test("O01 an operator pause gives way to a scheduled resume", async ({ request }
   setClock(at(day, 9, 59));
   await withRules(request, "o01", async rules => {
     try {
-      await rules.create({ actionType: "pause", time: "09:00" });
-      await rules.create({ actionType: "resume", time: "10:00" });
+      await rules.create({ actionType: "PAUSE", time: "09:00" });
+      await rules.create({ actionType: "RESUME", time: "10:00" });
       await waitQueue(request, state => state.downloadBlock.kind === "SCHEDULED", "O01 the 09:00 pause");
       await resumeAll(request);
       await graphql(request, "mutation { pauseAll }");
@@ -688,8 +688,8 @@ test("O02 an operator resume sticks until the rule's next occurrence", async ({ 
   setClock(at(day, 9, 59));
   await withRules(request, "o02", async rules => {
     try {
-      await rules.create({ actionType: "resume", time: "11:00" });
-      await rules.create({ actionType: "pause", time: "10:00", times: ["10:00", "10:45"] });
+      await rules.create({ actionType: "RESUME", time: "11:00" });
+      await rules.create({ actionType: "PAUSE", time: "10:00", times: ["10:00", "10:45"] });
       setClock(at(day, 10, 0));
       await waitQueue(request, state => state.isPaused && state.downloadBlock.kind === "SCHEDULED", "O02 paused at 10:00");
       await resumeAll(request);
@@ -705,7 +705,7 @@ test("O02 an operator resume sticks until the rule's next occurrence", async ({ 
       await waitPaused(request, false, "O02 the 11:00 resume");
     } finally {
       // Deleting the 11:00 resume first would put the 10:45 pause back in force.
-      await releaseLast(request, rules, { actionType: "resume" });
+      await releaseLast(request, rules, { actionType: "RESUME" });
     }
   });
 });
@@ -718,8 +718,8 @@ test("O03 an operator speed limit replaces the scheduled one until the next spee
   setClock(at(day, 9, 59));
   await withRules(request, "o03", async rules => {
     try {
-      await rules.create({ actionType: "speed_limit", time: "10:00", speedLimits: [{ kind: "GLOBAL", id: null, download: 3 * MiB }] });
-      await rules.create({ actionType: "speed_limit", time: "10:30", speedLimits: [{ kind: "GLOBAL", id: null, download: 5 * MiB }] });
+      await rules.create({ actionType: "SPEED_LIMIT", time: "10:00", speedLimits: [{ kind: "GLOBAL", id: null, download: 3 * MiB }] });
+      await rules.create({ actionType: "SPEED_LIMIT", time: "10:30", speedLimits: [{ kind: "GLOBAL", id: null, download: 5 * MiB }] });
       setClock(at(day, 10, 0));
       // Yesterday's replay can also report 3 MiB. Witness evaluation at the
       // new clock before overriding today's occurrence.
@@ -747,8 +747,8 @@ test("O04 the NZBGet post-processing controls override a rule until its next occ
   await withControlKey(request, async key => {
     await withRules(request, "o04", async rules => {
       try {
-        await rules.create({ actionType: "resume_post_processing", time: "10:30" });
-        await rules.create({ actionType: "pause_post_processing", time: "10:00" });
+        await rules.create({ actionType: "RESUME_POST_PROCESSING", time: "10:30" });
+        await rules.create({ actionType: "PAUSE_POST_PROCESSING", time: "10:00" });
         setClock(at(day, 10, 0));
         await expect.poll(() => postPaused(request, key), { message: "O04 paused at 10:00", timeout: 0 }).toBe(true);
         await nzbgetRpc(request, key, "resumepost", []);
@@ -763,7 +763,7 @@ test("O04 the NZBGet post-processing controls override a rule until its next occ
         expect(await postPaused(request, key), "the 10:30 resume does not reapply").toBe(true);
       } finally {
         // Deleting the 10:30 resume first would put the 10:00 pause back in force.
-        await releaseLast(request, rules, { actionType: "resume_post_processing" });
+        await releaseLast(request, rules, { actionType: "RESUME_POST_PROCESSING" });
       }
     });
   });
@@ -775,8 +775,8 @@ test("O05 an operator watch-folder resume overrides a rule until its next occurr
   setClock(at(day, 9, 59));
   await withRules(request, "o05", async rules => {
     try {
-      await rules.create({ actionType: "resume_watch_folder_scanning", time: "11:00" });
-      await rules.create({ actionType: "pause_watch_folder_scanning", time: "10:00", times: ["10:00", "10:30"] });
+      await rules.create({ actionType: "RESUME_WATCH_FOLDER_SCANNING", time: "11:00" });
+      await rules.create({ actionType: "PAUSE_WATCH_FOLDER_SCANNING", time: "10:00", times: ["10:00", "10:30"] });
       setClock(at(day, 10, 0));
       await expect.poll(() => watchFolderPaused(request), { message: "O05 paused at 10:00", timeout: 0 }).toBe(true);
       await updateSettings(request, { watchFolder: { mode: "off", scanningPaused: false } });
@@ -788,7 +788,7 @@ test("O05 an operator watch-folder resume overrides a rule until its next occurr
       await expect.poll(() => watchFolderPaused(request), { message: "O05 the 11:00 resume", timeout: 0 }).toBe(false);
     } finally {
       // Deleting the 11:00 resume first would put the 10:30 pause back in force.
-      await releaseLast(request, rules, { actionType: "resume_watch_folder_scanning" });
+      await releaseLast(request, rules, { actionType: "RESUME_WATCH_FOLDER_SCANNING" });
     }
   });
 });
@@ -803,8 +803,8 @@ test("O06 a scheduled profile stays in force over the operator's choice", async 
   setClock(at(day, 9, 59));
   await withRules(request, "o06", async rules => {
     try {
-      await rules.create({ actionType: "hardware_profile", time: "10:30", hardwareProfile: home });
-      await rules.create({ actionType: "hardware_profile", time: "10:00", hardwareProfile: other! });
+      await rules.create({ actionType: "HARDWARE_PROFILE", time: "10:30", hardwareProfile: home });
+      await rules.create({ actionType: "HARDWARE_PROFILE", time: "10:00", hardwareProfile: other! });
       setClock(at(day, 10, 0));
       await waitProfile(request, other!, "O06 scheduled at 10:00");
       await graphql(request, "mutation($profile: HardwareProfileGql!) { setHardwareProfile(profile: $profile) { selected } }", { profile: home });
@@ -816,7 +816,7 @@ test("O06 a scheduled profile stays in force over the operator's choice", async 
       await waitProfile(request, home, "O06 the 10:30 rule");
     } finally {
       // Deleting the 10:30 rule first would put the 10:00 profile back in force.
-      await releaseLast(request, rules, { actionType: "hardware_profile", hardwareProfile: home });
+      await releaseLast(request, rules, { actionType: "HARDWARE_PROFILE", hardwareProfile: home });
       if (before.selected !== null) {
         await graphql(request, "mutation($profile: HardwareProfileGql!) { setHardwareProfile(profile: $profile) { selected } }", { profile: before.selected });
       }
@@ -831,8 +831,8 @@ test("O07 an operator putting a server back overrides a rule until its next occu
   setClock(at(day, 9, 59));
   await withRules(request, "o07", async rules => {
     try {
-      await rules.create({ actionType: "set_server_active", time: "10:45", serverId: backup.id, serverActive: true });
-      await rules.create({ actionType: "set_server_active", time: "10:00", times: ["10:00", "10:30"], serverId: backup.id, serverActive: false });
+      await rules.create({ actionType: "SET_SERVER_ACTIVE", time: "10:45", serverId: backup.id, serverActive: true });
+      await rules.create({ actionType: "SET_SERVER_ACTIVE", time: "10:00", times: ["10:00", "10:30"], serverId: backup.id, serverActive: false });
       setClock(at(day, 10, 0));
       await expect.poll(async () => (await serverRow(request, "nntp2")).active, { message: "O07 off at 10:00", timeout: 0 }).toBe(false);
       await restoreServer(request, "nntp2");
@@ -844,7 +844,7 @@ test("O07 an operator putting a server back overrides a rule until its next occu
       await expect.poll(async () => (await serverRow(request, "nntp2")).active, { message: "O07 back at 10:45", timeout: 0 }).toBe(true);
     } finally {
       // Deleting the 10:45 rule first would put the 10:30 one back in force.
-      await releaseLast(request, rules, { actionType: "set_server_active", serverId: backup.id, serverActive: true });
+      await releaseLast(request, rules, { actionType: "SET_SERVER_ACTIVE", serverId: backup.id, serverActive: true });
       await restoreServer(request, "nntp2");
     }
   });
@@ -853,7 +853,7 @@ test("O07 an operator putting a server back overrides a rule until its next occu
 // ---------------------------------------------------------------------------
 // P: one-shot occurrences, read through cancelled history rows a prune removes.
 
-const pruneCancelled = { actionType: "prune_history", pruneCancelled: { deleteFiles: false } };
+const pruneCancelled = { actionType: "PRUNE_HISTORY", pruneCancelled: { deleteFiles: false } };
 const present = async (request: APIRequestContext, id: number) => (await historyItem(request, id)) !== null;
 const waitPruned = (request: APIRequestContext, id: number, message: string) =>
   expect.poll(() => present(request, id), { message, timeout: 0 }).toBe(false);
@@ -922,12 +922,12 @@ test("P02 an hourly prune fires at its minute every hour", async ({ request }) =
 
 test("P03 a weekday prune fires on its day and a disabled one never does", async ({ request }) => {
   initialOnly();
-  const monday = freshDay("mon");
+  const monday = freshDay("MON");
   const tuesday = new Date(monday.getTime() + DAY_MS);
   await withRules(request, "p03", async rules => {
     await step(request, at(monday, 9, 58));
-    const weekly = await rules.create({ ...pruneCancelled, time: "10:00", days: ["tue"] });
-    expect(weekly.days).toEqual(["tue"]);
+    const weekly = await rules.create({ ...pruneCancelled, time: "10:00", days: ["TUE"] });
+    expect(weekly.days).toEqual(["TUE"]);
     const disabled = await rules.create({ ...pruneCancelled, time: "10:00", enabled: false });
     const kept = await cancelledJob(request, "p03-kept");
     await step(request, at(monday, 10, 1));
@@ -942,8 +942,8 @@ test("P03 a weekday prune fires on its day and a disabled one never does", async
     expect(await present(request, kept), "enabling a one-shot does not fire its passed occurrence").toBe(true);
 
     await rules.delete(disabled.id);
-    const tuesdayOnly = await rules.create({ ...pruneCancelled, time: "10:05", days: ["tue"] });
-    expect(tuesdayOnly.days).toEqual(["tue"]);
+    const tuesdayOnly = await rules.create({ ...pruneCancelled, time: "10:05", days: ["TUE"] });
+    expect(tuesdayOnly.days).toEqual(["TUE"]);
     setClock(at(tuesday, 10, 6));
     await waitPruned(request, kept, "P03 the Tuesday rule fires on Tuesday");
   });
@@ -962,8 +962,8 @@ test("R01 pause_rss and resume_rss hold the feed poller", async ({ request }) =>
   const feeds: number[] = [];
   await withRules(request, "r01", async rules => {
     try {
-      const resume = await rules.create({ actionType: "resume_rss", time: "10:30" });
-      const pause = await rules.create({ actionType: "pause_rss", time: "10:00" });
+      const resume = await rules.create({ actionType: "RESUME_RSS", time: "10:30" });
+      const pause = await rules.create({ actionType: "PAUSE_RSS", time: "10:00" });
       expect([resume.track, pause.track]).toEqual(["RSS", "RSS"]);
       const control = `r01-control-${token}`;
       const controlFeed = await addCountedFeed(request, control);
@@ -983,7 +983,7 @@ test("R01 pause_rss and resume_rss hold the feed poller", async ({ request }) =>
     } finally {
       for (const id of feeds) await deleteFeed(request, id);
       // Deleting the 10:30 resume first would put the 10:00 pause back in force.
-      await releaseLast(request, rules, { actionType: "resume_rss" });
+      await releaseLast(request, rules, { actionType: "RESUME_RSS" });
     }
   });
 });
@@ -995,8 +995,8 @@ test("R02 pause_all holds downloads, watch intake and RSS, and resume releases a
   const feeds: number[] = [];
   await withRules(request, "r02", async rules => {
     try {
-      await rules.create({ actionType: "resume", time: "10:30" });
-      const pauseAll = await rules.create({ actionType: "pause_all", time: "10:00" });
+      await rules.create({ actionType: "RESUME", time: "10:30" });
+      const pauseAll = await rules.create({ actionType: "PAUSE_ALL", time: "10:00" });
       expect(pauseAll.track).toBe("DOWNLOADS");
       expect(await setting("schedule_pause_all_used"), "saving a pause_all rule records it").toBe("true");
 
@@ -1016,7 +1016,7 @@ test("R02 pause_all holds downloads, watch intake and RSS, and resume releases a
     } finally {
       for (const id of feeds) await deleteFeed(request, id);
       // Deleting the 10:30 resume first would put the pause_all back in force.
-      await releaseLast(request, rules, { actionType: "resume" });
+      await releaseLast(request, rules, { actionType: "RESUME" });
     }
   });
 });
@@ -1041,15 +1041,15 @@ test("H01 a restart catches up the latest missed occurrence of each hold and eac
       ids.push(row.id);
       return row;
     };
-    await keep({ actionType: "resume", time: "10:30" });
-    await keep({ actionType: "pause", time: "10:00" });
-    await keep({ actionType: "resume_post_processing", time: "10:30" });
-    await keep({ actionType: "pause_post_processing", time: "10:00" });
+    await keep({ actionType: "RESUME", time: "10:30" });
+    await keep({ actionType: "PAUSE", time: "10:00" });
+    await keep({ actionType: "RESUME_POST_PROCESSING", time: "10:30" });
+    await keep({ actionType: "PAUSE_POST_PROCESSING", time: "10:00" });
     // Two missed speed occurrences: only the later one is caught up.
-    await keep({ actionType: "speed_limit", time: "10:30", speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
-    await keep({ actionType: "speed_limit", time: "10:00", speedLimits: [{ kind: "GLOBAL", id: null, download: speed }] });
-    await keep({ actionType: "speed_limit", time: "10:10", speedLimits: [{ kind: "GLOBAL", id: null, download: late }] });
-    await keep({ actionType: "pause_watch_folder_scanning", time: "10:05", enabled: false });
+    await keep({ actionType: "SPEED_LIMIT", time: "10:30", speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
+    await keep({ actionType: "SPEED_LIMIT", time: "10:00", speedLimits: [{ kind: "GLOBAL", id: null, download: speed }] });
+    await keep({ actionType: "SPEED_LIMIT", time: "10:10", speedLimits: [{ kind: "GLOBAL", id: null, download: late }] });
+    await keep({ actionType: "PAUSE_WATCH_FOLDER_SCANNING", time: "10:05", enabled: false });
     const cancelled = await cancelledJob(request, "h01");
     await keep({ ...pruneCancelled, time: "10:05" });
     await withControlKey(request, async key => {

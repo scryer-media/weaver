@@ -4,70 +4,102 @@
 import type { Translate } from "@/lib/context/translate-context";
 import { formatRate } from "./format.ts";
 
+/** What a schedule rule does, as the server names it. */
+export type ScheduleActionType =
+  | "PAUSE"
+  | "RESUME"
+  | "PAUSE_ALL"
+  | "PAUSE_CLASS"
+  | "RESUME_CLASS"
+  | "PAUSE_POST_PROCESSING"
+  | "RESUME_POST_PROCESSING"
+  | "PAUSE_WATCH_FOLDER_SCANNING"
+  | "RESUME_WATCH_FOLDER_SCANNING"
+  | "PAUSE_RSS"
+  | "RESUME_RSS"
+  | "SET_SERVER_ACTIVE"
+  | "SET_QUOTA_METERING"
+  | "PRUNE_HISTORY"
+  | "SPEED_LIMIT"
+  | "HARDWARE_PROFILE"
+  | "BANDWIDTH_SPLIT";
+
+/** A class of job a `PAUSE_CLASS` or `RESUME_CLASS` rule holds. */
+export type ScheduleClass = "NZB" | "TORRENT";
+
+/**
+ * The picker's key for a rule: its action, and for a class's pause or resume
+ * the class it holds, as `PAUSE_CLASS:TORRENT`.
+ */
+export type ScheduleActionKey =
+  ScheduleActionType | `${ScheduleActionType}:${ScheduleClass}`;
+
 /**
  * Every action a rule can take, in the order the action picker offers them:
  * the holds first, each pause beside its resume, then the settings a rule
  * switches, then pruning.
  */
 export const SCHEDULE_ACTIONS = [
-  { value: "pause", label: "next.schedules.pause" },
-  { value: "resume", label: "next.schedules.resume" },
-  { value: "pause_all", label: "next.schedules.pauseAll" },
+  { value: "PAUSE", label: "next.schedules.pause" },
+  { value: "RESUME", label: "next.schedules.resume" },
+  { value: "PAUSE_ALL", label: "next.schedules.pauseAll" },
   {
-    value: "pause_class:TORRENT",
+    value: "PAUSE_CLASS:TORRENT",
     label: "next.schedules.pauseTorrents",
     torrentOnly: true,
   },
   {
-    value: "resume_class:TORRENT",
+    value: "RESUME_CLASS:TORRENT",
     label: "next.schedules.resumeTorrents",
     torrentOnly: true,
   },
-  { value: "pause_post_processing", label: "next.schedules.pausePost" },
-  { value: "resume_post_processing", label: "next.schedules.resumePost" },
+  { value: "PAUSE_POST_PROCESSING", label: "next.schedules.pausePost" },
+  { value: "RESUME_POST_PROCESSING", label: "next.schedules.resumePost" },
   {
-    value: "pause_watch_folder_scanning",
+    value: "PAUSE_WATCH_FOLDER_SCANNING",
     label: "next.schedules.pauseWatchFolder",
   },
   {
-    value: "resume_watch_folder_scanning",
+    value: "RESUME_WATCH_FOLDER_SCANNING",
     label: "next.schedules.resumeWatchFolder",
   },
-  { value: "pause_rss", label: "next.schedules.pauseRss", rssOnly: true },
-  { value: "resume_rss", label: "next.schedules.resumeRss", rssOnly: true },
-  { value: "speed_limit", label: "next.schedules.setLimit" },
+  { value: "PAUSE_RSS", label: "next.schedules.pauseRss", rssOnly: true },
+  { value: "RESUME_RSS", label: "next.schedules.resumeRss", rssOnly: true },
+  { value: "SPEED_LIMIT", label: "next.schedules.setLimit" },
   {
-    value: "bandwidth_split",
+    value: "BANDWIDTH_SPLIT",
     label: "next.schedules.setSplit",
     torrentOnly: true,
   },
-  { value: "hardware_profile", label: "next.schedules.setProfile" },
-  { value: "set_server_active", label: "next.schedules.serverActive" },
-  { value: "prune_history", label: "next.schedules.pruneHistory" },
-  { value: "set_quota_metering", label: "next.schedules.quotaMetering" },
-] as const;
+  { value: "HARDWARE_PROFILE", label: "next.schedules.setProfile" },
+  { value: "SET_SERVER_ACTIVE", label: "next.schedules.serverActive" },
+  { value: "PRUNE_HISTORY", label: "next.schedules.pruneHistory" },
+  { value: "SET_QUOTA_METERING", label: "next.schedules.quotaMetering" },
+] as const satisfies readonly {
+  value: ScheduleActionKey;
+  label: string;
+  torrentOnly?: true;
+  rssOnly?: true;
+}[];
 
-/** A class of job a `pause_class` or `resume_class` rule holds. */
-export type ScheduleClass = "NZB" | "TORRENT";
-
-/**
- * The picker's key for a rule: its action, and for a class's pause or resume
- * the class it holds, as `pause_class:TORRENT`.
- */
+/** The picker's key for a rule. */
 export function scheduleActionKey(rule: {
-  actionType: string;
+  actionType: ScheduleActionType;
   class?: ScheduleClass | null;
-}): string {
+}): ScheduleActionKey {
   return rule.class ? `${rule.actionType}:${rule.class}` : rule.actionType;
 }
 
 /** The action and class a picker key stands for, as a rule's input takes them. */
-export function scheduleActionOfKey(key: string): {
-  actionType: string;
+export function scheduleActionOfKey(key: ScheduleActionKey): {
+  actionType: ScheduleActionType;
   class: ScheduleClass | null;
 } {
-  const [actionType, held] = key.split(":");
-  return { actionType, class: (held as ScheduleClass | undefined) ?? null };
+  const [actionType, held] = key.split(":") as [
+    ScheduleActionType,
+    ScheduleClass | undefined,
+  ];
+  return { actionType, class: held ?? null };
 }
 
 /** What the server has that some actions are there for. */
@@ -80,7 +112,7 @@ export interface ActionsFor {
 
 /** Whether the server has what `actionType` (a picker key) acts on. */
 export function scheduleActionShown(
-  actionType: string,
+  actionType: ScheduleActionKey,
   server: ActionsFor,
 ): boolean {
   const option = SCHEDULE_ACTIONS.find(({ value }) => value === actionType);
@@ -91,21 +123,24 @@ export function scheduleActionShown(
   );
 }
 
+/** A day of the week, as the server names it. */
+export type Weekday = "MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN";
+
 /** The weekdays a rule may be narrowed to. Labels are translation keys. */
-export const SCHEDULE_DAYS = [
-  { key: "mon", label: "next.weekday.monShort" },
-  { key: "tue", label: "next.weekday.tueShort" },
-  { key: "wed", label: "next.weekday.wedShort" },
-  { key: "thu", label: "next.weekday.thuShort" },
-  { key: "fri", label: "next.weekday.friShort" },
-  { key: "sat", label: "next.weekday.satShort" },
-  { key: "sun", label: "next.weekday.sunShort" },
+export const SCHEDULE_DAYS: readonly { key: Weekday; label: string }[] = [
+  { key: "MON", label: "next.weekday.monShort" },
+  { key: "TUE", label: "next.weekday.tueShort" },
+  { key: "WED", label: "next.weekday.wedShort" },
+  { key: "THU", label: "next.weekday.thuShort" },
+  { key: "FRI", label: "next.weekday.friShort" },
+  { key: "SAT", label: "next.weekday.satShort" },
+  { key: "SUN", label: "next.weekday.sunShort" },
 ];
 
 /** The days a rule runs on; none chosen, like all of them, is every day. */
 export function scheduleDaysLabel(
   t: Translate,
-  days: readonly string[],
+  days: readonly Weekday[],
 ): string {
   if (days.length === 0 || days.length === SCHEDULE_DAYS.length) {
     return t("next.schedules.everyDay");
@@ -294,19 +329,19 @@ export function speedLimitsLabel(
 
 export function scheduleActionDetails(
   t: Translate,
-  schedule: ScheduleOptions & { actionType: string },
+  schedule: ScheduleOptions & { actionType: ScheduleActionType },
   targets?: ScheduleTargets,
 ): string | null {
   const state = (enabled: boolean | null) =>
     t(enabled ? "next.common.on" : "next.common.off");
   switch (schedule.actionType) {
-    case "set_server_active": {
+    case "SET_SERVER_ACTIVE": {
       const server = targets?.servers.find(
         (entry) => entry.id === schedule.serverId,
       );
       return `${t("next.schedules.serverActive")}: ${server?.host ?? `${t("next.schedules.server")} #${schedule.serverId}`} (${state(schedule.serverActive)})`;
     }
-    case "set_quota_metering": {
+    case "SET_QUOTA_METERING": {
       const egress =
         schedule.quotaEgressId === null
           ? null
@@ -321,18 +356,18 @@ export function scheduleActionDetails(
       );
       return egress ? `${action}: ${egress}` : action;
     }
-    case "speed_limit":
+    case "SPEED_LIMIT":
       return schedule.speedLimits.length > 0
         ? speedLimitsLabel(t, schedule.speedLimits, targets)
         : t("next.schedules.speedNothing");
-    case "bandwidth_split":
+    case "BANDWIDTH_SPLIT":
       return schedule.splitUsenetPct === null
         ? t("next.schedules.splitLifted")
         : t("next.schedules.splitTo", {
             usenet: schedule.splitUsenetPct,
             torrent: 100 - schedule.splitUsenetPct,
           });
-    case "prune_history": {
+    case "PRUNE_HISTORY": {
       const choices = (
         ["pruneFailed", "pruneCompleted", "pruneCancelled"] as const
       )
@@ -364,15 +399,16 @@ export const NEW_SCHEDULE_OPTIONS: ScheduleOptionsForm = {
 };
 
 /** Only pruning runs once each time rather than holding until the next rule. */
-export const isOneShot = (action: string) => action === "prune_history";
+export const isOneShot = (action: ScheduleActionKey) =>
+  action === "PRUNE_HISTORY";
 
 export function optionsFromSchedule(
-  schedule: ScheduleOptions & { actionType: string },
+  schedule: ScheduleOptions & { actionType: ScheduleActionType },
 ): ScheduleOptionsForm {
   const { times, speedLimits, splitUsenetPct, actionType, ...rest } = schedule;
   return {
     ...rest,
-    splitLift: actionType === "bandwidth_split" && splitUsenetPct === null,
+    splitLift: actionType === "BANDWIDTH_SPLIT" && splitUsenetPct === null,
     splitPct: splitUsenetPct ?? 50,
     timesText: (times ?? []).join(", "),
     serverActive: schedule.serverActive ?? true,
@@ -391,12 +427,12 @@ export function optionsFromSchedule(
 
 export function optionsInput(
   form: ScheduleOptionsForm,
-  action: string,
+  action: ScheduleActionKey,
   stored: readonly ScheduleSpeedLimit[] = [],
 ) {
   const hourly = isOneShot(action) ? form.everyHourAtMinute : null;
   // A speed rule takes the one time of day.
-  const listed = hourly === null && action !== "speed_limit";
+  const listed = hourly === null && action !== "SPEED_LIMIT";
   return {
     times: listed
       ? form.timesText
@@ -405,18 +441,18 @@ export function optionsInput(
           .filter(Boolean)
       : [],
     everyHourAtMinute: hourly,
-    serverId: action === "set_server_active" ? form.serverId : null,
-    serverActive: action === "set_server_active" ? form.serverActive : null,
+    serverId: action === "SET_SERVER_ACTIVE" ? form.serverId : null,
+    serverActive: action === "SET_SERVER_ACTIVE" ? form.serverActive : null,
     quotaMeteringEnabled:
-      action === "set_quota_metering" ? form.quotaMeteringEnabled : null,
-    quotaEgressId: action === "set_quota_metering" ? form.quotaEgressId : null,
-    pruneFailed: action === "prune_history" ? form.pruneFailed : null,
-    pruneCompleted: action === "prune_history" ? form.pruneCompleted : null,
-    pruneCancelled: action === "prune_history" ? form.pruneCancelled : null,
+      action === "SET_QUOTA_METERING" ? form.quotaMeteringEnabled : null,
+    quotaEgressId: action === "SET_QUOTA_METERING" ? form.quotaEgressId : null,
+    pruneFailed: action === "PRUNE_HISTORY" ? form.pruneFailed : null,
+    pruneCompleted: action === "PRUNE_HISTORY" ? form.pruneCompleted : null,
+    pruneCancelled: action === "PRUNE_HISTORY" ? form.pruneCancelled : null,
     speedLimits:
-      action === "speed_limit" ? speedLimitsInput(form.speeds, stored) : null,
+      action === "SPEED_LIMIT" ? speedLimitsInput(form.speeds, stored) : null,
     splitUsenetPct:
-      action === "bandwidth_split" && !form.splitLift ? form.splitPct : null,
+      action === "BANDWIDTH_SPLIT" && !form.splitLift ? form.splitPct : null,
   };
 }
 

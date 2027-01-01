@@ -1567,7 +1567,7 @@ async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     .await;
     let created = create_instance(
         &harness,
-        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: ["sat", "mon"], times: ["23:00", "*:5", "01:00"], runAtStartup: true }"#,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: [SAT, MON], times: ["23:00", "*:5", "01:00"], runAtStartup: true }"#,
     )
     .await;
     let job = id(&created);
@@ -1577,13 +1577,13 @@ async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     assert_no_errors(&read);
     assert_eq!(
         response_data(&read)["scriptInstances"][0]["schedule"],
-        json!({ "days": ["mon", "sat"], "times": ["*:05", "01:00", "23:00"], "runAtStartup": true })
+        json!({ "days": ["MON", "SAT"], "times": ["*:05", "01:00", "23:00"], "runAtStartup": true })
     );
 
     for refused in [
         r#"schedule: { times: ["25:00"] }"#,
         r#"schedule: { times: ["*"] }"#,
-        r#"schedule: { days: ["someday"] }"#,
+        r#"schedule: { days: [SOMEDAY] }"#,
     ] {
         let response = harness
             .execute(&format!(
@@ -1629,11 +1629,11 @@ async fn an_update_that_leaves_out_the_schedule_keeps_the_saved_one() {
     .await;
     let created = create_instance(
         &harness,
-        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: ["mon"], times: ["23:00"], runAtStartup: true }"#,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: [MON], times: ["23:00"], runAtStartup: true }"#,
     )
     .await;
     let job = id(&created);
-    let kept = json!({ "days": ["mon"], "times": ["23:00"], "runAtStartup": true });
+    let kept = json!({ "days": ["MON"], "times": ["23:00"], "runAtStartup": true });
 
     for left_out in ["", "schedule: null,"] {
         let updated = harness

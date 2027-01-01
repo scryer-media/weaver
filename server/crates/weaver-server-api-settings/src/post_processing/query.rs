@@ -7,9 +7,9 @@ use weaver_server_api_core::auth::{AdminGuard, ReadGuard, invalid_input};
 use weaver_server_api_core::observability::{spawn_blocking_with, state_error};
 use weaver_server_api_shared::scripts::read_scripts;
 use weaver_server_api_types::post_processing::types::{
-    PostProcessingSettingsGql, ScriptDirectoryView, ScriptGql, ScriptInstanceGql, ScriptKindGql,
-    ScriptListingGql, ScriptResultGql, ScriptRunPageGql, ScriptRunStatusCountGql, ScriptStatusGql,
-    ScriptTestRunGql, SecretGql,
+    PostProcessingSettingsGql, ScriptDirectoryFault, ScriptDirectoryView, ScriptGql,
+    ScriptInstanceGql, ScriptKindGql, ScriptListingGql, ScriptResultGql, ScriptRunPageGql,
+    ScriptRunStatusCountGql, ScriptStatusGql, ScriptTestRunGql, SecretGql,
 };
 use weaver_server_core::post_processing::executor::strict_security_enabled;
 use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
@@ -26,8 +26,8 @@ use weaver_server_core::{Database, SchedulerHandle};
 // reports for being unable to run.
 pub(crate) async fn directory_view(ctx: &Context<'_>) -> ScriptDirectoryView {
     ScriptDirectoryView::new(match read_scripts(ctx, list_scripts).await {
-        Ok(listed) => listed.map_err(|error| error.to_string()),
-        Err(error) => Err(error.message),
+        Ok(listed) => listed.map_err(Into::into),
+        Err(error) => Err(ScriptDirectoryFault::Unanswered(error)),
     })
 }
 

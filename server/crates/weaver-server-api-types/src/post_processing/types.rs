@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::settings::types::WeekdayGql;
 use chrono::{DateTime, TimeZone, Utc};
 use graphql_turbo::{Enum, InputObject, MaybeUndefined, SimpleObject};
 use weaver_server_core::post_processing::confinement::{Confinement, UnconfinedCause};
@@ -8,11 +9,12 @@ use weaver_server_core::post_processing::instances::{
     InstanceInputDraft, InstanceTrigger, ScriptInstance, ScriptInstanceDraft,
 };
 use weaver_server_core::post_processing::listing::{
-    DiscoveredScript, ScriptListing, ScriptProblem,
+    DiscoveredScript, ListingError, ScriptListing, ScriptProblem,
 };
 use weaver_server_core::post_processing::model::{
-    GlobalScriptsRun, OptionValue, PostProcessingSettings, ScriptAdapter, ScriptName, ScriptOption,
-    ScriptOptionType, ScriptResult, ScriptSelectValue, UnwantedExtensionAction,
+    GlobalScriptsRun, OptionValue, PostProcessingSettings, PostProcessingValidationError,
+    ScriptAdapter, ScriptName, ScriptOption, ScriptOptionType, ScriptResult, ScriptSelectValue,
+    UnwantedExtensionAction,
 };
 use weaver_server_core::post_processing::output::ScriptRun;
 use weaver_server_core::post_processing::preset::ScriptPreset;
@@ -629,9 +631,9 @@ pub struct ScriptInstanceGql {
     input_name = "ScriptInstanceScheduleInput"
 )]
 pub struct ScriptInstanceScheduleGql {
-    /// `mon` to `sun`. Empty runs every day.
+    /// Empty runs every day.
     #[graphql(default)]
-    pub days: Vec<String>,
+    pub days: Vec<WeekdayGql>,
     /// Each `HH:MM`, or `*:MM` for that minute of every hour.
     #[graphql(default)]
     pub times: Vec<String>,
@@ -645,52 +647,48 @@ impl From<weaver_server_core::post_processing::instances::InstanceSchedule>
 {
     fn from(schedule: weaver_server_core::post_processing::instances::InstanceSchedule) -> Self {
         Self {
-            days: schedule
-                .days
-                .iter()
-                .map(|day| day.as_str().to_string())
-                .collect(),
+            days: schedule.days.into_iter().map(Into::into).collect(),
             times: schedule.times,
             run_at_startup: schedule.run_at_startup,
         }
     }
 }
 
-impl TryFrom<ScriptInstanceScheduleGql>
+impl From<ScriptInstanceScheduleGql>
     for weaver_server_core::post_processing::instances::InstanceSchedule
 {
-    type Error = String;
-
-    fn try_from(schedule: ScriptInstanceScheduleGql) -> Result<Self, String> {
-        let days = schedule
-            .days
-            .iter()
-            .map(|day| {
-                weaver_server_core::bandwidth::Weekday::parse(&day.trim().to_lowercase())
-                    .ok_or_else(|| format!("'{day}' is not a day; use mon to sun"))
-            })
-            .collect::<Result<_, _>>()?;
-        Ok(Self {
-            days,
+    fn from(schedule: ScriptInstanceScheduleGql) -> Self {
+        Self {
+            days: schedule.days.into_iter().map(Into::into).collect(),
             times: schedule.times,
             run_at_startup: schedule.run_at_startup,
-        })
+        }
     }
 }
 
 // The scripts directory as it is now, for judging saved script jobs against.
 pub struct ScriptDirectoryView {
-    listing: Result<ScriptListing, String>,
+    listing: Result<ScriptListing, ScriptDirectoryFault>,
+}
+
+/// Why the scripts directory could not be listed.
+#[derive(Debug, thiserror::Error)]
+pub enum ScriptDirectoryFault {
+    #[error(transparent)]
+    Listing(#[from] ListingError),
+    /// The read was not made, or did not answer.
+    #[error("{}", .0.message)]
+    Unanswered(graphql_turbo::Error),
 }
 
 impl ScriptDirectoryView {
-    pub fn new(listing: Result<ScriptListing, String>) -> Self {
+    pub fn new(listing: Result<ScriptListing, ScriptDirectoryFault>) -> Self {
         Self { listing }
     }
 
     pub fn instance(&self, instance: ScriptInstance) -> ScriptInstanceGql {
         let (script_problem, header_drift) = match &self.listing {
-            Err(error) => (Some(error.clone()), false),
+            Err(error) => (Some(error.to_string()), false),
             Ok(listing) => match listing
                 .scripts
                 .iter()
@@ -810,13 +808,24 @@ pub struct ScriptInstanceInput {
     pub schedule: Option<ScriptInstanceScheduleGql>,
 }
 
+/// Why what was sent makes no script job.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ScriptInstanceInputFault {
+    #[error("a queue instance needs the event it runs on")]
+    QueueEventMissing,
+    #[error("a script job a rule runs has no queue event")]
+    RuleWithQueueEvent,
+    #[error(transparent)]
+    Script(#[from] PostProcessingValidationError),
+}
+
 impl ScriptInstanceInput {
-    pub fn into_draft(self) -> Result<ScriptInstanceDraft, String> {
+    pub fn into_draft(self) -> Result<ScriptInstanceDraft, ScriptInstanceInputFault> {
         let trigger = match self.trigger {
             ScriptKindGql::PostProcessing => InstanceTrigger::PostProcessing,
             ScriptKindGql::Queue => InstanceTrigger::Queue(
                 self.queue_event
-                    .ok_or("a queue instance needs the event it runs on")?
+                    .ok_or(ScriptInstanceInputFault::QueueEventMissing)?
                     .into(),
             ),
             ScriptKindGql::Scan => InstanceTrigger::Scan,
@@ -824,14 +833,14 @@ impl ScriptInstanceInput {
             ScriptKindGql::Feed => InstanceTrigger::Feed,
             ScriptKindGql::Rule => {
                 if self.queue_event.is_some() {
-                    return Err("a script job a rule runs has no queue event".into());
+                    return Err(ScriptInstanceInputFault::RuleWithQueueEvent);
                 }
                 InstanceTrigger::Rule
             }
         };
         Ok(ScriptInstanceDraft {
             name: self.name,
-            script: ScriptName::new(self.script).map_err(|error| error.to_string())?,
+            script: ScriptName::new(self.script)?,
             trigger,
             inputs: self
                 .inputs
@@ -847,11 +856,7 @@ impl ScriptInstanceInput {
             enabled: self.enabled,
             blocking: self.blocking,
             timeout_seconds: self.timeout_seconds,
-            schedule: self
-                .schedule
-                .map(TryInto::try_into)
-                .transpose()?
-                .unwrap_or_default(),
+            schedule: self.schedule.map(Into::into).unwrap_or_default(),
         })
     }
 }
