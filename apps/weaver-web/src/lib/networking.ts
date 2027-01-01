@@ -711,14 +711,28 @@ export type SpeedTestFailure = {
   message: string;
   params: Record<string, unknown>;
 };
+/** Where a running test is, in the order it goes. */
+export type SpeedTestPhase =
+  | "PREPARING"
+  | "PAUSING"
+  | "DRAINING"
+  | "LEASING"
+  | "MEASURING"
+  | "UPLOADING"
+  | "RELEASING";
+/** What a name kept with a run is the name of. */
+export type SpeedTestNamedKind = "EGRESS" | "PROXY" | "POOL";
 export type SpeedTestRun = {
   id: number;
   consumer: string;
+  consumerKind: ConsumerKind;
   consumerName: string;
   kind: SpeedTestKind;
   request: SpeedTestRequest;
   status: SpeedTestStatus;
-  phase: string | null;
+  phase: SpeedTestPhase | null;
+  /** The articles a draining run still waits for. */
+  drainingArticles: number | null;
   /** Epoch milliseconds. */
   startedAt: number;
   finishedAt: number | null;
@@ -727,7 +741,7 @@ export type SpeedTestRun = {
     legs: TestedLeg[];
     failover: NetworkRoute["failover"];
     overrides: PathOverride;
-    names: { kind: string; id: number; name: string }[];
+    names: { kind: SpeedTestNamedKind; id: number; name: string }[];
   };
   result: SpeedTestResult | null;
 };

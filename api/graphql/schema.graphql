@@ -6135,7 +6135,7 @@ type MutationRoot {
 }
 
 type NamedId {
-	kind: String!
+	kind: SpeedTestNamedKind!
 	id: Int!
 	name: String!
 }
@@ -12234,6 +12234,22 @@ enum SpeedTestKind {
 	TORRENT
 }
 
+enum SpeedTestNamedKind {
+	EGRESS
+	PROXY
+	POOL
+}
+
+enum SpeedTestPhase {
+	PREPARING
+	PAUSING
+	DRAINING
+	LEASING
+	MEASURING
+	UPLOADING
+	RELEASING
+}
+
 type SpeedTestRequest {
 	bandwidth: BandwidthTestRequest
 	usenet: UsenetTestRequest
@@ -12255,17 +12271,31 @@ type SpeedTestResult {
 
 type SpeedTestRun {
 	id: Int!
-	consumer: String!
 	consumerName: String!
 	kind: SpeedTestKind!
 	request: SpeedTestRequest!
 	status: SpeedTestStatus!
-	phase: String
+	"""
+	Where the run is, while it runs.
+	"""
+	phase: SpeedTestPhase
+	"""
+	The articles a draining run still waits for.
+	"""
+	drainingArticles: Int
 	startedAt: Float!
 	finishedAt: Float
 	failure: SpeedTestFailure
 	tested: TestedRoute!
 	result: SpeedTestResult
+	"""
+	The tested route's consumer, by its `NetworkConsumerFlow.key`.
+	"""
+	consumer: String!
+	"""
+	What the tested route's consumer is.
+	"""
+	consumerKind: NetworkConsumerKind!
 }
 
 enum SpeedTestStatus {

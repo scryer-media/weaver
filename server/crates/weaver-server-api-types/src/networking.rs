@@ -494,7 +494,7 @@ impl NetworkConsumerKind {
         }
     }
     // The kind and id the schema names a consumer by.
-    pub(crate) fn of(consumer: core::Consumer) -> (Self, u32) {
+    pub fn of(consumer: core::Consumer) -> (Self, u32) {
         match consumer {
             core::Consumer::Server(id) => (Self::Server, id),
             core::Consumer::Post(id) => (Self::ServerPosting, id),

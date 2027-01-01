@@ -209,6 +209,7 @@ const runs: SpeedTestRun[] = [
   {
     id: 1,
     consumer: "server:1",
+    consumerKind: "SERVER",
     consumerName: "news.fixture.invalid",
     kind: "BANDWIDTH",
     request: {
@@ -240,7 +241,7 @@ const runs: SpeedTestRun[] = [
       ],
       failover: "REDISTRIBUTE",
       overrides: noOverrides(),
-      names: [{ kind: "egress", id: 0, name: "System" }],
+      names: [{ kind: "EGRESS", id: 0, name: "System" }],
     },
     result: {
       bytes: 100 * MIB,
@@ -413,7 +414,7 @@ function measure(id: number, seconds = 1) {
     binBytes(index + 1),
   ).reduce((sum, bytes) => sum + bytes, 0);
   Object.assign(run, {
-    phase: "measuring",
+    phase: "MEASURING",
     result: {
       bytes: total * live.length,
       elapsedMs: seconds * 1000,
@@ -516,6 +517,7 @@ function graphql(name: string, variables: Record<string, unknown>) {
     const run: SpeedTestRun = {
       id: runs.reduce((top, entry) => Math.max(top, entry.id), 0) + 1,
       consumer: owner.key,
+      consumerKind: owner.kind,
       consumerName: owner.name,
       kind: input.usenet ? "USENET" : input.torrent ? "TORRENT" : "BANDWIDTH",
       // Kept as the daemon keeps it: every field present, absent ones null.
@@ -543,7 +545,8 @@ function graphql(name: string, variables: Record<string, unknown>) {
           : null,
       },
       status: "RUNNING",
-      phase: "draining 3",
+      phase: "DRAINING",
+      drainingArticles: 3,
       startedAt: 1790640100000,
       finishedAt: null,
       failure: null,

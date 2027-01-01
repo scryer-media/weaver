@@ -316,7 +316,7 @@ export const TEST_VIA = gql`
 const PATH_FIELDS =
   "kind directFallback rungs { kind proxyId poolId chainIds }";
 /** A speed test run as every speed test screen reads it: the route it took and what it measured. */
-const SPEED_TEST_RUN_FIELDS = `id consumer consumerName kind status phase startedAt finishedAt failure { code message params }
+const SPEED_TEST_RUN_FIELDS = `id consumer consumerKind consumerName kind status phase drainingArticles startedAt finishedAt failure { code message params }
   request { bandwidth { providerId server customUrl uploadMib } usenet { sabSize nzbUrl nzbFilename nzbRunId connections maxDurationSeconds } torrent { maxDurationSeconds } }
   tested { legs { position egressId weight down downReason target path { ${PATH_FIELDS} } } failover
     overrides { downLegs downRungs { leg rung } downProxies downEgresses } names { kind id name } }

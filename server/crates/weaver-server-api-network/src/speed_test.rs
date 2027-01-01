@@ -3,7 +3,9 @@
 
 use std::time::Duration;
 
-use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject, Upload};
+use graphql_turbo::{
+    ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject, Upload,
+};
 use weaver_server_core::Database;
 use weaver_server_core::proxies as core_proxies;
 use weaver_server_core::secrets::address;
@@ -315,9 +317,27 @@ pub struct LegRung {
     pub rung: u32,
 }
 
+// What a named id is of.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum SpeedTestNamedKind {
+    Egress,
+    Proxy,
+    Pool,
+}
+
+impl From<core::NamedKind> for SpeedTestNamedKind {
+    fn from(value: core::NamedKind) -> Self {
+        match value {
+            core::NamedKind::Egress => Self::Egress,
+            core::NamedKind::Proxy => Self::Proxy,
+            core::NamedKind::Pool => Self::Pool,
+        }
+    }
+}
+
 #[derive(Clone, Debug, SimpleObject)]
 pub struct NamedId {
-    pub kind: String,
+    pub kind: SpeedTestNamedKind,
     pub id: u32,
     pub name: String,
 }
@@ -681,18 +701,46 @@ impl From<core::SpeedTestFailure> for SpeedTestFailureGql {
     }
 }
 
+// Where a running run is in its lifecycle.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+pub enum SpeedTestPhase {
+    Preparing,
+    Pausing,
+    Draining,
+    Leasing,
+    Measuring,
+    Uploading,
+    Releasing,
+}
+
+impl From<core::SpeedTestPhase> for SpeedTestPhase {
+    fn from(value: core::SpeedTestPhase) -> Self {
+        match value {
+            core::SpeedTestPhase::Preparing => Self::Preparing,
+            core::SpeedTestPhase::Pausing => Self::Pausing,
+            core::SpeedTestPhase::Draining => Self::Draining,
+            core::SpeedTestPhase::Leasing => Self::Leasing,
+            core::SpeedTestPhase::Measuring => Self::Measuring,
+            core::SpeedTestPhase::Uploading => Self::Uploading,
+            core::SpeedTestPhase::Releasing => Self::Releasing,
+        }
+    }
+}
+
 #[derive(Clone, Debug, SimpleObject)]
+#[graphql(complex)]
 pub struct SpeedTestRun {
     pub id: u32,
-    // "server:N", "rss:N" or "outbound".
-    pub consumer: String,
+    #[graphql(skip)]
+    pub consumer: core_proxies::Consumer,
     pub consumer_name: String,
     pub kind: SpeedTestKind,
     pub request: SpeedTestRequestGql,
     pub status: SpeedTestStatus,
-    // While running: "preparing", "pausing", "draining N", "leasing",
-    // "measuring", "uploading" or "releasing".
-    pub phase: Option<String>,
+    /// Where the run is, while it runs.
+    pub phase: Option<SpeedTestPhase>,
+    /// The articles a draining run still waits for.
+    pub draining_articles: Option<u32>,
     // Epoch milliseconds.
     pub started_at: f64,
     pub finished_at: Option<f64>,
@@ -700,6 +748,19 @@ pub struct SpeedTestRun {
     pub failure: Option<SpeedTestFailureGql>,
     pub tested: TestedRoute,
     pub result: Option<SpeedTestResult>,
+}
+
+#[ComplexObject]
+impl SpeedTestRun {
+    /// The tested route's consumer, by its `NetworkConsumerFlow.key`.
+    #[graphql(name = "consumer")]
+    async fn consumer_key(&self) -> String {
+        self.consumer.key()
+    }
+    /// What the tested route's consumer is.
+    async fn consumer_kind(&self) -> NetworkConsumerKind {
+        NetworkConsumerKind::of(self.consumer).0
+    }
 }
 
 fn small(value: u64) -> u32 {
@@ -782,16 +843,16 @@ impl From<core::SpeedTestResult> for SpeedTestResult {
 
 impl From<core::SpeedTestRun> for SpeedTestRun {
     fn from(run: core::SpeedTestRun) -> Self {
-        let phase = run.phase_label();
         let tested = run.tested;
         Self {
             id: run.id,
-            consumer: run.consumer.key(),
+            consumer: run.consumer,
             consumer_name: run.consumer_name,
             kind: run.kind.into(),
             request: (&run.request).into(),
             status: run.status.into(),
-            phase,
+            phase: run.phase.map(Into::into),
+            draining_articles: run.draining.map(index),
             started_at: run.started_at_ms as f64,
             finished_at: run.finished_at_ms.map(|at| at as f64),
             failure: run.error.map(Into::into),

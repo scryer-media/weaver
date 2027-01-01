@@ -76,7 +76,7 @@ async fn add_server(h: &TestHarness, nntp: &NntpFixture) -> u64 {
 
 const DIRECT: &str = "{legs:[{egressId:0,weight:100,path:{direct:true}}]}";
 
-const RUN_SHAPE: &str = "id consumer consumerName kind request{bandwidth{providerId server customUrl} usenet{sabSize nzbUrl nzbFilename nzbRunId connections maxDurationSeconds}} status phase startedAt finishedAt failure{code message params} tested{legs{position egressId weight down downReason target path{kind}} failover overrides{downLegs downRungs{leg rung} downProxies downEgresses} names{kind id name}} result{bytes elapsedMs averageBps peakBps legs{position bytes connections sourceAddresses} connections{leg connectMs bytes error sourceAddress path{egressId rung poolId memberId proxyIds}} usenet{articlesRequested delivered missing failed declaredBytes decodedBytes pipelining tls tlsCipherSuite} bandwidth{providerId server url connections} samples{atMs leg bytes decodedBytes}}";
+const RUN_SHAPE: &str = "id consumer consumerKind consumerName kind request{bandwidth{providerId server customUrl} usenet{sabSize nzbUrl nzbFilename nzbRunId connections maxDurationSeconds}} status phase drainingArticles startedAt finishedAt failure{code message params} tested{legs{position egressId weight down downReason target path{kind}} failover overrides{downLegs downRungs{leg rung} downProxies downEgresses} names{kind id name}} result{bytes elapsedMs averageBps peakBps legs{position bytes connections sourceAddresses} connections{leg connectMs bytes error sourceAddress path{egressId rung poolId memberId proxyIds}} usenet{articlesRequested delivered missing failed declaredBytes decodedBytes pipelining tls tlsCipherSuite} bandwidth{providerId server url connections} samples{atMs leg bytes decodedBytes}}";
 
 async fn start(h: &TestHarness, input: &str) -> serde_json::Value {
     let response = h
@@ -329,6 +329,7 @@ async fn a_usenet_run_books_raw_bytes_counts_missing_articles_and_gives_the_queu
     .await;
     assert_eq!(started["status"], "RUNNING");
     assert_eq!(started["consumer"], format!("server:{server}"));
+    assert_eq!(started["consumerKind"], "SERVER");
     assert_eq!(started["kind"], "USENET");
     let id = started["id"].as_u64().unwrap();
     let done = finished(&h, id).await;
@@ -825,7 +826,7 @@ async fn a_downed_rung_is_absent_from_every_connection_path() {
             .as_array()
             .unwrap()
             .iter()
-            .any(|n| n["kind"] == "proxy" && n["name"] == "Gateway")
+            .any(|n| n["kind"] == "PROXY" && n["name"] == "Gateway")
     );
 }
 
