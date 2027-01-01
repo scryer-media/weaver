@@ -263,6 +263,8 @@ pub struct Caps {
     // What each level holds, by `level`: the files the job delivers, then
     // what waits for an object at each depth.
     pub written: [u64; LEVELS],
+    // What of the files' level each node's run decoded and wrote nowhere.
+    passed: BTreeMap<NodeId, u64>,
     // Each live namespace an object produced, as last charged; with the
     // members they hold and the bytes they keep resident, all together.
     accounts: BTreeMap<NodeId, Account>,
@@ -402,6 +404,7 @@ impl Caps {
             rewriting: false,
             extents: BTreeMap::new(),
             written: [0; LEVELS],
+            passed: BTreeMap::new(),
             accounts: BTreeMap::new(),
             entries: 0,
             resident: 0,
@@ -471,15 +474,47 @@ impl Caps {
         }
     }
 
-    // A run of `node` decodes on with nothing to write: it is held to the
-    // deadline as a write is.
+    // A run of `node` decoded `bytes` more that it writes nowhere: it is
+    // held to the deadline and to the job's output limit as a write is, as
+    // part of what the files hold.
     pub(crate) fn decodes_on(
         &mut self,
         tree: &Tree,
         node: NodeId,
+        bytes: u64,
     ) -> Result<(), ExtractionFailure> {
         self.check()?;
-        self.extracting(tree, node)
+        self.extracting(tree, node)?;
+        let written = self.written[0].saturating_add(bytes);
+        self.within_output(tree, written)?;
+        self.written[0] = written;
+        let passed = self.passed.entry(node).or_default();
+        *passed = passed.saturating_add(bytes);
+        Ok(())
+    }
+
+    // The node's run starts from the beginning: what the one before it
+    // decoded and wrote nowhere no longer counts.
+    pub(crate) fn starts_over(&mut self, node: NodeId) {
+        if let Some(passed) = self.passed.remove(&node) {
+            self.written[0] = self.written[0].saturating_sub(passed);
+        }
+    }
+
+    // Whether a level may come to hold `written`. The limit only rises with
+    // what was posted, so the posts are read once the output passes the
+    // least it can be.
+    fn within_output(&mut self, tree: &Tree, written: u64) -> Result<(), ExtractionFailure> {
+        if written <= self.limits.job_output_limit(0).0 {
+            return Ok(());
+        }
+        let (limit, reason) = self.limits.job_output_limit(self.declared(tree));
+        if written <= limit {
+            return Ok(());
+        }
+        let detail =
+            format!("archive output would reach {written} bytes, effective job limit is {limit}");
+        Err(self.breach(reason, detail))
     }
 
     // A member of `node` changed. What an object produced is extraction:
@@ -749,17 +784,7 @@ impl Caps {
         let written = self.written[level]
             .saturating_add(moved)
             .saturating_add(grown);
-        // The limit only rises with what was posted, so the posts are read
-        // once the output passes the least it can be.
-        if written > self.limits.job_output_limit(0).0 {
-            let (limit, reason) = self.limits.job_output_limit(self.declared(tree));
-            if written > limit {
-                let detail = format!(
-                    "archive output would reach {written} bytes, effective job limit is {limit}"
-                );
-                return Err(self.breach(reason, detail));
-            }
-        }
+        self.within_output(tree, written)?;
         // What the member still owes another device is counted as landed
         // there: it is owed here from now on.
         let mut owed = 0;

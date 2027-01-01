@@ -149,6 +149,36 @@ async fn an_archive_past_the_entry_cap_fails_naming_entries() {
     assert_refused(&graph, "entries");
 }
 
+// A link's body is written nowhere, and is decoded all the same: it counts
+// toward what the job may write.
+#[tokio::test]
+async fn a_7z_decoding_past_the_ratio_into_no_member_fails_naming_ratio() {
+    use sevenz_turbo::{ArchiveEntry, ArchiveWriter};
+    use std::io::Cursor;
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut link = ArchiveEntry::new_file("ember");
+    link.has_windows_attributes = true;
+    link.windows_attributes = (0o120_777 << 16) | 0x8000;
+    let body = vec![0; 4 * FLOOR as usize];
+    writer
+        .push_archive_entry(link, Some(Cursor::new(body)))
+        .unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("quill.bin"),
+            Some(Cursor::new(payload(ARTICLE, 79))),
+        )
+        .unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    let scenario =
+        Scenario::new(vec![Post::plain("lantern.7z", archive)]).limits(limits(|limits| {
+            limits.max_ratio = 4;
+            limits.ratio_floor_bytes = FLOOR;
+        }));
+    let graph = run(&scenario).await;
+    assert_refused(&graph, "ratio");
+}
+
 // Links are no members, so nothing of them is announced: the archive that
 // lists them is still held to the job's entry limit.
 #[tokio::test]

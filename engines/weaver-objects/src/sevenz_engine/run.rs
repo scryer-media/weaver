@@ -105,6 +105,7 @@ impl Extraction for Run {
                 Scope::Folders { folders, .. } => walk.folders(&mut reader, folders),
             }
         });
+        let walked = walked.and_then(|()| walk.say_passed());
         let Err(error) = walked else {
             return;
         };
@@ -337,8 +338,7 @@ impl Walk<'_, '_> {
                 None => {
                     self.passed = self.passed.saturating_add(bytes.len() as u64);
                     if self.passed >= PASSED_SAID_EVERY {
-                        self.passed = 0;
-                        self.say(Emit::Pending)?;
+                        self.say_passed()?;
                     }
                 }
             },
@@ -383,6 +383,14 @@ impl Walk<'_, '_> {
             })?;
         }
         Ok(())
+    }
+
+    // What was decoded of no member since it was last told, if anything.
+    fn say_passed(&mut self) -> Result<(), Error> {
+        match std::mem::take(&mut self.passed) {
+            0 => Ok(()),
+            bytes => self.say(Emit::Passed { bytes }),
+        }
     }
 
     fn say(&mut self, emit: Emit) -> Result<(), Error> {

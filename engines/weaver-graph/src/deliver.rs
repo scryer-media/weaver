@@ -319,6 +319,11 @@ impl Why {
 pub enum Emit {
     // The bytes are not something this object can act on yet; nothing to say.
     Pending,
+    // "I decoded this many more bytes that belong to no member": they are
+    // written nowhere, and the owner counts them as output all the same.
+    Passed {
+        bytes: u64,
+    },
     // "I found a member", with its length when the header says it.
     Member {
         member: MemberId,

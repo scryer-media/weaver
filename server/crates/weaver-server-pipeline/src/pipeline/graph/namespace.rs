@@ -1251,6 +1251,11 @@ impl NamespaceWriter {
         self.caps.rewriting(rewriting);
     }
 
+    // The run at `node` starts, from the beginning (`Caps::starts_over`).
+    pub fn run_starts(&mut self, node: NodeId) {
+        self.caps.starts_over(node);
+    }
+
     // The run at `node` speaks, or is retracted, until `None`: what is
     // retracted at `node` meanwhile is the run's (`take_retracted`).
     pub(crate) fn run_speaks(&mut self, node: Option<NodeId>) {
@@ -1881,8 +1886,8 @@ impl NamespaceWriter {
             provenance,
         } = emit
         else {
-            if emit == Emit::Pending {
-                return Ok(self.caps.decodes_on(tree, node)?);
+            if let Emit::Passed { bytes } = emit {
+                return Ok(self.caps.decodes_on(tree, node, bytes)?);
             }
             let mut effects = Vec::new();
             tree.emitted(node, vec![emit], &mut self.placing(builder), &mut effects);

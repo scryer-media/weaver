@@ -4197,7 +4197,7 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
             &mut build,
             &Source,
             inner,
-            Emit::Pending,
+            Emit::Passed { bytes: 1 },
             &mut job.out,
         )
     };
@@ -4222,6 +4222,50 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
             "WEAVER_EXTRACTION_REJECTED[deadline]: extraction exceeded the {DEADLINE} second deadline"
         )
     );
+}
+
+// What a run decodes of no member counts toward the job's output with what
+// is written, and a run that starts over counts it once.
+#[tokio::test]
+async fn bytes_decoded_of_no_member_count_toward_the_output_limit_once() {
+    use crate::pipeline::extraction::{ExtractionLimits, ExtractionRejectionReason};
+    use crate::post_processing::model::PostProcessingSettings;
+
+    let mut limits = ExtractionLimits::unbounded();
+    limits.max_ratio = 1;
+    limits.ratio_floor_bytes = 100;
+    let policy = PostProcessingSettings {
+        unacceptable_extensions: Vec::new(),
+        ..PostProcessingSettings::default()
+    };
+    let mut job = Job::new(PLENTY);
+    job.writer = job.writer.capped(Caps::new(
+        Arc::new(limits),
+        crate::pipeline::graph::limits::known_policy(policy),
+        Vec::new(),
+    ));
+    let store = job.member("show.rar", None);
+    job.send(store, 0, SIGNATURE, Provenance::Fresh);
+    let (run, _) = job.tree.child_of(NodeId::ROOT, store).expect("the archive");
+    let passed = |job: &mut Job, bytes: u64| {
+        let mut build = job.build();
+        job.writer.said(
+            &mut job.tree,
+            &mut build,
+            &Source,
+            run,
+            Emit::Passed { bytes },
+            &mut job.out,
+        )
+    };
+    job.writer.run_starts(run);
+    assert!(passed(&mut job, 60).is_ok());
+    job.writer.run_starts(run);
+    assert!(passed(&mut job, 60).is_ok());
+    assert!(passed(&mut job, 40).is_ok());
+    assert!(passed(&mut job, 1).is_err());
+    let refusal = job.writer.refusal().expect("refused");
+    assert_eq!(refusal.reason(), ExtractionRejectionReason::Ratio);
 }
 
 // Time the job spends paused is not extraction: a decoder that executes
