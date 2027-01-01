@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::{Timestamp, civil};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogFilePolicy {
@@ -86,7 +86,10 @@ impl LogFilePolicy {
     }
 }
 
-type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+// How a sealed segment's name states when it was sealed, in UTC.
+const STAMP_FORMAT: &str = "%Y%m%dT%H%M%SZ";
+
+type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 // Multiple of max_bytes at which rollover proceeds despite a pending segment.
 const ROTATION_CEILING_FACTOR: u64 = 4;
@@ -219,7 +222,7 @@ pub fn open_log_file(
     path: &Path,
     policy: LogFilePolicy,
 ) -> io::Result<(LogFileWriter, LogFileGuard)> {
-    open_with_clock(path, policy, Arc::new(Utc::now))
+    open_with_clock(path, policy, Arc::new(Timestamp::now))
 }
 
 /// Bounded delivery owns the compression guard on its worker, never on a
@@ -550,7 +553,8 @@ fn managed_files(path: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
             || sequence.len() != 20
             || !sequence.bytes().all(|b| b.is_ascii_digit())
             || sequence.parse::<u64>().is_err()
-            || chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").is_err()
+            || !stamp.starts_with(|first: char| first.is_ascii_digit())
+            || civil::DateTime::strptime(STAMP_FORMAT, stamp).is_err()
         {
             continue;
         }
@@ -571,7 +575,7 @@ fn sequence(path: &Path) -> u64 {
 }
 
 impl Active {
-    fn rotate(&mut self, now: DateTime<Utc>) -> io::Result<()> {
+    fn rotate(&mut self, now: Timestamp) -> io::Result<()> {
         let work = self.work.clone();
         let mut queue = work.queue.lock().unwrap();
         // A pending segment defers rollover, but only up to a hard ceiling so a
@@ -595,7 +599,7 @@ impl Active {
             let mut name = prefix(&self.path);
             name.push(format!(
                 "{}-{sequence:020}.sealed",
-                now.format("%Y%m%dT%H%M%SZ")
+                now.strftime(STAMP_FORMAT)
             ));
             let candidate = self.path.with_file_name(name);
             if fs::symlink_metadata(candidate.with_extension("gz")).is_ok() {

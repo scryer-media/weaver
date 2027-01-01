@@ -35,7 +35,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
+use jiff::Timestamp;
 use tracing::{Level, warn};
+
+use crate::date_text::{Fraction, UtcMark, rfc3339_zoned};
+use crate::local_zone::to_local;
 
 // Lines kept per job. Older lines fall off the front.
 pub const LINES_PER_JOB: usize = 256;
@@ -68,8 +72,8 @@ pub struct DebugLine {
 impl DebugLine {
     // The capture time as local RFC 3339 with microseconds.
     pub fn timestamp(&self) -> String {
-        chrono::DateTime::<chrono::Local>::from(self.at)
-            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+        let at = Timestamp::try_from(self.at).unwrap_or(Timestamp::UNIX_EPOCH);
+        rfc3339_zoned(&to_local(at), Fraction::Micros, UtcMark::Z)
     }
 }
 
@@ -603,7 +607,7 @@ mod tests {
         };
 
         let rendered = line.timestamp();
-        let parsed = chrono::DateTime::parse_from_rfc3339(&rendered).expect(&rendered);
-        assert_eq!(parsed.timestamp_micros(), 1_500_000, "{rendered}");
+        let parsed = crate::date_text::parse_rfc3339(&rendered).expect(&rendered);
+        assert_eq!(parsed.as_microsecond(), 1_500_000, "{rendered}");
     }
 }

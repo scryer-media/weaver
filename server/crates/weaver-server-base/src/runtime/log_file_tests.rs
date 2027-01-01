@@ -4,10 +4,8 @@
 use super::*;
 use std::sync::atomic::{AtomicI64, Ordering};
 
-fn time() -> DateTime<Utc> {
-    DateTime::parse_from_rfc3339("2026-01-01T23:59:59Z")
-        .unwrap()
-        .with_timezone(&Utc)
+fn time() -> Timestamp {
+    "2026-01-01T23:59:59Z".parse().unwrap()
 }
 fn policy(bytes: u64, files: usize) -> LogFilePolicy {
     LogFilePolicy {
@@ -16,11 +14,11 @@ fn policy(bytes: u64, files: usize) -> LogFilePolicy {
     }
 }
 fn clock() -> (Arc<AtomicI64>, Clock) {
-    let value = Arc::new(AtomicI64::new(time().timestamp()));
+    let value = Arc::new(AtomicI64::new(time().as_second()));
     let clone = value.clone();
     (
         value,
-        Arc::new(move || DateTime::from_timestamp(clone.load(Ordering::SeqCst), 0).unwrap()),
+        Arc::new(move || Timestamp::from_second(clone.load(Ordering::SeqCst)).unwrap()),
     )
 }
 fn event(writer: &LogFileWriter, value: &str) {
@@ -55,7 +53,7 @@ fn segment(path: &Path, sequence: u64) -> PathBuf {
     let mut name = prefix(path);
     name.push(format!(
         "{}-{sequence:020}.sealed",
-        time().format("%Y%m%dT%H%M%SZ")
+        time().strftime("%Y%m%dT%H%M%SZ")
     ));
     path.with_file_name(name)
 }
@@ -165,7 +163,7 @@ fn startup_rotates_only_oversized_files_on_first_event() {
             .write(true)
             .open(&path)
             .unwrap()
-            .set_modified((time() - chrono::Duration::seconds(age)).into())
+            .set_modified((time() - Duration::from_secs(age)).try_into().unwrap())
             .unwrap();
         let (_, clock) = clock();
         let (writer, guard) = open_with_clock(&path, policy(limit, 20), clock).unwrap();
