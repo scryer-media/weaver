@@ -202,14 +202,20 @@ const ACTION_LABELS: Record<RuleAction, string> = {
 const ACTIONS: readonly RuleAction[] = ["ACCEPT", "REJECT", "MATCH"];
 
 type RssDecision =
-  "submitted" | "accepted" | "rejected" | "ignored" | "error" | "waiting";
-const DECISION_LABELS: Record<RssDecision, string> = {
-  submitted: "next.rss.decision.submitted",
-  accepted: "next.rss.decision.accepted",
-  rejected: "next.rss.decision.rejected",
-  ignored: "next.rss.decision.ignored",
-  error: "next.rss.decision.error",
-  waiting: "next.rss.decision.waiting",
+  | "SUBMITTED"
+  | "ACCEPTED"
+  | "REJECTED"
+  | "IGNORED"
+  | "ERROR"
+  | "WAITING"
+  | "UNKNOWN";
+const DECISION_LABELS: Record<Exclude<RssDecision, "UNKNOWN">, string> = {
+  SUBMITTED: "next.rss.decision.submitted",
+  ACCEPTED: "next.rss.decision.accepted",
+  REJECTED: "next.rss.decision.rejected",
+  IGNORED: "next.rss.decision.ignored",
+  ERROR: "next.rss.decision.error",
+  WAITING: "next.rss.decision.waiting",
 };
 
 function splitCommaList(value: string): string[] {

@@ -9,8 +9,8 @@ use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Result, SimpleObj
 use weaver_server_api_core::observability::spawn_blocking_db;
 use weaver_server_core::Database;
 use weaver_server_core::proxies::{Consumer, ProxiesPersistenceQueries};
-use weaver_server_core::rss::FeedFetchFault;
 use weaver_server_core::rss::feed_secrets::FeedLinks;
+use weaver_server_core::rss::{FeedFetchFault, RssSeenDecision};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum RssRuleActionGql {
@@ -217,6 +217,34 @@ impl RssSyncReport {
     }
 }
 
+/// What a feed's item came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "RssSeenDecision")]
+pub enum RssSeenDecisionGql {
+    Accepted,
+    Rejected,
+    Ignored,
+    Submitted,
+    Error,
+    Waiting,
+    /// A decision this version does not know.
+    Unknown,
+}
+
+impl From<&RssSeenDecision> for RssSeenDecisionGql {
+    fn from(decision: &RssSeenDecision) -> Self {
+        match decision {
+            RssSeenDecision::Accepted => Self::Accepted,
+            RssSeenDecision::Rejected => Self::Rejected,
+            RssSeenDecision::Ignored => Self::Ignored,
+            RssSeenDecision::Submitted => Self::Submitted,
+            RssSeenDecision::Error => Self::Error,
+            RssSeenDecision::Waiting => Self::Waiting,
+            RssSeenDecision::Other(_) => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 pub struct RssSeenItem {
     pub feed_id: u32,
@@ -224,7 +252,8 @@ pub struct RssSeenItem {
     pub item_title: String,
     pub published_at: Option<f64>,
     pub size_bytes: Option<u64>,
-    pub decision: String,
+    /// What the item came to.
+    pub decision: RssSeenDecisionGql,
     pub seen_at: f64,
     pub job_id: Option<u64>,
     pub item_url: Option<String>,
@@ -239,7 +268,7 @@ impl RssSeenItem {
             item_title: item.item_title.clone(),
             published_at: item.published_at.map(|value| value as f64 * 1000.0),
             size_bytes: item.size_bytes,
-            decision: item.decision.as_str().to_owned(),
+            decision: (&item.decision).into(),
             seen_at: item.seen_at as f64 * 1000.0,
             job_id: item.job_id,
             item_url: item.item_url.clone(),

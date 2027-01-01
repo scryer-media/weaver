@@ -840,7 +840,7 @@ test("FS02 a FEED script rewrites item titles, and a rewritten feed over the cei
       request, "mutation($id: Int!) { previewRssFeed(id: $id) { itemTitle decision jobId } }", { id: feed },
     )).previewRssFeed;
     expect(preview).toEqual([expect.objectContaining({
-      itemTitle: `fs02-proxy-${tag}`, decision: "accepted", jobId: null,
+      itemTitle: `fs02-proxy-${tag}`, decision: "ACCEPTED", jobId: null,
     })]);
     expect(await seenItems(request, feed), "preview must not record seen items").toEqual([]);
     const report = await syncFeed(request, feed);

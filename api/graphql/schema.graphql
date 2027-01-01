@@ -9290,13 +9290,32 @@ input RssRuleInput {
 	metadata: [MetadataInput!]
 }
 
+"""
+What a feed's item came to.
+"""
+enum RssSeenDecision {
+	ACCEPTED
+	REJECTED
+	IGNORED
+	SUBMITTED
+	ERROR
+	WAITING
+	"""
+	A decision this version does not know.
+	"""
+	UNKNOWN
+}
+
 type RssSeenItem {
 	feedId: Int!
 	itemId: String!
 	itemTitle: String!
 	publishedAt: Float
 	sizeBytes: Int
-	decision: String!
+	"""
+	What the item came to.
+	"""
+	decision: RssSeenDecision!
 	seenAt: Float!
 	jobId: Int
 	itemUrl: String
