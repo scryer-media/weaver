@@ -72,6 +72,16 @@ pub struct MoveError {
     pub source: io::Error,
 }
 
+// Why the files of a torrent cannot move as asked, before any that would is
+// touched.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum Blocked {
+    #[error("files of the torrent would each move onto another still to move")]
+    Ring,
+    #[error("another torrent has the file too, and another file of this one would take its place")]
+    SharedPlaceTaken,
+}
+
 // A move whose files moved and whose row could not be written.
 #[derive(Debug, thiserror::Error)]
 #[error("the move could not be recorded ({0})")]
@@ -366,9 +376,7 @@ fn ordered(moves: &[(Location, Location)]) -> Result<(Vec<usize>, Vec<bool>), Mo
         if state[at] == 1 && waiting.last() != Some(&at) {
             return Err(MoveError {
                 path: moves[at].0.clone(),
-                source: io::Error::other(
-                    "files of the torrent would each move onto another still to move",
-                ),
+                source: io::Error::other(Blocked::Ring),
             });
         }
         while let Some(done) = waiting.pop() {
@@ -418,9 +426,7 @@ fn move_files_using(
         if stays && awaited[at] {
             failed = Some(MoveError {
                 path: source.clone(),
-                source: io::Error::other(
-                    "another torrent has the file too, and another file of this one would take its place",
-                ),
+                source: io::Error::other(Blocked::SharedPlaceTaken),
             });
             break;
         }

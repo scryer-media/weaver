@@ -1400,9 +1400,10 @@ impl Carried {
                 if let Some(result) = result {
                     return result.map_err(|error| io::Error::other(error.to_string()));
                 }
-                completion.changed().await.map_err(|_| {
-                    io::Error::other("the tunnel datagram shutdown coordinator stopped")
-                })?;
+                completion
+                    .changed()
+                    .await
+                    .map_err(|_| io::Error::other(CoordinatorStopped))?;
             }
         })
     }
@@ -1551,6 +1552,17 @@ impl DatagramSend for CarriedSender {
     }
 }
 
+// Why a session's name did not resolve, kept whole. Nothing it came from is
+// its source: what reads a failed announce's chain sees this alone.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotResolved(DialError);
+
+// The task that ends a tunnel's datagram worker went away before it did.
+#[derive(Debug, thiserror::Error)]
+#[error("the tunnel datagram shutdown coordinator stopped")]
+struct CoordinatorStopped;
+
 /// The names a session resolves on its leg: who resolves each is the leg's
 /// naming, as for every other dial on the leg. A name the leg hands to its
 /// proxy resolves at the exit, and no lookup is made here. The naming that
@@ -1564,7 +1576,7 @@ impl Resolver for LegNames {
         shared(async move {
             let resolved = self.0.resolve(host).await;
             Ok(
-                match resolved.map_err(|error| io::Error::other(error.to_string()))? {
+                match resolved.map_err(|error| io::Error::other(NotResolved(error)))? {
                     Resolution::Addresses(addresses) => Resolved::Addresses(
                         addresses
                             .into_iter()

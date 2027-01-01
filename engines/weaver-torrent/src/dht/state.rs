@@ -3175,7 +3175,7 @@ impl DhtState {
                 }
                 (None, None) => {
                     return Err(Error::Bind(std::io::Error::other(
-                        "the DHT was given no socket",
+                        crate::dht::error::NoSocketGiven,
                     )));
                 }
             };
