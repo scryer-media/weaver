@@ -3880,6 +3880,8 @@ export const nextHu: LocaleDictionary = {
     "Az ellenőrző token és az ellenőrzési mód csak együtt adható meg.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Egy kiválasztott szerver már nem szerepel a listán. Frissítse a listát, és válasszon újra.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "A rendszer nem adott véletlen bájtokat, ezért nem készült kulcs. Próbálja újra.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":

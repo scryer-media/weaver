@@ -4003,6 +4003,8 @@ export const nextPl: LocaleDictionary = {
     "Token weryfikacji i metoda muszą być podane razem.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Wybranego serwera nie ma już na liście. Odśwież listę i wybierz ponownie.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "System nie dostarczył losowych bajtów, więc nie utworzono klucza. Spróbuj ponownie.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Wybierz od 1 do {{max}} różnych serwerów.",
   "next.posting.refusal.POSTING_DISABLED":

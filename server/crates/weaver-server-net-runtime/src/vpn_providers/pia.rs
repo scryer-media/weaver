@@ -24,7 +24,7 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta, Utc};
 use futures::StreamExt as _;
-use serde::{Deserialize, Serialize};
+use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
@@ -78,15 +78,27 @@ struct KeyServer {
     name: String,
 }
 
-#[derive(Default)]
+// Fills a key with the system's random bytes.
+type RandomSource = fn(&mut [u8]) -> Result<(), getrandom::Error>;
+
 pub struct Pia {
     // Each region's servers as the list was last read, and when. A failed
     // read is never kept.
     regions: Mutex<Option<(Arc<Regions>, Instant)>>,
+    random: RandomSource,
+}
+
+impl Default for Pia {
+    fn default() -> Self {
+        Self {
+            regions: Mutex::default(),
+            random: getrandom::fill,
+        }
+    }
 }
 
 // A token and when it runs out, as PIA wrote it.
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Token {
     token: String,
@@ -94,6 +106,12 @@ struct Token {
 }
 
 impl Token {
+    fn data(&self) -> serde_json::Value {
+        serde_json::Value::from_iter([
+            ("token", self.token.as_str()),
+            ("expiresAt", self.expires_at.as_str()),
+        ])
+    }
     // One whose date cannot be read counts as running out.
     fn left(&self) -> TimeDelta {
         DateTime::parse_from_rfc3339(&self.expires_at)
@@ -101,7 +119,7 @@ impl Token {
     }
 }
 
-#[derive(Clone, Serialize, Deserialize)]
+#[derive(Clone, Deserialize)]
 struct Session {
     // Opens the account, and is exchanged for the next one.
     api: Token,
@@ -113,7 +131,10 @@ impl Session {
     fn blob(&self) -> SessionBlob {
         SessionBlob {
             format: SessionFormat::PiaV1,
-            data: serde_json::to_value(self).expect("a session serializes"),
+            data: serde_json::Value::from_iter([
+                ("api", self.api.data()),
+                ("vpn", self.vpn.data()),
+            ]),
         }
     }
     fn from_blob(blob: &SessionBlob) -> Option<Self> {
@@ -122,12 +143,6 @@ impl Session {
             SessionFormat::ProtonVpnV1 => None,
         }
     }
-}
-
-#[derive(Serialize)]
-struct SignIn<'a> {
-    username: &'a str,
-    password: &'a str,
 }
 
 #[derive(Deserialize)]
@@ -241,15 +256,14 @@ impl VpnProvider for Pia {
         if username.is_empty() || request.password.is_empty() {
             return Err(VpnProviderRefusal::CredentialsMissing);
         }
-        let body = weaver_json::to_vec(&SignIn {
-            username,
-            password: &request.password,
-        })
-        .expect("a request serializes");
+        let body = weaver_json::json!({
+            "username": username,
+            "password": request.password,
+        });
         let response = http
             .send(api_request(
                 "api_token",
-                ProviderMethod::PostJson(body),
+                ProviderMethod::PostJson(body.to_string().into_bytes()),
                 None,
             ))
             .await?;
@@ -305,7 +319,7 @@ impl VpnProvider for Pia {
         };
         let calls: Vec<_> = requests
             .iter()
-            .map(|request| register(http, &token, &regions, request))
+            .map(|request| register(http, &token, &regions, request, self.random))
             .collect();
         let answers: Vec<_> = futures::stream::iter(calls)
             .buffered(REGISTERED_AT_ONCE)
@@ -421,6 +435,7 @@ async fn register(
     token: &str,
     regions: &Regions,
     request: &TunnelRequest,
+    random: RandomSource,
 ) -> Result<RegisteredTunnel, VpnProviderRefusal> {
     let servers = regions
         .get(&request.endpoint)
@@ -433,11 +448,13 @@ async fn register(
     order.sort_by_key(|server| Some(server.ip) != current);
     let mut refusal = VpnProviderRefusal::ServerNotFound;
     for server in order.into_iter().take(SERVERS_TRIED) {
-        match register_at(http, token, server).await {
+        match register_at(http, token, server, random).await {
             Ok(tunnel) => return Ok(tunnel),
-            Err(VpnProviderRefusal::SessionRejected) => {
-                return Err(VpnProviderRefusal::SessionRejected);
-            }
+            // No other server would answer it otherwise.
+            Err(
+                ends
+                @ (VpnProviderRefusal::SessionRejected | VpnProviderRefusal::RandomUnavailable),
+            ) => return Err(ends),
             Err(failed) => refusal = failed,
         }
     }
@@ -464,8 +481,9 @@ async fn register_at(
     http: &dyn ProviderHttp,
     token: &str,
     server: &KeyServer,
+    random: RandomSource,
 ) -> Result<RegisteredTunnel, VpnProviderRefusal> {
-    let key = new_private_key();
+    let key = new_private_key(random)?;
     let mut url = reqwest::Url::parse(&format!("https://{}:{KEY_PORT}/addKey", server.ip))
         .map_err(|_| VpnProviderRefusal::BadResponse)?;
     url.query_pairs_mut()
@@ -518,12 +536,12 @@ async fn register_at(
 }
 
 // A new X25519 private key, clamped as WireGuard's own tools write one.
-fn new_private_key() -> [u8; 32] {
+fn new_private_key(random: RandomSource) -> Result<[u8; 32], VpnProviderRefusal> {
     let mut key = [0u8; 32];
-    getrandom::fill(&mut key).expect("the system's random source");
+    random(&mut key).map_err(|_| VpnProviderRefusal::RandomUnavailable)?;
     key[0] &= 248;
     key[31] = (key[31] & 127) | 64;
-    key
+    Ok(key)
 }
 
 // The address a server gave the tunnel, as a proxy's settings write one.

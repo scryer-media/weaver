@@ -3785,6 +3785,8 @@ export const nextEn: LocaleDictionary = {
     "The verification token and method go together.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "A chosen server is no longer listed. Refresh the list and choose again.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "The system gave no random bytes, so no key was made. Try again.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Choose between 1 and {{max}} different servers.",
   "next.posting.refusal.POSTING_DISABLED":

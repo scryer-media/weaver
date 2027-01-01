@@ -3935,6 +3935,8 @@ export const nextRu: LocaleDictionary = {
     "Токен проверки и способ указываются вместе.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Выбранного сервера больше нет в списке. Обновите список и выберите снова.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Система не предоставила случайные байты, поэтому ключ не создан. Повторите попытку.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Выберите от 1 до {{max}} разных серверов.",
   "next.posting.refusal.POSTING_DISABLED":

@@ -3842,6 +3842,8 @@ export const nextNb: LocaleDictionary = {
     "Verifiseringstokenet og metoden hører sammen.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "En valgt server er ikke lenger oppført. Oppdater listen og velg på nytt.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systemet ga ingen tilfeldige byte, så ingen nøkkel ble laget. Prøv igjen.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Velg mellom 1 og {{max}} forskjellige servere.",
   "next.posting.refusal.POSTING_DISABLED":

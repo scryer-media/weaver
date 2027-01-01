@@ -3549,6 +3549,8 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_VERIFICATION_INVALID": "验证令牌和验证方式需同时提供。",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "所选服务器已不在列表中。请刷新列表后重新选择。",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "系统未提供随机字节，因此未生成密钥。请重试。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "请选择 1 到 {{max}} 台不同的服务器。",
   "next.posting.refusal.POSTING_DISABLED": "发帖已关闭。请在设置中开启。",

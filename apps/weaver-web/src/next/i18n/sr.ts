@@ -3871,6 +3871,8 @@ export const nextSr: LocaleDictionary = {
     "Токен за верификацију и начин иду заједно.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Изабрани сервер више није на листи. Освежите листу и изаберите поново.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Систем није дао насумичне бајтове, па кључ није направљен. Покушајте поново.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Изаберите између 1 и {{max}} различитих сервера.",
   "next.posting.refusal.POSTING_DISABLED":

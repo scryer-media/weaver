@@ -3918,6 +3918,8 @@ export const nextIt: LocaleDictionary = {
     "Il token e il metodo di verifica vanno insieme.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Un server scelto non è più in elenco. Aggiorna l'elenco e scegli di nuovo.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Il sistema non ha fornito byte casuali, quindi non è stata creata alcuna chiave. Riprova.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Scegli tra 1 e {{max}} server diversi.",
   "next.posting.refusal.POSTING_DISABLED":

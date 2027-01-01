@@ -3565,6 +3565,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.VPN_VERIFICATION_INVALID": "驗證權杖與驗證方式須一併提供。",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "所選的伺服器已不在清單中。請重新整理清單後再選擇。",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "系統未提供隨機位元組，因此未產生密鑰。請再試一次。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "請選擇 1 至 {{max}} 部不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED":

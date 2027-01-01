@@ -73,6 +73,8 @@ pub enum VpnProviderRefusal {
     VerificationInvalid,
     ServerNotFound,
     ServerSelectionInvalid,
+    // The system gave no random bytes to make a key from.
+    RandomUnavailable,
 }
 
 impl VpnProviderRefusal {
@@ -111,6 +113,7 @@ impl VpnProviderRefusal {
             Self::VerificationInvalid => VpnProviderRefusalCode::VerificationInvalid,
             Self::ServerNotFound => VpnProviderRefusalCode::ServerNotFound,
             Self::ServerSelectionInvalid => VpnProviderRefusalCode::ServerSelectionInvalid,
+            Self::RandomUnavailable => VpnProviderRefusalCode::RandomUnavailable,
         }
     }
 
@@ -240,6 +243,7 @@ impl std::fmt::Display for VpnProviderRefusal {
             Self::ServerSelectionInvalid => {
                 return write!(f, "pick 1–{} servers", super::MAX_VPN_SERVERS_PER_CREATE);
             }
+            Self::RandomUnavailable => "the system gave no random bytes to make a key from",
         };
         f.write_str(sentence)
     }

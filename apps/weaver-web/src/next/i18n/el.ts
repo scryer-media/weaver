@@ -3989,6 +3989,8 @@ export const nextEl: LocaleDictionary = {
     "Το διακριτικό επαλήθευσης και η μέθοδος δίνονται μαζί.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Ένας επιλεγμένος διακομιστής δεν εμφανίζεται πλέον στη λίστα. Ανανεώστε τη λίστα και επιλέξτε ξανά.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Το σύστημα δεν έδωσε τυχαία byte, οπότε δεν δημιουργήθηκε κλειδί. Δοκιμάστε ξανά.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Επιλέξτε από 1 έως {{max}} διαφορετικούς διακομιστές.",
   "next.posting.refusal.POSTING_DISABLED":

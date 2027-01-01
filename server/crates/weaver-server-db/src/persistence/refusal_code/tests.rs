@@ -295,6 +295,7 @@ fn every_domains_codes_are_as_released() {
             "VPN_VERIFICATION_INVALID",
             "VPN_SERVER_NOT_FOUND",
             "VPN_SERVER_SELECTION_INVALID",
+            "VPN_RANDOM_UNAVAILABLE",
         ]
     );
     assert_eq!(

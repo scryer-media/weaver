@@ -3773,6 +3773,8 @@ export const nextKo: LocaleDictionary = {
     "인증 토큰과 인증 방법은 함께 입력해야 합니다.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "선택한 서버가 더 이상 목록에 없습니다. 목록을 새로 고치고 다시 선택하세요.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "시스템이 난수 바이트를 제공하지 않아 키를 만들지 못했습니다. 다시 시도하세요.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "서로 다른 서버를 1~{{max}}개 선택하세요.",
   "next.posting.refusal.POSTING_DISABLED":

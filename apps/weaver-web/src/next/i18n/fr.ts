@@ -3943,6 +3943,8 @@ export const nextFr: LocaleDictionary = {
     "Le jeton et la méthode de vérification vont ensemble.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Un serveur choisi n'est plus listé. Actualisez la liste et choisissez à nouveau.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Le système n'a pas fourni d'octets aléatoires, aucune clé n'a donc été créée. Réessayez.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Choisissez entre 1 et {{max}} serveurs différents.",
   "next.posting.refusal.POSTING_DISABLED":

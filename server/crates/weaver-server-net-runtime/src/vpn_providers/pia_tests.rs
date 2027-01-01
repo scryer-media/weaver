@@ -317,6 +317,45 @@ async fn each_registration_makes_its_own_key_at_a_server_of_its_region() {
     assert_eq!(sent, expected);
 }
 
+// With no random bytes no key is made, and no server is asked to take one.
+#[tokio::test]
+async fn no_key_is_registered_without_random_bytes() {
+    let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, LIST));
+    let pia = Pia {
+        random: |_| Err(getrandom::Error::UNEXPECTED),
+        ..Pia::default()
+    };
+    pia.fetch_servers(&http, None).await.unwrap();
+    let answers = pia
+        .register_tunnels(&http, Some(&session(60, 60)), &[wanted("se", None)])
+        .await
+        .unwrap();
+    assert_eq!(answers, [Err(VpnProviderRefusal::RandomUnavailable)]);
+    assert_eq!(http.seen().len(), 1);
+}
+
+// The stored form, which a later run reads back.
+#[test]
+fn a_session_is_stored_as_its_two_tokens() {
+    let token = |token: &str| Token {
+        token: token.into(),
+        expires_at: "2027-01-01T00:00:00Z".into(),
+    };
+    let blob = Session {
+        api: token("a"),
+        vpn: token("v"),
+    }
+    .blob();
+    assert_eq!(
+        blob.data,
+        serde_json::json!({
+            "api": { "token": "a", "expiresAt": "2027-01-01T00:00:00Z" },
+            "vpn": { "token": "v", "expiresAt": "2027-01-01T00:00:00Z" },
+        })
+    );
+    assert_eq!(tokens(&blob), ("a".into(), "v".into()));
+}
+
 #[tokio::test]
 async fn a_key_goes_to_the_proxys_own_server_first_and_then_to_another() {
     let http = MockHttp::default()

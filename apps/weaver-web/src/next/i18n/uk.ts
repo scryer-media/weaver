@@ -3975,6 +3975,8 @@ export const nextUk: LocaleDictionary = {
     "Токен перевірки й спосіб перевірки мають бути вказані разом.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Вибраного сервера більше немає в списку. Оновіть список і виберіть знову.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Система не надала випадкових байтів, тому ключ не створено. Спробуйте ще раз.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Виберіть від 1 до {{max}} різних серверів.",
   "next.posting.refusal.POSTING_DISABLED":

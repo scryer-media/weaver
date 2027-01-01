@@ -3911,6 +3911,8 @@ export const nextNl: LocaleDictionary = {
     "Geef het verificatietoken en de methode samen op.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Een gekozen server staat niet meer in de lijst. Vernieuw de lijst en kies opnieuw.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Het systeem gaf geen willekeurige bytes, dus er is geen sleutel gemaakt. Probeer het opnieuw.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Kies 1 tot {{max}} verschillende servers.",
   "next.posting.refusal.POSTING_DISABLED":
