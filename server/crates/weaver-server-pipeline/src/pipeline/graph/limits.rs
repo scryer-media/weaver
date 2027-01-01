@@ -471,6 +471,17 @@ impl Caps {
         }
     }
 
+    // A run of `node` decodes on with nothing to write: it is held to the
+    // deadline as a write is.
+    pub(crate) fn decodes_on(
+        &mut self,
+        tree: &Tree,
+        node: NodeId,
+    ) -> Result<(), ExtractionFailure> {
+        self.check()?;
+        self.extracting(tree, node)
+    }
+
     // A member of `node` changed. What an object produced is extraction:
     // every such change is refused once the job's decoders have spent the
     // deadline. The posts are not under it.

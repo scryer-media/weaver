@@ -1881,6 +1881,9 @@ impl NamespaceWriter {
             provenance,
         } = emit
         else {
+            if emit == Emit::Pending {
+                return Ok(self.caps.decodes_on(tree, node)?);
+            }
             let mut effects = Vec::new();
             tree.emitted(node, vec![emit], &mut self.placing(builder), &mut effects);
             let speaking = self.run_speaking.replace(node);

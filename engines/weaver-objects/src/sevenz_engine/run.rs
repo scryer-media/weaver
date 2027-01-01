@@ -36,6 +36,11 @@ use weaver_graph::{Budget, Emit, Extraction, MemberId, Provenance, Sink, Volumes
 use crate::engine::Joined;
 use crate::verdict;
 
+// The bytes of entries that are no member a run decodes past before it says
+// so. They reach no one, and the owner stops a run, for its deadline or any
+// other reason, only as the run says something.
+pub(super) const PASSED_SAID_EVERY: u64 = 16 << 20;
+
 pub(crate) struct Run {
     password: Option<String>,
     // Whether something other than this run proved the password: a failure
@@ -88,6 +93,7 @@ impl Extraction for Run {
             announced: 0,
             ended: Vec::new(),
             closed: 0,
+            passed: 0,
             stopped: false,
         };
         let mut in_ram = None;
@@ -197,6 +203,8 @@ struct Walk<'s, 'a> {
     ended: Vec<bool>,
     // Members below this are closed.
     closed: u32,
+    // Bytes of no member decoded since the run last said so.
+    passed: u64,
     stopped: bool,
 }
 
@@ -318,18 +326,22 @@ impl Walk<'_, '_> {
                 file_index,
                 offset,
                 bytes,
-            } => {
-                if let Some(id) = self.id(file_index)
-                    && !bytes.is_empty()
-                {
-                    self.say(Emit::Bytes {
-                        member: self.members[id as usize].id,
-                        offset,
-                        bytes: Bytes::copy_from_slice(bytes).into(),
-                        provenance: Provenance::Fresh,
-                    })?;
+            } => match self.id(file_index) {
+                Some(id) if !bytes.is_empty() => self.say(Emit::Bytes {
+                    member: self.members[id as usize].id,
+                    offset,
+                    bytes: Bytes::copy_from_slice(bytes).into(),
+                    provenance: Provenance::Fresh,
+                })?,
+                Some(_) => {}
+                None => {
+                    self.passed = self.passed.saturating_add(bytes.len() as u64);
+                    if self.passed >= PASSED_SAID_EVERY {
+                        self.passed = 0;
+                        self.say(Emit::Pending)?;
+                    }
                 }
-            }
+            },
             UnorderedEntry::End { file_index } => {
                 if let Some(id) = self.id(file_index) {
                     self.ended[id as usize] = true;

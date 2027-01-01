@@ -418,6 +418,51 @@ fn a_sink_that_says_stop_hears_nothing_more() {
     assert!(matches!(said[1], Said::Bytes(0, _)));
 }
 
+// A link's body reaches no member, however long it decodes to: the run says
+// it is at work as it passes it, and a stop then ends it.
+#[test]
+fn a_long_body_of_no_member_is_heard_of_and_can_be_stopped() {
+    let mut options = Lzma2Options::from_level(1);
+    options.set_dictionary_size(64 << 10);
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    writer.set_content_methods(vec![EncoderConfiguration::from(options)]);
+    let body = vec![0; (2 * run::PASSED_SAID_EVERY + 1) as usize];
+    writer
+        .push_archive_entry(link("link"), Some(Cursor::new(body)))
+        .unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("notes.txt"),
+            Some(Cursor::new(NOTES.to_vec())),
+        )
+        .unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    let heard = |goes_on: bool| {
+        let mut emits = Vec::new();
+        SevenZipEngine::new().start().run(
+            Gate::whole(vec![archive.clone()]),
+            &mut |emit| {
+                let pending = emit == Emit::Pending;
+                emits.push(emit);
+                goes_on || !pending
+            },
+            weaver_graph::Budget::default(),
+        );
+        emits
+    };
+    let mut whole = heard(true);
+    whole.retain(|emit| *emit != Emit::Pending);
+    assert_eq!(
+        said(&whole),
+        [
+            Said::Member(0, "notes.txt".into(), Some(NOTES.len() as u64)),
+            Said::Bytes(0, NOTES.to_vec()),
+            Said::Closed(0),
+        ]
+    );
+    assert_eq!(heard(false), [Emit::Pending]);
+}
+
 // A 7z is one file: no name numbers a piece of it, and a copy of the file
 // is the file when its signature header measures the same container.
 #[test]

@@ -4162,8 +4162,23 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
         let _waiting = decoding.wait();
         tokio::time::advance(past).await;
     }
+    // A run that decodes on and writes nothing is held to it too.
+    let (inner, _) = job.tree.child_of(NodeId::ROOT, store).expect("the archive");
+    let decodes_on = |job: &mut Job| {
+        let mut build = job.build();
+        job.writer.said(
+            &mut job.tree,
+            &mut build,
+            &Source,
+            inner,
+            Emit::Pending,
+            &mut job.out,
+        )
+    };
+    assert!(decodes_on(&mut job).is_ok());
     tokio::time::advance(past).await;
     drop(decoding);
+    assert!(decodes_on(&mut job).is_err());
     let mut build = job.build();
     let refused = job.writer.deliver(
         &mut job.tree,
