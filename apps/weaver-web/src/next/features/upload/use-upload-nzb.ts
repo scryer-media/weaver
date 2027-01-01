@@ -35,6 +35,7 @@ import {
 import {
   submissionStatusIsDurable,
   type DuplicateSubmissionStatus,
+  type SemanticCandidateState,
 } from "@/next/features/duplicates/duplicate-presentation";
 
 const NO_CATEGORY_VALUE = "__none__";
@@ -165,7 +166,7 @@ export type UploadNzbEntry = {
   semanticDuplicate?: {
     groupId: number;
     score: number;
-    state: string;
+    state: SemanticCandidateState;
     supersededJobId?: number | null;
   };
 };
@@ -215,7 +216,7 @@ type SubmitStagedNzbsResponse = {
         semanticDuplicate?: {
           groupId: number;
           score: number;
-          state: string;
+          state: SemanticCandidateState;
           supersededJobId?: number | null;
         } | null;
         error?: string | null;

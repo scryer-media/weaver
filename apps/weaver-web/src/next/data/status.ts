@@ -100,4 +100,4 @@ export function statusDetail(
 }
 
 export { diskDetail, diskShort } from "./disk-detail";
-export { eventTone } from "./event-tone";
+export { eventTone, type EventKind } from "./event-tone";

@@ -116,13 +116,6 @@ export const JOB_STATUS_LABEL_ORDER = [
 
 export type JobStatusMetricLabel = (typeof JOB_STATUS_LABEL_ORDER)[number];
 
-export interface MetricsJobStatusRow {
-  status: string;
-  label: string;
-  count: number;
-  color: string;
-}
-
 export const JOB_STATUS_COLORS: Record<JobStatusMetricLabel, string> = {
   queued: "#14b8a6",
   downloading: "#0ea5e9",
@@ -137,36 +130,6 @@ export const JOB_STATUS_COLORS: Record<JobStatusMetricLabel, string> = {
   failed: "#ef4444",
   complete: "#22c55e",
 };
-
-const LIVE_JOB_STATUS_TO_METRIC_LABEL: Record<string, JobStatusMetricLabel> = {
-  QUEUED: "queued",
-  DOWNLOADING: "downloading",
-  PAUSED: "paused",
-  CHECKING: "checking",
-  VERIFYING: "verifying",
-  QUEUED_REPAIR: "queued_repair",
-  REPAIRING: "repairing",
-  QUEUED_EXTRACT: "queued_extract",
-  EXTRACTING: "extracting",
-  MOVING: "moving",
-  SENDING: "moving",
-  FAILED: "failed",
-  COMPLETE: "complete",
-};
-
-export function jobStatusMetricLabelFromLiveStatus(
-  status: string,
-): JobStatusMetricLabel | null {
-  return LIVE_JOB_STATUS_TO_METRIC_LABEL[status] ?? null;
-}
-
-export function humanizeJobStatusLabel(status: string): string {
-  return status
-    .toLowerCase()
-    .split("_")
-    .map((part) => part.charAt(0).toUpperCase() + part.slice(1))
-    .join(" ");
-}
 
 export const COUNTER_HISTORY_METRIC_NAMES = [
   "weaver_pipeline_bytes_downloaded_total",

@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
+import type { JobStatus } from "@/lib/status-tokens";
 import { knownLabel } from "../i18n/labels.ts";
 import type { WaterfallSegment, WaterfallStage } from "../components/Waterfall";
 import { formatClockSeconds, formatSpan } from "./format";
@@ -61,7 +62,7 @@ export interface ExtractionGroup {
 export interface JobTimelineData {
   startedAt: number;
   endedAt: number | null;
-  outcome: string;
+  outcome: JobStatus | "QUEUED_POST_PROCESSING";
   lanes: TimelineLane[];
   extractionGroups?: ExtractionGroup[] | null;
 }
