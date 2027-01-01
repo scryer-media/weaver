@@ -903,7 +903,10 @@ fn a_resumed_job_asks_each_owed_check_of_the_server_that_took_the_article() {
             gate_offers: HashSet::from([1, 2]),
             ..Script::default()
         },
-        Script::default(),
+        Script {
+            gate_offers: HashSet::from([1, 2]),
+            ..Script::default()
+        },
     );
     let harness = Harness::with(first, client);
     let mut job = job(&files, 4);
@@ -943,6 +946,11 @@ fn a_resumed_job_asks_each_owed_check_of_the_server_that_took_the_article() {
             harness.clock.finish();
             result
         });
+        // The second server takes nothing until the first holds two offers,
+        // and the first holds them until the second has taken the rest, so
+        // both take articles however the lanes' threads are scheduled.
+        drop(harness.server.wait_until(|state| state.offers() == 2));
+        second.open_gate();
         drop(second.wait_until(|state| state.articles().len() == 6));
         harness.server.open_gate();
         loop {
