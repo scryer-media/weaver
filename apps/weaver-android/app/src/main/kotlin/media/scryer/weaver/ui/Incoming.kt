@@ -15,6 +15,8 @@ import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.ByteBudget
 import media.scryer.weaver.core.FileNames
 import media.scryer.weaver.core.OpenItem
+import media.scryer.weaver.core.SenderStoppedException
+import media.scryer.weaver.core.SenderWatch
 import media.scryer.weaver.core.TooLargeException
 
 /** NZBs, torrents and magnet links handed to the app by other apps. */
@@ -24,8 +26,13 @@ object Incoming {
         data class Content(val uri: Uri, val mimeType: String?) : Source
     }
 
+    /** Why a hand-over was read no further. The files read before that are kept. */
+    enum class Ending { ALL_READ, TOO_LARGE, SENDER_STOPPED }
+
     /** [refused] counts files of a kind Weaver does not take; [unreadable] those it could not open. */
-    data class Outcome(val items: List<OpenItem>, val refused: Int, val unreadable: Int, val tooLarge: Boolean)
+    data class Outcome(val items: List<OpenItem>, val refused: Int, val unreadable: Int, val ending: Ending)
+
+    private val senderWatch = SenderWatch()
 
     /** What the intent offers, validated; empty when it offers nothing this app takes. */
     fun sources(intent: Intent, ownAuthority: String): List<Source> {
@@ -74,7 +81,9 @@ object Incoming {
                     try {
                         readFile(context.contentResolver, source, budget)?.let { items += it } ?: refused++
                     } catch (_: TooLargeException) {
-                        return Outcome(items, refused + 1, unreadable, tooLarge = true)
+                        return Outcome(items, refused + 1, unreadable, Ending.TOO_LARGE)
+                    } catch (_: SenderStoppedException) {
+                        return Outcome(items, refused, unreadable + 1, Ending.SENDER_STOPPED)
                     } catch (_: FileNotFoundException) {
                         unreadable++
                     } catch (_: IOException) {
@@ -87,7 +96,7 @@ object Incoming {
                 }
             }
         }
-        return Outcome(items, refused, unreadable, tooLarge = false)
+        return Outcome(items, refused, unreadable, Ending.ALL_READ)
     }
 
     private fun readFile(resolver: ContentResolver, source: Source.Content, budget: ByteBudget): OpenItem.File? {
@@ -105,7 +114,7 @@ object Incoming {
         val mime = source.mimeType ?: resolver.getType(source.uri)
         val name = FileNames.clean(displayName ?: source.uri.lastPathSegment, "download")
         val kind = FileNames.kindOf(name, mime) ?: return null
-        val bytes = resolver.openInputStream(source.uri)?.use { budget.read(it) } ?: return null
+        val bytes = resolver.openInputStream(source.uri)?.use { senderWatch.reading(it, budget::read) } ?: return null
         if (bytes.isEmpty() || !FileNames.looksLike(kind, bytes)) return null
         return OpenItem.File(FileNames.withExtension(name, kind), bytes)
     }
