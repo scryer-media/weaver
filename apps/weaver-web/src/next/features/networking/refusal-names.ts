@@ -5,7 +5,7 @@ import { useCallback } from "react";
 import { useClient } from "urql";
 import { ROUTE_NAMES_QUERY } from "@/graphql/dns";
 import { useTranslate } from "@/lib/context/translate-context";
-import { keyKind } from "@/lib/networking";
+import type { ConsumerKind } from "@/lib/networking";
 import {
   refusalMessage,
   refusalNamesSomething,
@@ -14,11 +14,24 @@ import {
 import { consumerName } from "./data";
 
 type RouteNames = {
-  networkFlow: { consumers: { key: string; name: string }[] | null } | null;
+  networkFlow: {
+    consumers: { key: string; name: string; kind: ConsumerKind }[] | null;
+  } | null;
   servers: { id: number; host: string }[];
   rssFeeds: { id: number; name: string }[];
   proxyProfiles: { id: number; name: string }[];
 };
+
+/**
+ * The routes named by what they are, which the flow may not list yet. A
+ * refusal says only their key.
+ */
+const STANDING_ROUTES: ReadonlyMap<string, ConsumerKind> = new Map([
+  ["outbound", "OUTBOUND"],
+  ["sign-in", "SIGN_IN"],
+  ["cross_seed_search", "CROSS_SEED_SEARCH"],
+  ["torrent:default", "TORRENT_DEFAULT"],
+]);
 
 /**
  * The sentence for a refusal, on a page that does not hold the routes or
@@ -38,15 +51,20 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
           { requestPolicy: "network-only" },
         )
         .toPromise();
-      const routes = new Map<string, string>([
+      const routes = new Map<string, { kind: ConsumerKind; name: string }>([
         ...(names?.servers ?? []).map(
-          (server) => [`server:${server.id}`, server.host] as const,
+          (server) =>
+            [
+              `server:${server.id}`,
+              { kind: "SERVER", name: server.host },
+            ] as const,
         ),
         ...(names?.rssFeeds ?? []).map(
-          (feed) => [`rss:${feed.id}`, feed.name] as const,
+          (feed) =>
+            [`rss:${feed.id}`, { kind: "RSS", name: feed.name }] as const,
         ),
         ...(names?.networkFlow?.consumers ?? []).map(
-          (consumer) => [consumer.key, consumer.name] as const,
+          (consumer) => [consumer.key, consumer] as const,
         ),
       ]);
       const proxies = new Map(
@@ -56,17 +74,14 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
       );
       return refusalMessage(t, failed, {
         route: (key) => {
-          const kind = keyKind(key);
-          const name = routes.get(key);
-          if (name !== undefined)
-            return kind === null ? name : consumerName(t, kind, name);
-          // Default outbound, the sign-in provider, the cross-seed search and the torrent default are named by what they are; any other route with no name is gone.
-          return kind === "OUTBOUND" ||
-            kind === "SIGN_IN" ||
-            kind === "CROSS_SEED_SEARCH" ||
-            kind === "TORRENT_DEFAULT"
-            ? consumerName(t, kind, key)
-            : t("next.networking.deletedRoute");
+          const route = routes.get(key);
+          if (route !== undefined)
+            return consumerName(t, route.kind, route.name);
+          // Any other route with no name is gone.
+          const standing = STANDING_ROUTES.get(key);
+          return standing === undefined
+            ? t("next.networking.deletedRoute")
+            : consumerName(t, standing, key);
         },
         proxy: (id) => proxies.get(id),
       });

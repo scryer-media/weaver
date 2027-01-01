@@ -248,39 +248,6 @@ export function mayReachI2p(kind: ConsumerKind): boolean {
 /** Whether a consumer is there for torrents alone: their traffic, or the search for cross-seeds. */
 export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
   isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";
-/**
- * What owns the route a key names, as a refusal's values name one; null for a
- * key of no kind this page knows.
- */
-export function keyKind(key: string): ConsumerKind | null {
-  switch (key) {
-    case "outbound":
-      return "OUTBOUND";
-    case "sign-in":
-      return "SIGN_IN";
-    case "cross_seed_search":
-      return "CROSS_SEED_SEARCH";
-    case "share-discovery":
-      return "SHARE_DISCOVERY";
-    case "torrent:default":
-      return "TORRENT_DEFAULT";
-    case "i2p_browsing":
-      return "I2P_BROWSING";
-  }
-  for (const [prefix, kind] of KEY_PREFIXES) {
-    if (key.startsWith(prefix)) return kind;
-  }
-  return null;
-}
-/** What a key with an id starts with, by what it names. */
-const KEY_PREFIXES: readonly (readonly [string, ConsumerKind])[] = [
-  ["server:", "SERVER"],
-  ["post:", "SERVER_POSTING"],
-  ["rss:", "RSS"],
-  ["share:", "SHARE"],
-  ["torrent:category:", "TORRENT_CATEGORY"],
-  ["torrent:tracker:", "TORRENT_TRACKER"],
-];
 export const directLeg = (): Leg => ({
   egressId: 0,
   weight: 100,
