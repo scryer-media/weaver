@@ -780,6 +780,25 @@ mod tests {
         .await;
     }
 
+    // 0215: a proxy a key was registered for before it keeps its row, with
+    // the DNS servers that key came with not known.
+    #[tokio::test]
+    async fn postgres_0215_a_proxy_registered_before_it_keeps_its_row_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::registered_dns_servers_v215::{
+            PROXY, a_proxy_before_it_has_none_known,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 214, |pool| async move {
+                sqlx::raw_sql(PROXY).execute(&pool).await.unwrap();
+            })
+            .await;
+            a_proxy_before_it_has_none_known(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0214: a failed poll stored without its cause takes the code of one not
     // known.
     #[tokio::test]
@@ -799,17 +818,17 @@ mod tests {
         .await;
     }
 
-    // 0215: the script runs of rules that have not begun are held once each, and
+    // 0216: the script runs of rules that have not begun are held once each, and
     // go with their rule.
     #[tokio::test]
-    async fn postgres_0215_holds_the_script_runs_of_rules_when_configured() {
+    async fn postgres_0216_holds_the_script_runs_of_rules_when_configured() {
         use crate::persistence::sql_runtime::StoreDatastore;
-        use crate::schema_migrations::rule_script_runs_v215::{
+        use crate::schema_migrations::rule_script_runs_v216::{
             RULES, runs_are_held_once_and_go_with_their_rule,
         };
 
         in_scoped_schema(|pool| async move {
-            upgrade_from(&pool, 214, |pool| async move {
+            upgrade_from(&pool, 215, |pool| async move {
                 sqlx::raw_sql(RULES).execute(&pool).await.unwrap();
             })
             .await;
@@ -818,17 +837,17 @@ mod tests {
         .await;
     }
 
-    // 0217: a torrent's row and a history row take where their folder leads, and
+    // 0218: a torrent's row and a history row take where their folder leads, and
     // those from before have none.
     #[tokio::test]
-    async fn postgres_0217_records_where_a_torrents_folder_leads_when_configured() {
+    async fn postgres_0218_records_where_a_torrents_folder_leads_when_configured() {
         use crate::persistence::sql_runtime::StoreDatastore;
-        use crate::schema_migrations::torrent_resolved_folder_v217::{
+        use crate::schema_migrations::torrent_resolved_folder_v218::{
             earlier_rows_have_no_folder_recorded, rows,
         };
 
         in_scoped_schema(|pool| async move {
-            upgrade_from(&pool, 216, |pool| async move {
+            upgrade_from(&pool, 217, |pool| async move {
                 let rows = rows("'\\x0707070707070707070707070707070707070707'::bytea");
                 sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
                     .execute(&pool)

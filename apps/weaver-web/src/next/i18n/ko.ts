@@ -1271,7 +1271,13 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint가 host:port 형식이 아닙니다.",
   "next.proxies.configBadNumber": "{{key}}은(는) 숫자가 아닙니다.",
   "next.proxies.removeBody":
-    "이 프록시를 거치던 연결은 다음 경로로 넘어가며, 허용된 경우 직접 연결을 사용합니다.",
+    "프록시와 저장된 자격 증명을 삭제합니다. 아직 사용하는 곳이 있으면 대신 사용할 것을 고릅니다.",
+  "next.proxies.useInstead": "대신 사용",
+  "next.proxies.chooseInstead": "프록시 선택",
+  "next.proxies.takeOut": "없음: 빼기만 하기",
+  "next.proxies.noOther": "다른 프록시 없음",
+  "next.proxies.inUseByBoth":
+    "아직 사용 중: {{routes}}. 풀에도 속해 있음: {{pools}}.",
   "next.proxies.forgetKey": "키 지우기",
   "next.proxies.forgetBody":
     "다음 연결은 호스트가 제시하는 어떤 키든 신뢰합니다. 호스트를 다시 구축한 것을 알고 있을 때만 실행하세요.",
@@ -2492,9 +2498,10 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "이 프록시가 다른 곳에서 변경되었습니다. 다시 열고 다시 시도하세요.",
   "next.refusal.PROXY_NOT_FOUND": "이 프록시는 더 이상 존재하지 않습니다.",
-  "next.refusal.PROXY_IN_POOL":
-    "이 프록시는 풀에 속해 있습니다. 먼저 풀에서 제거하세요.",
-  "next.refusal.PROXY_IN_USE": "아직 이 프록시를 사용하는 경로가 있습니다.",
+  "next.refusal.PROXY_IN_POOL": "아직 풀에 속해 있음: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "아직 사용 중: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "다음 경로에 프록시가 남지 않습니다: {{routes}}. 대신 사용할 프록시를 고르거나 먼저 경로를 변경하세요.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "호스트 키는 SSH 프록시에만 있습니다.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "속도 테스트 {{runId}}이(가) 아직 실행 중입니다.",
@@ -3720,6 +3727,10 @@ export const nextKo: LocaleDictionary = {
     "이 계정은 먼저 다시 로그인해야 합니다.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "이 공급자는 계정의 이메일과 비밀번호가 필요합니다.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "이 공급자는 계정의 WireGuard 구성이 필요합니다.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "이 공급자는 WireGuard 구성을 받지 않습니다. Weaver가 자체 키를 등록합니다.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "지원하지 않는 공급자입니다.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "이 공급자는 로그인이 없습니다.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3764,6 +3775,10 @@ export const nextKo: LocaleDictionary = {
     "인증 토큰과 인증 방법은 함께 입력해야 합니다.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "선택한 서버가 더 이상 목록에 없습니다. 목록을 새로 고치고 다시 선택하세요.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "시스템이 난수 바이트를 제공하지 않아 키를 만들지 못했습니다. 다시 시도하세요.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "서버 목록에 제공업체의 유효한 서명이 없어 사용하지 않았습니다.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "서로 다른 서버를 1~{{max}}개 선택하세요.",
   "next.posting.refusal.POSTING_DISABLED":

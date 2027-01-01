@@ -137,10 +137,19 @@ pub enum NetworkRefusal {
     ProxyRevisionChanged,
     ProxyGone,
     ProxyNotFound,
+    // What still uses a proxy whose delete was refused: every pool it is a
+    // member of, and every route that names it.
     ProxyInPool {
-        pool: u32,
+        pools: Vec<u32>,
+        routes: Vec<Consumer>,
     },
-    ProxyInUse(Consumer),
+    ProxyInUse {
+        routes: Vec<Consumer>,
+    },
+    // Taking a deleted proxy out would leave these routes with none.
+    ProxyLastOnRoute {
+        routes: Vec<Consumer>,
+    },
     // The feed cannot go while this webhook is sent on its route.
     FeedRouteInUse {
         webhook: String,
@@ -407,7 +416,8 @@ impl NetworkRefusal {
             Self::ProxyRevisionChanged => NetworkRefusalCode::ProxyRevisionChanged,
             Self::ProxyGone | Self::ProxyNotFound => NetworkRefusalCode::ProxyNotFound,
             Self::ProxyInPool { .. } => NetworkRefusalCode::ProxyInPool,
-            Self::ProxyInUse(_) => NetworkRefusalCode::ProxyInUse,
+            Self::ProxyInUse { .. } => NetworkRefusalCode::ProxyInUse,
+            Self::ProxyLastOnRoute { .. } => NetworkRefusalCode::ProxyLastOnRoute,
             Self::FeedRouteInUse { .. } => NetworkRefusalCode::FeedRouteInUse,
             Self::ProxyHostKeyNotSsh => NetworkRefusalCode::ProxyHostKeyNotSsh,
 
@@ -483,7 +493,6 @@ impl NetworkRefusal {
             Self::EgressInUse(holder)
             | Self::PoolInUse(holder)
             | Self::PoolInUseEmpty(holder)
-            | Self::ProxyInUse(holder)
             | Self::RouteI2pTorrentOnly(holder) => weaver_json::json!({ "consumer": holder.key() }),
             Self::FeedRouteInUse { webhook } => weaver_json::json!({ "webhook": webhook }),
             Self::ProxyI2pQuantityRange => weaver_json::json!({
@@ -498,7 +507,17 @@ impl NetworkRefusal {
                 "min": super::I2pTunnels::VARIANCE.start(),
                 "max": super::I2pTunnels::VARIANCE.end(),
             }),
-            Self::ProxyInPool { pool } => weaver_json::json!({ "poolId": pool }),
+            // `poolId` and `consumer` name the first of each, as before a
+            // refusal named them all.
+            Self::ProxyInPool { pools, routes } => weaver_json::json!({
+                "poolId": pools.first(),
+                "pools": pools,
+                "routes": keys(routes),
+            }),
+            Self::ProxyInUse { routes } => weaver_json::json!({
+                "consumer": routes.first().map(|route| route.key()),
+                "routes": keys(routes),
+            }),
             Self::DnsListInUse { profiles } => weaver_json::json!({ "profiles": profiles }),
             Self::ProxyDnsUrlSecretUnknown { name: Some(name) }
             | Self::ProxyDnsUrlSecretInvalid { name } => weaver_json::json!({ "name": name }),
@@ -511,14 +530,14 @@ impl NetworkRefusal {
                     super::DnsProfileKind::ProxyName => "PROXY_NAME",
                 },
             }),
-            Self::DnsProfileNeedsProxy { routes } | Self::DnsProfileNeedsWireGuard { routes } => {
-                weaver_json::json!({
-                    "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
-                })
+            Self::DnsProfileNeedsProxy { routes }
+            | Self::DnsProfileNeedsWireGuard { routes }
+            | Self::ProxyLastOnRoute { routes } => {
+                weaver_json::json!({ "routes": keys(routes) })
             }
             Self::DnsProfileNeedsTunnelDns { proxies, routes } => weaver_json::json!({
                 "proxies": proxies,
-                "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
+                "routes": keys(routes),
             }),
             _ => return weaver_json::Map::new(),
         };
@@ -713,14 +732,31 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyRevisionChanged => "proxy revision changed",
             Self::ProxyGone => "proxy no longer exists",
             Self::ProxyNotFound => "proxy not found",
-            Self::ProxyInPool { pool } => {
+            Self::ProxyInPool { pools, routes } => {
+                let mut users: Vec<String> =
+                    pools.iter().map(|pool| format!("pool {pool}")).collect();
+                if !routes.is_empty() {
+                    users.push(RouteHolders(routes).to_string());
+                }
                 return write!(
                     f,
-                    "proxy belongs to pool {pool}; remove it from the pool first"
+                    "proxy is used by {}; replace it there or take it out first",
+                    users.join(", ")
                 );
             }
-            Self::ProxyInUse(holder) => {
-                return write!(f, "proxy is used by {}", RouteHolder(*holder));
+            Self::ProxyInUse { routes } => {
+                return write!(
+                    f,
+                    "proxy is used by {}; replace it there or take it out first",
+                    RouteHolders(routes)
+                );
+            }
+            Self::ProxyLastOnRoute { routes } => {
+                return write!(
+                    f,
+                    "taking the proxy out would leave no proxy for {}; choose one to replace it",
+                    RouteHolders(routes)
+                );
             }
             Self::FeedRouteInUse { webhook } => {
                 return write!(f, "the feed's route is used by webhook {webhook}");
@@ -869,6 +905,10 @@ impl std::fmt::Display for NetworkRefusal {
 }
 
 impl std::error::Error for NetworkRefusal {}
+
+fn keys(routes: &[Consumer]) -> Vec<String> {
+    routes.iter().map(|route| route.key()).collect()
+}
 
 // The owner of a route, as a refusal names it.
 struct RouteHolder(Consumer);

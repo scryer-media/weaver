@@ -7,7 +7,6 @@ import { torrentsAvailable } from "@/next/data/torrents-shown";
 import { useTorrentsState } from "@/next/data/use-torrents-shown";
 import { useMutation, useQuery } from "urql";
 import {
-  DELETE_PROXY_MUTATION,
   I2P_SUPPORT_QUERY,
   PROXY_PROFILES_QUERY,
   RESET_PROXY_TRUST_MUTATION,
@@ -55,7 +54,6 @@ import {
 } from "@/lib/dns";
 import { settingsIds, testIds } from "@/next/testids";
 import { cn } from "@/lib/utils";
-import { useNamedRefusal } from "../../../features/networking/refusal-names";
 import { I2pFirstEnableDialog } from "../../../features/networking/I2pFirstEnable";
 import { useSaveProxy } from "../../../features/networking/save-proxy";
 import { TestViaDialog } from "../../../features/networking/TestViaDialog";
@@ -90,6 +88,7 @@ import {
   type FieldSpec,
   type SettingsBlock,
 } from "../framework";
+import { RemoveProxyDialog } from "./RemoveProxyDialog";
 import {
   PROVIDER_ACCOUNTS_BLOCK,
   VpnServerPicker,
@@ -224,11 +223,6 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
   const openRouter = useOpenRouter();
   const [testingId, setTestingId] = useState<number | null>(null);
   const [removing, setRemoving] = useState<ProxyProfile | null>(null);
-  const [removeError, setRemoveError] = useState<string | null>(null);
-  const [{ fetching: removeBusy }, deleteProxy] = useMutation(
-    DELETE_PROXY_MUTATION,
-  );
-  const namedRefusal = useNamedRefusal();
   const { origins, reload: reloadOrigins } = useProxyOrigins();
   const changed = () => {
     void reexecute({ requestPolicy: "network-only" });
@@ -431,6 +425,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           key={editingId}
           id={editingId}
           profile={editing}
+          profiles={profiles}
           origin={
             typeof editingId === "number" ? origins.get(editingId) : undefined
           }
@@ -462,43 +457,18 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
         />
       )}
 
-      <ConfirmDialog
-        open={removing !== null}
-        title={t("next.proxies.remove")}
-        note={removing?.name}
-        busy={removeBusy}
-        confirmLabel={t("next.proxies.remove")}
-        body={
-          <>
-            {t("next.proxies.removeBody")}
-            {removeError === null ? null : (
-              <span
-                role="alert"
-                className="mt-3 block text-[12.5px] text-wv-error-text"
-              >
-                {removeError}
-              </span>
-            )}
-          </>
-        }
-        onConfirm={() => {
-          if (removing) {
-            void deleteProxy({ id: removing.id }).then(async (result) => {
-              if (result.error) {
-                setRemoveError(await namedRefusal(result.error));
-                return;
-              }
-              setRemoving(null);
-              setRemoveError(null);
-              changed();
-            });
-          }
-        }}
-        onDismiss={() => {
-          setRemoving(null);
-          setRemoveError(null);
-        }}
-      />
+      {removing === null ? null : (
+        <RemoveProxyDialog
+          key={removing.id}
+          profile={removing}
+          profiles={profiles}
+          onClose={() => setRemoving(null)}
+          onRemoved={() => {
+            setRemoving(null);
+            changed();
+          }}
+        />
+      )}
     </>
   );
 }
@@ -527,6 +497,7 @@ export function ProxyEditorFor({
     <ProxyEditor
       id={id}
       profile={profile}
+      profiles={data?.proxyProfiles ?? []}
       origin={origins.get(id)}
       onClose={onClose}
       onBuiltIn={() => {
@@ -548,6 +519,7 @@ export function ProxyEditorFor({
 export function ProxyEditor({
   id: editingId,
   profile: editing,
+  profiles,
   origin,
   onClose,
   onChanged,
@@ -558,6 +530,8 @@ export function ProxyEditor({
   id: number | "new";
   /** The stored profile, or null for a proxy that has not been saved yet. */
   profile: ProxyProfile | null;
+  /** Every saved proxy, which a removed one may be replaced from. */
+  profiles: ProxyProfile[];
   /** The linked account and server the proxy was made from, if it was. */
   origin?: ProxyOrigin;
   onClose: () => void;
@@ -571,7 +545,6 @@ export function ProxyEditor({
 }) {
   const t = useTranslate();
   const saveProxy = useSaveProxy();
-  const [, deleteProxy] = useMutation(DELETE_PROXY_MUTATION);
   const [, resetTrust] = useMutation(RESET_PROXY_TRUST_MUTATION);
   const dnsChoices = useProxyNameProfiles();
   // Only a new proxy can be made from a linked account's servers.
@@ -1419,24 +1392,18 @@ export function ProxyEditor({
         }
       />
 
-      <ConfirmDialog
-        open={confirmRemove !== null}
-        title={t("next.proxies.remove")}
-        note={confirmRemove?.name}
-        busy={busy}
-        confirmLabel={t("next.proxies.remove")}
-        body={t("next.proxies.removeBody")}
-        onConfirm={() => {
-          if (confirmRemove) {
-            void deleteProxy({ id: confirmRemove.id }).then(() => {
-              setConfirmRemove(null);
-              onClose();
-              onChanged();
-            });
-          }
-        }}
-        onDismiss={() => setConfirmRemove(null)}
-      />
+      {confirmRemove === null ? null : (
+        <RemoveProxyDialog
+          profile={confirmRemove}
+          profiles={profiles}
+          onClose={() => setConfirmRemove(null)}
+          onRemoved={() => {
+            setConfirmRemove(null);
+            onClose();
+            onChanged();
+          }}
+        />
+      )}
 
       {firstEnable ? (
         <I2pFirstEnableDialog

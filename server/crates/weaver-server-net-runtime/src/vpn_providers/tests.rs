@@ -27,6 +27,7 @@ fn a_filter_the_provider_does_not_declare_is_refused() {
         id: BuiltinProvider::Mullvad,
         name: "Test",
         sign_in: SignInKind::None,
+        tunnel: TunnelSource::Configuration,
         filters: &[ServerFilterKind::Country],
         wireguard: WireGuardDefaults {
             port: 51820,

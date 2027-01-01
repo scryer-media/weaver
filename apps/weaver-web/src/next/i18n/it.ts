@@ -1312,7 +1312,13 @@ export const nextIt: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint non è host:porta.",
   "next.proxies.configBadNumber": "{{key}} non è un numero.",
   "next.proxies.removeBody":
-    "Tutto ciò che passa per questo proxy ripiega sulla rotta successiva, o su una connessione diretta se consentita.",
+    "Il proxy e le sue credenziali salvate vengono eliminati. Se qualcosa lo usa ancora, scegli cosa usare al suo posto.",
+  "next.proxies.useInstead": "Usa al suo posto",
+  "next.proxies.chooseInstead": "Scegli un proxy",
+  "next.proxies.takeOut": "Niente: toglilo e basta",
+  "next.proxies.noOther": "Nessun altro proxy",
+  "next.proxies.inUseByBoth":
+    "Ancora usato da: {{routes}}. È anche in un pool: {{pools}}.",
   "next.proxies.forgetKey": "Dimentica chiave",
   "next.proxies.forgetBody":
     "La prossima connessione si fiderà di qualunque chiave presenti l'host. Fallo solo se sai che l'host è stato ricostruito.",
@@ -2586,9 +2592,10 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Questo proxy è stato modificato altrove. Riaprilo e riprova.",
   "next.refusal.PROXY_NOT_FOUND": "Questo proxy non esiste più.",
-  "next.refusal.PROXY_IN_POOL":
-    "Questo proxy è in un pool. Rimuovilo prima dal pool.",
-  "next.refusal.PROXY_IN_USE": "Un percorso usa ancora questo proxy.",
+  "next.refusal.PROXY_IN_POOL": "Ancora in un pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ancora usato da: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Resterebbe senza proxy: {{routes}}. Scegli un proxy da usare al suo posto o modifica prima la rotta.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Solo i proxy SSH hanno una chiave host.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3862,6 +3869,10 @@ export const nextIt: LocaleDictionary = {
     "L'account deve prima accedere di nuovo.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Questo provider richiede email e password dell'account.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Questo provider richiede una configurazione WireGuard dell'account.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Questo provider non accetta una configurazione WireGuard. Weaver registra le proprie chiavi.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Questo provider non è supportato.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Questo provider non prevede un accesso.",
@@ -3909,6 +3920,10 @@ export const nextIt: LocaleDictionary = {
     "Il token e il metodo di verifica vanno insieme.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Un server scelto non è più in elenco. Aggiorna l'elenco e scegli di nuovo.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Il sistema non ha fornito byte casuali, quindi non è stata creata alcuna chiave. Riprova.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "L'elenco dei server non ha una firma valida del provider, quindi non è stato usato.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Scegli tra 1 e {{max}} server diversi.",
   "next.posting.refusal.POSTING_DISABLED":

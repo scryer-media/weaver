@@ -158,6 +158,7 @@ impl ProxyProfileInput {
                 .dns_profile_id
                 .or(existing.map(|p| p.dns_profile_id))
                 .unwrap_or(proxies::SYSTEM_DNS_PROFILE_ID),
+            registered_dns_servers: existing.and_then(|p| p.registered_dns_servers.clone()),
             secrets,
         };
         profile.revision = profile.saved_revision(existing).ok_or_else(|| {
@@ -358,13 +359,39 @@ impl ProfilesMutation {
         }
         Ok(profile.into())
     }
+    // Refused while a pool or a route still uses the proxy, naming them all,
+    // unless the caller says what becomes of them: `replaceWith` puts another
+    // proxy in its place, and `takeOut` takes it out of each. Neither changes
+    // whether a route may go direct, and neither leaves a route with no proxy.
     #[graphql(guard = "AdminGuard")]
-    async fn delete_proxy_profile(&self, ctx: &Context<'_>, id: u32) -> Result<bool> {
+    async fn delete_proxy_profile(
+        &self,
+        ctx: &Context<'_>,
+        id: u32,
+        replace_with: Option<u32>,
+        #[graphql(default = false)] take_out: bool,
+    ) -> Result<bool> {
+        let removal = match (replace_with, take_out) {
+            (Some(_), true) => {
+                return Err(weaver_server_api_core::auth::graphql_error(
+                    RefusalCode::InvalidInput,
+                    "replaceWith and takeOut cannot be given together",
+                ));
+            }
+            (Some(with), false) => proxies::ProxyRemoval::Replaced(with),
+            (None, true) => proxies::ProxyRemoval::TakenOut,
+            (None, false) => proxies::ProxyRemoval::Refused,
+        };
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_db("proxies.delete", move || db.delete_proxy_profile(id)).await?;
-        refresh_profile(ctx, id).await?;
+        let moved = spawn_blocking_db("proxies.delete", move || {
+            db.remove_proxy_profile(id, removal)
+        })
+        .await?;
+        // The reload ends each usenet connection that went through the proxy,
+        // and its server dials its route as it is now.
+        crate::networking::routes_saved(ctx, &moved).await?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]

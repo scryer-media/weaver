@@ -42,7 +42,6 @@ import {
   Select,
 } from "../../components/controls";
 import { EM_DASH, splitBytes, splitSpeed } from "../../data/format";
-import { knownLabel } from "../../i18n/labels";
 import { useNextDataSelector } from "../../data/next-data";
 import { usePasswordCheck } from "../PasswordCheckDialog";
 import { secretTextProblem } from "../secrets/refusal";

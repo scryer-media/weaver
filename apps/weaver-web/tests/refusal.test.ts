@@ -11,7 +11,7 @@ import {
   refusalCodeOf,
   refusalKey,
   refusalMessage,
-  refusalNamesSomething,
+  refusalNamesNeeded,
 } from "../src/lib/refusal.ts";
 import { nextEn } from "../src/next/i18n/en.ts";
 import { serverCodes } from "./refusal-codes.ts";
@@ -142,16 +142,9 @@ test("a refusal that names routes by key reads with their names, and a key with 
     },
   });
   const names: Record<string, string> = { "server:3": "news.example.com" };
-  assert.equal(refusalNamesSomething(refused), true);
   assert.equal(
     refusalMessage(english, refused, { route: (key) => names[key] ?? key }),
     "These routes still follow this profile: news.example.com, rss:9. Choose another profile for them first.",
-  );
-  assert.equal(
-    refusalNamesSomething(
-      failed({ message: "x", extensions: { code: "X", params: { limit: 2 } } }),
-    ),
-    false,
   );
 });
 
@@ -164,7 +157,6 @@ test("a profile in use names the proxies that find their address with it, with o
       params: { routes: [], proxies: [7, 9] },
     },
   });
-  assert.equal(refusalNamesSomething(byProxies), true);
   assert.equal(
     refusalMessage(english, byProxies, { proxy }),
     "These proxies still use this profile to find their address: Relay, Proxy #9. Choose another profile for them first.",
@@ -194,7 +186,6 @@ test("a refusal that names proxies by id reads with their names, and an unknown 
     route: () => "news.example.com",
     proxy: (id: number) => (id === 4 ? "Mullvad" : undefined),
   };
-  assert.equal(refusalNamesSomething(silent), true);
   assert.equal(
     refusalMessage(english, silent, names),
     "These routes have the proxy answer DNS: news.example.com. These WireGuard proxies on them list no DNS servers for their tunnel: Mullvad, Proxy #7. Add the tunnel's DNS servers to each, or choose another profile.",
@@ -357,6 +348,60 @@ test("every kind of speed test failure but OTHER has a sentence here", () => {
     .filter((key) => key.startsWith(failureKey("")))
     .map((key) => key.slice(failureKey("").length));
   assert.deepEqual([...worded, "OTHER"].sort(), codes);
+});
+
+test("a proxy that cannot go yet names every route and pool that still uses it", () => {
+  const names = {
+    route: (key: string) =>
+      ({ outbound: "Default outbound", "rss:4": "Releases" })[key] ?? key,
+    pool: (id: number) => (id === 2 ? "Exits" : undefined),
+  };
+  const reads = (code: string, params: Record<string, unknown>) => {
+    const refused = failed({ message: code, extensions: { code, params } });
+    return refusalMessage(english, refused, names);
+  };
+  assert.equal(
+    reads("PROXY_IN_USE", {
+      consumer: "outbound",
+      routes: ["outbound", "rss:4"],
+    }),
+    "Still used by: Default outbound, Releases.",
+  );
+  assert.equal(
+    reads("PROXY_IN_POOL", { poolId: 2, pools: [2, 7], routes: [] }),
+    "Still in a pool: Exits, #7.",
+  );
+  assert.equal(
+    reads("PROXY_IN_POOL", { poolId: 2, pools: [2], routes: ["rss:4"] }),
+    "Still used by: Releases. Also in a pool: Exits.",
+  );
+  assert.equal(
+    reads("PROXY_LAST_ON_ROUTE", { routes: ["outbound"] }),
+    "This would leave no proxy for: Default outbound. Choose a proxy to use instead, or change the route first.",
+  );
+});
+
+test("names are read only for what a refusal names", () => {
+  const needed = (params?: Record<string, unknown>) =>
+    refusalNamesNeeded(
+      failed({ message: "", extensions: { code: "ANY", params } }),
+    );
+  assert.deepEqual(needed(), { routes: false, pools: false });
+  assert.deepEqual(needed({ limit: 4 }), { routes: false, pools: false });
+  for (const params of [
+    { routes: ["rss:4"] },
+    { proxies: [2] },
+    { proxyId: 2 },
+  ])
+    assert.deepEqual(needed(params), { routes: true, pools: false });
+  assert.deepEqual(needed({ pools: [2], routes: [] }), {
+    routes: false,
+    pools: true,
+  });
+  assert.deepEqual(needed({ pools: [2], routes: ["rss:4"] }), {
+    routes: true,
+    pools: true,
+  });
 });
 
 test("a code this build does nothing about reads as none", () => {

@@ -4835,7 +4835,11 @@ input LinkVpnProviderAccountInput {
 	Defaults to the provider's name.
 	"""
 	label: String
-	tunnel: VpnTunnelInput!
+	"""
+	Required by, and only taken for, a provider whose tunnel source is
+	CONFIGURATION.
+	"""
+	tunnel: VpnTunnelInput
 	"""
 	Required by, and only taken for, a provider with a sign-in.
 	"""
@@ -5185,7 +5189,7 @@ type MutationRoot {
 	without it.
 	"""
 	saveProxyProfile(id: Int, input: ProxyProfileInput!, i2pFirstEnable: I2pFirstEnableInput): ProxyProfile!
-	deleteProxyProfile(id: Int!): Boolean!
+	deleteProxyProfile(id: Int!, replaceWith: Int, takeOut: Boolean! = false): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
 	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
@@ -5596,7 +5600,8 @@ type MutationRoot {
 	"""
 	signInVpnProviderAccount(accountId: Int!, signIn: VpnSignInInput!): VpnSignInResult!
 	"""
-	Reads an account's list again now.
+	Reads an account's list again now, and gives each of its proxies a new
+	key where the provider's tunnel source is REGISTERED.
 	"""
 	refreshVpnProviderAccount(accountId: Int!): VpnRefreshResult!
 	"""
@@ -16513,6 +16518,7 @@ type VpnProvider {
 	id: VpnProviderId!
 	name: String!
 	signIn: VpnSignInKind!
+	tunnelSource: VpnTunnelSource!
 	filters: [VpnServerFilterKind!]!
 	"""
 	The WireGuard port a server's proxy dials.
@@ -16543,6 +16549,7 @@ enum VpnProviderId {
 	IVPN
 	MULLVAD
 	NORDVPN
+	PIA
 	PROTONVPN
 	SURFSHARK
 	WINDSCRIBE
@@ -16569,7 +16576,8 @@ type VpnRefreshResult {
 	"""
 	changed: Boolean!
 	"""
-	The proxies saved again because their server moved or changed key.
+	The proxies saved again because their server moved or changed key, or
+	because they were given a new key of their own.
 	"""
 	updatedProxyIds: [Int!]!
 }
@@ -16577,7 +16585,9 @@ type VpnRefreshResult {
 type VpnServer {
 	"""
 	What a proxy made from the server dials: its IPv4 address, or its
-	hostname where the provider lists no address. Unique in its account.
+	hostname where the provider lists no address. For a provider whose
+	tunnel source is REGISTERED it is the id of a region, and the proxy
+	dials the server of it that took the key. Unique in its account.
 	"""
 	endpoint: String!
 	hostname: String!
@@ -16662,6 +16672,9 @@ type VpnServerPage {
 }
 
 input VpnSignInInput {
+	"""
+	The username, where the provider's sign-in is USERNAME_PASSWORD.
+	"""
 	email: String
 	password: String
 	"""
@@ -16679,6 +16692,7 @@ input VpnSignInInput {
 enum VpnSignInKind {
 	NONE
 	EMAIL_PASSWORD
+	USERNAME_PASSWORD
 }
 
 type VpnSignInResult {
@@ -16713,6 +16727,11 @@ input VpnTunnelInput {
 	The configuration asked the gateway to forward a port over NAT-PMP.
 	"""
 	natpmp: Boolean! = false
+}
+
+enum VpnTunnelSource {
+	CONFIGURATION
+	REGISTERED
 }
 
 """

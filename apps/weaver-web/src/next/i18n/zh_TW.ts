@@ -1241,7 +1241,12 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint 不是 host:port 格式。",
   "next.proxies.configBadNumber": "{{key}} 不是數字。",
   "next.proxies.removeBody":
-    "透過此代理伺服器路由的流量會改走其下一條路由；若允許直接連線，則改為直接連線。",
+    "此代理伺服器及其儲存的憑證將被刪除。若仍有項目使用它，由您選擇改用什麼。",
+  "next.proxies.useInstead": "改用",
+  "next.proxies.chooseInstead": "選擇代理伺服器",
+  "next.proxies.takeOut": "無：僅將它移出",
+  "next.proxies.noOther": "沒有其他代理",
+  "next.proxies.inUseByBoth": "仍在使用：{{routes}}。也在集區中：{{pools}}。",
   "next.proxies.forgetKey": "清除金鑰",
   "next.proxies.forgetBody":
     "下次連線時會信任主機出示的任何金鑰。請只在確定主機已重建時才這麼做。",
@@ -2369,8 +2374,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "此代理伺服器已在其他地方變更。請重新開啟後再試一次。",
   "next.refusal.PROXY_NOT_FOUND": "此代理伺服器已不存在。",
-  "next.refusal.PROXY_IN_POOL": "此代理伺服器位於集區中。請先將它從集區移除。",
-  "next.refusal.PROXY_IN_USE": "仍有路由在使用此代理伺服器。",
+  "next.refusal.PROXY_IN_POOL": "仍在集區中：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "仍在使用：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "以下路由將沒有代理伺服器：{{routes}}。請選擇要改用的代理伺服器，或先變更路由。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "只有 SSH 代理伺服器有主機金鑰。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "測速 {{runId}} 仍在執行中。",
   "next.refusal.SPEED_TEST_QUEUE_BUSY": "上一次測速仍在釋放佇列。",
@@ -3541,6 +3548,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "此帳戶必須先重新登入。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "此供應商需要帳戶的電子郵件與密碼。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "此供應商需要帳戶中的 WireGuard 設定。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "此供應商不接受 WireGuard 設定。Weaver 會註冊自己的金鑰。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "不支援此供應商。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "此供應商不需要登入。",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3579,6 +3590,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_VERIFICATION_INVALID": "驗證權杖與驗證方式必須一起提供。",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "已選擇的伺服器不在清單中。請重新整理清單後再選擇一次。",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "系統未提供隨機位元組，因此未產生金鑰。請再試一次。",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "伺服器清單沒有供應商的有效簽章，因此未使用。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "請選擇 1 到 {{max}} 台不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED": "發文已關閉。請在「設定」中開啟。",

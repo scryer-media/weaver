@@ -21,12 +21,15 @@ pub mod ivpn;
 pub mod mullvad;
 pub mod nordvpn;
 pub mod persistence;
+pub mod pia;
+mod pinned_tls;
 pub mod protonvpn;
 pub mod surfshark;
 pub mod windscribe;
 pub use persistence::{
     VpnCityOption, VpnCountryOption, VpnProvidersPersistenceQueries, VpnProxyLink,
 };
+pub use pinned_tls::PinnedCertificate;
 
 use crate::proxies::{
     Consumer, FetchFailure, FetchFailureKind, FetchOptions, ProxyRuntime, read_body, routed_fetch,
@@ -129,6 +132,29 @@ pub enum SignInOutcome {
     },
 }
 
+// What came of asking for the session to use next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Renewal {
+    // The session serves as it is.
+    Serves,
+    // This one takes its place.
+    Replaced(SessionBlob),
+    // None serves now. What was replaced before the refusal is kept all the
+    // same: the provider may have ended what it took the place of.
+    Refused {
+        replaced: Option<SessionBlob>,
+        refusal: VpnProviderRefusal,
+    },
+}
+
+// A key to register for one proxy: where in the account's list, and what the
+// proxy dials now, when it exists already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelRequest {
+    pub endpoint: String,
+    pub current_host: Option<String>,
+}
+
 // One VPN provider.
 #[async_trait::async_trait]
 pub trait VpnProvider: Send + Sync {
@@ -141,6 +167,25 @@ pub trait VpnProvider: Send + Sync {
         _request: SignInRequest,
     ) -> Result<SignInOutcome, VpnProviderRefusal> {
         Err(VpnProviderRefusal::SignInNotSupported)
+    }
+
+    // Renews `session`, for a provider that replaces one before it runs out.
+    // One the provider no longer takes is refused as `SessionRejected`.
+    async fn renew_session(&self, _http: &dyn ProviderHttp, _session: &SessionBlob) -> Renewal {
+        Renewal::Serves
+    }
+
+    // Registers a new key for each request, for a provider whose descriptor
+    // says its tunnels are registered. The answers are in the requests'
+    // order, and one that failed fails no other; a session the provider
+    // rejects fails them all.
+    async fn register_tunnels(
+        &self,
+        _http: &dyn ProviderHttp,
+        _session: Option<&SessionBlob>,
+        _requests: &[TunnelRequest],
+    ) -> Result<Vec<Result<RegisteredTunnel, VpnProviderRefusal>>, VpnProviderRefusal> {
+        Err(VpnProviderRefusal::ServerNotFound)
     }
 
     // The provider's WireGuard servers. A session the provider rejects, or
@@ -160,6 +205,7 @@ fn implementation(provider: BuiltinProvider) -> Arc<dyn VpnProvider> {
         BuiltinProvider::Ivpn => Arc::new(ivpn::Ivpn),
         BuiltinProvider::Mullvad => Arc::new(mullvad::Mullvad),
         BuiltinProvider::NordVpn => Arc::new(nordvpn::NordVpn),
+        BuiltinProvider::Pia => Arc::new(pia::Pia::default()),
         BuiltinProvider::ProtonVpn => Arc::new(protonvpn::ProtonVpn::default()),
         BuiltinProvider::Surfshark => Arc::new(surfshark::Surfshark),
         BuiltinProvider::Windscribe => Arc::new(windscribe::Windscribe),
@@ -225,8 +271,8 @@ pub fn check_filter(
     Ok(())
 }
 
-// One request a provider makes. Headers may carry a session: the type
-// prints none of them.
+// One request a provider makes. Headers and the URL's query may carry a
+// session: the type prints neither.
 pub struct ProviderRequest {
     pub label: &'static str,
     pub url: String,
@@ -235,13 +281,16 @@ pub struct ProviderRequest {
     // The most body bytes read; a longer answer is refused unread.
     pub limit: u64,
     pub timeout: Duration,
+    // The certificate the server must show, where the provider certifies its
+    // servers itself; none for one the public roots certify.
+    pub certificate: Option<PinnedCertificate>,
 }
 
 impl std::fmt::Debug for ProviderRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderRequest")
             .field("label", &self.label)
-            .field("url", &self.url)
+            .field("url", &self.url.split('?').next().unwrap_or_default())
             .finish_non_exhaustive()
     }
 }
@@ -262,6 +311,7 @@ impl ProviderRequest {
             headers: Vec::new(),
             limit,
             timeout: PROVIDER_REQUEST_TIMEOUT,
+            certificate: None,
         }
     }
 }
@@ -299,6 +349,7 @@ impl ProviderHttp for RoutedProviderHttp {
             headers,
             limit,
             timeout,
+            certificate,
         } = request;
         let url = reqwest::Url::parse(&url).map_err(|_| VpnProviderRefusal::Unreachable {
             host: String::new(),
@@ -308,8 +359,12 @@ impl ProviderHttp for RoutedProviderHttp {
                 host: url.host_str().unwrap_or_default().to_owned(),
             });
         }
+        let tls = certificate
+            .as_ref()
+            .map(pinned_tls::client_config)
+            .transpose()?;
         let response = match method {
-            ProviderMethod::Get => {
+            ProviderMethod::Get if tls.is_none() => {
                 let options = FetchOptions {
                     label,
                     timeout,
@@ -334,13 +389,17 @@ impl ProviderHttp for RoutedProviderHttp {
                 .await
                 .map_err(|failure| refused(label, &url, &failure))?
             }
-            ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
+            _ => {
                 return routed_post(&self.runtime, label, &url, &method, &headers, limit, || {
-                    reqwest::Client::builder()
+                    let client = reqwest::Client::builder()
                         .timeout(timeout)
                         .user_agent(FALLBACK_USER_AGENT)
                         .redirect(reqwest::redirect::Policy::none())
-                        .https_only(true)
+                        .https_only(true);
+                    match &tls {
+                        Some(tls) => client.tls_backend_preconfigured(tls.clone()),
+                        None => client,
+                    }
                 })
                 .await;
             }
@@ -353,8 +412,8 @@ impl ProviderHttp for RoutedProviderHttp {
     }
 }
 
-// Posts `method`'s body to `url` on the Outbound route with a client from
-// `client`, and returns the answer read whole. The route's bridge carries
+// Sends `method` to `url` on the Outbound route with a client from `client`,
+// a post with its body, and returns the answer read whole. The route's bridge carries
 // the connection only while the operation runs, so the body is read there.
 pub async fn routed_post(
     runtime: &ProxyRuntime,
@@ -410,7 +469,12 @@ async fn routed_post_with(
     let head_taken = &head_taken;
     let outcome =
         crate::proxies::with_routed_client(runtime, Consumer::Outbound, label, client, |client| {
-            let mut builder = client.post(url.clone());
+            let mut builder = match method {
+                ProviderMethod::Get => client.get(url.clone()),
+                ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
+                    client.post(url.clone())
+                }
+            };
             for (name, value) in headers {
                 builder = builder.header(*name, value);
             }

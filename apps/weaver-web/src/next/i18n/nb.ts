@@ -1297,7 +1297,13 @@ export const nextNb: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint er ikke på formen host:port.",
   "next.proxies.configBadNumber": "{{key}} er ikke et tall.",
   "next.proxies.removeBody":
-    "Alt som rutes gjennom denne proxyen, faller tilbake til neste rute, eller til en direkte tilkobling når det er tillatt.",
+    "Proxyen og de lagrede påloggingsopplysningene slettes. Hvis noe fortsatt bruker den, velger du hva som skal brukes i stedet.",
+  "next.proxies.useInstead": "Bruk i stedet",
+  "next.proxies.chooseInstead": "Velg en proxy",
+  "next.proxies.takeOut": "Ingenting: bare ta den ut",
+  "next.proxies.noOther": "Ingen annen proxy",
+  "next.proxies.inUseByBoth":
+    "Brukes fortsatt av: {{routes}}. Er også i en pool: {{pools}}.",
   "next.proxies.forgetKey": "Glem nøkkel",
   "next.proxies.forgetBody":
     "Neste tilkobling stoler på den nøkkelen verten viser frem. Gjør dette bare når du vet at verten er bygget på nytt.",
@@ -2538,9 +2544,10 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Denne proxyen ble endret et annet sted. Åpne den på nytt og prøv igjen.",
   "next.refusal.PROXY_NOT_FOUND": "Denne proxyen finnes ikke lenger.",
-  "next.refusal.PROXY_IN_POOL":
-    "Denne proxyen er i en pool. Fjern den fra poolen først.",
-  "next.refusal.PROXY_IN_USE": "En rute bruker fortsatt denne proxyen.",
+  "next.refusal.PROXY_IN_POOL": "Er fortsatt i en pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Brukes fortsatt av: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dette ville ikke etterlate noen proxy for: {{routes}}. Velg en proxy å bruke i stedet, eller endre ruten først.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Bare SSH-proxyer har en vertsnøkkel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Hastighetstest {{runId}} kjører fortsatt.",
@@ -3787,6 +3794,10 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "Kontoen må logge inn igjen først.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne leverandøren trenger e-postadressen og passordet til kontoen.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Denne leverandøren trenger en WireGuard-konfigurasjon fra kontoen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Denne leverandøren bruker ingen WireGuard-konfigurasjon. Weaver registrerer sine egne nøkler.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Denne leverandøren støttes ikke.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Denne leverandøren bruker ingen pålogging.",
@@ -3833,6 +3844,10 @@ export const nextNb: LocaleDictionary = {
     "Verifiseringstokenet og metoden hører sammen.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "En valgt server er ikke lenger oppført. Oppdater listen og velg på nytt.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systemet ga ingen tilfeldige byte, så ingen nøkkel ble laget. Prøv igjen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Serverlisten har ikke leverandørens gyldige signatur, så den ble ikke brukt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Velg mellom 1 og {{max}} forskjellige servere.",
   "next.posting.refusal.POSTING_DISABLED":

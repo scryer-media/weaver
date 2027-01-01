@@ -1337,7 +1337,13 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Το Endpoint δεν έχει τη μορφή host:port.",
   "next.proxies.configBadNumber": "Το πεδίο {{key}} δεν είναι αριθμός.",
   "next.proxies.removeBody":
-    "Ό,τι δρομολογείται μέσω αυτού του proxy περνά στην επόμενη διαδρομή του ή σε απευθείας σύνδεση, όταν επιτρέπεται.",
+    "Το proxy και τα αποθηκευμένα διαπιστευτήριά του διαγράφονται. Αν κάτι το χρησιμοποιεί ακόμα, επιλέγετε τι θα χρησιμοποιεί στη θέση του.",
+  "next.proxies.useInstead": "Χρήση στη θέση του",
+  "next.proxies.chooseInstead": "Επιλέξτε proxy",
+  "next.proxies.takeOut": "Τίποτα: απλώς αφαίρεση",
+  "next.proxies.noOther": "Κανένα άλλο proxy",
+  "next.proxies.inUseByBoth":
+    "Χρησιμοποιείται ακόμα από: {{routes}}. Βρίσκεται επίσης σε δεξαμενή: {{pools}}.",
   "next.proxies.forgetKey": "Διαγραφή κλειδιού",
   "next.proxies.forgetBody":
     "Η επόμενη σύνδεση θα εμπιστευτεί όποιο κλειδί παρουσιάσει ο κεντρικός υπολογιστής. Κάντε το μόνο όταν γνωρίζετε ότι ο κεντρικός υπολογιστής στήθηκε ξανά.",
@@ -2639,9 +2645,10 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Αυτό το proxy άλλαξε αλλού. Ανοίξτε το ξανά και δοκιμάστε ξανά.",
   "next.refusal.PROXY_NOT_FOUND": "Αυτό το proxy δεν υπάρχει πλέον.",
-  "next.refusal.PROXY_IN_POOL":
-    "Αυτό το proxy βρίσκεται σε δεξαμενή. Αφαιρέστε το πρώτα από τη δεξαμενή.",
-  "next.refusal.PROXY_IN_USE": "Μια διαδρομή χρησιμοποιεί ακόμα αυτό το proxy.",
+  "next.refusal.PROXY_IN_POOL": "Βρίσκεται ακόμα σε δεξαμενή: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Χρησιμοποιείται ακόμα από: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Δεν θα έμενε proxy για: {{routes}}. Επιλέξτε ένα proxy στη θέση του ή αλλάξτε πρώτα τη διαδρομή.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Μόνο τα proxy SSH έχουν κλειδί κεντρικού υπολογιστή.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3931,6 +3938,10 @@ export const nextEl: LocaleDictionary = {
     "Ο λογαριασμός πρέπει πρώτα να συνδεθεί ξανά.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Αυτός ο πάροχος χρειάζεται το email και τον κωδικό πρόσβασης του λογαριασμού.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Αυτός ο πάροχος χρειάζεται μια διαμόρφωση WireGuard από τον λογαριασμό.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Αυτός ο πάροχος δεν δέχεται διαμόρφωση WireGuard. Το Weaver καταχωρίζει δικά του κλειδιά.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Αυτός ο πάροχος δεν υποστηρίζεται.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Αυτός ο πάροχος δεν δέχεται σύνδεση.",
@@ -3980,6 +3991,10 @@ export const nextEl: LocaleDictionary = {
     "Το διακριτικό επαλήθευσης και η μέθοδος δίνονται μαζί.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Ένας επιλεγμένος διακομιστής δεν εμφανίζεται πλέον στη λίστα. Ανανεώστε τη λίστα και επιλέξτε ξανά.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Το σύστημα δεν έδωσε τυχαία byte, οπότε δεν δημιουργήθηκε κλειδί. Δοκιμάστε ξανά.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Η λίστα διακομιστών δεν φέρει έγκυρη υπογραφή του παρόχου, οπότε δεν χρησιμοποιήθηκε.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Επιλέξτε από 1 έως {{max}} διαφορετικούς διακομιστές.",
   "next.posting.refusal.POSTING_DISABLED":

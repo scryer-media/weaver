@@ -1320,7 +1320,13 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint is geen host:port.",
   "next.proxies.configBadNumber": "{{key}} is geen getal.",
   "next.proxies.removeBody":
-    "Alles wat via deze proxy loopt, valt terug op de volgende route, of op een directe verbinding als die is toegestaan.",
+    "De proxy en de opgeslagen inloggegevens worden verwijderd. Als iets hem nog gebruikt, kies je wat er in plaats daarvan wordt gebruikt.",
+  "next.proxies.useInstead": "In plaats daarvan",
+  "next.proxies.chooseInstead": "Kies een proxy",
+  "next.proxies.takeOut": "Niets: alleen eruit halen",
+  "next.proxies.noOther": "Geen andere proxy",
+  "next.proxies.inUseByBoth":
+    "Nog in gebruik door: {{routes}}. Zit ook in een pool: {{pools}}.",
   "next.proxies.forgetKey": "Sleutel vergeten",
   "next.proxies.forgetBody":
     "De volgende verbinding vertrouwt elke sleutel die de host aanbiedt. Doe dit alleen als je weet dat de host opnieuw is opgebouwd.",
@@ -2590,9 +2596,10 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Deze proxy is elders gewijzigd. Open hem opnieuw en probeer het nog eens.",
   "next.refusal.PROXY_NOT_FOUND": "Deze proxy bestaat niet meer.",
-  "next.refusal.PROXY_IN_POOL":
-    "Deze proxy zit in een pool. Haal hem eerst uit de pool.",
-  "next.refusal.PROXY_IN_USE": "Een route gebruikt deze proxy nog.",
+  "next.refusal.PROXY_IN_POOL": "Zit nog in een pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Nog in gebruik door: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dan blijft er geen proxy over voor: {{routes}}. Kies een vervangende proxy of wijzig eerst de route.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Alleen SSH-proxy's hebben een hostsleutel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3855,6 +3862,10 @@ export const nextNl: LocaleDictionary = {
     "Het account moet zich eerst opnieuw aanmelden.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Deze provider heeft het e-mailadres en wachtwoord van het account nodig.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Deze provider heeft een WireGuard-configuratie van het account nodig.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Deze provider gebruikt geen WireGuard-configuratie. Weaver registreert eigen sleutels.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Deze provider wordt niet ondersteund.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Bij deze provider meld je je niet aan.",
@@ -3902,6 +3913,10 @@ export const nextNl: LocaleDictionary = {
     "Geef het verificatietoken en de methode samen op.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Een gekozen server staat niet meer in de lijst. Vernieuw de lijst en kies opnieuw.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Het systeem gaf geen willekeurige bytes, dus er is geen sleutel gemaakt. Probeer het opnieuw.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "De serverlijst heeft geen geldige handtekening van de provider en is daarom niet gebruikt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Kies 1 tot {{max}} verschillende servers.",
   "next.posting.refusal.POSTING_DISABLED":

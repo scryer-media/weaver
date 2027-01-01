@@ -357,6 +357,7 @@ codes! { NetworkRefusalCode:
     ProxyNotFound => "PROXY_NOT_FOUND",
     ProxyInPool => "PROXY_IN_POOL",
     ProxyInUse => "PROXY_IN_USE",
+    ProxyLastOnRoute => "PROXY_LAST_ON_ROUTE",
     FeedRouteInUse => "FEED_ROUTE_IN_USE",
     ProxyHostKeyNotSsh => "PROXY_HOST_KEY_NOT_SSH",
     DnsListNameLength => "DNS_LIST_NAME_LENGTH",
@@ -401,6 +402,8 @@ codes! { VpnProviderRefusalCode:
     AccountLabelLength => "VPN_ACCOUNT_LABEL_LENGTH",
     AccountNeedsSignIn => "VPN_ACCOUNT_NEEDS_SIGN_IN",
     SignInCredentialsMissing => "VPN_SIGN_IN_CREDENTIALS_MISSING",
+    ConfigurationMissing => "VPN_CONFIGURATION_MISSING",
+    ConfigurationNotTaken => "VPN_CONFIGURATION_NOT_TAKEN",
     ProviderUnknown => "VPN_PROVIDER_UNKNOWN",
     SignInNotSupported => "VPN_SIGN_IN_NOT_SUPPORTED",
     ServerFilterUnsupported => "VPN_SERVER_FILTER_UNSUPPORTED",
@@ -427,6 +430,8 @@ codes! { VpnProviderRefusalCode:
     VerificationInvalid => "VPN_VERIFICATION_INVALID",
     ServerNotFound => "VPN_SERVER_NOT_FOUND",
     ServerSelectionInvalid => "VPN_SERVER_SELECTION_INVALID",
+    RandomUnavailable => "VPN_RANDOM_UNAVAILABLE",
+    ServerListUnverified => "VPN_SERVER_LIST_UNVERIFIED",
 }
 
 // What a refused webhook call answers with.

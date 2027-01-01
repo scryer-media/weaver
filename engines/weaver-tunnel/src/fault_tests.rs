@@ -546,7 +546,7 @@ fn wireguard_tunnel_failures_are_named() {
     let refused = HopFault::Io(io::Error::from(io::ErrorKind::ConnectionRefused)).engine();
     assert_eq!(
         classify(&connect(WireGuardCause::Carrier(Box::new(refused))), WAIT),
-        ProxyFault::ConnectionRefused
+        ProxyFault::Beneath(Box::new(ProxyFault::ConnectionRefused))
     );
     assert_eq!(
         classify(&connect(WireGuardCause::StackStopped), WAIT),
@@ -556,6 +556,91 @@ fn wireguard_tunnel_failures_are_named() {
     );
     let no_dns = TunnelError::Configuration(ConfigFault::NoDns);
     assert_eq!(classify(&no_dns, WAIT), ProxyFault::WireGuardNoDns);
+}
+
+fn wireguard_failed(cause: WireGuardCause) -> TunnelError {
+    TunnelError::WireGuardConnect {
+        host: "wg.example".into(),
+        port: 51820,
+        cause,
+    }
+}
+
+// A peer that went silent is its own fault, shown as it was before it had
+// one: the code, the sentence and the detail its translations name.
+#[test]
+fn a_silent_peer_is_shown_as_a_failed_tunnel() {
+    let fault = classify(
+        &wireguard_failed(WireGuardCause::PeerSilent { seconds: 12 }),
+        WAIT,
+    );
+    assert_eq!(fault, ProxyFault::WireGuardPeerSilent { seconds: 12 });
+    assert_eq!(fault.code().as_str(), "WIREGUARD_FAILED");
+    assert_eq!(
+        fault.to_string(),
+        "The WireGuard tunnel could not start: the peer did not answer a new handshake within 12s; the tunnel stays up and keeps trying"
+    );
+    assert_eq!(
+        fault.params(),
+        vec![(
+            "detail",
+            Param::Text(
+                "the peer did not answer a new handshake within 12s; the tunnel stays up and keeps trying"
+                    .into()
+            )
+        )]
+    );
+}
+
+// A key goes unanswered on the hop whose handshake did, and on none above
+// it: what a hop passes up is shown the same and is not its own.
+#[test]
+fn a_key_goes_unanswered_only_on_the_hop_it_is_of() {
+    for cause in [
+        WireGuardCause::NoHandshake {
+            seconds: 12,
+            public_key: "KEY".into(),
+        },
+        WireGuardCause::PeerSilent { seconds: 12 },
+    ] {
+        let lower = wireguard_failed(cause);
+        let own = classify(&lower, WAIT);
+        assert!(own.key_unanswered(), "{own:?}");
+        let dial = DialError::Hop {
+            proxy: 7,
+            source: lower.clone(),
+        };
+        let passed_up = [
+            wireguard_failed(WireGuardCause::Carrier(Box::new(lower.clone()))),
+            wireguard_failed(WireGuardCause::Carrier(Box::new(wireguard_failed(
+                WireGuardCause::Carrier(Box::new(lower.clone())),
+            )))),
+            TunnelError::Connect {
+                host: "ssh.example".into(),
+                port: 22,
+                cause: ConnectCause::Beneath(Box::new(lower)),
+            },
+            HopFault::Dial(Box::new(dial)).engine(),
+        ];
+        for error in passed_up {
+            let upper = classify(&error, WAIT);
+            assert_eq!(upper, ProxyFault::Beneath(Box::new(own.clone())));
+            assert!(!upper.key_unanswered());
+            assert_eq!(upper.code(), own.code());
+            assert_eq!(upper.params(), own.params());
+            assert_eq!(upper.to_string(), own.to_string());
+        }
+    }
+    for fault in [
+        classify(&wireguard_failed(WireGuardCause::EndpointNoAddress), WAIT),
+        classify(&wireguard_failed(WireGuardCause::StackStopped), WAIT),
+        ProxyFault::ConnectionRefused,
+        timed_out(WAIT),
+    ] {
+        assert!(!fault.key_unanswered(), "{fault:?}");
+    }
+    let egress = ProxyFault::NoRouteVia { via: "eth1".into() };
+    assert!(egress.beneath().is_egress_own());
 }
 
 #[test]

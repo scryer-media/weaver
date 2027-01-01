@@ -2937,6 +2937,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
             i2p: None,
             i2p_mode: Default::default(),
             revision: 1,
+            registered_dns_servers: None,
             secrets: ProxySecrets::default(),
             dns_profile_id: 0,
         })

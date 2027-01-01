@@ -1320,7 +1320,13 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint není ve tvaru host:port.",
   "next.proxies.configBadNumber": "{{key}} není číslo.",
   "next.proxies.removeBody":
-    "Vše, co se směruje přes tuto proxy, přejde na svou další trasu, nebo na přímé připojení, pokud je povoleno.",
+    "Proxy a její uložené přihlašovací údaje se smažou. Pokud ji něco stále používá, vyberete, co má použít místo ní.",
+  "next.proxies.useInstead": "Použít místo ní",
+  "next.proxies.chooseInstead": "Vyberte proxy",
+  "next.proxies.takeOut": "Nic: jen ji odebrat",
+  "next.proxies.noOther": "Žádná jiná proxy",
+  "next.proxies.inUseByBoth":
+    "Stále ji používá: {{routes}}. Je také v poolu: {{pools}}.",
   "next.proxies.forgetKey": "Zapomenout klíč",
   "next.proxies.forgetBody":
     "Příští připojení bude důvěřovat jakémukoli klíči, který hostitel předloží. Udělejte to jen tehdy, když víte, že byl hostitel znovu sestaven.",
@@ -2558,9 +2564,10 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Tato proxy byla změněna jinde. Otevřete ji znovu a zkuste to ještě jednou.",
   "next.refusal.PROXY_NOT_FOUND": "Tato proxy už neexistuje.",
-  "next.refusal.PROXY_IN_POOL":
-    "Tato proxy je v poolu. Nejprve ji z poolu odeberte.",
-  "next.refusal.PROXY_IN_USE": "Tuto proxy stále používá některá trasa.",
+  "next.refusal.PROXY_IN_POOL": "Stále je v poolu: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Stále ji používá: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Bez proxy by zůstalo: {{routes}}. Vyberte proxy, která ji nahradí, nebo nejprve změňte trasu.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Klíč hostitele mají jen proxy SSH.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Test rychlosti {{runId}} stále běží.",
@@ -3809,6 +3816,10 @@ export const nextCs: LocaleDictionary = {
     "Účet se musí nejprve znovu přihlásit.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tento poskytovatel potřebuje e-mail a heslo k účtu.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Tento poskytovatel potřebuje konfiguraci WireGuard z účtu.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Tento poskytovatel nepřijímá konfiguraci WireGuard. Weaver registruje vlastní klíče.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Tento poskytovatel není podporován.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Tento poskytovatel nepoužívá přihlášení.",
@@ -3854,6 +3865,10 @@ export const nextCs: LocaleDictionary = {
     "Ověřovací token a způsob ověření patří k sobě.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Vybraný server už není v seznamu. Obnovte seznam a vyberte znovu.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systém neposkytl náhodné bajty, takže nevznikl žádný klíč. Zkuste to znovu.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Seznam serverů nemá platný podpis poskytovatele, takže nebyl použit.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":

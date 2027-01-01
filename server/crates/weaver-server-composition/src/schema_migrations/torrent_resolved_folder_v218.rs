@@ -1,13 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-//! Migration 217 is SQL alone: where a torrent's save folder leads, on its
+//! Migration 218 is SQL alone: where a torrent's save folder leads, on its
 //! row and on the history row it ends in. Rows from before it have none.
 
 use super::i2p_source_kinds_v201::upgraded_from;
 use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
 
-/// A torrent and a finished job as 216 held them, the torrent's hash written
+/// A torrent and a finished job as 217 held them, the torrent's hash written
 /// as the database takes bytes.
 pub(crate) fn rows(hash: &str) -> String {
     format!(
@@ -59,6 +59,6 @@ pub(crate) async fn earlier_rows_have_no_folder_recorded(db: &StoreDatastore) {
 async fn an_upgraded_instance_has_no_folder_recorded_for_its_rows() {
     let directory = tempfile::tempdir().unwrap();
     let rows = rows("X'0707070707070707070707070707070707070707'");
-    let db = upgraded_from(216, &directory, &rows).await;
+    let db = upgraded_from(217, &directory, &rows).await;
     earlier_rows_have_no_folder_recorded(&db.datastore()).await;
 }

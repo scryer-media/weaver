@@ -17,6 +17,10 @@ pub enum VpnProviderRefusal {
     // The account's session was rejected earlier; it signs in again first.
     AccountNeedsSignIn,
     CredentialsMissing,
+    // The provider's proxies take their key from a WireGuard configuration.
+    ConfigurationMissing,
+    // The provider's servers are given a key Weaver makes.
+    ConfigurationNotTaken,
     // No provider has this id.
     ProviderUnknown,
     // The provider takes no sign-in.
@@ -24,7 +28,7 @@ pub enum VpnProviderRefusal {
     // The provider's list cannot be narrowed this way.
     FilterUnsupported,
     FilterLength,
-    // The provider refused the email and password.
+    // The provider refused the email or username, or the password.
     SignInRefused,
     // The provider refused the two-factor code.
     TotpRefused,
@@ -69,6 +73,10 @@ pub enum VpnProviderRefusal {
     VerificationInvalid,
     ServerNotFound,
     ServerSelectionInvalid,
+    // The system gave no random bytes to make a key from.
+    RandomUnavailable,
+    // The server list does not carry the provider's signature.
+    ServerListUnverified,
 }
 
 impl VpnProviderRefusal {
@@ -79,6 +87,8 @@ impl VpnProviderRefusal {
             Self::AccountLabelLength => VpnProviderRefusalCode::AccountLabelLength,
             Self::AccountNeedsSignIn => VpnProviderRefusalCode::AccountNeedsSignIn,
             Self::CredentialsMissing => VpnProviderRefusalCode::SignInCredentialsMissing,
+            Self::ConfigurationMissing => VpnProviderRefusalCode::ConfigurationMissing,
+            Self::ConfigurationNotTaken => VpnProviderRefusalCode::ConfigurationNotTaken,
             Self::ProviderUnknown => VpnProviderRefusalCode::ProviderUnknown,
             Self::SignInNotSupported => VpnProviderRefusalCode::SignInNotSupported,
             Self::FilterUnsupported => VpnProviderRefusalCode::ServerFilterUnsupported,
@@ -105,6 +115,8 @@ impl VpnProviderRefusal {
             Self::VerificationInvalid => VpnProviderRefusalCode::VerificationInvalid,
             Self::ServerNotFound => VpnProviderRefusalCode::ServerNotFound,
             Self::ServerSelectionInvalid => VpnProviderRefusalCode::ServerSelectionInvalid,
+            Self::RandomUnavailable => VpnProviderRefusalCode::RandomUnavailable,
+            Self::ServerListUnverified => VpnProviderRefusalCode::ServerListUnverified,
         }
     }
 
@@ -161,7 +173,15 @@ impl std::fmt::Display for VpnProviderRefusal {
                 );
             }
             Self::AccountNeedsSignIn => "the account must sign in again first",
-            Self::CredentialsMissing => "email and password are required",
+            Self::CredentialsMissing => {
+                "the account's email or username, and password, are required"
+            }
+            Self::ConfigurationMissing => {
+                "this VPN provider needs a WireGuard configuration from the account"
+            }
+            Self::ConfigurationNotTaken => {
+                "this VPN provider takes no WireGuard configuration; Weaver registers its own keys"
+            }
             Self::ProviderUnknown => "no VPN provider has this id",
             Self::SignInNotSupported => "this VPN provider takes no sign-in",
             Self::FilterUnsupported => "this VPN provider's servers cannot be filtered this way",
@@ -172,7 +192,7 @@ impl std::fmt::Display for VpnProviderRefusal {
                     super::MAX_VPN_SERVER_TEXT_FILTER
                 );
             }
-            Self::SignInRefused => "the provider refused the email or password",
+            Self::SignInRefused => "the provider refused the email or username, or the password",
             Self::TotpRefused => "the provider refused the two-factor code",
             Self::TotpCodeInvalid => "the two-factor code must be six digits",
             Self::Fido2Unsupported => {
@@ -226,6 +246,8 @@ impl std::fmt::Display for VpnProviderRefusal {
             Self::ServerSelectionInvalid => {
                 return write!(f, "pick 1–{} servers", super::MAX_VPN_SERVERS_PER_CREATE);
             }
+            Self::RandomUnavailable => "the system gave no random bytes to make a key from",
+            Self::ServerListUnverified => "the server list is not signed by the provider",
         };
         f.write_str(sentence)
     }

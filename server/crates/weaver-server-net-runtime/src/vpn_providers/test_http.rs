@@ -4,7 +4,10 @@
 // A provider transport that answers from a script and records every request
 // it was handed. Nothing leaves the process.
 
-use super::{ProviderHttp, ProviderMethod, ProviderRequest, ProviderResponse, VpnProviderRefusal};
+use super::{
+    PinnedCertificate, ProviderHttp, ProviderMethod, ProviderRequest, ProviderResponse,
+    VpnProviderRefusal,
+};
 use std::sync::Mutex;
 
 // A request as the mock saw it.
@@ -15,6 +18,7 @@ pub struct Seen {
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     pub limit: u64,
+    pub certificate: Option<PinnedCertificate>,
 }
 
 impl Seen {
@@ -87,6 +91,7 @@ impl ProviderHttp for MockHttp {
                 .collect(),
             body,
             limit: request.limit,
+            certificate: request.certificate.clone(),
         };
         self.seen.lock().unwrap().push(seen.clone());
         let answer = self

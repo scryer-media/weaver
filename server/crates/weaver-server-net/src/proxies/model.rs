@@ -162,6 +162,12 @@ pub struct ProxyProfile {
     // uses the new profile.
     #[serde(skip)]
     pub dns_profile_id: u32,
+    // The DNS servers the last key registered with a VPN provider came with:
+    // `dns_servers` still equal to them is the provider's, and anything else
+    // is the operator's. `None` when nothing was registered, or what was is
+    // not known. Stored in its own column, as it is no setting of the proxy.
+    #[serde(skip)]
+    pub registered_dns_servers: Option<Vec<IpAddr>>,
     #[serde(skip)]
     pub secrets: ProxySecrets,
 }

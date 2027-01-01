@@ -1290,7 +1290,13 @@ export const nextDa: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint er ikke host:port.",
   "next.proxies.configBadNumber": "{{key}} er ikke et tal.",
   "next.proxies.removeBody":
-    "Alt, der routes gennem denne proxy, falder tilbage til sin næste rute eller til en direkte forbindelse, hvor det er tilladt.",
+    "Proxyen og dens gemte loginoplysninger slettes. Hvis noget stadig bruger den, vælger du, hvad der skal bruges i stedet.",
+  "next.proxies.useInstead": "Brug i stedet",
+  "next.proxies.chooseInstead": "Vælg en proxy",
+  "next.proxies.takeOut": "Intet: tag den bare ud",
+  "next.proxies.noOther": "Ingen anden proxy",
+  "next.proxies.inUseByBoth":
+    "Bruges stadig af: {{routes}}. Er også i en pulje: {{pools}}.",
   "next.proxies.forgetKey": "Glem nøgle",
   "next.proxies.forgetBody":
     "Næste forbindelse vil stole på den nøgle, værten viser. Gør det kun, når du ved, at værten er blevet genopbygget.",
@@ -2519,9 +2525,10 @@ export const nextDa: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Denne proxy er ændret et andet sted. Åbn den igen, og prøv igen.",
   "next.refusal.PROXY_NOT_FOUND": "Denne proxy findes ikke længere.",
-  "next.refusal.PROXY_IN_POOL":
-    "Denne proxy er i en pulje. Fjern den først fra puljen.",
-  "next.refusal.PROXY_IN_USE": "En rute bruger stadig denne proxy.",
+  "next.refusal.PROXY_IN_POOL": "Er stadig i en pulje: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Bruges stadig af: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dette ville ikke efterlade nogen proxy til: {{routes}}. Vælg en proxy at bruge i stedet, eller skift ruten først.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Kun SSH-proxyer har en værtsnøgle.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Hastighedstest {{runId}} kører stadig.",
@@ -3768,6 +3775,10 @@ export const nextDa: LocaleDictionary = {
     "Kontoen skal først logge ind igen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne udbyder kræver kontoens e-mail og adgangskode.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Denne udbyder kræver en WireGuard-konfiguration fra kontoen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Denne udbyder bruger ikke en WireGuard-konfiguration. Weaver registrerer sine egne nøgler.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Denne udbyder understøttes ikke.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Denne udbyder bruger ikke login.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3812,6 +3823,10 @@ export const nextDa: LocaleDictionary = {
     "Verificeringstoken og metode hører sammen.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "En valgt server er ikke længere på listen. Opdater listen, og vælg igen.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systemet gav ingen tilfældige bytes, så der blev ikke lavet en nøgle. Prøv igen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Serverlisten har ikke udbyderens gyldige signatur, så den blev ikke brugt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Vælg mellem 1 og {{max}} forskellige servere.",
   "next.posting.refusal.POSTING_DISABLED":

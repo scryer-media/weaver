@@ -19,10 +19,20 @@ cargo +nightly fuzz run nzb_parser /tmp/weaver-nzb-corpus
 ```
 
 Replace `nzb_parser` with `yenc_article` for the yEnc target. To reproduce a
-crash downloaded from CI, pass its path after the target name:
+crash, pass its path after the target name:
 
 ```bash
 cargo +nightly fuzz run nzb_parser path/to/crash-input
+```
+
+A failing CI run says only which target failed. Its input and trace are kept
+for 90 days as the `fuzz-failure-cflite-pr` artifact, encrypted with
+[age](https://age-encryption.org) to the maintainers' key. A pull request from
+a fork has no key, so its failing input is not kept; run the target locally.
+To read a kept file:
+
+```bash
+age -d -i <key file> fuzz-failure-cflite-pr.tar.age | tar -xf -
 ```
 
 For a campaign that should accumulate coverage across runs, copy the seeds to

@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use super::{Consumer, I2pFirstEnable, NetworkRefusal, ProxyProfile, RoutingPolicy};
+use super::{Consumer, I2pFirstEnable, NetworkRefusal, ProxyProfile, ProxyRemoval, RoutingPolicy};
 use crate::database::NetDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_db::persistence::{
@@ -14,6 +15,32 @@ use weaver_server_db::persistence::{
 // A storage fault. Input the operator can correct is a `NetworkRefusal`.
 fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
     fault.into().into()
+}
+
+// The stored form of a proxy's registered DNS servers: the addresses, comma
+// separated, and empty for none. `None` past what a proxy may list, which
+// reads back as not known.
+fn registered_dns_text(servers: &[IpAddr]) -> Option<String> {
+    (servers.len() <= super::MAX_DNS_SERVERS).then(|| {
+        servers
+            .iter()
+            .map(IpAddr::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
+// What `registered_dns_text` stored, or `None`, not known, for any other text.
+fn registered_dns_servers(text: &str) -> Option<Vec<IpAddr>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let servers = text
+        .split(',')
+        .take(super::MAX_DNS_SERVERS + 1)
+        .map(|server| server.parse().ok())
+        .collect::<Option<Vec<IpAddr>>>()?;
+    (servers.len() <= super::MAX_DNS_SERVERS).then_some(servers)
 }
 
 // Write `consumer`'s route after its own row, in a transaction that holds
@@ -136,7 +163,19 @@ pub trait ProxiesPersistenceQueries {
         profiles: Vec<(ProxyProfile, String)>,
     ) -> Result<Vec<ProxyProfile>, StateError>;
     fn reset_proxy_host_key(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
-    fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError>;
+    // Refused while a pool or a route still uses the proxy.
+    fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
+        self.remove_proxy_profile(id, ProxyRemoval::Refused)
+            .map(|_| ())
+    }
+    // Deletes the proxy and, in the same transaction, moves the pools and
+    // routes that still use it as `removal` says: all of it or none. Answers
+    // the holders of the routes it saved again.
+    fn remove_proxy_profile(
+        &self,
+        id: u32,
+        removal: ProxyRemoval,
+    ) -> Result<HashSet<Consumer>, StateError>;
     fn list_proxy_routes(&self) -> Result<SavedRoutes, StateError>;
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError>;
     // `consumer`'s route as saved, or `None` when it has no row.
@@ -169,7 +208,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         self.borrow().run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 store.read_exec(),
-                "SELECT id, config, password, dns_profile_id FROM proxy_profiles ORDER BY id",
+                "SELECT id, config, password, dns_profile_id, registered_dns_servers FROM proxy_profiles ORDER BY id",
                 &[],
             )
             .await?;
@@ -180,6 +219,9 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                     profile.id = u32::try_from(row.i64("id")?).map_err(error)?;
                     profile.dns_profile_id =
                         u32::try_from(row.i64("dns_profile_id")?).map_err(error)?;
+                    profile.registered_dns_servers = row
+                        .opt_text("registered_dns_servers")?
+                        .and_then(|text| registered_dns_servers(&text));
                     if let Some(encrypted) = row.opt_text("password")? {
                         let key = key
                             .as_ref()
@@ -233,43 +275,30 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         self.write_proxy_profile(profile, true, None)
     }
 
-    fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
+    fn remove_proxy_profile(
+        &self,
+        id: u32,
+        removal: ProxyRemoval,
+    ) -> Result<HashSet<Consumer>, StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxy, |tx| {
                 Box::pin(async move {
                     super::network_persistence::lock_network(tx).await?;
-                    for row in tx
-                        .fetch_all("SELECT id, member_ids FROM proxy_pools ORDER BY id", &[])
-                        .await?
-                    {
-                        let members: Vec<u32> =
-                            weaver_json::from_str(&row.text("member_ids")?).map_err(error)?;
-                        if members.contains(&id) {
-                            let pool = u32::try_from(row.i64("id")?).map_err(error)?;
-                            return Err(NetworkRefusal::ProxyInPool { pool }.into());
-                        }
-                    }
-                    for (holder, route) in super::network_persistence::routes_by_holder(tx).await? {
-                        if route.legs.iter().any(|leg| match &leg.path {
-                            super::LegPath::Direct => false,
-                            super::LegPath::Ladder { rungs, .. } => {
-                                rungs.iter().any(|rung| match rung {
-                                    super::Rung::Proxy { id: referenced } => *referenced == id,
-                                    super::Rung::Chain { ids } => ids.contains(&id),
-                                    super::Rung::Pool { .. } => false,
-                                })
-                            }
-                        }) {
-                            return Err(NetworkRefusal::ProxyInUse(holder).into());
-                        }
-                    }
+                    let moved = super::network_persistence::release_proxy(tx, id, removal).await?;
                     tx.execute(
                         "DELETE FROM proxy_profiles WHERE id = {}",
                         &[SqlArg::I64(i64::from(id))],
                     )
                     .await?;
-                    Ok(())
+                    if !moved.is_empty() {
+                        super::network_persistence::validate_stored_network(
+                            tx,
+                            super::dns_persistence::Touched::Routes(&moved),
+                        )
+                        .await?;
+                    }
+                    Ok(moved)
                 })
             })
             .await
@@ -602,8 +631,9 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                             return Err(weaver_server_net::vpn_providers::VpnProviderRefusal::AccountNotFound.into());
                         }
                     }
-                    // A profile saved with no account keeps the link its row holds,
-                    // so the two shapes are written apart: one statement each.
+                    // A profile saved with no account keeps the link its row holds
+                    // and the DNS servers registered with it, so the two shapes are
+                    // written apart: one statement each.
                     let (mut plain, mut linked) = (Vec::new(), Vec::new());
                     let mut saved = Vec::with_capacity(sealed.len());
                     let on = |profile: &ProxyProfile| profile.enabled && profile.kind == super::ProxyKind::I2p;
@@ -634,7 +664,8 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         match vpn_link {
                             Some((account, endpoint)) => {
                                 linked.extend(row);
-                                linked.extend([SqlArg::I64(i64::from(account)), SqlArg::Text(endpoint)]);
+                                let registered = profile.registered_dns_servers.as_deref().and_then(registered_dns_text);
+                                linked.extend([SqlArg::I64(i64::from(account)), SqlArg::Text(endpoint), SqlArg::OptText(registered)]);
                             }
                             None => plain.extend(row),
                         }
@@ -645,8 +676,8 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id"), &plain).await?;
                     }
                     if !linked.is_empty() {
-                        let rows = vec!["({}, {}, {}, {}, {}, {})"; linked.len() / 6].join(", ");
-                        tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id, vpn_account_id, vpn_endpoint) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id, vpn_account_id = excluded.vpn_account_id, vpn_endpoint = excluded.vpn_endpoint"), &linked).await?;
+                        let rows = vec!["({}, {}, {}, {}, {}, {}, {})"; linked.len() / 7].join(", ");
+                        tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id, vpn_account_id, vpn_endpoint, registered_dns_servers) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id, vpn_account_id = excluded.vpn_account_id, vpn_endpoint = excluded.vpn_endpoint, registered_dns_servers = excluded.registered_dns_servers"), &linked).await?;
                     }
                     if let (Some(confirmed), Some(proxy)) = (&confirmed, built_in) {
                         route_i2p_torrents_as_confirmed(tx, proxy, confirmed).await?;
