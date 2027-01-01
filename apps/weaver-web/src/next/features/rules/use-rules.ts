@@ -6,13 +6,15 @@ import { useClient } from "urql";
 import type { Translate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import {
+  createRowsReader,
+  NO_ROWS,
+  type ReadRows,
+  type ReadRowsAgain,
+  type RowsShown,
+} from "@/next/data/rows-reader";
+import {
   countsMoved,
-  heldPage,
-  withNextPage,
-  type Answer,
   type CountedMatches,
-  type Held,
-  type Page,
   type RequestFailure,
 } from "@/next/data/rules";
 import {
@@ -151,81 +153,28 @@ export function useJobNames(api: RulesClient): JobNames {
   );
 }
 
-type Read<Row, Cursor> = (
-  cursor: Cursor | null,
-) => Promise<Answer<Page<Row, Cursor>>>;
-
-/**
- * The rows of a list read page by page, and read again while the page shows.
- * `again` says how what is held and a fresh read come together.
- */
+/** The rows of a list read page by page, and read again while the page shows. */
 export function useRows<Row, Cursor>(
-  read: Read<Row, Cursor>,
-  again: (
-    held: Held<Row, Cursor>,
-    read: Read<Row, Cursor>,
-  ) => Promise<Answer<Held<Row, Cursor>>>,
+  read: ReadRows<Row, Cursor>,
+  again: ReadRowsAgain<Row, Cursor>,
 ) {
-  const [page, setPage] = useState<Held<Row, Cursor> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<RequestFailure | null>(null);
-  // Only the newest request may land.
-  const request = useRef(0);
-
-  const land = async (asked: Promise<Answer<Held<Row, Cursor>>>) => {
-    const mine = ++request.current;
-    const answer = await asked;
-    if (mine !== request.current) {
-      return;
-    }
-    setLoading(false);
-    if (answer.ok) {
-      setPage(answer.value);
-      setFailure(null);
-    } else {
-      setFailure(answer.failure);
-    }
-  };
-
-  const refresh = () => {
-    if (page === null || !loading) {
-      void land(
-        page === null
-          ? read(null).then((answer) =>
-              answer.ok ? { ok: true, value: heldPage(answer.value) } : answer,
-            )
-          : again(page, read),
-      );
-    }
-  };
-  const more = () => {
-    if (page === null || page.next === null) {
-      return;
-    }
-    setLoading(true);
-    void land(
-      read(page.next).then((answer) =>
-        answer.ok
-          ? { ok: true, value: withNextPage(page, answer.value) }
-          : answer,
-      ),
-    );
-  };
+  const [{ held, loading, failure }, setShown] =
+    useState<RowsShown<Row, Cursor>>(NO_ROWS);
+  const [reader] = useState(() => createRowsReader<Row, Cursor>(setShown));
+  const refresh = () => reader.refresh(read, again);
 
   const first = useRef(refresh);
   useEffect(() => {
     first.current();
-    return () => {
-      request.current += 1;
-    };
-  }, []);
+    return () => reader.stop();
+  }, [reader]);
   useVisibleInterval(refresh, RULES_POLL_MS);
 
   return {
-    rows: page?.rows ?? [],
-    hasMore: page?.next != null,
+    rows: held?.rows ?? [],
+    hasMore: held?.next != null,
     loading,
     failure,
-    more,
+    more: () => reader.more(read),
   };
 }
