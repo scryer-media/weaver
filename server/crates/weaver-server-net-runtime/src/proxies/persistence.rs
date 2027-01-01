@@ -4,6 +4,7 @@
 use super::{Consumer, I2pFirstEnable, NetworkRefusal, ProxyProfile, ProxyRemoval, RoutingPolicy};
 use crate::database::NetDatabase;
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::net::IpAddr;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_db::persistence::{
@@ -14,6 +15,32 @@ use weaver_server_db::persistence::{
 // A storage fault. Input the operator can correct is a `NetworkRefusal`.
 fn error(fault: impl Into<RoutingStoreFault>) -> StateError {
     fault.into().into()
+}
+
+// The stored form of a proxy's registered DNS servers: the addresses, comma
+// separated, and empty for none. `None` past what a proxy may list, which
+// reads back as not known.
+fn registered_dns_text(servers: &[IpAddr]) -> Option<String> {
+    (servers.len() <= super::MAX_DNS_SERVERS).then(|| {
+        servers
+            .iter()
+            .map(IpAddr::to_string)
+            .collect::<Vec<_>>()
+            .join(",")
+    })
+}
+
+// What `registered_dns_text` stored, or `None`, not known, for any other text.
+fn registered_dns_servers(text: &str) -> Option<Vec<IpAddr>> {
+    if text.is_empty() {
+        return Some(Vec::new());
+    }
+    let servers = text
+        .split(',')
+        .take(super::MAX_DNS_SERVERS + 1)
+        .map(|server| server.parse().ok())
+        .collect::<Option<Vec<IpAddr>>>()?;
+    (servers.len() <= super::MAX_DNS_SERVERS).then_some(servers)
 }
 
 // Write `consumer`'s route after its own row, in a transaction that holds
@@ -181,7 +208,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         self.borrow().run_sql_blocking_read(async move {
             let rows = SqlRuntime::fetch_all(
                 store.read_exec(),
-                "SELECT id, config, password, dns_profile_id FROM proxy_profiles ORDER BY id",
+                "SELECT id, config, password, dns_profile_id, registered_dns_servers FROM proxy_profiles ORDER BY id",
                 &[],
             )
             .await?;
@@ -192,6 +219,9 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                     profile.id = u32::try_from(row.i64("id")?).map_err(error)?;
                     profile.dns_profile_id =
                         u32::try_from(row.i64("dns_profile_id")?).map_err(error)?;
+                    profile.registered_dns_servers = row
+                        .opt_text("registered_dns_servers")?
+                        .and_then(|text| registered_dns_servers(&text));
                     if let Some(encrypted) = row.opt_text("password")? {
                         let key = key
                             .as_ref()
@@ -601,8 +631,9 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                             return Err(weaver_server_net::vpn_providers::VpnProviderRefusal::AccountNotFound.into());
                         }
                     }
-                    // A profile saved with no account keeps the link its row holds,
-                    // so the two shapes are written apart: one statement each.
+                    // A profile saved with no account keeps the link its row holds
+                    // and the DNS servers registered with it, so the two shapes are
+                    // written apart: one statement each.
                     let (mut plain, mut linked) = (Vec::new(), Vec::new());
                     let mut saved = Vec::with_capacity(sealed.len());
                     let on = |profile: &ProxyProfile| profile.enabled && profile.kind == super::ProxyKind::I2p;
@@ -633,7 +664,8 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         match vpn_link {
                             Some((account, endpoint)) => {
                                 linked.extend(row);
-                                linked.extend([SqlArg::I64(i64::from(account)), SqlArg::Text(endpoint)]);
+                                let registered = profile.registered_dns_servers.as_deref().and_then(registered_dns_text);
+                                linked.extend([SqlArg::I64(i64::from(account)), SqlArg::Text(endpoint), SqlArg::OptText(registered)]);
                             }
                             None => plain.extend(row),
                         }
@@ -644,8 +676,8 @@ impl<D: NetDatabase> ProxiesPersistenceLocalQueries for D {
                         tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id"), &plain).await?;
                     }
                     if !linked.is_empty() {
-                        let rows = vec!["({}, {}, {}, {}, {}, {})"; linked.len() / 6].join(", ");
-                        tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id, vpn_account_id, vpn_endpoint) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id, vpn_account_id = excluded.vpn_account_id, vpn_endpoint = excluded.vpn_endpoint"), &linked).await?;
+                        let rows = vec!["({}, {}, {}, {}, {}, {}, {})"; linked.len() / 7].join(", ");
+                        tx.execute(&format!("INSERT INTO proxy_profiles (id, config, password, dns_profile_id, vpn_account_id, vpn_endpoint, registered_dns_servers) VALUES {rows} ON CONFLICT(id) DO UPDATE SET config = excluded.config, password = excluded.password, dns_profile_id = excluded.dns_profile_id, vpn_account_id = excluded.vpn_account_id, vpn_endpoint = excluded.vpn_endpoint, registered_dns_servers = excluded.registered_dns_servers"), &linked).await?;
                     }
                     if let (Some(confirmed), Some(proxy)) = (&confirmed, built_in) {
                         route_i2p_torrents_as_confirmed(tx, proxy, confirmed).await?;

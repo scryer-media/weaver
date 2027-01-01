@@ -158,6 +158,7 @@ impl ProxyProfileInput {
                 .dns_profile_id
                 .or(existing.map(|p| p.dns_profile_id))
                 .unwrap_or(proxies::SYSTEM_DNS_PROFILE_ID),
+            registered_dns_servers: existing.and_then(|p| p.registered_dns_servers.clone()),
             secrets,
         };
         profile.revision = profile.saved_revision(existing).ok_or_else(|| {

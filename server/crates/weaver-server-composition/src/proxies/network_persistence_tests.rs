@@ -56,6 +56,7 @@ fn profile(id: u32) -> ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: ProxySecrets::default(),
     }
 }

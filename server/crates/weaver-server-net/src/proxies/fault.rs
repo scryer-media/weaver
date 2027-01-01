@@ -97,6 +97,7 @@ mod tests {
             forwarded_port: None,
             i2p: None,
             i2p_mode: Default::default(),
+            registered_dns_servers: None,
             secrets: ProxySecrets {
                 private_key: Some(private.clone()),
                 preshared_key: Some(preshared.clone()),

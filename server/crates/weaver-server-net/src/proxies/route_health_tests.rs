@@ -42,6 +42,7 @@ fn wireguard(id: u32, revision: u64) -> ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision,
+        registered_dns_servers: None,
         secrets: ProxySecrets::default(),
     }
 }

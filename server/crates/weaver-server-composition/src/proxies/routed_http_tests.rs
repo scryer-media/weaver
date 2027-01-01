@@ -704,6 +704,7 @@ fn stand_in_profile(id: u32) -> crate::proxies::ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: crate::proxies::ProxySecrets {
             username: Some("fixture".into()),
             password: Some("fixture-only".into()),

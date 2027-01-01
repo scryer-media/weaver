@@ -591,6 +591,7 @@ pub fn loopback_proxy(port: u16) -> crate::proxies::ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: crate::proxies::ProxySecrets::default(),
     }
 }

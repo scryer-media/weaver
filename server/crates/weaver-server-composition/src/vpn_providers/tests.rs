@@ -379,6 +379,89 @@ fn accounts_and_servers_on_sqlite() {
     run(&db, exercise);
 }
 
+// The DNS servers a proxy's last key came with are kept with its row: a
+// linked save stores them, a plain one leaves them, and unlinking clears
+// them. Text no save wrote reads as not known, and the proxy still reads.
+fn registered_dns(db: Database) {
+    let account = db
+        .insert_vpn_account(
+            BuiltinProvider::ProtonVpn,
+            "Home",
+            None,
+            Some(&tunnel()),
+            0,
+            1_000,
+        )
+        .unwrap();
+    let server = server("192.0.2.1", "S#00", "Sweden", "Stockholm");
+    let stored = |db: &Database| {
+        let [profile] = db.list_proxy_profiles().unwrap().try_into().unwrap();
+        profile.registered_dns_servers
+    };
+    let mut profile = proxy_from_server(1, "one".into(), &server, &tunnel(), &DEFAULTS);
+    for known in [
+        None,
+        Some(vec![]),
+        Some(vec![
+            "10.0.0.243".parse().unwrap(),
+            "fd00::1".parse().unwrap(),
+        ]),
+    ] {
+        profile.registered_dns_servers.clone_from(&known);
+        db.save_vpn_proxy_profiles(account.id, vec![(profile.clone(), server.endpoint())])
+            .unwrap();
+        assert_eq!(stored(&db), known);
+        profile.revision += 1;
+    }
+    let known = profile.registered_dns_servers.take();
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(stored(&db), known);
+
+    let write = |text: String| {
+        let store = db.datastore();
+        db.run_sql_blocking(async move {
+            SqlRuntime::execute(
+                store.write_exec(),
+                "UPDATE proxy_profiles SET registered_dns_servers = {}",
+                &[SqlArg::Text(text)],
+            )
+            .await
+        })
+        .unwrap();
+    };
+    for unreadable in [
+        "garbage".to_owned(),
+        "10.0.0.243,".to_owned(),
+        "10.0.0.243,resolver.invalid".to_owned(),
+        vec!["10.0.0.243"; crate::proxies::MAX_DNS_SERVERS + 1].join(","),
+    ] {
+        write(unreadable.clone());
+        assert_eq!(stored(&db), None, "{unreadable}");
+    }
+    write("10.0.0.243".into());
+    assert!(stored(&db).is_some());
+    db.delete_vpn_account(account.id).unwrap();
+    assert_eq!(stored(&db), None);
+}
+
+#[test]
+fn registered_dns_on_sqlite() {
+    let db = sqlite();
+    run(&db, registered_dns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registered_dns_on_postgres() {
+    let Some((db, admin, schema)) = postgres("registered_dns").await else {
+        eprintln!("skipping; WEAVER_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    tokio::task::spawn_blocking(move || registered_dns(db))
+        .await
+        .unwrap();
+    drop_schema(admin, schema).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn accounts_and_servers_on_postgres() {
     let Some((db, admin, schema)) = postgres("store").await else {

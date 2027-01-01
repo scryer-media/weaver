@@ -35,6 +35,7 @@ fn socks(db: &Database) -> u32 {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: ProxySecrets::default(),
     })
     .unwrap()
@@ -255,6 +256,7 @@ fn wireguard(db: &Database, host: &str, dns_servers: &[&str]) -> u32 {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: ProxySecrets {
             private_key: Some(key(1)),
             ..Default::default()

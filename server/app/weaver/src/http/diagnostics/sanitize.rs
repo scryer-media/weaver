@@ -3362,6 +3362,7 @@ mod json_log_spellings {
             forwarded_port: None,
             i2p: None,
             i2p_mode: Default::default(),
+            registered_dns_servers: None,
             secrets: ProxySecrets {
                 private_key: Some(private_key),
                 preshared_key: Some(STANDARD.encode([5u8; 32])),

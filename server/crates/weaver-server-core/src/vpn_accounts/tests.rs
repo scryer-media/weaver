@@ -1040,6 +1040,42 @@ async fn a_refresh_replaces_a_forgotten_key() {
     assert_eq!(again.updated_proxies.len(), 2);
 }
 
+// A refresh's keys bring their DNS servers, which replace the ones the last
+// keys brought; those the operator chose stay, through every refresh.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refresh_replaces_the_dns_servers_only_where_the_operator_left_them() {
+    let r = registered().await;
+    let made = r.create(&["se", "uk"]).await.unwrap();
+    let own = vec!["10.9.9.9".parse().unwrap()];
+    let mut edited = made[0].clone();
+    edited.dns_servers.clone_from(&own);
+    edited.revision += 1;
+    read(&r.service, move |db| {
+        db.save_proxy_profile(&edited).unwrap()
+    })
+    .await;
+    for last in [3_u8, 4] {
+        let given: Vec<std::net::IpAddr> = vec![[10, 0, 0, last].into()];
+        *r.provider.tunnels.lock().unwrap() = [1_u8, 2]
+            .map(|n| RegisteredTunnel {
+                private_key: nth_key(usize::from(last)),
+                host: format!("192.0.2.{last}{n}"),
+                port: 1337,
+                peer_public_key: PEER.into(),
+                tunnel_addresses: vec![format!("10.1.{last}.{n}/32")],
+                dns_servers: given.clone(),
+            })
+            .into();
+        r.service.refresh(r.account.id).await.unwrap();
+        let proxies = r.proxies().await;
+        assert_eq!(proxies[0].dns_servers, own);
+        assert_eq!(proxies[1].dns_servers, given);
+        for proxy in &proxies {
+            assert_eq!(proxy.registered_dns_servers.as_ref(), Some(&given));
+        }
+    }
+}
+
 // One region down and one gone from the list: the others' keys are saved,
 // and the refresh says one was not renewed.
 #[tokio::test(flavor = "multi_thread")]

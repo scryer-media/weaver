@@ -780,6 +780,25 @@ mod tests {
         .await;
     }
 
+    // 0215: a proxy a key was registered for before it keeps its row, with
+    // the DNS servers that key came with not known.
+    #[tokio::test]
+    async fn postgres_0215_a_proxy_registered_before_it_keeps_its_row_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::registered_dns_servers_v215::{
+            PROXY, a_proxy_before_it_has_none_known,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 214, |pool| async move {
+                sqlx::raw_sql(PROXY).execute(&pool).await.unwrap();
+            })
+            .await;
+            a_proxy_before_it_has_none_known(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0214: a failed poll stored without its cause takes the code of one not
     // known.
     #[tokio::test]

@@ -449,7 +449,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                     )
                     .await?;
                     tx.execute(
-                        "UPDATE proxy_profiles SET vpn_account_id = NULL, vpn_endpoint = NULL WHERE vpn_account_id = {}",
+                        "UPDATE proxy_profiles SET vpn_account_id = NULL, vpn_endpoint = NULL, registered_dns_servers = NULL WHERE vpn_account_id = {}",
                         &id,
                     )
                     .await?;

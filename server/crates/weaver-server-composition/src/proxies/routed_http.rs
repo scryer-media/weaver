@@ -65,6 +65,7 @@ pub fn save_only_through(
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: super::ProxySecrets::default(),
     })
     .unwrap();

@@ -236,16 +236,20 @@ impl RegisteredTunnel {
         self.apply(&mut profile);
         profile
     }
-    // Puts the tunnel on `profile`. DNS servers the profile already lists
-    // stay: the operator may have chosen them.
+    // Puts the tunnel on `profile`. Its DNS servers replace those the last
+    // registration gave. Others stay, as the operator may have chosen them;
+    // so do any on a profile that does not know what the last one gave.
     pub fn apply(self, profile: &mut ProxyProfile) {
         profile.host = self.host;
         profile.port = self.port;
         profile.peer_public_key = Some(self.peer_public_key);
         profile.tunnel_addresses = self.tunnel_addresses;
-        if profile.dns_servers.is_empty() {
-            profile.dns_servers = self.dns_servers;
+        if profile.dns_servers.is_empty()
+            || profile.registered_dns_servers.as_ref() == Some(&profile.dns_servers)
+        {
+            profile.dns_servers.clone_from(&self.dns_servers);
         }
+        profile.registered_dns_servers = Some(self.dns_servers);
         profile.secrets.private_key = Some(self.private_key);
         profile.secrets.preshared_key = None;
     }
@@ -543,6 +547,7 @@ fn wireguard_proxy(id: u32, name: String) -> ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+        registered_dns_servers: None,
         secrets: ProxySecrets::default(),
     }
 }
