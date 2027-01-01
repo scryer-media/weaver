@@ -3882,6 +3882,8 @@ export const nextHu: LocaleDictionary = {
     "Egy kiválasztott szerver már nem szerepel a listán. Frissítse a listát, és válasszon újra.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "A rendszer nem adott véletlen bájtokat, ezért nem készült kulcs. Próbálja újra.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "A szerverlistán nincs érvényes szolgáltatói aláírás, ezért nem lett felhasználva.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":

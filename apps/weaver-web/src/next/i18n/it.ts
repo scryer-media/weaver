@@ -3920,6 +3920,8 @@ export const nextIt: LocaleDictionary = {
     "Un server scelto non è più in elenco. Aggiorna l'elenco e scegli di nuovo.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "Il sistema non ha fornito byte casuali, quindi non è stata creata alcuna chiave. Riprova.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "L'elenco dei server non ha una firma valida del provider, quindi non è stato usato.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Scegli tra 1 e {{max}} server diversi.",
   "next.posting.refusal.POSTING_DISABLED":

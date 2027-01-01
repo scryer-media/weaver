@@ -3823,6 +3823,8 @@ export const nextDa: LocaleDictionary = {
     "En valgt server er ikke længere på listen. Opdater listen, og vælg igen.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "Systemet gav ingen tilfældige bytes, så der blev ikke lavet en nøgle. Prøv igen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Serverlisten har ikke udbyderens gyldige signatur, så den blev ikke brugt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Vælg mellem 1 og {{max}} forskellige servere.",
   "next.posting.refusal.POSTING_DISABLED":

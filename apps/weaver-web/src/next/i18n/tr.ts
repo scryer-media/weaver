@@ -3824,6 +3824,8 @@ export const nextTr: LocaleDictionary = {
     "Seçilen bir sunucu artık listelenmiyor. Listeyi yenileyip yeniden seçin.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "Sistem rastgele bayt sağlamadı, bu yüzden anahtar oluşturulmadı. Yeniden deneyin.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Sunucu listesi sağlayıcının geçerli imzasını taşımıyor, bu yüzden kullanılmadı.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "1 ile {{max}} arasında farklı sunucu seçin.",
   "next.posting.refusal.POSTING_DISABLED": "Yükleme kapalı. Ayarlar'dan açın.",

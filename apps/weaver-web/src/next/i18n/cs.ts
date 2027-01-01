@@ -3865,6 +3865,8 @@ export const nextCs: LocaleDictionary = {
     "Vybraný server už není v seznamu. Obnovte seznam a vyberte znovu.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "Systém neposkytl náhodné bajty, takže nevznikl žádný klíč. Zkuste to znovu.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Seznam serverů nemá platný podpis poskytovatele, takže nebyl použit.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":

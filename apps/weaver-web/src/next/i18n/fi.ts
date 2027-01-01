@@ -3886,6 +3886,8 @@ export const nextFi: LocaleDictionary = {
     "Valittua palvelinta ei enää luetella. Päivitä luettelo ja valitse uudelleen.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "Järjestelmä ei antanut satunnaisia tavuja, joten avainta ei luotu. Yritä uudelleen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Palvelinluettelossa ei ole palveluntarjoajan kelvollista allekirjoitusta, joten sitä ei käytetty.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Valitse 1–{{max}} eri palvelinta.",
   "next.posting.refusal.POSTING_DISABLED":

@@ -431,6 +431,7 @@ codes! { VpnProviderRefusalCode:
     ServerNotFound => "VPN_SERVER_NOT_FOUND",
     ServerSelectionInvalid => "VPN_SERVER_SELECTION_INVALID",
     RandomUnavailable => "VPN_RANDOM_UNAVAILABLE",
+    ServerListUnverified => "VPN_SERVER_LIST_UNVERIFIED",
 }
 
 // What a refused webhook call answers with.

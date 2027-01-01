@@ -5,6 +5,11 @@
 
 use super::*;
 use crate::vpn_providers::test_http::{MockHttp, Seen, answer};
+use aws_lc_rs::encoding::{AsDer as _, PublicKeyX509Der};
+use aws_lc_rs::rand::SystemRandom;
+use aws_lc_rs::rsa::KeySize;
+use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256, RsaKeyPair};
+use std::sync::LazyLock;
 use weaver_server_base::clock::ManualClock;
 
 const SERVER_KEY: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
@@ -12,7 +17,7 @@ const API_TOKEN: &str = "https://apiv5.privateinternetaccess.com/api/client/v5/a
 const REFRESH: &str = "https://apiv5.privateinternetaccess.com/api/client/v5/refresh";
 const VPN_TOKEN: &str = "https://apiv5.privateinternetaccess.com/api/client/v5/vpn_token";
 
-// The list, then its signature on the lines after it.
+// A list, before it is signed.
 const LIST: &str = concat!(
     r#"{"groups":{"wg":[{"name":"wireguard","ports":[1337]}]},"regions":["#,
     r#"{"id":"se","name":"SE Stockholm","country":"SE","port_forward":true,"offline":false,"servers":{"wg":["#,
@@ -21,8 +26,42 @@ const LIST: &str = concat!(
     r#"{"id":"down","name":"Down","country":"US","offline":true,"servers":{"wg":[{"ip":"203.0.113.1","cn":"Server-5-0a"}]}},"#,
     r#"{"id":"ovpn","name":"No WireGuard","country":"US","offline":false,"servers":{"ovpnudp":[{"ip":"203.0.113.2","cn":"Server-6-0a"}]}},"#,
     r#"{"id":"se","name":"Listed twice","country":"SE","offline":false,"servers":{"wg":[{"ip":"203.0.113.3","cn":"Server-7-0a"}]}}"#,
-    "]}\n\nc2lnbmF0dXJl\n",
+    "]}",
 );
+
+// A real list as PIA served it, with its signature.
+const REAL_LIST: &[u8] = include_bytes!("../../tests/fixtures/pia_servers_v6.txt");
+
+// The key the tests' lists are signed with, made for the run.
+static TEST_KEY: LazyLock<RsaKeyPair> = LazyLock::new(new_key);
+
+fn new_key() -> RsaKeyPair {
+    RsaKeyPair::generate(KeySize::Rsa2048).unwrap()
+}
+
+fn key_of(pair: &RsaKeyPair) -> Arc<[u8]> {
+    let der: PublicKeyX509Der<'_> = pair.public_key().as_der().unwrap();
+    der.as_ref().into()
+}
+
+// `list` as PIA sends one: an empty line, then the signature in lines.
+fn signed_by(pair: &RsaKeyPair, list: &str) -> String {
+    let mut signature = vec![0; pair.public_modulus_len()];
+    pair.sign(
+        &RSA_PKCS1_SHA256,
+        &SystemRandom::new(),
+        list.as_bytes(),
+        &mut signature,
+    )
+    .unwrap();
+    let signature = STANDARD.encode(signature);
+    let (first, rest) = signature.split_at(60);
+    format!("{list}\n\n{first}\n{rest}\n")
+}
+
+fn signed(list: &str) -> String {
+    signed_by(&TEST_KEY, list)
+}
 
 // Where each test's clock starts.
 const START_MS: i64 = 1_790_000_000_000;
@@ -34,6 +73,7 @@ fn pia() -> Pia {
 fn pia_on(clock: Arc<ManualClock>) -> Pia {
     Pia {
         clock,
+        regions_key: key_of(&TEST_KEY),
         ..Pia::default()
     }
 }
@@ -118,7 +158,7 @@ fn key_request(seen: &Seen) -> (String, String, String, String) {
 
 #[tokio::test]
 async fn regions_with_a_wireguard_server_up_become_rows() {
-    let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, LIST));
+    let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, signed(LIST)));
     let rows = pia().fetch_servers(&http, None).await.unwrap();
     assert_eq!(
         rows.iter()
@@ -136,6 +176,57 @@ async fn regions_with_a_wireguard_server_up_become_rows() {
     );
     // PIA forwards ports in a way Weaver does not speak.
     assert!(rows.iter().all(|row| !row.port_forward));
+}
+
+// A list PIA signed is read with the key Weaver ships.
+#[tokio::test]
+async fn a_list_pia_signed_is_read() {
+    let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, REAL_LIST));
+    let rows = Pia::default().fetch_servers(&http, None).await.unwrap();
+    assert_eq!(rows.len(), 215);
+    let sweden = rows.iter().find(|row| row.endpoint() == "sweden").unwrap();
+    assert_eq!(sweden.display_name(), "SE Stockholm");
+}
+
+// A list that is not as PIA signed it is refused, and none of it is kept.
+#[tokio::test]
+async fn a_list_without_pias_signature_is_refused() {
+    let end = REAL_LIST.iter().rposition(|byte| *byte == b'}').unwrap() + 1;
+    // Still JSON, with another address in it.
+    let mut changed = REAL_LIST.to_vec();
+    let at = changed.windows(4).position(|four| four == b"158.").unwrap();
+    changed[at + 2] = b'9';
+    let list = std::str::from_utf8(&REAL_LIST[..end]).unwrap();
+    for refused in [
+        changed,
+        REAL_LIST[..end].to_vec(),
+        [&REAL_LIST[..end], b"\n\nnot base64!\n"].concat(),
+        [REAL_LIST, [b'\n'; SIGNATURE_LIMIT].as_slice()].concat(),
+        signed_by(&TEST_KEY, list).into_bytes(),
+        Vec::new(),
+    ] {
+        let http = MockHttp::default().on(REGIONS_URL, move |_| answer(200, refused.clone()));
+        let pia = Pia::default();
+        assert_eq!(
+            pia.fetch_servers(&http, None).await,
+            Err(VpnProviderRefusal::ServerListUnverified)
+        );
+        assert!(pia.known_regions().is_none());
+    }
+}
+
+#[test]
+fn a_public_key_is_read_from_its_pem() {
+    let der = key_of(&TEST_KEY);
+    let pem = |label: &str| {
+        let text = STANDARD.encode(&der);
+        let (first, rest) = text.split_at(64);
+        format!("-----BEGIN {label}-----\n{first}\r\n{rest}\n-----END {label}-----\n")
+    };
+    assert_eq!(public_key_der(&pem("PUBLIC KEY")).as_deref(), Some(&*der));
+    assert_eq!(public_key_der(&pem("CERTIFICATE")), None);
+    assert_eq!(public_key_der(""), None);
+    assert!(public_key_der(REGIONS_KEY).is_some());
 }
 
 #[tokio::test]
@@ -244,7 +335,7 @@ async fn a_session_is_renewed_as_its_tokens_run_out() {
 #[tokio::test]
 async fn a_list_read_a_while_ago_is_read_again_for_a_registration() {
     let http = MockHttp::default()
-        .on(REGIONS_URL, |_| answer(200, LIST))
+        .on(REGIONS_URL, |_| answer(200, signed(LIST)))
         .on("https://198.51.100.1:1337/", |_| {
             answer(200, key_answer("10.4.5.6"))
         });
@@ -315,7 +406,7 @@ async fn a_renewal_that_fails_keeps_what_still_serves() {
 #[tokio::test]
 async fn each_registration_makes_its_own_key_at_a_server_of_its_region() {
     let http = MockHttp::default()
-        .on(REGIONS_URL, |_| answer(200, LIST))
+        .on(REGIONS_URL, |_| answer(200, signed(LIST)))
         .on("https://192.0.2.1:1337/", |_| {
             answer(200, key_answer("10.1.2.3"))
         })
@@ -383,7 +474,7 @@ async fn each_registration_makes_its_own_key_at_a_server_of_its_region() {
 // With no random bytes no key is made, and no server is asked to take one.
 #[tokio::test]
 async fn no_key_is_registered_without_random_bytes() {
-    let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, LIST));
+    let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, signed(LIST)));
     let pia = Pia {
         random: |_| Err(getrandom::Error::UNEXPECTED),
         ..pia()
@@ -422,7 +513,7 @@ fn a_session_is_stored_as_its_two_tokens() {
 #[tokio::test]
 async fn a_key_goes_to_the_proxys_own_server_first_and_then_to_another() {
     let http = MockHttp::default()
-        .on(REGIONS_URL, |_| answer(200, LIST))
+        .on(REGIONS_URL, |_| answer(200, signed(LIST)))
         .on("https://192.0.2.1:1337/", |_| {
             answer(200, key_answer("10.1.2.3"))
         })
@@ -442,7 +533,7 @@ async fn a_key_goes_to_the_proxys_own_server_first_and_then_to_another() {
     assert_eq!(register(&http, "192.0.2.77").await, Ok("192.0.2.1".into()));
 
     let down = MockHttp::default()
-        .on(REGIONS_URL, |_| answer(200, LIST))
+        .on(REGIONS_URL, |_| answer(200, signed(LIST)))
         .on("https://192.0.2.1:1337/", |_| {
             answer(200, key_answer("10.1.2.3"))
         })
@@ -450,7 +541,7 @@ async fn a_key_goes_to_the_proxys_own_server_first_and_then_to_another() {
             answer(200, r#"{"status":"ERROR"}"#)
         });
     assert_eq!(register(&down, "192.0.2.2").await, Ok("192.0.2.1".into()));
-    let all_down = MockHttp::default().on(REGIONS_URL, |_| answer(200, LIST));
+    let all_down = MockHttp::default().on(REGIONS_URL, |_| answer(200, signed(LIST)));
     assert_eq!(
         register(&all_down, "192.0.2.2").await,
         Err(VpnProviderRefusal::Unreachable {
@@ -462,7 +553,7 @@ async fn a_key_goes_to_the_proxys_own_server_first_and_then_to_another() {
 #[tokio::test]
 async fn a_token_the_servers_refuse_needs_signing_in_again() {
     let refusing = MockHttp::default()
-        .on(REGIONS_URL, |_| answer(200, LIST))
+        .on(REGIONS_URL, |_| answer(200, signed(LIST)))
         .on("https://192.0.2.", |_| {
             answer(401, r#"{"status":"ERROR","message":"Login failed!"}"#)
         })
@@ -503,7 +594,7 @@ async fn an_answer_no_tunnel_can_be_made_from_is_refused() {
         "not json".to_owned(),
     ] {
         let http = MockHttp::default()
-            .on(REGIONS_URL, |_| answer(200, LIST))
+            .on(REGIONS_URL, |_| answer(200, signed(LIST)))
             .on("https://198.51.100.1:1337/", move |_| {
                 answer(200, bad.clone())
             });

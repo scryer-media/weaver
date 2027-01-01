@@ -4005,6 +4005,8 @@ export const nextPl: LocaleDictionary = {
     "Wybranego serwera nie ma już na liście. Odśwież listę i wybierz ponownie.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "System nie dostarczył losowych bajtów, więc nie utworzono klucza. Spróbuj ponownie.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Lista serwerów nie ma prawidłowego podpisu dostawcy, więc nie została użyta.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Wybierz od 1 do {{max}} różnych serwerów.",
   "next.posting.refusal.POSTING_DISABLED":

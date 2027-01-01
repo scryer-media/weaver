@@ -75,6 +75,8 @@ pub enum VpnProviderRefusal {
     ServerSelectionInvalid,
     // The system gave no random bytes to make a key from.
     RandomUnavailable,
+    // The server list does not carry the provider's signature.
+    ServerListUnverified,
 }
 
 impl VpnProviderRefusal {
@@ -114,6 +116,7 @@ impl VpnProviderRefusal {
             Self::ServerNotFound => VpnProviderRefusalCode::ServerNotFound,
             Self::ServerSelectionInvalid => VpnProviderRefusalCode::ServerSelectionInvalid,
             Self::RandomUnavailable => VpnProviderRefusalCode::RandomUnavailable,
+            Self::ServerListUnverified => VpnProviderRefusalCode::ServerListUnverified,
         }
     }
 
@@ -244,6 +247,7 @@ impl std::fmt::Display for VpnProviderRefusal {
                 return write!(f, "pick 1–{} servers", super::MAX_VPN_SERVERS_PER_CREATE);
             }
             Self::RandomUnavailable => "the system gave no random bytes to make a key from",
+            Self::ServerListUnverified => "the server list is not signed by the provider",
         };
         f.write_str(sentence)
     }

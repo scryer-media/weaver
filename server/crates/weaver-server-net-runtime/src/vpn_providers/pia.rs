@@ -20,6 +20,7 @@ use super::{
     TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
     country_name, decode_json, expect_ok, fetch_list, is_wireguard_key, parse_off_runtime,
 };
+use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use chrono::{DateTime, TimeDelta};
@@ -49,6 +50,8 @@ const API: &str = "https://apiv5.privateinternetaccess.com/api/client/v5";
 const REGIONS_URL: &str = "https://serverlist.piaservers.net/vpninfo/servers/v6";
 // The authority PIA certifies its servers with, as it publishes it.
 const AUTHORITY: &[u8] = include_bytes!("pia_ca.crt");
+// The key PIA signs its region list with, as its own client holds it.
+const REGIONS_KEY: &str = include_str!("pia_regions.pub");
 // Where a server takes keys.
 const KEY_PORT: u16 = 1337;
 // The DNS server inside the tunnel, for an answer that names none.
@@ -58,6 +61,8 @@ const DNS: IpAddr = IpAddr::V4(Ipv4Addr::new(10, 0, 0, 242));
 const ANSWER_BODY_LIMIT: u64 = 64 * 1024;
 // The list weighs about 180 KiB.
 const REGIONS_BODY_LIMIT: u64 = 8 * 1024 * 1024;
+// What may follow the list: an RSA signature in base64, about 350 bytes.
+const SIGNATURE_LIMIT: usize = 1024;
 // A server that is up answers at once, and another in its region is tried
 // when one does not.
 const KEY_TIMEOUT: Duration = Duration::from_secs(10);
@@ -86,6 +91,8 @@ pub struct Pia {
     // Each region's servers as the list was last read, and when. A failed
     // read is never kept.
     regions: Mutex<Option<(Arc<Regions>, Instant)>>,
+    // The key the list must be signed with, as `public_key_der` gives it.
+    regions_key: Arc<[u8]>,
     random: RandomSource,
     clock: Arc<dyn Clock>,
 }
@@ -94,6 +101,8 @@ impl Default for Pia {
     fn default() -> Self {
         Self {
             regions: Mutex::default(),
+            // A key that could not be read verifies nothing.
+            regions_key: public_key_der(REGIONS_KEY).unwrap_or_default().into(),
             random: getrandom::fill,
             clock: Arc::new(SystemClock),
         }
@@ -361,7 +370,8 @@ impl Pia {
         http: &dyn ProviderHttp,
     ) -> Result<(Vec<ProviderServer>, Arc<Regions>), VpnProviderRefusal> {
         let body = fetch_list(http, LABEL, REGIONS_URL, REGIONS_BODY_LIMIT).await?;
-        let (rows, regions) = parse_off_runtime(move || parse(&body)).await?;
+        let key = self.regions_key.clone();
+        let (rows, regions) = parse_off_runtime(move || parse(&body, &key)).await?;
         let regions = Arc::new(regions);
         *self.regions.lock().expect("PIA regions") = Some((regions.clone(), self.clock.now()));
         Ok((rows, regions))
@@ -401,11 +411,48 @@ struct Server {
     cn: String,
 }
 
-// The regions with a WireGuard server up, as rows and with their servers.
-// The list is JSON on the first line, and its signature after it.
-fn parse(body: &[u8]) -> Result<(Vec<ProviderServer>, Regions), VpnProviderRefusal> {
-    let list = body.split(|byte| *byte == b'\n').next().unwrap_or_default();
-    let list: List = decode_json(list)?;
+// The SubjectPublicKeyInfo inside a PEM public key, which is what the
+// verifier takes.
+fn public_key_der(pem: &str) -> Option<Vec<u8>> {
+    let body = pem
+        .trim()
+        .strip_prefix("-----BEGIN PUBLIC KEY-----")?
+        .strip_suffix("-----END PUBLIC KEY-----")?;
+    STANDARD
+        .decode(body.split_ascii_whitespace().collect::<String>())
+        .ok()
+}
+
+// The bytes of `body` that PIA signed: the JSON, up to and with its last
+// brace. Its signature follows in base64, broken into lines. A list without
+// one, or with one `key` did not make, is refused unread.
+fn signed_list<'a>(body: &'a [u8], key: &[u8]) -> Result<&'a [u8], VpnProviderRefusal> {
+    let unverified = VpnProviderRefusal::ServerListUnverified;
+    let Some(last) = body.iter().rposition(|byte| *byte == b'}') else {
+        return Err(unverified);
+    };
+    let (list, tail) = body.split_at(last + 1);
+    if tail.len() > SIGNATURE_LIMIT {
+        return Err(unverified);
+    }
+    let signature: Vec<u8> = tail
+        .iter()
+        .copied()
+        .filter(|byte| !byte.is_ascii_whitespace())
+        .collect();
+    let Ok(signature) = STANDARD.decode(signature) else {
+        return Err(unverified);
+    };
+    UnparsedPublicKey::new(&RSA_PKCS1_2048_8192_SHA256, key)
+        .verify(list, &signature)
+        .map(|()| list)
+        .map_err(|_| unverified)
+}
+
+// The regions with a WireGuard server up, as rows and with their servers,
+// from a list signed with `key`.
+fn parse(body: &[u8], key: &[u8]) -> Result<(Vec<ProviderServer>, Regions), VpnProviderRefusal> {
+    let list: List = decode_json(signed_list(body, key)?)?;
     let mut rows = Vec::with_capacity(list.regions.len());
     let mut regions = Regions::with_capacity(list.regions.len());
     for region in list.regions {

@@ -3787,6 +3787,8 @@ export const nextEn: LocaleDictionary = {
     "A chosen server is no longer listed. Refresh the list and choose again.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "The system gave no random bytes, so no key was made. Try again.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "The server list does not carry the provider's valid signature, so it was not used.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Choose between 1 and {{max}} different servers.",
   "next.posting.refusal.POSTING_DISABLED":

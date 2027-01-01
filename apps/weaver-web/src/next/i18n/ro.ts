@@ -3979,6 +3979,8 @@ export const nextRo: LocaleDictionary = {
     "Un server ales nu mai este listat. Reîmprospătați lista și alegeți din nou.",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "Sistemul nu a oferit octeți aleatori, așa că nu s-a creat nicio cheie. Încercați din nou.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Lista de servere nu are o semnătură validă a furnizorului, așa că nu a fost folosită.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":

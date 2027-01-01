@@ -3884,6 +3884,8 @@ export const nextJa: LocaleDictionary = {
     "選んだサーバーが一覧にありません。一覧を更新して選び直してください。",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "システムから乱数を取得できなかったため、鍵は作成されませんでした。もう一度お試しください。",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "サーバー一覧にプロバイダーの有効な署名がないため、使用されませんでした。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "異なるサーバーを 1〜{{max}} 件選んでください。",
   "next.posting.refusal.POSTING_DISABLED":

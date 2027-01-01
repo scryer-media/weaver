@@ -281,6 +281,10 @@ async fn an_unlinked_account_is_gone_with_its_servers() {
     assert_has_errors(&gone);
 }
 
+// A region list PIA signed. Nothing dials the addresses in it.
+const PIA_LIST: &str =
+    include_str!("../../../weaver-server-net-runtime/tests/fixtures/pia_servers_v6.txt");
+
 // PIA's sign-in, region list and servers, answered in the process. Every
 // registration gives the tunnel another address.
 #[derive(Default)]
@@ -297,11 +301,13 @@ impl ProviderHttp for Pia {
             r#"{"vpn_secret1":"b","vpn_secret2":"c","expires_at":"2999-01-01T00:00:00Z"}"#
                 .to_owned()
         } else if request.url.contains("/vpninfo/servers/") {
-            r#"{"regions":[{"id":"se","name":"SE Stockholm","country":"SE","offline":false,
-                "servers":{"wg":[{"ip":"192.0.2.10","cn":"Server-1-0a"}]}}]}"#
-                .replace('\n', "")
+            PIA_LIST.to_owned()
         } else {
-            assert!(request.url.starts_with("https://192.0.2.10:1337/addKey?"));
+            assert!(
+                request
+                    .url
+                    .starts_with("https://158.173.241.133:1337/addKey?")
+            );
             let n = self.registered.fetch_add(1, Ordering::SeqCst) + 1;
             format!(
                 r#"{{"status":"OK","server_key":"xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=",
@@ -340,18 +346,18 @@ async fn a_pia_account_makes_proxies_and_renews_their_keys() {
 
     let result = h
         .execute(&format!(
-            r#"{{ vpnProviderServers(accountId: {id}) {{ items {{ endpoint name country port }} }} }}"#
+            r#"{{ vpnProviderServers(accountId: {id}, filter: {{ name: "SE Stockholm" }}) {{ items {{ endpoint name country port }} }} }}"#
         ))
         .await;
     assert_no_errors(&result);
     assert_eq!(
         response_data(&result)["vpnProviderServers"]["items"],
-        serde_json::json!([{ "endpoint": "se", "name": "SE Stockholm", "country": "Sweden", "port": 1337 }])
+        serde_json::json!([{ "endpoint": "sweden", "name": "SE Stockholm", "country": "Sweden", "port": 1337 }])
     );
 
     let result = h
         .execute(&format!(
-            r#"mutation {{ createProxiesFromVpnServers(accountId: {id}, endpoints: ["se"]) {{
+            r#"mutation {{ createProxiesFromVpnServers(accountId: {id}, endpoints: ["sweden"]) {{
                 id name kind host port tunnelAddresses }} }}"#
         ))
         .await;
@@ -359,7 +365,7 @@ async fn a_pia_account_makes_proxies_and_renews_their_keys() {
     let proxy = response_data(&result)["createProxiesFromVpnServers"][0].clone();
     assert_eq!(proxy["name"], "SE Stockholm");
     assert_eq!(proxy["kind"], "WIRE_GUARD");
-    assert_eq!(proxy["host"], "192.0.2.10");
+    assert_eq!(proxy["host"], "158.173.241.133");
     assert_eq!(proxy["tunnelAddresses"], serde_json::json!(["10.1.0.1/32"]));
 
     let result = h

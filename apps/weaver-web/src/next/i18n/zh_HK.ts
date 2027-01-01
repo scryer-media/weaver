@@ -3567,6 +3567,8 @@ export const nextZhHk: LocaleDictionary = {
     "所選的伺服器已不在清單中。請重新整理清單後再選擇。",
   "next.refusal.VPN_RANDOM_UNAVAILABLE":
     "系統未提供隨機位元組，因此未產生密鑰。請再試一次。",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "伺服器清單沒有供應商的有效簽署，因此未使用。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "請選擇 1 至 {{max}} 部不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED":
