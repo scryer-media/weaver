@@ -520,9 +520,8 @@ impl TorrentService {
                 notes.push(Note::Missing { pieces: missing });
                 self.inner.signal.marked(job_id, missing);
             }
-            None if elsewhere => notes.push(Note::FolderChanged {
-                pieces: store.count(),
-            }),
+            // Said as the torrent is held for it (`hold_for_folder`).
+            None if elsewhere => {}
             None => notes.push(Note::Absent {
                 pieces: store.count(),
             }),
@@ -721,6 +720,12 @@ impl TorrentService {
         torrent.hold(store.file_have());
         if let Some(tee) = store.tee() {
             tee.hold_own_clock(torrent.record.intent() == TorrentIntent::Paused);
+        }
+        // Found as the store was made, before there was one to hold for it.
+        if store.folder_changed() {
+            self.inner.signal.look(job_id);
+        } else {
+            torrent.folder_said = false;
         }
         torrent.store = Some(store);
         torrent.intake = Some(intake);

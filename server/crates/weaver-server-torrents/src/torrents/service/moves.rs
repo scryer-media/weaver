@@ -1204,6 +1204,7 @@ impl TorrentService {
                 }
                 if followed.is_ok() {
                     torrent.files_missing = false;
+                    torrent.folder_said = false;
                     torrent.record.seed_mode = false;
                     torrent.seed_verified = 0;
                 }

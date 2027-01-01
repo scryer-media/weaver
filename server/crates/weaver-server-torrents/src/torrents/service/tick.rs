@@ -431,29 +431,36 @@ impl TorrentService {
 
     // A torrent whose save folder leads elsewhere leaves its session, its
     // pieces kept: its trackers hear `stopped`, and it joins none until a
-    // recheck (`Live::files_held`).
+    // recheck (`Live::files_held`). Said once in the log, whether or not it
+    // was in a session.
     pub(super) async fn hold_for_folder(&self, job_id: JobId, store: &TorrentStore) {
         // A write refused for it is no failure of the torrent's.
         self.inner.signal.take_refused(job_id);
         self.inner.signal.forget_writes(job_id);
-        let left = {
+        let (says, left) = {
             let mut live = self.inner.live.lock().await;
             match live
                 .get_mut(&job_id)
-                .filter(|torrent| torrent.attached.is_some() && torrent.files_held().is_some())
+                .filter(|torrent| torrent.files_held() == Some(FilesHeld::FolderChanged))
             {
                 Some(torrent) => {
-                    self.detach(torrent).await;
-                    true
+                    let says = !std::mem::replace(&mut torrent.folder_said, true);
+                    let left = torrent.attached.is_some();
+                    if left {
+                        self.detach(torrent).await;
+                    }
+                    (says, left)
                 }
-                None => false,
+                None => (false, false),
             }
         };
-        if left {
+        if says {
             Note::FolderChanged {
                 pieces: store.count(),
             }
             .say(job_id);
+        }
+        if left {
             self.keep_last_readings(&[job_id]).await;
         }
     }

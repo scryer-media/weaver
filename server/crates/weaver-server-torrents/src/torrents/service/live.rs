@@ -255,6 +255,9 @@ pub struct Live {
     // made: it is in no session, its pieces kept, until a start, a recheck
     // or a move looks again. Found again at each load, never kept.
     pub(super) files_missing: bool,
+    // It was said in the log that its folder leads elsewhere, until a recheck
+    // or a store made over a folder that does not.
+    pub(super) folder_said: bool,
     // A recheck let go of every piece while it was in no session: the end
     // of the check the session it joins makes is judged as a recheck's is
     // (`rejudge_after_check`). Taken by that join.
@@ -517,6 +520,7 @@ impl Live {
             restore_held: None,
             sealed: None,
             files_missing: false,
+            folder_said: false,
             check_owed: false,
             rechecked: None,
             check: CheckCause::Joining,

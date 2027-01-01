@@ -670,3 +670,73 @@ async fn a_start_of_every_torrent_meets_an_exchanged_folder() {
     held(&rig.service, one).await;
     rig.service.stop().await;
 }
+
+// One line in the log says a torrent is held for its folder, whichever look
+// met the exchange: a start of a stopped torrent, a load, or a read while it
+// ran. It names the torrent and no folder, and the looks after it add none.
+#[tokio::test]
+async fn an_exchanged_folder_is_said_once_however_it_is_met() {
+    const LINE: &str = "a torrent's save folder leads to another place than when its files were written; nothing is read or written there until it is rechecked";
+    let (lines, _guard) = crate::pipeline::graph::lines::Lines::capture_at(
+        "weaver_server_torrents::torrents",
+        tracing::Level::WARN,
+    );
+    let said = |job_id: JobId| {
+        let said = lines.of(LINE);
+        assert!(
+            said.iter().all(|line| !line.contains("complete")),
+            "{said:?}"
+        );
+        said.iter()
+            .filter(|line| line.contains(&format!("job_id={} ", job_id.0)))
+            .count()
+    };
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (stopped_one, _) = with_every_piece_of(&rig, "one", 1).await;
+    let (running, _) = with_every_piece_of(&rig, "two", 2).await;
+    for job_id in [stopped_one, running] {
+        recorded(&rig.service, &rig.db, job_id).await;
+    }
+    rig.service.pause(stopped_one).await.unwrap();
+    {
+        let mut live = rig.service.inner.live.lock().await;
+        let torrent = live.get_mut(&stopped_one).unwrap();
+        rig.service.detach(torrent).await;
+    }
+    let files: [(&str, &[u8]); 2] = [("one/one/a.bin", &WHOLE), ("two/two/a.bin", &[2; 3000])];
+    exchange(&rig.service, rig.dir.path(), &files).await;
+    assert!(read_first(&rig.service, running).await.is_err());
+    held(&rig.service, running).await;
+    assert_eq!((said(stopped_one), said(running)), (0, 1));
+
+    rig.service.resume(stopped_one).await.unwrap();
+    held(&rig.service, stopped_one).await;
+    looked_at(&rig.service, stopped_one).await;
+    assert_eq!((said(stopped_one), said(running)), (1, 1));
+    for job_id in [stopped_one, running] {
+        rig.service.resume(job_id).await.unwrap();
+        looked_at(&rig.service, job_id).await;
+    }
+    assert_eq!((said(stopped_one), said(running)), (1, 1));
+
+    let again = stopped(&rig).await;
+    reopen(&again).await;
+    for job_id in [stopped_one, running] {
+        held(&again, job_id).await;
+        looked_at(&again, job_id).await;
+    }
+    assert_eq!((said(stopped_one), said(running)), (2, 2));
+    again.stop().await;
+}
+
+// Once a settle begun from here has looked at the torrent: one may be under
+// way, and the one after it is.
+async fn looked_at(service: &TorrentService, job_id: JobId) {
+    let mut settles = service.inner.settled.subscribe();
+    for _ in 0..2 {
+        settles.mark_unchanged();
+        service.inner.signal.look(job_id);
+        settles.changed().await.unwrap();
+    }
+}
