@@ -1180,6 +1180,51 @@ async fn a_local_name_resolved_at_the_exit_is_asked_only_when_the_operator_named
     }
 }
 
+// A seed the operator named, its name resolved where the network exits, may
+// not move the torrent to a local name or a private address: nobody here knows
+// where it was, so what it names is held as the torrent's own.
+#[tokio::test(start_paused = true)]
+async fn a_seed_resolved_at_the_exit_moves_to_no_local_host() {
+    struct AtExit;
+    impl Resolver for AtExit {
+        fn resolve<'a>(
+            &'a self,
+            _: &'a str,
+            _: u16,
+        ) -> crate::core::net::BoxFuture<'a, std::io::Result<Resolved>> {
+            Box::pin(async { Ok(Resolved::AtExit) })
+        }
+    }
+    for (to, followed) in [
+        ("nas.lan", false),
+        ("localhost", false),
+        ("127.0.0.1", false),
+        ("mirror.example.org", true),
+    ] {
+        let f = content(100, 10);
+        let moved = Server::start(move |head| Reply::ranged(&f, head));
+        let port = moved.addr.port();
+        let server = Server::start(move |_| {
+            Reply::status(302).header("Location", format!("http://{to}:{port}/moved"))
+        });
+        let url = format!("http://files.example.org:{}/f", server.addr.port());
+        let layout = layout(&[("f", 100, false)]);
+        let (_seeds, link) = seed_named(url, WebSeedKind::Url, NamedBy::Operator);
+        let conn = WebSeedConnection::new(
+            Wired::new(server.addr),
+            Arc::new(AtExit),
+            ALL,
+            &layout,
+            &link,
+            UA,
+        );
+        let fetched = drive(&conn, &Fake::default(), &blocks(&layout, 0..1), 1).await;
+        assert_eq!(fetched.is_ok(), followed, "{to}: {fetched:?}");
+        assert_eq!(server.seen().len(), 1, "{to}");
+        assert_eq!(moved.seen().len(), usize::from(followed), "{to}");
+    }
+}
+
 // A body cut short fails the connection; the whole blocks it carried
 // are delivered first.
 #[tokio::test(start_paused = true)]

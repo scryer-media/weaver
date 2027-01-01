@@ -1661,9 +1661,13 @@ impl<'a> WebSeedConnection<'a> {
             target = Target {
                 query: to.query().is_some(),
                 url: to,
+                // The operator's trust stays with a server known to be on the
+                // local network. One at a public address, or whose name was
+                // resolved where the network exits, is at none this can
+                // vouch for: what it names is held as the torrent's own.
                 named_by: match reached.addr {
-                    Some(addr) if is_public(addr) => NamedBy::Torrent,
-                    _ => target.named_by,
+                    Some(addr) if !is_public(addr) => target.named_by,
+                    Some(_) | None => NamedBy::Torrent,
                 },
                 moved: file,
             };
