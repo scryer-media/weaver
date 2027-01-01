@@ -145,7 +145,9 @@ impl Scripts {
 enum Admission {
     // It begins once told to, and is given up when this is dropped instead.
     Taken(oneshot::Sender<()>),
-    // The same run waits already, and will do for both.
+    // The same run, asked for by an earlier call, waits already and will do
+    // for both. One call never holds a run twice: of a turn's rules, one
+    // decides on a script for a job.
     Waiting,
     JobGone,
     NotPermitted,
