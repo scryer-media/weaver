@@ -311,7 +311,7 @@ incremental = false
 strip = "symbols"
 
 [profile.release]
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 strip = true
 panic = "abort"

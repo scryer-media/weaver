@@ -152,7 +152,7 @@ fn main() {
 
     // Rayon's global pool runs the archive engines' data-parallel loops. Give
     // its workers the same 8 MiB the tokio threads get below: under this
-    // binary's fat-LTO profile the optimizer inlines a `par_iter` closure into
+    // binary's LTO profile the optimizer inlines a `par_iter` closure into
     // rayon's recursive splitting helper, so a closure with a few tens of KiB
     // of locals is multiplied by the recursion depth — a RAR3 recovery-volume
     // restore aborted the whole server that way on a default 2 MiB worker.
