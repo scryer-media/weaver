@@ -68,12 +68,18 @@ fn says_changed(view: &TorrentView) -> bool {
         && view.stated == Some(Stated::FolderChanged)
 }
 
-// Stopped for its folder, and in no session.
+// Once it is stopped for its folder and in no session: it reads stopped from
+// when the exchange is met, and a settle then takes it out.
 async fn held(service: &TorrentService, job_id: JobId) {
-    view_once(service, job_id, says_changed).await;
-    service.settle().await;
-    let live = service.inner.live.lock().await;
-    assert!(live[&job_id].attached.is_none());
+    let mut settles = service.inner.settled.subscribe();
+    loop {
+        settles.borrow_and_update();
+        let attached = service.inner.live.lock().await[&job_id].attached.is_some();
+        if !attached && says_changed(&service.torrent(job_id).await.unwrap()) {
+            return;
+        }
+        settles.changed().await.unwrap();
+    }
 }
 
 // Its folder exchanged and the exchange met by a read.
