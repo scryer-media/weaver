@@ -1332,7 +1332,10 @@ impl Live {
             queued: self.queued,
             paused_by: self.paused_by,
             held: self.held.clone(),
-            moving: self.moving.is_some(),
+            moving: match &self.moving {
+                Some(Moving::Dir(_) | Moving::Files | Moving::Outputs | Moving::Rename) => true,
+                Some(Moving::Recheck) | None => false,
+            },
             restore_held: self.restore_held.clone(),
             move_failed: self.move_failed.clone(),
             files_held: self.files_held(),

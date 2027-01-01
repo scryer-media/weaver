@@ -166,6 +166,7 @@ WriteLabel {
     RecordRssFeedSync => "record_rss_feed_sync",
     RecordTorrentDirMove => "record_torrent_dir_move",
     RecordTorrentFilesMove => "record_torrent_files_move",
+    RecordTorrentRecheck => "record_torrent_recheck",
     RecordTorrentRename => "record_torrent_rename",
     RecoverRunningHistoryDeleteOperations => "recover_running_history_delete_operations",
     RecoverScriptEvents => "recover_script_events",

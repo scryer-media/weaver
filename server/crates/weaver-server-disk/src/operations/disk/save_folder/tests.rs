@@ -134,7 +134,8 @@ fn a_folder_found_changed_stays_so_until_it_is_recorded_anew() {
     std::fs::remove_file(&places.save).unwrap();
     symlink(&places.second, &places.save).unwrap();
     let second = Location::local(&places.second);
-    assert_eq!(folder.record_anew(), Some(second.clone()));
+    folder.record_anew();
+    assert_eq!(folder.recorded(), Some(second.clone()));
     assert_eq!(folder.recorded(), Some(second));
     assert!(!folder.changed());
     open(&folder, "a.bin", Access::Read).unwrap();

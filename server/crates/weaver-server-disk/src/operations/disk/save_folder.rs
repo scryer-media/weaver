@@ -207,20 +207,26 @@ impl SaveFolder {
 
     // Where it leads now is recorded, whatever it led to: none when it is not
     // there, which the first file made in it records.
-    pub fn record_anew(&self) -> Option<Location> {
-        if !self.is_followed() {
-            return None;
-        }
-        let found = self.found().ok();
+    pub fn record_anew(&self) {
+        self.record_anew_once(|_| Ok::<_, std::convert::Infallible>(()))
+            .unwrap_or_else(|never| match never {});
+    }
+
+    // The same, once `keep` kept where it leads: until then, and when it could
+    // not, the folder is as it was.
+    pub fn record_anew_once<E>(
+        &self,
+        keep: impl FnOnce(Option<&Location>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let found = self.is_followed().then(|| self.found().ok()).flatten();
         let (recorded, seen) = match found {
             Some((_, leads, seen)) => (Some(leads), seen),
             None => (None, None),
         };
-        let mut known = self.known();
-        known.recorded.clone_from(&recorded);
-        known.seen = seen;
+        keep(recorded.as_ref())?;
+        *self.known() = Known { recorded, seen };
         self.changed.store(false, Ordering::Release);
-        recorded
+        Ok(())
     }
 
     fn is_followed(&self) -> bool {

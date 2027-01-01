@@ -1410,6 +1410,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         owed: OwedMove,
     ) -> Result<bool, StateError>;
     fn write_torrent_folders(&self, found: &[(JobId, String)]) -> Result<(), StateError>;
+    fn record_torrent_recheck(&self, job_id: JobId, leads: Option<&str>) -> Result<(), StateError>;
     fn set_torrent_metainfo_bytes(
         &self,
         job_id: JobId,
@@ -2035,6 +2036,37 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     carried_tx(tx, id, carried).await?;
                     replace_tx(tx, id, &paths).await?;
                     Ok(true)
+                })
+            })
+            .await
+        })
+    }
+
+    // A check of every piece of a torrent from the folder its files are in as
+    // it leads now, none when it is not there. In one transaction with the
+    // mark its saved pieces carry (`Kept::checking`), so a start after it
+    // never vouches for pieces found where the folder led before. It leaves
+    // seed mode, which takes its files as given.
+    fn record_torrent_recheck(&self, job_id: JobId, leads: Option<&str>) -> Result<(), StateError> {
+        let id = stored(job_id.0)?;
+        let leads = leads.map(str::to_owned);
+        let datastore = self.borrow().datastore();
+        self.borrow().run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::RecordTorrentRecheck, |tx| {
+                let leads = leads.clone();
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE torrents SET resolved_dir = {}, seed_mode = {}, seed_verified = NULL \
+                         WHERE job_id = {}",
+                        &[SqlArg::OptText(leads), SqlArg::Bool(false), SqlArg::I64(id)],
+                    )
+                    .await?;
+                    tx.execute(
+                        "UPDATE torrent_counters SET pieces_checking = {} WHERE job_id = {}",
+                        &[SqlArg::Bool(true), SqlArg::I64(id)],
+                    )
+                    .await?;
+                    Ok(())
                 })
             })
             .await

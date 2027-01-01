@@ -1407,6 +1407,27 @@ impl TorrentStore {
         self.end_move();
     }
 
+    // Every piece is forgotten, every handle let go, and the folder followed
+    // from where it leads now, once `keep` kept that. Until then a folder that
+    // led elsewhere still does, so nothing of it is read or written with a
+    // piece had from before. For a torrent in no session, on a thread that may
+    // wait on a disk.
+    pub(crate) fn follow_anew<E>(
+        &self,
+        keep: impl FnOnce(Option<&Location>) -> Result<(), E>,
+    ) -> Result<(), E> {
+        self.begin_move();
+        if !self.writes.drain() {
+            tracing::warn!("a torrent is checked again with pieces queued for its files unwritten");
+        }
+        self.check_every_piece();
+        self.files.release();
+        let kept = self.files.folder().record_anew_once(keep);
+        self.have().all_written();
+        self.end_move();
+        kept
+    }
+
     // A move begins: from here no piece handed over waits for the files,
     // it is kept until the move ends. Said before the files are taken, so a
     // piece handed over before it is queued under them first. One torrent's

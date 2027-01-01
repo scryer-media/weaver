@@ -432,7 +432,7 @@ impl TorrentService {
     // A torrent whose save folder leads elsewhere leaves its session, its
     // pieces kept: its trackers hear `stopped`, and it joins none until a
     // recheck (`Live::files_held`).
-    async fn hold_for_folder(&self, job_id: JobId, store: &TorrentStore) {
+    pub(super) async fn hold_for_folder(&self, job_id: JobId, store: &TorrentStore) {
         // A write refused for it is no failure of the torrent's.
         self.inner.signal.take_refused(job_id);
         self.inner.signal.forget_writes(job_id);

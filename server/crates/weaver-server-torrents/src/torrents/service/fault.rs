@@ -48,6 +48,8 @@ pub enum StateFault {
     PageRefused,
     #[error("the move did not finish: {0}")]
     MoveEnded(Shared<JoinError>),
+    #[error("the recheck did not begin: {0}")]
+    RecheckEnded(Shared<JoinError>),
     #[error("the rename did not finish: {0}")]
     RenameEnded(Shared<JoinError>),
     #[error("the removal did not finish: {0}")]
@@ -343,6 +345,7 @@ fn of_fault(fault: &StateFault) -> JobFailureCode {
         | StateFault::Unanswered(_)
         | StateFault::LoadEnded(_)
         | StateFault::MoveEnded(_)
+        | StateFault::RecheckEnded(_)
         | StateFault::RenameEnded(_)
         | StateFault::RemovalEnded(_)
         | StateFault::NamesEnded(_)
