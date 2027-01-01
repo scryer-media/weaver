@@ -5,9 +5,9 @@
 
 use std::ffi::OsString;
 use std::io;
-use std::path::{Component, Path};
+use std::path::{Component, Path, PathBuf};
 
-use super::backend::{EntryKind, FileId, Folder};
+use super::backend::{EntryKind, EntryLook, FileId, Folder, LinkTo};
 use super::error::Result;
 use super::{DiskFile, Location};
 
@@ -39,7 +39,11 @@ impl DiskFolder {
     }
 
     pub fn kind_of(&self, name: impl AsRef<Path>) -> Result<EntryKind> {
-        self.0.entry_kind(name.as_ref())
+        self.entry(name).map(|found| found.kind)
+    }
+
+    pub fn entry(&self, name: impl AsRef<Path>) -> Result<EntryLook> {
+        self.0.entry(name.as_ref())
     }
 
     pub fn names(&self) -> Result<Names> {
@@ -96,7 +100,37 @@ impl DiskFolder {
 
     // Replaces a file at `to`.
     pub fn rename(&self, from: impl AsRef<Path>, to: impl AsRef<Path>) -> Result<()> {
-        self.0.rename(from.as_ref(), to.as_ref())
+        self.rename_to(from, self, to)
+    }
+
+    // The entry `from` taken to `name` in the folder `to`, in place of a file
+    // there. Between two storages it is `Cause::CrossDevice`, as the two
+    // below are.
+    pub fn rename_to(
+        &self,
+        from: impl AsRef<Path>,
+        to: &Self,
+        name: impl AsRef<Path>,
+    ) -> Result<()> {
+        self.0.rename(from.as_ref(), to.raw(), name.as_ref())
+    }
+
+    // `rename_to` that never replaces: `Cause::Unsupported` where the
+    // filesystem cannot refuse an existing target in the call itself.
+    pub(crate) fn rename_no_replace_to(&self, from: &Path, to: &Self, name: &Path) -> Result<()> {
+        self.0.rename_no_replace(from, to.raw(), name)
+    }
+
+    pub fn hard_link_to(&self, from: &Path, to: &Self, name: &Path) -> Result<()> {
+        self.0.hard_link(from, to.raw(), name)
+    }
+
+    pub(crate) fn read_link(&self, name: &Path) -> Result<PathBuf> {
+        self.0.read_link(name)
+    }
+
+    pub(crate) fn symlink(&self, target: &Path, name: &Path, to: LinkTo) -> Result<()> {
+        self.0.symlink(target, name, to)
     }
 
     // The folder itself goes, with everything in it.

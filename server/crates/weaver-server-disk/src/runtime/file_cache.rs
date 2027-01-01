@@ -3,8 +3,11 @@
 
 use std::fs::File;
 use std::io;
+use std::path::Path;
 
-use crate::store::{CacheHint, Disk, DiskFile, Handle, HintAnswer, Location, OpenMode};
+use crate::store::{
+    CacheHint, Disk, DiskFile, DiskFolder, FileId, Handle, HintAnswer, Location, OpenMode,
+};
 
 pub(crate) const LARGE_FILE_CACHE_ADVICE_MIN_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -46,7 +49,7 @@ pub(crate) fn copy_on(
 
 // What `input` holds written to `output`, a file made new, with its mode:
 // each the file at the path given with it. One that fails is its caller's to
-// take away (`discard_by`).
+// take away (`discard_in`).
 pub(crate) fn copy_opened(
     (input, src): (&DiskFile, &Location),
     (output, dst): (&DiskFile, &Location),
@@ -84,21 +87,23 @@ pub fn discard_created_file(file: File, at: &Location) {
 }
 
 fn discard_on(disk: &Disk, file: DiskFile, at: &Location) {
-    discard_by(disk, file, at, || disk.remove_file_blocking(at));
+    let made = identity_of(file);
+    if made.is_some() && disk.identity_blocking(at).ok() == made {
+        let _ = disk.remove_file_blocking(at);
+    }
 }
 
-// The same, the file removed by `remove`.
-pub(crate) fn discard_by(
-    disk: &Disk,
-    file: DiskFile,
-    at: &Location,
-    remove: impl FnOnce() -> crate::store::Result<()>,
-) {
-    let expected = file.identity().ok().filter(|id| id.file != 0);
-    drop(file);
-    if expected.is_some() && disk.identity_blocking(at).ok() == expected {
-        let _ = remove();
+// The same of the entry `name` of `folder`.
+pub(crate) fn discard_in(folder: &DiskFolder, file: DiskFile, name: &Path) {
+    let made = identity_of(file);
+    if made.is_some() && folder.entry(name).ok().and_then(|found| found.id) == made {
+        let _ = folder.remove_file(name);
     }
+}
+
+// Which file it is, closed here; none where the mount does not say.
+fn identity_of(file: DiskFile) -> Option<FileId> {
+    file.identity().ok().filter(|id| id.file != 0)
 }
 
 #[allow(dead_code)]

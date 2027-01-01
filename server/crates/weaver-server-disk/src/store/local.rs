@@ -23,8 +23,8 @@ use windows_sys::Win32::Storage::FileSystem::{
 };
 
 use super::backend::{
-    Backend, CacheHint, EntryKind, FileId, Folder, Handle, HintAnswer, LinkTo, Listed, ListedEntry,
-    Listing, Look, OpenMode, Owner, Stat, Synced, Walk,
+    Backend, CacheHint, EntryKind, EntryLook, FileId, Folder, Handle, HeldBy, HintAnswer, LinkTo,
+    Listed, ListedEntry, Listing, Look, OpenMode, Owner, Stat, Synced, Walk,
 };
 use super::error::{self, Result};
 use super::folder::Names;
@@ -621,21 +621,56 @@ impl From<PathHasNul> for io::Error {
     }
 }
 
+#[cfg(windows)]
+fn wide(path: &Path) -> io::Result<Vec<u16>> {
+    use std::os::windows::ffi::OsStrExt;
+    let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+    if wide.contains(&0) {
+        return Err(PathHasNul.into());
+    }
+    wide.push(0);
+    Ok(wide)
+}
+
+// Where the open `file` is now.
+#[cfg(windows)]
+fn path_of_handle(file: &impl std::os::windows::io::AsRawHandle) -> io::Result<PathBuf> {
+    use std::os::windows::ffi::OsStringExt;
+    use windows_sys::Win32::Storage::FileSystem::{
+        FILE_NAME_NORMALIZED, GetFinalPathNameByHandleW,
+    };
+    let mut buffer = vec![0u16; 512];
+    loop {
+        let room = u32::try_from(buffer.len()).unwrap_or(u32::MAX);
+        // SAFETY: the handle is open for as long as `file` is borrowed, and
+        // the call writes at most `room` units into `buffer`, which is that
+        // long.
+        let len = unsafe {
+            GetFinalPathNameByHandleW(
+                file.as_raw_handle() as _,
+                buffer.as_mut_ptr(),
+                room,
+                FILE_NAME_NORMALIZED,
+            )
+        };
+        if len == 0 {
+            return Err(io::Error::last_os_error());
+        }
+        // The length of the name, or the room it needs.
+        let len = len as usize;
+        if let Some(name) = buffer.get(..len).filter(|_| len < buffer.len()) {
+            return Ok(std::ffi::OsString::from_wide(name).into());
+        }
+        buffer.resize(len.saturating_add(1), 0);
+    }
+}
+
 // `MoveFileExW` without `MOVEFILE_COPY_ALLOWED` or
 // `MOVEFILE_REPLACE_EXISTING`: it never copies and never replaces.
 #[cfg(windows)]
 fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
-    use std::os::windows::ffi::OsStrExt;
     use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_WRITE_THROUGH, MoveFileExW};
-    let path = |path: &Path| -> io::Result<Vec<u16>> {
-        let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
-        if wide.contains(&0) {
-            return Err(PathHasNul.into());
-        }
-        wide.push(0);
-        Ok(wide)
-    };
-    let (from, to) = (path(from)?, path(to)?);
+    let (from, to) = (wide(from)?, wide(to)?);
     // SAFETY: both names are NUL-terminated and outlive the call.
     if unsafe { MoveFileExW(from.as_ptr(), to.as_ptr(), MOVEFILE_WRITE_THROUGH) } != 0 {
         Ok(())
@@ -840,6 +875,79 @@ impl Handle for File {
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     fn clone_to(&self, _to: &Location) -> Result<()> {
         Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+
+    #[cfg(target_os = "macos")]
+    fn clone_into(&self, folder: &dyn Folder, name: &Path) -> Result<()> {
+        let folder = local_folder(folder)?;
+        let none = rustix::fs::CloneFlags::empty();
+        rustix::fs::fclonefileat(self, &folder.0, name, none)
+            .map_err(|errno| error::hard_link(errno.into(), false))
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    fn clone_into(&self, folder: &dyn Folder, name: &Path) -> Result<()> {
+        local_folder(folder)?.filled(name, |made| {
+            rustix::fs::ioctl_ficlone(made, self)
+                .map_err(|errno| error::hard_link(errno.into(), cfg!(target_os = "android")))
+        })
+    }
+
+    // The standard library's copy of a file, between two open ones.
+    #[cfg(target_os = "macos")]
+    fn copy_into(&self, folder: &dyn Folder, name: &Path) -> Result<()> {
+        use rustix::fs::CopyfileFlags;
+        let held = local_folder(folder)?;
+        plain_file(self)?;
+        match self.clone_into(folder, name) {
+            Ok(()) => return Ok(()),
+            Err(error)
+                if matches!(
+                    error.cause(),
+                    error::Cause::Unsupported | error::Cause::CrossDevice
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        held.filled(name, |made| {
+            let state = rustix::fs::copyfile_state_alloc().map_err(io::Error::from)?;
+            // SAFETY: both files are open for the call, and the state was
+            // made right above and is freed once, after it.
+            let copied = unsafe {
+                let copied = rustix::fs::fcopyfile(self, made, state, CopyfileFlags::ALL);
+                let _ = rustix::fs::copyfile_state_free(state);
+                copied
+            };
+            copied.map_err(|errno| io::Error::from(errno).into())
+        })
+    }
+
+    #[cfg(not(any(target_os = "macos", windows)))]
+    fn copy_into(&self, folder: &dyn Folder, name: &Path) -> Result<()> {
+        let held = local_folder(folder)?;
+        let permissions = plain_file(self)?;
+        held.filled(name, |made| {
+            made.set_permissions(permissions.clone())?;
+            // Between two files the library asks the system to copy, where
+            // it has a call for that.
+            io::copy(&mut &*self, &mut &*made)?;
+            Ok(())
+        })
+    }
+
+    // The held folder cannot be renamed or replaced while it is open here,
+    // so its path names it for the call.
+    #[cfg(windows)]
+    fn copy_into(&self, folder: &dyn Folder, name: &Path) -> Result<()> {
+        use windows_sys::Win32::Storage::FileSystem::CopyFileW;
+        let to = local_folder(folder)?.path_of(name)?;
+        plain_file(self)?;
+        let (from, to) = (wide(&path_of_handle(self)?)?, wide(&to)?);
+        // SAFETY: both names are NUL-terminated and outlive the call.
+        if unsafe { CopyFileW(from.as_ptr(), to.as_ptr(), 1) } != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error().into())
+        }
     }
 
     fn set_permissions(&self, permissions: Permissions) -> Result<()> {
@@ -1119,7 +1227,55 @@ fn cache_hint(_file: &File, _hint: CacheHint, _offset: u64, _len: u64) -> Result
 
 // A handle on a folder that resolves names one part at a time
 // (`operations::disk::beneath`).
-struct LocalFolder(Dir);
+pub(crate) struct LocalFolder(Dir);
+
+// `folder` where this machine's own filesystems hold it.
+fn local_folder(folder: &dyn Folder) -> Result<&LocalFolder> {
+    match folder.held_by() {
+        HeldBy::Local(folder) => Ok(folder),
+        HeldBy::Share(_) => Err(io::Error::from(io::ErrorKind::CrossesDevices).into()),
+    }
+}
+
+// The permissions of a file that is one: a folder or a pipe has no bytes to
+// copy.
+fn plain_file(file: &File) -> Result<Permissions> {
+    let found = file.metadata()?;
+    match found.is_file() {
+        true => Ok(found.permissions()),
+        false => Err(io::Error::from(io::ErrorKind::InvalidInput).into()),
+    }
+}
+
+impl LocalFolder {
+    // The entry `name` made new and filled by `fill`; taken away again where
+    // that fails, if it is still the one made.
+    #[cfg(not(windows))]
+    fn filled(&self, name: &Path, fill: impl FnOnce(&File) -> Result<()>) -> Result<()> {
+        let mut options = cap_std::fs::OpenOptions::new();
+        options
+            .write(true)
+            .create_new(true)
+            .follow(FollowSymlinks::No);
+        let made = self.0.open_with(name, &options)?.into_std();
+        let filled = fill(&made);
+        if filled.is_err() {
+            let own = Handle::identity(&made).ok();
+            drop(made);
+            if own.is_some() && self.entry(name).ok().and_then(|found| found.id) == own {
+                let _ = self.0.remove_file(name);
+            }
+        }
+        filled
+    }
+
+    // The path of an entry. Windows renames no folder that is held open, so
+    // it stays the entry's while this is.
+    #[cfg(windows)]
+    fn path_of(&self, name: &Path) -> io::Result<PathBuf> {
+        Ok(path_of_handle(&self.0)?.join(name))
+    }
+}
 
 impl Folder for LocalFolder {
     fn open(&self, name: &Path, mode: OpenMode) -> std::result::Result<Box<dyn Handle>, Walk> {
@@ -1166,16 +1322,24 @@ impl Folder for LocalFolder {
         }))
     }
 
-    fn entry_kind(&self, name: &Path) -> Result<EntryKind> {
-        let kind = self.0.symlink_metadata(name)?.file_type();
-        Ok(if kind.is_file() {
-            EntryKind::File
-        } else if kind.is_dir() {
-            EntryKind::Folder
-        } else if kind.is_symlink() {
-            EntryKind::Link
-        } else {
-            EntryKind::Other
+    fn entry(&self, name: &Path) -> Result<EntryLook> {
+        use cap_fs_ext::MetadataExt;
+        let found = self.0.symlink_metadata(name)?;
+        let kind = found.file_type();
+        Ok(EntryLook {
+            kind: if kind.is_file() {
+                EntryKind::File
+            } else if kind.is_dir() {
+                EntryKind::Folder
+            } else if kind.is_symlink() {
+                EntryKind::Link
+            } else {
+                EntryKind::Other
+            },
+            id: Some(FileId {
+                volume: found.dev(),
+                file: found.ino(),
+            }),
         })
     }
 
@@ -1224,8 +1388,68 @@ impl Folder for LocalFolder {
         remove_in(&self.0, name, Reach::Tree, Dir::remove_dir_all)
     }
 
-    fn rename(&self, from: &Path, to: &Path) -> Result<()> {
-        Ok(self.0.rename(from, &self.0, to)?)
+    fn rename(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        Ok(self.0.rename(from, &local_folder(to)?.0, name)?)
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn rename_no_replace(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        // As for the call by path.
+        #[cfg(target_os = "android")]
+        if !weaver_server_base::runtime::android_api::renameat2_allowed() {
+            return Err(error::exclusive_rename(io::Error::from_raw_os_error(
+                libc::ENOSYS,
+            )));
+        }
+        let never = rustix::fs::RenameFlags::NOREPLACE;
+        rustix::fs::renameat_with(&self.0, from, &local_folder(to)?.0, name, never)
+            .map_err(|errno| error::exclusive_rename(errno.into()))
+    }
+
+    #[cfg(windows)]
+    fn rename_no_replace(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        let to = local_folder(to)?;
+        rename_no_replace(&self.path_of(from)?, &to.path_of(name)?)
+    }
+
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
+    fn rename_no_replace(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        local_folder(to)?;
+        rename_no_replace(from, name)
+    }
+
+    fn hard_link(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        self.0
+            .hard_link(from, &local_folder(to)?.0, name)
+            .map_err(|source| error::hard_link(source, cfg!(target_os = "android")))
+    }
+
+    // The target as it is written, wherever it leads: it is not followed.
+    fn read_link(&self, name: &Path) -> Result<PathBuf> {
+        Ok(self.0.read_link_contents(name)?)
+    }
+
+    #[cfg(not(windows))]
+    fn symlink(&self, target: &Path, name: &Path, _to: LinkTo) -> Result<()> {
+        Ok(self.0.symlink_contents(target, name)?)
+    }
+
+    #[cfg(windows)]
+    fn symlink(&self, target: &Path, name: &Path, to: LinkTo) -> Result<()> {
+        let at = self.path_of(name)?;
+        Ok(match to {
+            LinkTo::Folder => std::os::windows::fs::symlink_dir(target, at),
+            LinkTo::File => std::os::windows::fs::symlink_file(target, at),
+        }?)
+    }
+
+    fn held_by(&self) -> HeldBy<'_> {
+        HeldBy::Local(self)
     }
 
     fn remove_with_contents(self: Box<Self>) -> Result<()> {

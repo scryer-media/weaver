@@ -46,7 +46,7 @@ use crate::pipeline::graph::status::{
 use tokio::sync::mpsc::UnboundedSender;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::JobScope;
-use weaver_server_disk::operations::disk::beneath;
+use weaver_server_disk::operations::disk::beneath::{self, Holding, Under};
 use weaver_server_disk::store::{
     Cause, Disk, DiskError, EntryKind, Location, Result as DiskResult, Stat,
 };
@@ -1722,6 +1722,10 @@ async fn hear(tee: std::sync::Weak<Tee>, mut words: tokio::sync::mpsc::Unbounded
 // at it stays as it is, on disk and on the row; one with no file there is
 // in `gone`, for the row to let go of.
 pub(crate) struct Placed {
+    // The folder each moved from a place under, and the one it moved to a
+    // place under.
+    from: Location,
+    to: Location,
     // Each output this placing moved: where it was under the job's folder,
     // and where it is. In the order of `names`.
     moved: Vec<(Location, Location)>,
@@ -1777,12 +1781,13 @@ pub(crate) fn remove_unwanted_outputs(
     policy: &crate::post_processing::model::PostProcessingSettings,
 ) -> Result<Vec<String>, NotRemoved> {
     let mut removed = Vec::new();
+    let mut holding = Holding::default();
     for relative in unpacked(work, listed, spent) {
         let name = relative.to_string_lossy().replace('\\', "/");
         if !policy.removes(&name) {
             continue;
         }
-        if let Err(error) = beneath::remove_file(work, &work.join(&relative)) {
+        if let Err(error) = holding.remove_file(work, &work.join(&relative)) {
             return Err(NotRemoved {
                 name,
                 source: error.into(),
@@ -1799,10 +1804,12 @@ pub(crate) fn place_outputs(
     listed: &HashSet<PathBuf>,
     spent: &HashSet<Location>,
     kept: &[String],
-    moved: impl Fn(&Location, &Location) -> std::io::Result<()>,
+    moved: impl Fn(Under<'_>, Under<'_>) -> std::io::Result<()>,
 ) -> Placed {
     let found = unpacked(work, listed, spent);
     let mut placed = Placed {
+        from: work.clone(),
+        to: dir.clone(),
         moved: Vec::with_capacity(found.len()),
         names: Vec::with_capacity(found.len()),
         gone: kept
@@ -1816,7 +1823,7 @@ pub(crate) fn place_outputs(
     let mut names = Names::of(dir, listed, &found);
     for relative in found {
         let from = work.join(&relative);
-        match names.place(&from, &relative, &moved) {
+        match names.place((work, &from), &relative, &moved) {
             // The one place an output's name is put on the list the row is
             // written from: a name goes on the row only for a file this
             // placing itself moved there with a never-replacing move. No
@@ -1864,10 +1871,12 @@ pub(crate) fn move_outputs(
     listed: &HashSet<PathBuf>,
     outputs: &[String],
     only: impl Fn(&Location) -> bool,
-    moved: impl Fn(&Location, &Location) -> std::io::Result<()>,
+    moved: impl Fn(Under<'_>, Under<'_>) -> std::io::Result<()>,
 ) -> Placed {
     let found: Vec<PathBuf> = outputs.iter().map(PathBuf::from).collect();
     let mut placed = Placed {
+        from: from.clone(),
+        to: to.clone(),
         moved: Vec::with_capacity(found.len()),
         names: Vec::with_capacity(found.len()),
         gone: Vec::new(),
@@ -1882,7 +1891,7 @@ pub(crate) fn move_outputs(
         }
         let file = entry(&source).is_ok_and(|found| found.is_plain_file());
         let at = match file {
-            true => names.place(&source, relative, &moved),
+            true => names.place((from, &source), relative, &moved),
             false => Ok(None),
         };
         match at {
@@ -1919,11 +1928,11 @@ impl Placed {
     // What is where it was is not this placing's.
     pub(crate) fn put_back(
         self,
-        moved: impl Fn(&Location, &Location) -> std::io::Result<()>,
+        moved: impl Fn(Under<'_>, Under<'_>) -> std::io::Result<()>,
     ) -> Vec<(Location, String)> {
         let mut there = Vec::new();
         for ((from, to), name) in self.moved.into_iter().zip(self.names).rev() {
-            if let Err(error) = moved(&to, &from) {
+            if let Err(error) = moved((&self.to, &to), (&self.from, &from)) {
                 tracing::warn!(path = %to, error = %error, "an unpacked file placed beside its torrent could not be put back; it stays there, on no row");
                 there.push((from, name));
             }
@@ -2010,9 +2019,9 @@ impl Names {
     // from the job's folder, which places nothing.
     fn place(
         &mut self,
-        from: &Location,
+        (root, from): Under<'_>,
         relative: &Path,
-        moved: &impl Fn(&Location, &Location) -> std::io::Result<()>,
+        moved: &impl Fn(Under<'_>, Under<'_>) -> std::io::Result<()>,
     ) -> Result<Option<(Location, String)>, MoveError> {
         if entry(from).is_err() {
             return Ok(None);
@@ -2034,7 +2043,7 @@ impl Names {
                 && self.free(&above.join(&part), &placed, n)
                 && entry(&to).is_err()
             {
-                match moved(from, &to) {
+                match moved((root, from), (&self.dir, &to)) {
                     Ok(()) => {
                         self.taken.insert(name.clone());
                         return Ok(Some((to, name)));

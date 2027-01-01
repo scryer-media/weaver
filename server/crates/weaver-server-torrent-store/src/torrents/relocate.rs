@@ -12,8 +12,8 @@ use std::io;
 use std::path::Path;
 
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::operations::disk::beneath;
-use weaver_server_disk::runtime::fs::JobMoves;
+use weaver_server_disk::operations::disk::beneath::{self, Between, Under};
+use weaver_server_disk::runtime::fs::{JobMoves, MoveRefused};
 use weaver_server_disk::store::{Disk, EntryKind, Location, LocationRef};
 
 use super::protected::Protected;
@@ -135,7 +135,7 @@ impl MoveError {
 // libtorrent's do. The directories under `from` the move leaves empty go.
 //
 // Keeping is by a move that never replaces
-// (`rename_path_exclusive_in_place`, and across devices a copy made new),
+// (`Between::rename_new`, and across devices a copy made new),
 // not by a look before one that does: a file that takes the name after the
 // look is kept as one found by it is. So is every move back (`put_back`).
 // A file is copied only across devices; on one device a mount with no move
@@ -163,12 +163,19 @@ pub fn move_files(
     shares: &Shares,
 ) -> Result<Moved, Failed> {
     confined(from, moves)?;
-    match existing {
-        Existing::Keep => move_files_using(copies, from, moves, existing, shares, |from, to| {
-            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(from, to)
-        }),
-        Existing::Replace => move_files_using(copies, from, moves, existing, shares, rename_over),
-    }
+    move_files_using(
+        copies,
+        from,
+        moves,
+        existing,
+        shares,
+        |between, from, to| {
+            Ok(match existing {
+                Existing::Keep => between.rename_new(from, to),
+                Existing::Replace => between.rename_over(from, to),
+            }?)
+        },
+    )
 }
 
 // A file of a move that leads out of its folder through a link: nothing
@@ -190,16 +197,15 @@ impl LeadsOutside {
 // Every file of `moves` stays inside its folder through the links on its
 // way, or nothing moves: a source that leads outside `from` (a link to a
 // file outside, or a linked folder above it), or a destination whose folder
-// leads outside the one it moves to. A move goes by path, so a file moved
-// through a link would leave, or a copy across devices would take in, bytes
-// not the torrent's. The destination's own name may be a link: a rename
+// leads outside the one it moves to: a file moved through a link would leave,
+// or a copy across devices would take in, bytes not the torrent's. The destination's own name may be a link: a rename
 // takes the place of the link, never what it points at, and one kept is
 // read through the save folder's checks afterwards.
 //
 // Each move is `(from/name, to/name)`, so the folder it moves to is the
 // destination less as many parts as the name has. Each folder is resolved
-// once. A link swapped in after the look is not seen: a rename holds no
-// folder open (`beneath::resolves_inside`).
+// once. A link swapped in after the look is refused by the move itself, which
+// reaches each folder beneath its root (`beneath::Between`).
 fn confined(from: &Location, moves: &[(Location, Location)]) -> Result<(), MoveError> {
     let refused = |path: &Location, root: &Location| MoveError {
         path: path.clone(),
@@ -278,8 +284,11 @@ impl Moved {
         moves: &[(Location, Location)],
         there: &HashSet<Location>,
     ) -> Vec<usize> {
-        let mut stranded = put_back(Root::To(to), moves, self.moved.iter().rev().copied());
-        stranded.extend(take_back(Root::To(to), moves, &self.shared));
+        let between = &mut Between::default();
+        let last_first = self.moved.iter().rev().copied();
+        let mut stranded = put_back(between, Root::To(to), moves, last_first);
+        stranded.extend(take_back(between, Root::To(to), moves, &self.shared));
+        between.let_go();
         remove_emptied_but(to, moves.iter().map(|(_, target)| target), there);
         stranded
     }
@@ -323,19 +332,25 @@ impl Root<'_> {
 
 // The copies made of `shared`, files of `moves` that stayed where they were,
 // go: each is still there, or its copy is moved back. Those whose copy stays.
-fn take_back(root: Root<'_>, moves: &[(Location, Location)], shared: &[usize]) -> Vec<usize> {
+fn take_back(
+    between: &mut Between,
+    root: Root<'_>,
+    moves: &[(Location, Location)],
+    shared: &[usize],
+) -> Vec<usize> {
     let (there, gone): (Vec<usize>, Vec<usize>) =
         shared.iter().partition(|at| held(&moves[**at].0));
     for at in there {
-        let _ = remove_copy(root, &moves[at]);
+        let _ = remove_copy(between, root, &moves[at]);
     }
-    put_back(root, moves, gone.into_iter())
+    put_back(between, root, moves, gone.into_iter())
 }
 
 // Each of `moved`, files of `moves` now at their destinations, back at its
 // source by a move that never replaces: a name something took since the
 // file left it is theirs, and the file stays where it is. Those that stay.
 fn put_back(
+    between: &mut Between,
     root: Root<'_>,
     moves: &[(Location, Location)],
     moved: impl Iterator<Item = usize>,
@@ -345,7 +360,7 @@ fn put_back(
         let (source, target) = &moves[at];
         let back = root
             .both(&moves[at])
-            .and_then(|(from, to)| move_exclusive((&to, target), (&from, source)));
+            .and_then(|(from, to)| move_exclusive(between, (&to, target), (&from, source)));
         if let Err(error) = back {
             tracing::warn!(from = %target, to = %source, error = %error, "a moved file could not be put back where it was; it stays where the move put it");
             stranded.push(at);
@@ -355,27 +370,28 @@ fn put_back(
 }
 
 // The copy a move made at its destination removed.
-fn remove_copy(root: Root<'_>, moved: &(Location, Location)) -> io::Result<()> {
+fn remove_copy(
+    between: &mut Between,
+    root: Root<'_>,
+    moved: &(Location, Location),
+) -> io::Result<()> {
     let (_, to) = root.both(moved)?;
-    Ok(beneath::remove_file(&to, &moved.1)?)
+    Ok(between.to.remove_file(&to, &moved.1)?)
 }
 
 // The file at `from` moved to `to`, each under the folder given first, never
 // over what is there, its folder made when it is not there: renamed, or
 // across devices copied into a file made new and then removed.
-fn move_exclusive(
-    (from_root, from): (&Location, &Location),
-    (to_root, to): (&Location, &Location),
-) -> io::Result<()> {
-    if let Some(parent) = to.parent() {
-        beneath::create_dir_all(to_root, &parent)?;
+fn move_exclusive(between: &mut Between, from: Under<'_>, to: Under<'_>) -> io::Result<()> {
+    if let Some(parent) = to.1.parent() {
+        beneath::create_dir_all(to.0, &parent)?;
     }
-    match weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(from, to) {
+    match between.rename_new(from, to).map_err(io::Error::from) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
         moved => return moved,
     }
-    beneath::copy_new((from_root, from), (to_root, to))?;
-    left_behind(from, beneath::remove_file(from_root, from));
+    beneath::copy_new(from, to)?;
+    left_behind(from.1, between.from.remove_file(from.0, from.1));
     Ok(())
 }
 
@@ -445,8 +461,11 @@ fn move_files_using(
     moves: &[(Location, Location)],
     existing: Existing,
     shares: &Shares,
-    rename: impl Fn(&Location, &Location) -> io::Result<()>,
+    rename: impl Fn(&mut Between, Under<'_>, Under<'_>) -> io::Result<()>,
 ) -> Result<Moved, Failed> {
+    let between = &mut Between::default();
+    // The folder last made sure of: files of one come together.
+    let mut made: Option<Location> = None;
     let mut kept = Vec::new();
     let mut renamed = Vec::new();
     let mut copied = Vec::new();
@@ -475,11 +494,15 @@ fn move_files_using(
                 break;
             }
         };
-        if let Some(parent) = target.parent()
-            && let Err(error) = beneath::create_dir_all(&to, &parent)
+        if let Some(parent) = target
+            .parent()
+            .filter(|parent| made.as_ref() != Some(parent))
         {
-            failed = Some(MoveError::at(&parent)(error));
-            break;
+            if let Err(error) = beneath::create_dir_all(&to, &parent) {
+                failed = Some(MoveError::at(&parent)(error));
+                break;
+            }
+            made = Some(parent);
         }
         let stays = shares.copied.contains(source);
         if stays && awaited[at] {
@@ -508,7 +531,7 @@ fn move_files_using(
         }
         let renaming = match stays {
             true => Err(io::Error::from(io::ErrorKind::CrossesDevices)),
-            false => rename(source, target),
+            false => rename(between, (from, source), (&to, target)),
         };
         match renaming {
             Ok(()) => renamed.push(at),
@@ -536,7 +559,9 @@ fn move_files_using(
                     // it: what is there is never written into, for it may be
                     // another name of a file elsewhere, or a link to one. A
                     // copy that fails leaves it as it was.
-                    Existing::Replace => copies.copy_over(source, target, || Ok(()), || {}),
+                    Existing::Replace => {
+                        copies.copy_over((from, source), (&to, target), || Ok(()), || {})
+                    }
                 };
                 match made {
                     Ok(()) if stays => shared.push(at),
@@ -563,18 +588,21 @@ fn move_files_using(
         // A copy's source never left: the copy goes. Then the last moved
         // first: a file goes back before the one that moved out of its way.
         for at in copied {
-            let _ = remove_copy(Root::From(from), &moves[at]);
+            let _ = remove_copy(between, Root::From(from), &moves[at]);
         }
-        let mut stranded = put_back(Root::From(from), moves, renamed.into_iter().rev());
-        stranded.extend(take_back(Root::From(from), moves, &shared));
+        let last_first = renamed.into_iter().rev();
+        let mut stranded = put_back(between, Root::From(from), moves, last_first);
+        stranded.extend(take_back(between, Root::From(from), moves, &shared));
         return Err(Failed { error, stranded });
     }
     // Every file is in: the move is done, and a source that will not go is
     // only left behind (libtorrent `storage_utils.cpp:314-320`).
     for at in &copied {
         let source = &moves[*at].0;
-        left_behind(source, beneath::remove_file(from, source));
+        left_behind(source, between.from.remove_file(from, source));
     }
+    between.let_go();
+    copies.let_go();
     remove_emptied(
         from,
         moves.iter().map(|(source, _)| source),
@@ -675,7 +703,7 @@ fn move_directory_using(
             });
         }
     }
-    if let Err(error) = copy_tree((from, from), (to, to)) {
+    if let Err(error) = copy_tree(&mut Between::default(), (from, from), (to, to)) {
         let _ = disk.remove_dir_all_blocking(to);
         let _ = disk.create_dir_blocking(to);
         return Err(error);
@@ -705,14 +733,10 @@ fn held(path: &Location) -> bool {
     Disk::local().stat_entry_blocking(path).is_ok()
 }
 
-// The file or folder at `from`, renamed over what is at `to`.
+// The folder at `from`, renamed to `to`. Both are the places themselves, and
+// lie under no root: neither is followed.
 fn rename_over(from: &Location, to: &Location) -> io::Result<()> {
     Ok(Disk::local().rename_blocking(from, to)?)
-}
-
-// The file at `from`, copied over what is at `to`.
-fn copy_over(from: &Location, to: &Location) -> io::Result<()> {
-    Ok(Disk::local().copy_blocking(from, to)?)
 }
 
 // A source a finished move could not remove, which stays where it was.
@@ -729,7 +753,11 @@ fn left_behind(path: &Location, removed: Result<(), impl Into<io::Error>>) {
 // link in it is copied as what it points at, which must be inside `root`,
 // the folder moved: one that leads outside fails the move, so no bytes from
 // outside are taken in as the torrent's.
+//
+// What is in a folder is read by its path, for the names alone: each entry is
+// then opened, and made, beneath the two roots.
 fn copy_tree(
+    between: &mut Between,
     (root, from): (&Location, &Location),
     (to_root, to): (&Location, &Location),
 ) -> Result<(), MoveError> {
@@ -761,9 +789,13 @@ fn copy_tree(
                 .kind;
         }
         match kind {
-            EntryKind::Folder => copy_tree((root, &source), (to_root, &target))?,
-            EntryKind::File | EntryKind::Link | EntryKind::Other => {
-                copy_over(&source, &target).map_err(MoveError::at(&source))?;
+            EntryKind::Folder => copy_tree(between, (root, &source), (to_root, &target))?,
+            EntryKind::File => between
+                .copy_by_system((root, &source), (to_root, &target))
+                .map_err(MoveError::at(&source))?,
+            EntryKind::Link | EntryKind::Other => {
+                let refused = MoveRefused::NotAFile(source.clone());
+                return Err(MoveError::at(&source)(refused));
             }
         }
     }
@@ -881,7 +913,7 @@ mod tests {
                 &moves,
                 Existing::Keep,
                 &Shares::default(),
-                rename,
+                |_, (_, from), (_, to)| rename(from, to),
             )
             .unwrap();
             assert_eq!(moved.carried, carried);
@@ -912,7 +944,7 @@ mod tests {
             &moves,
             Existing::Keep,
             &Shares::default(),
-            |source, target| {
+            |_, (_, source), (_, target)| {
                 if source.ends_with("c.bin") {
                     Err(io::Error::from(io::ErrorKind::PermissionDenied))
                 } else if source.ends_with("b.bin") {
@@ -930,6 +962,72 @@ mod tests {
         expected.sort();
         assert_eq!(contents(&from), expected);
         assert!(contents(&to).is_empty());
+    }
+
+    // A folder at either place swapped for a link that leads outside after
+    // the look at it, for a rename and for a copy between disks: the move is
+    // refused and put back, and what is outside is as it was.
+    #[cfg(unix)]
+    #[test]
+    fn no_file_moves_through_a_folder_swapped_for_a_link() {
+        for (swap, copied) in [
+            ("from/sub", false),
+            ("to/sub", false),
+            ("from/sub", true),
+            ("to/sub", true),
+        ] {
+            let case = format!("{swap} copied {copied}");
+            let root = tempfile::tempdir().unwrap();
+            let top = root.path();
+            let (from, to) = (
+                Location::local(top.join("from")),
+                Location::local(top.join("to")),
+            );
+            let away = top.join("away");
+            for folder in [&top.join("from/sub"), &top.join("to/sub"), &away] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            for name in ["a.bin", "sub/b.bin"] {
+                std::fs::write(from.join(name), b"ours").unwrap();
+            }
+            std::fs::write(away.join("b.bin"), b"theirs").unwrap();
+            let moves = ["a.bin", "sub/b.bin"].map(|name| (from.join(name), to.join(name)));
+            move_files_using(
+                &JobMoves::of(1),
+                &from,
+                &moves,
+                Existing::Keep,
+                &Shares::default(),
+                |between, source, target| {
+                    if source.1.ends_with("b.bin") && source.0 == &from {
+                        std::fs::rename(top.join(swap), top.join("aside")).unwrap();
+                        std::os::unix::fs::symlink(&away, top.join(swap)).unwrap();
+                        if copied {
+                            return Err(io::ErrorKind::CrossesDevices.into());
+                        }
+                    }
+                    Ok(between.rename_new(source, target)?)
+                },
+            )
+            .map(drop)
+            .unwrap_err();
+            assert_eq!(std::fs::read(away.join("b.bin")).unwrap(), b"theirs");
+            assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1, "{case}");
+            assert_eq!(
+                std::fs::read(from.join("a.bin")).unwrap(),
+                b"ours",
+                "{case}"
+            );
+            let kept = if swap == "from/sub" {
+                "aside"
+            } else {
+                "from/sub"
+            };
+            assert_eq!(
+                std::fs::read(top.join(kept).join("b.bin")).unwrap(),
+                b"ours"
+            );
+        }
     }
 
     // `dont_replace`, the mode qBittorrent's move of a user's asks for
@@ -1095,7 +1193,7 @@ mod tests {
             &moves,
             Existing::Keep,
             &Shares::default(),
-            |source, target| {
+            |_, (_, source), (_, target)| {
                 if source.ends_with("b.bin") {
                     std::fs::write(target, b"theirs").unwrap();
                 }
@@ -1162,7 +1260,7 @@ mod tests {
             &moves,
             Existing::Replace,
             &Shares::default(),
-            |source, target| {
+            |_, (_, source), (_, target)| {
                 if source.ends_with("b.bin") {
                     std::fs::write(from.join("a.bin"), b"theirs").unwrap();
                     return Err(io::Error::from(io::ErrorKind::PermissionDenied));
@@ -1199,7 +1297,7 @@ mod tests {
             &moves,
             Existing::Replace,
             &Shares::default(),
-            |_, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)),
+            |_, _, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)),
         )
         .unwrap_err();
         assert_eq!(std::fs::read(to.join("a.bin")).unwrap(), b"theirs");
@@ -1240,7 +1338,7 @@ mod tests {
             &moves,
             Existing::Replace,
             &Shares::default(),
-            |_, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)),
+            |_, _, _| Err(io::Error::from(io::ErrorKind::CrossesDevices)),
         )
         .unwrap();
         assert_eq!(moved.moved.len(), names.len());
@@ -1361,7 +1459,7 @@ mod tests {
             &moves,
             Existing::Replace,
             &Shares::default(),
-            across,
+            |_, (_, from), (_, to)| across(from, to),
         );
         locked(&from.join("sub"), 0o755);
         assert!(moved.unwrap().kept.is_empty());
@@ -1522,7 +1620,7 @@ mod tests {
                 &moves,
                 Existing::Keep,
                 &Shares::default(),
-                |source, _| {
+                |_, (_, source), _| {
                     if source.ends_with(at) {
                         std::fs::rename(&folder, root.path().join("old")).unwrap();
                         symlink(&away, &folder).unwrap();

@@ -20,19 +20,24 @@
 // An entry is made new or removed the same way: from a handle on the folder
 // it is directly in, which was opened folder by folder with no link followed,
 // so the entry is that folder's whatever its path leads to since. The entry
-// itself is never followed: a link in its place is what is removed, and is in
-// the way of what would be made.
+// itself is never followed: a link in its place is what is removed or renamed,
+// and is in the way of what would be made. A rename holds the folder of each
+// of its two ends, each opened beneath its own root.
+//
+// A caller with many entries gives them to one `Holding` (or `Between`, for
+// the two ends of a rename), which keeps the last folder open: entries of one
+// folder that come one after another cost one walk to it, and one call each.
 
 use std::borrow::Cow;
 use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::runtime::file_cache;
+use crate::runtime::{file_cache, fs};
 pub use crate::store::Look;
 use crate::store::{
-    Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, Folder, Handle, Location, OpenMode,
-    Walk,
+    Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, EntryLook, Folder, Handle, Location,
+    OpenMode, Walk,
 };
 
 // How a file is opened.
@@ -128,6 +133,141 @@ pub fn name_under<'a>(root: &Location, at: &'a Location) -> Result<Cow<'a, Path>
     })
 }
 
+// A place, after the root it lies under.
+pub type Under<'a> = (&'a Location, &'a Location);
+
+// The folder the last entry asked about is in, held open for the next one.
+#[derive(Debug, Default)]
+pub struct Holding(Option<Held>);
+
+#[derive(Debug)]
+struct Held {
+    root: Location,
+    // Under `root`, as the entries name it.
+    at: PathBuf,
+    folder: DiskFolder,
+}
+
+impl Holding {
+    // The folder `at` under `root` is directly in, and the name of `at`
+    // there. The folder held before is closed when it is another.
+    pub(crate) fn end(
+        &mut self,
+        root: &Location,
+        at: &Location,
+    ) -> Result<(&DiskFolder, OsString), BeneathError> {
+        let name = name_under(root, at)?;
+        let (Some(Component::Normal(last)), Some(above)) =
+            (name.components().next_back(), name.parent())
+        else {
+            return Err(BeneathError::outside(root, &name));
+        };
+        let held = match self
+            .0
+            .take()
+            .filter(|held| held.at == above && held.root == *root)
+        {
+            Some(held) => held,
+            None => Held {
+                root: root.clone(),
+                at: above.to_path_buf(),
+                folder: inner(root, above)?,
+            },
+        };
+        Ok((&self.0.insert(held).folder, last.to_os_string()))
+    }
+
+    // What is at `at` itself, a link not followed.
+    pub fn entry(&mut self, root: &Location, at: &Location) -> Result<EntryLook, BeneathError> {
+        let (folder, name) = self.end(root, at)?;
+        Ok(folder.entry(name)?)
+    }
+
+    // The file `at` under `root` removed, or the link in its place.
+    pub fn remove_file(&mut self, root: &Location, at: &Location) -> Result<(), BeneathError> {
+        let (folder, name) = self.end(root, at)?;
+        Ok(folder.remove_file(name)?)
+    }
+
+    // The folder `at` under `root` removed, when it is empty.
+    pub fn remove_dir(&mut self, root: &Location, at: &Location) -> Result<(), BeneathError> {
+        let (folder, name) = self.end(root, at)?;
+        Ok(folder.remove_dir(name)?)
+    }
+
+    // The hidden copies `job`'s moves left in the folder `at` is in
+    // (`fs::sweep_move_copies_under`). One not there has none.
+    pub fn sweep(&mut self, job: u64, root: &Location, at: &Location) {
+        if let (Ok((folder, _)), Some(above)) = (self.end(root, at), at.above()) {
+            fs::sweep_held(job, folder, above);
+        }
+    }
+
+    // Closes it: Windows removes and renames no folder that is held open.
+    pub fn let_go(&mut self) {
+        self.0 = None;
+    }
+}
+
+// The folders of the two ends of a rename.
+#[derive(Debug, Default)]
+pub struct Between {
+    pub from: Holding,
+    pub to: Holding,
+}
+
+impl Between {
+    // The entry `from` moved to `to`, never over what is there: a move of
+    // names alone (`fs::rename_held_exclusive`). Another device is
+    // `CrossesDevices`, for the caller to copy. The folder `to` is in must
+    // be there.
+    pub fn rename_new(&mut self, from: Under<'_>, to: Under<'_>) -> Result<(), BeneathError> {
+        if from.1 == to.1 {
+            return Ok(());
+        }
+        let (source, source_name) = self.from.end(from.0, from.1)?;
+        let (target, target_name) = self.to.end(to.0, to.1)?;
+        let held = |folder, name| fs::HeldEnd { folder, name };
+        Ok(fs::rename_held_exclusive(
+            (held(source, source_name.as_ref()), from.1),
+            (held(target, target_name.as_ref()), to.1),
+        )?)
+    }
+
+    // The entry `from` moved to `to` in one rename, in place of a file there.
+    pub fn rename_over(&mut self, from: Under<'_>, to: Under<'_>) -> Result<(), BeneathError> {
+        let (source, source_name) = self.from.end(from.0, from.1)?;
+        let (target, target_name) = self.to.end(to.0, to.1)?;
+        Ok(source.rename_to(source_name, target, target_name)?)
+    }
+
+    // The file `from` copied, permissions too, to `to`, whose name must be
+    // free, by the system's own copy: never through a buffer here. A link at
+    // `from` that stays inside is copied as what it leads to. The folder `to`
+    // is in must be there.
+    //
+    // A share has no such copy between two open files: with one at either
+    // end the copy is made by path.
+    pub fn copy_by_system(&mut self, from: Under<'_>, to: Under<'_>) -> Result<(), BeneathError> {
+        if from.1.share_key().is_some() || to.1.share_key().is_some() {
+            return Ok(Disk::local().copy_blocking(from.1, to.1)?);
+        }
+        let (folder, name) = self.from.end(from.0, from.1)?;
+        let input = match folder.entry(&name)?.kind {
+            EntryKind::File => folder.open(&name)?,
+            EntryKind::Folder | EntryKind::Link | EntryKind::Other => {
+                open_path(from.0, from.1, Access::Read)?
+            }
+        };
+        let (folder, name) = self.to.end(to.0, to.1)?;
+        Ok(input.copy_into(folder, name.as_ref())?)
+    }
+
+    pub fn let_go(&mut self) {
+        *self = Self::default();
+    }
+}
+
 // The file `name` under `root` looked at, following the links that stay
 // inside: not there is `NotFound`.
 pub fn look(root: &Location, name: &Path) -> Result<Look, BeneathError> {
@@ -135,22 +275,23 @@ pub fn look(root: &Location, name: &Path) -> Result<Look, BeneathError> {
     beneath(root, name, |name| dir.look(name))
 }
 
-// Where the file `name` under `root` is, with no link on the way: for a step
-// that works by path, as `resolves_inside` is.
-pub fn real_path(root: &Location, name: &Path) -> Result<Location, BeneathError> {
+// Where the file `name` under `root` is, with no link on the way, after the
+// root it lies under so.
+pub fn real_path(root: &Location, name: &Path) -> Result<(Location, Location), BeneathError> {
     // A share resolves no link by path: the walk of the name refuses one.
     if root.share_key().is_some() {
         look(root, name)?;
-        return Ok(root.join(name));
+        return Ok((root.clone(), root.join(name)));
     }
     let inside = resolved(root, name)?.ok_or_else(|| BeneathError::outside(root, name))?;
-    Ok(Disk::local().canonicalize_blocking(root)?.join(inside))
+    let root = Disk::local().canonicalize_blocking(root)?;
+    let at = root.join(inside);
+    Ok((root, at))
 }
 
 // Whether `at`, a place under `root` by name, resolves inside `root` as far
-// as it is there: a part not there yet stays where its folder is. For a step
-// that works by path (a rename), which this cannot hold to the answer: a
-// link swapped in after it is not seen.
+// as it is there: a part not there yet stays where its folder is. A look
+// before anything is done; what is done then goes by a folder held open.
 pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
     let Some(name) = at.strip_prefix(root) else {
         return Ok(false);
@@ -182,13 +323,15 @@ pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
 // The file `at` under `root`, made new, to write: what holds its name already
 // refuses it. The folder it is in must be there.
 pub fn create_new(root: &Location, at: &Location) -> Result<DiskFile, BeneathError> {
-    let (folder, name) = holder(root, at)?;
+    let mut holding = Holding::default();
+    let (folder, name) = holding.end(root, at)?;
     Ok(folder.create_new(name)?)
 }
 
 // The folder `at` under `root`, made new, in one that is there.
 pub fn create_dir(root: &Location, at: &Location) -> Result<(), BeneathError> {
-    let (folder, name) = holder(root, at)?;
+    let mut holding = Holding::default();
+    let (folder, name) = holding.end(root, at)?;
     Ok(folder.create_dir(name)?)
 }
 
@@ -216,20 +359,19 @@ pub fn create_dir_all(root: &Location, at: &Location) -> Result<(), BeneathError
 
 // The file `at` under `root` removed, or the link in its place.
 pub fn remove_file(root: &Location, at: &Location) -> Result<(), BeneathError> {
-    let (folder, name) = holder(root, at)?;
-    Ok(folder.remove_file(name)?)
+    Holding::default().remove_file(root, at)
 }
 
 // The folder `at` under `root` removed, when it is empty.
 pub fn remove_dir(root: &Location, at: &Location) -> Result<(), BeneathError> {
-    let (folder, name) = holder(root, at)?;
-    Ok(folder.remove_dir(name)?)
+    Holding::default().remove_dir(root, at)
 }
 
 // The folder `at` under `root` removed with all in it, no link in it
 // followed.
 pub fn remove_dir_all(root: &Location, at: &Location) -> Result<(), BeneathError> {
-    let (folder, name) = holder(root, at)?;
+    let mut holding = Holding::default();
+    let (folder, name) = holding.end(root, at)?;
     Ok(folder.remove_dir_all(name)?)
 }
 
@@ -243,26 +385,14 @@ pub fn copy_new(
     if let Some(parent) = to.parent().filter(|_| to != to_root) {
         create_dir_all(to_root, &parent)?;
     }
-    let output = create_new(to_root, to)?;
+    let mut holding = Holding::default();
+    let (folder, name) = holding.end(to_root, to)?;
+    let output = folder.create_new(&name)?;
     let copied = file_cache::copy_opened((&input, from), (&output, to), |_| Ok(()));
     if copied.is_err() {
-        file_cache::discard_by(Disk::local(), output, to, || {
-            remove_file(to_root, to).map_err(DiskError::from)
-        });
+        file_cache::discard_in(folder, output, name.as_ref());
     }
     Ok(copied?)
-}
-
-// The folder `at` under `root` is directly in, held open, and the name of
-// `at` there.
-fn holder(root: &Location, at: &Location) -> Result<(DiskFolder, OsString), BeneathError> {
-    let name = name_under(root, at)?;
-    let (Some(Component::Normal(last)), Some(above)) =
-        (name.components().next_back(), name.parent())
-    else {
-        return Err(BeneathError::outside(root, &name));
-    };
-    Ok((inner(root, above)?, last.to_os_string()))
 }
 
 // The folder `at`, `root` or one under it, held open: a link on the way that
@@ -814,6 +944,167 @@ mod tests {
             .unwrap()
         );
     }
+
+    // Folder `at` takes the name `aside`, and a link to `away` its own.
+    fn swapped(at: &Path, aside: &Path, away: &Path) {
+        std::fs::rename(at, aside).unwrap();
+        symlink(away, at).unwrap();
+    }
+
+    // Everything under `dir` by its path there, a file with its bytes, no
+    // link followed.
+    fn tree(dir: &Path) -> Vec<(String, Option<Vec<u8>>)> {
+        let mut out = Vec::new();
+        let mut left = vec![dir.to_path_buf()];
+        while let Some(folder) = left.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let entry = entry.unwrap();
+                let at = entry.path();
+                let name = at.strip_prefix(dir).unwrap().to_str().unwrap().to_owned();
+                let kind = entry.file_type().unwrap();
+                if kind.is_dir() {
+                    left.push(at);
+                    out.push((name, None));
+                } else if kind.is_file() {
+                    out.push((name, Some(std::fs::read(at).unwrap())));
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    // The folder of either end swapped for a link that leads outside, before
+    // the move and while it holds the folder: outside, nothing is made,
+    // replaced or removed. A folder held is the one that was opened, by
+    // whatever name it goes now.
+    #[test]
+    fn a_rename_goes_through_no_folder_swapped_for_a_link() {
+        type Move = fn(&mut Between, Under<'_>, Under<'_>) -> Result<(), BeneathError>;
+        let moves: [(&str, Move); 3] = [
+            ("new", Between::rename_new),
+            ("over", Between::rename_over),
+            ("copy", Between::copy_by_system),
+        ];
+        for (named, go) in moves {
+            for swap in ["from", "to"] {
+                for held in [false, true] {
+                    let case = format!("{named} {swap} held {held}");
+                    let (_top, save, away) = places();
+                    for folder in ["from", "to"] {
+                        std::fs::create_dir(save.join(folder)).unwrap();
+                    }
+                    for name in ["a.bin", "first.bin"] {
+                        std::fs::write(save.join("from").join(name), b"ours").unwrap();
+                        std::fs::write(away.join(name), b"theirs").unwrap();
+                    }
+                    let outside = tree(&away);
+                    let root = Location::local(&save);
+                    let (from, to) = (root.join("from"), root.join("to"));
+                    let mut between = Between::default();
+                    if held {
+                        go(
+                            &mut between,
+                            (&root, &from.join("first.bin")),
+                            (&root, &to.join("first.bin")),
+                        )
+                        .unwrap();
+                    }
+                    swapped(&save.join(swap), &save.join("aside"), &away);
+                    let (a, b) = (from.join("a.bin"), to.join("a.bin"));
+                    let went = go(&mut between, (&root, &a), (&root, &b));
+                    assert_eq!(tree(&away), outside, "{case}");
+                    if held {
+                        went.unwrap_or_else(|error| panic!("{case}: {error}"));
+                        let to = if swap == "to" { "aside" } else { "to" };
+                        assert_eq!(
+                            std::fs::read(save.join(to).join("a.bin")).unwrap(),
+                            b"ours",
+                            "{case}"
+                        );
+                    } else {
+                        let refused = went.unwrap_err();
+                        assert!(refused_outside(&refused), "{case}: {refused}");
+                        let from = if swap == "from" { "aside" } else { "from" };
+                        assert_eq!(
+                            std::fs::read(save.join(from).join("a.bin")).unwrap(),
+                            b"ours",
+                            "{case}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    // The entry at either end is never followed: a link is what moves, and
+    // is in the way of a move that replaces nothing.
+    #[test]
+    fn a_rename_moves_a_link_and_is_refused_by_one() {
+        let (_top, save, away) = places();
+        std::fs::write(away.join("held.bin"), b"theirs").unwrap();
+        std::fs::write(save.join("ours.bin"), b"ours").unwrap();
+        symlink(away.join("held.bin"), save.join("link")).unwrap();
+        symlink(away.join("none"), save.join("dangling")).unwrap();
+        let root = Location::local(&save);
+        let mut between = Between::default();
+        for taken in ["link", "dangling"] {
+            let BeneathError::Io(error) = between
+                .rename_new((&root, &root.join("ours.bin")), (&root, &root.join(taken)))
+                .unwrap_err()
+            else {
+                panic!("{taken}");
+            };
+            assert_eq!(error.kind(), io::ErrorKind::AlreadyExists, "{taken}");
+        }
+        between
+            .rename_new((&root, &root.join("link")), (&root, &root.join("moved")))
+            .unwrap();
+        assert_eq!(
+            std::fs::read_link(save.join("moved")).unwrap(),
+            away.join("held.bin")
+        );
+        between
+            .rename_over(
+                (&root, &root.join("ours.bin")),
+                (&root, &root.join("moved")),
+            )
+            .unwrap();
+        assert_eq!(std::fs::read(save.join("moved")).unwrap(), b"ours");
+        assert_eq!(
+            tree(&away),
+            [("held.bin".to_owned(), Some(b"theirs".to_vec()))]
+        );
+    }
+
+    // The system's copy is whole, keeps the permissions, and replaces
+    // nothing.
+    #[test]
+    fn a_copy_by_the_system_is_made_new() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (_top, save, _away) = places();
+        let body = vec![7u8; 300_000];
+        std::fs::write(save.join("a.bin"), &body).unwrap();
+        std::fs::set_permissions(save.join("a.bin"), std::fs::Permissions::from_mode(0o640))
+            .unwrap();
+        let root = Location::local(&save);
+        let (a, b) = (root.join("a.bin"), root.join("b.bin"));
+        let mut between = Between::default();
+        between.copy_by_system((&root, &a), (&root, &b)).unwrap();
+        assert_eq!(std::fs::read(save.join("b.bin")).unwrap(), body);
+        let mode = std::fs::metadata(save.join("b.bin")).unwrap().permissions();
+        assert_eq!(mode.mode() & 0o777, 0o640);
+        std::fs::write(save.join("b.bin"), b"there").unwrap();
+        let BeneathError::Io(taken) = between
+            .copy_by_system((&root, &a), (&root, &b))
+            .unwrap_err()
+        else {
+            panic!("a copy over a file");
+        };
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        assert_eq!(std::fs::read(save.join("b.bin")).unwrap(), b"there");
+    }
 }
 
 #[cfg(test)]
@@ -858,6 +1149,44 @@ mod share_tests {
         assert!(!left.keys().any(|at| at.starts_with("ours/sub")
             || at.starts_with("ours/new")
             || at.starts_with("theirs/new")));
+    }
+
+    // A rename on a share, over what is there or not, through no link.
+    #[test]
+    fn a_rename_on_a_share_goes_through_no_link() {
+        let share = TestShare::installed(1 << 20);
+        let root = share.root().join("ours");
+        let theirs = share.root().join("theirs");
+        let disk = Disk::local();
+        for folder in [&root, &theirs] {
+            disk.create_dir_all_blocking(folder).unwrap();
+            disk.write_blocking(&folder.join("a.bin"), b"first")
+                .unwrap();
+        }
+        disk.write_blocking(&root.join("b.bin"), b"second").unwrap();
+        assert!(share.add_link("ours/link", "theirs"));
+        let mut between = Between::default();
+        let (a, b) = (root.join("a.bin"), root.join("b.bin"));
+        let out = root.join("link").join("a.bin");
+        for (from, to) in [(&a, &out), (&out, &root.join("c.bin"))] {
+            assert!(between.rename_new((&root, from), (&root, to)).is_err());
+            assert!(between.rename_over((&root, from), (&root, to)).is_err());
+        }
+        let BeneathError::Io(taken) = between.rename_new((&root, &a), (&root, &b)).unwrap_err()
+        else {
+            panic!("a move over a file");
+        };
+        assert_eq!(taken.kind(), io::ErrorKind::AlreadyExists);
+        between
+            .rename_new((&root, &a), (&root, &root.join("c.bin")))
+            .unwrap();
+        between
+            .rename_over((&root, &root.join("c.bin")), (&root, &b))
+            .unwrap();
+        let left = share.everything();
+        assert_eq!(left.get("theirs/a.bin"), Some(&Some(b"first".to_vec())));
+        assert_eq!(left.get("ours/b.bin"), Some(&Some(b"first".to_vec())));
+        assert!(!left.contains_key("ours/a.bin") && !left.contains_key("ours/c.bin"));
     }
 
     // On a share a link met on the way, or at the name itself, leads out;

@@ -744,8 +744,10 @@ impl Writes {
         // What was queued for it before is written first, and its writer
         // opens it anew after.
         self.close(file);
-        let real = beneath::real_path(&place.within, &name)?;
-        copies.copy_over(&real, &real, go_on, let_go)?;
+        let (root, real) = beneath::real_path(&place.within, &name)?;
+        let copied = copies.copy_over((&root, &real), (&root, &real), go_on, let_go);
+        copies.let_go();
+        copied?;
         booked.landed();
         Ok(Names::Copied)
     }

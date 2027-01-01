@@ -30,6 +30,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_disk::operations::disk::beneath::Under;
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::Location;
 
@@ -239,7 +240,7 @@ impl TorrentService {
             let placed = place_outputs(tee.work(), &dir, &listed, &spent, &kept, |from, to| {
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(meets) = locked(&seams.output_meets).as_mut() {
-                    meets(to);
+                    meets(to.1);
                 }
                 move_output(&moves, from, to)
             });
@@ -1178,7 +1179,7 @@ pub(super) enum Stage {
 }
 
 // The move every output is placed by: never over what is there.
-pub(super) fn move_output(moves: &JobMoves, from: &Location, to: &Location) -> std::io::Result<()> {
+pub(super) fn move_output(moves: &JobMoves, from: Under<'_>, to: Under<'_>) -> std::io::Result<()> {
     moves.move_file(from, to)
 }
 
