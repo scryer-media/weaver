@@ -83,6 +83,14 @@ export const nextNb: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} feil på rad",
   "next.attention.quotaReached": "Leverandørens kvote er nådd",
   "next.attention.scheduleHold": "Nedlastinger holdes tilbake av en tidsplan",
+  "next.attention.hold.initial_replay":
+    "Nedlastinger holdes tilbake til tidsplanene er tatt i bruk",
+  "next.attention.hold.state_unavailable":
+    "Nedlastinger holdes tilbake: tidsplanene kunne ikke leses",
+  "next.attention.hold.action_failed":
+    "Nedlastinger holdes tilbake: en tidsplanhandling mislyktes",
+  "next.attention.hold.evaluation_failed":
+    "Nedlastinger holdes tilbake: tidsplanene kunne ikke evalueres",
   "next.attention.waitingForWifi": "Venter på Wi-Fi",
   "next.attention.resumes": "fortsetter {{time}}",
   "next.provider.state.healthy": "i orden",

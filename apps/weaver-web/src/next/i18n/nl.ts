@@ -85,6 +85,14 @@ export const nextNl: LocaleDictionary = {
   "next.attention.quotaReached": "Providerquotum bereikt",
   "next.attention.scheduleHold":
     "Downloads worden door een planning tegengehouden",
+  "next.attention.hold.initial_replay":
+    "Downloads worden vastgehouden tot de schema’s zijn toegepast",
+  "next.attention.hold.state_unavailable":
+    "Downloads vastgehouden: de schema’s konden niet worden gelezen",
+  "next.attention.hold.action_failed":
+    "Downloads vastgehouden: een schema-actie is mislukt",
+  "next.attention.hold.evaluation_failed":
+    "Downloads vastgehouden: de schema’s konden niet worden geëvalueerd",
   "next.attention.waitingForWifi": "Wacht op wifi",
   "next.attention.resumes": "hervat om {{time}}",
   "next.provider.state.healthy": "gezond",

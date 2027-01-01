@@ -84,6 +84,14 @@ export const nextUk: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} збоїв поспіль",
   "next.attention.quotaReached": "Досягнуто квоти постачальника",
   "next.attention.scheduleHold": "Завантаження утримує розклад",
+  "next.attention.hold.initial_replay":
+    "Завантаження утримуються, доки не застосовано розклади",
+  "next.attention.hold.state_unavailable":
+    "Завантаження утримуються: не вдалося прочитати розклади",
+  "next.attention.hold.action_failed":
+    "Завантаження утримуються: дія розкладу не виконалася",
+  "next.attention.hold.evaluation_failed":
+    "Завантаження утримуються: не вдалося обчислити розклади",
   "next.attention.waitingForWifi": "Очікування Wi-Fi",
   "next.attention.resumes": "продовження {{time}}",
   "next.provider.state.healthy": "справний",

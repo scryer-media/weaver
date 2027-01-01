@@ -90,6 +90,14 @@ export const nextEn: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} consecutive failures",
   "next.attention.quotaReached": "Provider quota reached",
   "next.attention.scheduleHold": "Downloads are held by a schedule",
+  "next.attention.hold.initial_replay":
+    "Downloads are held until the schedules have been applied",
+  "next.attention.hold.state_unavailable":
+    "Downloads are held: the schedules could not be read",
+  "next.attention.hold.action_failed":
+    "Downloads are held: a schedule action failed",
+  "next.attention.hold.evaluation_failed":
+    "Downloads are held: the schedules could not be evaluated",
   "next.attention.waitingForWifi": "Waiting for Wi-Fi",
   "next.attention.resumes": "resumes {{time}}",
   "next.provider.state.healthy": "healthy",

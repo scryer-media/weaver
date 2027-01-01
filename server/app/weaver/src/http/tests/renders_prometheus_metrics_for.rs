@@ -2270,8 +2270,11 @@ fn schedules_render_rule_state_sets_and_the_admission_hold() {
     input.schedules = Some(&schedules);
     let rendered = render_area(&input);
 
-    use weaver_server_core::bandwidth::schedule_metrics::{ActionKind, HoldReason};
-    let holds: Vec<&str> = HoldReason::ALL.iter().map(|r| r.as_str()).collect();
+    use weaver_server_core::bandwidth::schedule_metrics::ActionKind;
+    use weaver_server_core::jobs::control::ScheduleHoldReason;
+    let holds: Vec<&str> = std::iter::once("none")
+        .chain(ScheduleHoldReason::ALL.iter().map(|r| r.as_str()))
+        .collect();
     let actions: Vec<&str> = ActionKind::ALL.iter().map(|a| a.as_str()).collect();
     assert_label_set(
         &rendered,

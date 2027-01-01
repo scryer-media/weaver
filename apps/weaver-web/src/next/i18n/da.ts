@@ -82,6 +82,14 @@ export const nextDa: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} fejl i træk",
   "next.attention.quotaReached": "Udbyderens kvote er nået",
   "next.attention.scheduleHold": "Downloads holdes tilbage af en tidsplan",
+  "next.attention.hold.initial_replay":
+    "Downloads holdes tilbage, indtil tidsplanerne er anvendt",
+  "next.attention.hold.state_unavailable":
+    "Downloads holdes tilbage: tidsplanerne kunne ikke læses",
+  "next.attention.hold.action_failed":
+    "Downloads holdes tilbage: en tidsplanshandling mislykkedes",
+  "next.attention.hold.evaluation_failed":
+    "Downloads holdes tilbage: tidsplanerne kunne ikke evalueres",
   "next.attention.waitingForWifi": "Venter på wi-fi",
   "next.attention.resumes": "genoptages {{time}}",
   "next.provider.state.healthy": "i orden",

@@ -82,6 +82,14 @@ export const nextSr: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} узастопне грешке",
   "next.attention.quotaReached": "Достигнута је квота провајдера",
   "next.attention.scheduleHold": "Преузимања су задржана по распореду",
+  "next.attention.hold.initial_replay":
+    "Преузимања су задржана док се распореди не примене",
+  "next.attention.hold.state_unavailable":
+    "Преузимања су задржана: распореди нису могли да се прочитају",
+  "next.attention.hold.action_failed":
+    "Преузимања су задржана: радња распореда није успела",
+  "next.attention.hold.evaluation_failed":
+    "Преузимања су задржана: распореди нису могли да се процене",
   "next.attention.waitingForWifi": "Чека се Wi-Fi",
   "next.attention.resumes": "наставља {{time}}",
   "next.provider.state.healthy": "исправан",

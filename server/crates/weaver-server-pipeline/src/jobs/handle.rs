@@ -450,7 +450,7 @@ impl SharedPipelineState {
         let disk_limits;
         (state.schedule_hold_reason, disk_limits) = self.queue.read(|inner| {
             (
-                inner.globals.schedule_hold_reason.clone(),
+                inner.globals.schedule_hold_reason,
                 Arc::clone(&inner.globals.disk_limits),
             )
         });
@@ -1824,7 +1824,10 @@ impl SchedulerHandle {
 
     // Hold or release download admission for the schedule evaluator. The
     // reason is published with the download block so the hold is visible.
-    pub fn set_schedule_admission_hold(&self, reason: Option<String>) {
+    pub fn set_schedule_admission_hold(
+        &self,
+        reason: Option<crate::jobs::control::ScheduleHoldReason>,
+    ) {
         let held = reason.is_some();
         self.state.queue.write_intent(|inner| {
             inner.globals.schedule_hold_reason = reason;

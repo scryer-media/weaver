@@ -87,6 +87,14 @@ export const nextDe: LocaleDictionary = {
   "next.attention.quotaReached": "Anbieter-Kontingent erreicht",
   "next.attention.scheduleHold":
     "Downloads werden durch einen Zeitplan angehalten",
+  "next.attention.hold.initial_replay":
+    "Downloads werden angehalten, bis die Zeitpläne angewendet sind",
+  "next.attention.hold.state_unavailable":
+    "Downloads werden angehalten: Die Zeitpläne konnten nicht gelesen werden",
+  "next.attention.hold.action_failed":
+    "Downloads werden angehalten: Eine Zeitplanaktion ist fehlgeschlagen",
+  "next.attention.hold.evaluation_failed":
+    "Downloads werden angehalten: Die Zeitpläne konnten nicht ausgewertet werden",
   "next.attention.waitingForWifi": "Warten auf WLAN",
   "next.attention.resumes": "weiter um {{time}}",
   "next.provider.state.healthy": "fehlerfrei",

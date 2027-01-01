@@ -131,6 +131,12 @@ server's, relative to the job's folder for `NAME_INVALID`, `VERIFY_FAILED` and
 | `SERVER_QUOTA` | A news server's data quota is spent | same |
 | `WIFI` | Android: **Wi-Fi only** is on and the device is off Wi-Fi; a resume does not lift it | |
 
+`scheduleHoldReason` is set while the schedule holds every new download:
+`INITIAL_REPLAY` (the schedules have not been applied since startup yet),
+`STATE_UNAVAILABLE` (they could not be read), `ACTION_FAILED` (an action
+failed), `EVALUATION_FAILED` (they could not be evaluated). `ServiceLogs`
+has the rule and the error.
+
 `pausedClasses` lists the job classes (`NZB`, `TORRENT`) paused on their own.
 `classResumes` gives the ones whose pause lifts by itself, and when
 (`resumeAtEpochMs`); one not in it waits to be

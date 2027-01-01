@@ -85,6 +85,14 @@ export const nextEs: LocaleDictionary = {
   "next.attention.quotaReached": "Se alcanzó la cuota del proveedor",
   "next.attention.scheduleHold":
     "Las descargas están retenidas por una programación",
+  "next.attention.hold.initial_replay":
+    "Las descargas están retenidas hasta que se apliquen las programaciones",
+  "next.attention.hold.state_unavailable":
+    "Descargas retenidas: no se pudieron leer las programaciones",
+  "next.attention.hold.action_failed":
+    "Descargas retenidas: falló una acción programada",
+  "next.attention.hold.evaluation_failed":
+    "Descargas retenidas: no se pudieron evaluar las programaciones",
   "next.attention.waitingForWifi": "Esperando la Wi-Fi",
   "next.attention.resumes": "se reanuda a las {{time}}",
   "next.provider.state.healthy": "en buen estado",

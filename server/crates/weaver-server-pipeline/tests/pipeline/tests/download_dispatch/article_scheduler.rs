@@ -673,11 +673,9 @@ async fn only_a_failed_pause_or_server_disable_holds_admission() {
     }
     let block = handle.get_download_block();
     assert_eq!(block.kind, DownloadBlockKind::Scheduled);
-    assert!(
-        block
-            .schedule_hold_reason
-            .as_deref()
-            .is_some_and(|reason| reason.contains("Backup server")),
+    assert_eq!(
+        block.schedule_hold_reason,
+        Some(weaver_server_jobs::jobs::control::ScheduleHoldReason::ActionFailed),
         "{block:?}"
     );
     assert!(!pipeline.shared_state().is_paused());

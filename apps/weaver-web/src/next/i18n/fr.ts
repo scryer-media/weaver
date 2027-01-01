@@ -85,6 +85,14 @@ export const nextFr: LocaleDictionary = {
   "next.attention.quotaReached": "Quota du fournisseur atteint",
   "next.attention.scheduleHold":
     "Les téléchargements sont suspendus par une planification",
+  "next.attention.hold.initial_replay":
+    "Les téléchargements sont suspendus jusqu’à l’application des planifications",
+  "next.attention.hold.state_unavailable":
+    "Téléchargements suspendus : les planifications n’ont pas pu être lues",
+  "next.attention.hold.action_failed":
+    "Téléchargements suspendus : une action planifiée a échoué",
+  "next.attention.hold.evaluation_failed":
+    "Téléchargements suspendus : les planifications n’ont pas pu être évaluées",
   "next.attention.waitingForWifi": "En attente du Wi-Fi",
   "next.attention.resumes": "reprise à {{time}}",
   "next.provider.state.healthy": "opérationnel",

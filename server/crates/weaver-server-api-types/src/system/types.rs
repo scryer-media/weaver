@@ -1710,6 +1710,32 @@ pub fn server_activity(
     ServerActivity::Idle
 }
 
+/// Why the schedule holds new downloads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "ScheduleHoldReason")]
+pub enum ScheduleHoldReasonGql {
+    /// The schedules have not been applied since startup yet.
+    InitialReplay,
+    /// What the schedules need to read could not be read.
+    StateUnavailable,
+    /// A schedule's action could not be put in force.
+    ActionFailed,
+    /// Working out the schedules failed.
+    EvaluationFailed,
+}
+
+impl From<weaver_server_core::jobs::control::ScheduleHoldReason> for ScheduleHoldReasonGql {
+    fn from(reason: weaver_server_core::jobs::control::ScheduleHoldReason) -> Self {
+        use weaver_server_core::jobs::control::ScheduleHoldReason;
+        match reason {
+            ScheduleHoldReason::InitialReplay => Self::InitialReplay,
+            ScheduleHoldReason::StateUnavailable => Self::StateUnavailable,
+            ScheduleHoldReason::ActionFailed => Self::ActionFailed,
+            ScheduleHoldReason::EvaluationFailed => Self::EvaluationFailed,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, SimpleObject)]
 #[graphql(complex)]
 pub struct DownloadBlock {
@@ -1732,7 +1758,7 @@ pub struct DownloadBlock {
     /// Whether a schedule window sets the limit in force, even to unlimited.
     pub speed_limit_by_schedule: bool,
     /// Why a schedule rule is holding new downloads, while one is.
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<ScheduleHoldReasonGql>,
     /// Every destination disk a download is writing to or held by: whether it
     /// is slow, what it takes and what waits for it. A disk is slow when its
     /// write buffer held new articles back in most of the last 20 seconds.
@@ -1768,7 +1794,7 @@ impl From<&DownloadBlockState> for DownloadBlock {
             scheduled_speed_limit: value.scheduled_speed_limit,
             speed_limit_in_force: value.speed_limit_in_force,
             speed_limit_by_schedule: value.speed_limit_by_schedule,
-            schedule_hold_reason: value.schedule_hold_reason.clone(),
+            schedule_hold_reason: value.schedule_hold_reason.map(Into::into),
             disk_volumes: value.disk_volumes.iter().map(DiskVolume::from).collect(),
         }
     }

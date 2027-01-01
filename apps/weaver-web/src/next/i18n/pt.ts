@@ -84,6 +84,14 @@ export const nextPt: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} falhas consecutivas",
   "next.attention.quotaReached": "Cota do provedor atingida",
   "next.attention.scheduleHold": "Downloads retidos por um agendamento",
+  "next.attention.hold.initial_replay":
+    "As transferências estão retidas até as programações serem aplicadas",
+  "next.attention.hold.state_unavailable":
+    "Transferências retidas: não foi possível ler as programações",
+  "next.attention.hold.action_failed":
+    "Transferências retidas: uma ação programada falhou",
+  "next.attention.hold.evaluation_failed":
+    "Transferências retidas: não foi possível avaliar as programações",
   "next.attention.waitingForWifi": "À espera do Wi-Fi",
   "next.attention.resumes": "retoma às {{time}}",
   "next.provider.state.healthy": "saudável",

@@ -84,6 +84,14 @@ export const nextTr: LocaleDictionary = {
   "next.attention.quotaReached": "Sağlayıcı kotasına ulaşıldı",
   "next.attention.scheduleHold":
     "İndirmeler bir zamanlama tarafından bekletiliyor",
+  "next.attention.hold.initial_replay":
+    "Zamanlamalar uygulanana kadar indirmeler bekletiliyor",
+  "next.attention.hold.state_unavailable":
+    "İndirmeler bekletiliyor: zamanlamalar okunamadı",
+  "next.attention.hold.action_failed":
+    "İndirmeler bekletiliyor: bir zamanlama eylemi başarısız oldu",
+  "next.attention.hold.evaluation_failed":
+    "İndirmeler bekletiliyor: zamanlamalar değerlendirilemedi",
   "next.attention.waitingForWifi": "Wi-Fi bekleniyor",
   "next.attention.resumes": "sürme zamanı: {{time}}",
   "next.provider.state.healthy": "sağlıklı",

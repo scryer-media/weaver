@@ -234,7 +234,7 @@ export type QueueState = {
   /** Null is no limit. */
   speedLimitBytesPerSec: number | null;
   /** `scheduledSpeedLimit` null is no scheduled limit. */
-  downloadBlock: { kind: string; usedBytes: number; scheduledSpeedLimit: number | null; scheduleHoldReason: string | null };
+  downloadBlock: { kind: string; usedBytes: number; scheduledSpeedLimit: number | null; scheduleHoldReason: "INITIAL_REPLAY" | "STATE_UNAVAILABLE" | "ACTION_FAILED" | "EVALUATION_FAILED" | null };
 };
 
 export async function queueState(request: APIRequestContext): Promise<QueueState> {

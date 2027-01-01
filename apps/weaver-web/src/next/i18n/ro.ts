@@ -85,6 +85,14 @@ export const nextRo: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} eșecuri consecutive",
   "next.attention.quotaReached": "Cota furnizorului a fost atinsă",
   "next.attention.scheduleHold": "Descărcările sunt reținute de un program",
+  "next.attention.hold.initial_replay":
+    "Descărcările sunt reținute până la aplicarea programărilor",
+  "next.attention.hold.state_unavailable":
+    "Descărcări reținute: programările nu au putut fi citite",
+  "next.attention.hold.action_failed":
+    "Descărcări reținute: o acțiune programată a eșuat",
+  "next.attention.hold.evaluation_failed":
+    "Descărcări reținute: programările nu au putut fi evaluate",
   "next.attention.waitingForWifi": "Se așteaptă Wi-Fi",
   "next.attention.resumes": "se reia {{time}}",
   "next.provider.state.healthy": "funcțional",

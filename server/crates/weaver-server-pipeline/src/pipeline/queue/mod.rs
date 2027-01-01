@@ -228,7 +228,7 @@ pub struct Globals {
     pub holds: crate::jobs::HoldSet,
     pub post_processing_paused: bool,
     pub schedule_replay_paused: bool,
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<crate::jobs::control::ScheduleHoldReason>,
     pub shutting_down: bool,
     // The operator's global bandwidth limits.
     pub bandwidth: crate::proxies::Bandwidth,

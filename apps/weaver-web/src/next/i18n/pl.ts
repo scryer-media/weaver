@@ -85,6 +85,14 @@ export const nextPl: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} kolejnych błędów",
   "next.attention.quotaReached": "Osiągnięto limit danych dostawcy",
   "next.attention.scheduleHold": "Pobierania wstrzymane przez harmonogram",
+  "next.attention.hold.initial_replay":
+    "Pobieranie jest wstrzymane do czasu zastosowania harmonogramów",
+  "next.attention.hold.state_unavailable":
+    "Pobieranie wstrzymane: nie udało się odczytać harmonogramów",
+  "next.attention.hold.action_failed":
+    "Pobieranie wstrzymane: działanie harmonogramu nie powiodło się",
+  "next.attention.hold.evaluation_failed":
+    "Pobieranie wstrzymane: nie udało się ocenić harmonogramów",
   "next.attention.waitingForWifi": "Oczekiwanie na Wi-Fi",
   "next.attention.resumes": "wznowienie {{time}}",
   "next.provider.state.healthy": "sprawny",

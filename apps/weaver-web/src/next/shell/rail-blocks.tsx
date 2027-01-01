@@ -17,7 +17,10 @@ import {
   SYSTEM_INFO_QUERY,
 } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
-import type { DownloadBlockState } from "@/lib/context/live-data-context";
+import type {
+  DownloadBlockState,
+  ScheduleHoldReason,
+} from "@/lib/context/live-data-context";
 import type { JobProtocol } from "@/lib/job-types";
 import { cn } from "@/lib/utils";
 import { RailBlock, RailMetric } from "./NextShell";
@@ -47,7 +50,7 @@ import {
   providerActivityLabel,
   type ProviderActivity,
 } from "../data/provider-activity";
-import { countLabel, providerStateLabel } from "../i18n/labels";
+import { countLabel, knownLabel, providerStateLabel } from "../i18n/labels";
 
 /**
  * The rail's reusable bottom blocks.
@@ -283,6 +286,13 @@ export interface AttentionItem {
  * device off Wi-Fi, a quota or a schedule. Null while nothing does, and for a
  * quota or schedule while the queue is paused anyway.
  */
+const HOLD_LABELS: Record<ScheduleHoldReason, string> = {
+  INITIAL_REPLAY: "next.attention.hold.initial_replay",
+  STATE_UNAVAILABLE: "next.attention.hold.state_unavailable",
+  ACTION_FAILED: "next.attention.hold.action_failed",
+  EVALUATION_FAILED: "next.attention.hold.evaluation_failed",
+};
+
 export function downloadHoldText(
   t: Translate,
   downloadBlock: DownloadBlockState,
@@ -296,7 +306,9 @@ export function downloadHoldText(
       })
     : downloadBlock.kind === "SERVER_QUOTA"
       ? t("next.attention.quotaReached")
-      : t("next.attention.scheduleHold");
+      : downloadBlock.kind === "SCHEDULED" && downloadBlock.scheduleHoldReason
+        ? knownLabel(t, HOLD_LABELS, downloadBlock.scheduleHoldReason)
+        : t("next.attention.scheduleHold");
 }
 
 export function useAttentionItems(): AttentionItem[] {

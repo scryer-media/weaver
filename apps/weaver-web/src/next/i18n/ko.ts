@@ -82,6 +82,14 @@ export const nextKo: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}}회 연속 실패",
   "next.attention.quotaReached": "공급자 할당량에 도달했습니다",
   "next.attention.scheduleHold": "일정에 따라 다운로드가 보류되었습니다",
+  "next.attention.hold.initial_replay":
+    "예약이 적용될 때까지 다운로드가 보류됩니다",
+  "next.attention.hold.state_unavailable":
+    "다운로드 보류: 예약을 읽을 수 없습니다",
+  "next.attention.hold.action_failed":
+    "다운로드 보류: 예약 작업이 실패했습니다",
+  "next.attention.hold.evaluation_failed":
+    "다운로드 보류: 예약을 평가할 수 없습니다",
   "next.attention.waitingForWifi": "Wi-Fi 대기 중",
   "next.attention.resumes": "{{time}}에 재개",
   "next.provider.state.healthy": "정상",

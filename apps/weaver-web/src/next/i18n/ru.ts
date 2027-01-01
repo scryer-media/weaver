@@ -86,6 +86,14 @@ export const nextRu: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} сбоев подряд",
   "next.attention.quotaReached": "Исчерпана квота провайдера",
   "next.attention.scheduleHold": "Загрузки остановлены расписанием",
+  "next.attention.hold.initial_replay":
+    "Загрузки удерживаются, пока не применены расписания",
+  "next.attention.hold.state_unavailable":
+    "Загрузки удерживаются: не удалось прочитать расписания",
+  "next.attention.hold.action_failed":
+    "Загрузки удерживаются: действие расписания не выполнено",
+  "next.attention.hold.evaluation_failed":
+    "Загрузки удерживаются: не удалось вычислить расписания",
   "next.attention.waitingForWifi": "Ожидание Wi-Fi",
   "next.attention.resumes": "возобновление {{time}}",
   "next.provider.state.healthy": "исправен",

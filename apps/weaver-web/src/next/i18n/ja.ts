@@ -83,6 +83,14 @@ export const nextJa: LocaleDictionary = {
   "next.attention.quotaReached": "プロバイダーのクォータに達しました",
   "next.attention.scheduleHold":
     "スケジュールによりダウンロードが保留されています",
+  "next.attention.hold.initial_replay":
+    "スケジュールが適用されるまでダウンロードを保留しています",
+  "next.attention.hold.state_unavailable":
+    "ダウンロードを保留中: スケジュールを読み取れませんでした",
+  "next.attention.hold.action_failed":
+    "ダウンロードを保留中: スケジュールの操作に失敗しました",
+  "next.attention.hold.evaluation_failed":
+    "ダウンロードを保留中: スケジュールを評価できませんでした",
   "next.attention.waitingForWifi": "Wi-Fi を待機中",
   "next.attention.resumes": "{{time}} に再開",
   "next.provider.state.healthy": "正常",

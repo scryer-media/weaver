@@ -40,6 +40,13 @@ export interface DiskVolume {
   waitingBytes: number;
 }
 
+/** Why the schedule holds every new download. */
+export type ScheduleHoldReason =
+  | "INITIAL_REPLAY"
+  | "STATE_UNAVAILABLE"
+  | "ACTION_FAILED"
+  | "EVALUATION_FAILED";
+
 export interface DownloadBlockState {
   kind:
     | "NONE"
@@ -65,7 +72,7 @@ export interface DownloadBlockState {
   /** Whether a schedule window sets the limit in force, even to unlimited. */
   speedLimitBySchedule: boolean;
   /** Why a schedule rule is holding new downloads, while one is. */
-  scheduleHoldReason?: string | null;
+  scheduleHoldReason?: ScheduleHoldReason | null;
   /** When a timed pause lifts by itself; null for a pause held until resumed. */
   resumeAtEpochMs?: number | null;
 }

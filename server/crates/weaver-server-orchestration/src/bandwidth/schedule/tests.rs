@@ -1528,12 +1528,12 @@ fn an_admission_hold_reads_as_its_cause_says() {
     for (hold, reason, words) in [
         (
             AdmissionHold::InitialReplay,
-            HoldReason::InitialReplay,
+            ScheduleHoldReason::InitialReplay,
             "waiting for the first schedule replay",
         ),
         (
             AdmissionHold::StateUnavailable(Arc::clone(&fault)),
-            HoldReason::StateUnavailable,
+            ScheduleHoldReason::StateUnavailable,
             "cannot load schedule state: servers service is not available",
         ),
         (
@@ -1541,7 +1541,7 @@ fn an_admission_hold_reads_as_its_cause_says() {
                 rule: "nights".to_string(),
                 fault: Arc::clone(&fault),
             },
-            HoldReason::ActionFailed,
+            ScheduleHoldReason::ActionFailed,
             "schedule rule \"nights\" could not be applied: servers service is not available",
         ),
     ] {

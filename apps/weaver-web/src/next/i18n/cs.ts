@@ -84,6 +84,14 @@ export const nextCs: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} selhání za sebou",
   "next.attention.quotaReached": "Kvóta poskytovatele je vyčerpána",
   "next.attention.scheduleHold": "Stahování zadržuje plán",
+  "next.attention.hold.initial_replay":
+    "Stahování je pozastaveno, dokud se nepoužijí plány",
+  "next.attention.hold.state_unavailable":
+    "Stahování pozastaveno: plány se nepodařilo načíst",
+  "next.attention.hold.action_failed":
+    "Stahování pozastaveno: akce plánu selhala",
+  "next.attention.hold.evaluation_failed":
+    "Stahování pozastaveno: plány se nepodařilo vyhodnotit",
   "next.attention.waitingForWifi": "Čeká se na Wi-Fi",
   "next.attention.resumes": "pokračuje {{time}}",
   "next.provider.state.healthy": "v pořádku",

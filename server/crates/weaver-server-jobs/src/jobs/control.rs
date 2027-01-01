@@ -287,6 +287,34 @@ impl HoldSet {
     }
 }
 
+// Why the schedule holds new downloads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduleHoldReason {
+    // The schedules have not been applied since startup yet.
+    InitialReplay,
+    StateUnavailable,
+    ActionFailed,
+    EvaluationFailed,
+}
+
+impl ScheduleHoldReason {
+    pub const ALL: [Self; 4] = [
+        Self::InitialReplay,
+        Self::StateUnavailable,
+        Self::ActionFailed,
+        Self::EvaluationFailed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InitialReplay => "initial_replay",
+            Self::StateUnavailable => "state_unavailable",
+            Self::ActionFailed => "action_failed",
+            Self::EvaluationFailed => "evaluation_failed",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DownloadBlockState {
     pub kind: DownloadBlockKind,
@@ -314,7 +342,7 @@ pub struct DownloadBlockState {
     pub speed_limit_by_schedule: bool,
     // Why a schedule rule is holding new downloads, while one is.
     #[serde(default)]
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<ScheduleHoldReason>,
     // Every volume whose writer holds the downloads back, as the vote of
     // the last seconds has it, and every volume a job with nothing left to
     // fetch is still writing to, each with its figures as last published.

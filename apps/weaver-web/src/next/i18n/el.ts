@@ -84,6 +84,14 @@ export const nextEl: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} διαδοχικές αποτυχίες",
   "next.attention.quotaReached": "Εξαντλήθηκε η ποσόστωση του παρόχου",
   "next.attention.scheduleHold": "Οι λήψεις έχουν ανασταλεί από χρονοπρόγραμμα",
+  "next.attention.hold.initial_replay":
+    "Οι λήψεις αναστέλλονται μέχρι να εφαρμοστούν τα προγράμματα",
+  "next.attention.hold.state_unavailable":
+    "Οι λήψεις αναστέλλονται: δεν ήταν δυνατή η ανάγνωση των προγραμμάτων",
+  "next.attention.hold.action_failed":
+    "Οι λήψεις αναστέλλονται: μια προγραμματισμένη ενέργεια απέτυχε",
+  "next.attention.hold.evaluation_failed":
+    "Οι λήψεις αναστέλλονται: δεν ήταν δυνατή η αξιολόγηση των προγραμμάτων",
   "next.attention.waitingForWifi": "Αναμονή για Wi-Fi",
   "next.attention.resumes": "συνέχιση {{time}}",
   "next.provider.state.healthy": "υγιής",

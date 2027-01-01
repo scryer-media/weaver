@@ -25,13 +25,12 @@ use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use crate::bandwidth::schedule_metrics::{
-    self, ActionOutcome, Evaluator, HoldReason, ReplayReason,
-};
+use crate::bandwidth::schedule_metrics::{self, ActionOutcome, Evaluator, ReplayReason};
 use crate::bandwidth::{
     QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, SpeedTarget, Weekday,
 };
 
+use crate::jobs::control::ScheduleHoldReason;
 use crate::jobs::handle::SchedulerHandle;
 use crate::servers::service::ServerChangeFault;
 use crate::watch_folder::{WatchFolderService, WatchFolderServiceError};
@@ -678,12 +677,12 @@ pub(crate) enum AdmissionHold {
 }
 
 impl AdmissionHold {
-    pub(super) const fn reason(&self) -> HoldReason {
+    pub(super) const fn reason(&self) -> ScheduleHoldReason {
         match self {
-            Self::InitialReplay => HoldReason::InitialReplay,
-            Self::StateUnavailable(_) => HoldReason::StateUnavailable,
-            Self::ActionFailed { .. } => HoldReason::ActionFailed,
-            Self::EvaluationFailed(_) => HoldReason::EvaluationFailed,
+            Self::InitialReplay => ScheduleHoldReason::InitialReplay,
+            Self::StateUnavailable(_) => ScheduleHoldReason::StateUnavailable,
+            Self::ActionFailed { .. } => ScheduleHoldReason::ActionFailed,
+            Self::EvaluationFailed(_) => ScheduleHoldReason::EvaluationFailed,
         }
     }
 }

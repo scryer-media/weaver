@@ -84,6 +84,14 @@ export const nextFi: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} peräkkäistä virhettä",
   "next.attention.quotaReached": "Palveluntarjoajan kiintiö täynnä",
   "next.attention.scheduleHold": "Aikataulu pitää lataukset odottamassa",
+  "next.attention.hold.initial_replay":
+    "Lataukset odottavat, kunnes aikataulut on otettu käyttöön",
+  "next.attention.hold.state_unavailable":
+    "Lataukset odottavat: aikatauluja ei voitu lukea",
+  "next.attention.hold.action_failed":
+    "Lataukset odottavat: aikataulun toiminto epäonnistui",
+  "next.attention.hold.evaluation_failed":
+    "Lataukset odottavat: aikatauluja ei voitu arvioida",
   "next.attention.waitingForWifi": "Odotetaan Wi-Fi-yhteyttä",
   "next.attention.resumes": "jatkuu {{time}}",
   "next.provider.state.healthy": "kunnossa",

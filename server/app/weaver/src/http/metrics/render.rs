@@ -10,9 +10,8 @@
 
 use std::collections::{BTreeMap, HashMap};
 
-use weaver_server_core::bandwidth::schedule_metrics::{
-    ActionOutcome, HoldReason, ScheduleMetricsSnapshot,
-};
+use weaver_server_core::bandwidth::schedule_metrics::{ActionOutcome, ScheduleMetricsSnapshot};
+use weaver_server_core::jobs::control::ScheduleHoldReason;
 use weaver_server_core::jobs::duplicate::{
     DuplicateAdmissionMetric, SemanticDuplicateLifecycleMetric,
 };
@@ -2109,11 +2108,11 @@ pub(crate) fn render_schedules(out: &mut Encoder, metrics: &ScheduleMetricsSnaps
             count,
         );
     }
-    for reason in HoldReason::ALL {
+    for reason in std::iter::once(None).chain(ScheduleHoldReason::ALL.map(Some)) {
         out.sample(
             &f::SCHEDULE_ADMISSION_HOLD,
-            &[("reason", reason.as_str())],
-            u8::from(metrics.hold.unwrap_or(HoldReason::None) == reason),
+            &[("reason", reason.map_or("none", ScheduleHoldReason::as_str))],
+            u8::from(metrics.hold == reason),
         );
     }
     for &(action, total, _) in &metrics.rules_by_action {

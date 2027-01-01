@@ -83,6 +83,14 @@ export const nextSv: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} misslyckanden i rad",
   "next.attention.quotaReached": "Leverantörskvoten är nådd",
   "next.attention.scheduleHold": "Nedladdningar hålls kvar av ett schema",
+  "next.attention.hold.initial_replay":
+    "Nedladdningar hålls tills schemana har tillämpats",
+  "next.attention.hold.state_unavailable":
+    "Nedladdningar hålls: schemana kunde inte läsas",
+  "next.attention.hold.action_failed":
+    "Nedladdningar hålls: en schemaåtgärd misslyckades",
+  "next.attention.hold.evaluation_failed":
+    "Nedladdningar hålls: schemana kunde inte utvärderas",
   "next.attention.waitingForWifi": "Väntar på wifi",
   "next.attention.resumes": "återupptas {{time}}",
   "next.provider.state.healthy": "felfri",

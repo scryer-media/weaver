@@ -84,6 +84,14 @@ export const nextIt: LocaleDictionary = {
   "next.attention.quotaReached": "Quota del provider raggiunta",
   "next.attention.scheduleHold":
     "I download sono sospesi da una pianificazione",
+  "next.attention.hold.initial_replay":
+    "I download sono trattenuti finché le pianificazioni non sono applicate",
+  "next.attention.hold.state_unavailable":
+    "Download trattenuti: impossibile leggere le pianificazioni",
+  "next.attention.hold.action_failed":
+    "Download trattenuti: un’azione pianificata non è riuscita",
+  "next.attention.hold.evaluation_failed":
+    "Download trattenuti: impossibile valutare le pianificazioni",
   "next.attention.waitingForWifi": "In attesa del Wi-Fi",
   "next.attention.resumes": "riprende alle {{time}}",
   "next.provider.state.healthy": "funzionante",

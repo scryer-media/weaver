@@ -1062,8 +1062,7 @@ fn sample_script_runs() -> weaver_server_core::post_processing::run_metrics::Scr
 
 fn sample_schedules() -> weaver_server_core::bandwidth::schedule_metrics::ScheduleMetricsSnapshot {
     use weaver_server_core::bandwidth::schedule_metrics::{
-        ActionKind, ActionOutcome, Evaluator, HoldReason, ReplayReason, RuleMetrics,
-        ScheduleMetricsSnapshot,
+        ActionKind, ActionOutcome, Evaluator, ReplayReason, RuleMetrics, ScheduleMetricsSnapshot,
     };
     ScheduleMetricsSnapshot {
         evaluations: 120,
@@ -1093,7 +1092,7 @@ fn sample_schedules() -> weaver_server_core::bandwidth::schedule_metrics::Schedu
             .collect(),
         replays: ReplayReason::ALL.into_iter().map(|r| (r, 1)).collect(),
         clock_jumps: Evaluator::ALL.into_iter().map(|e| (e, 1)).collect(),
-        hold: Some(HoldReason::ActionFailed),
+        hold: Some(weaver_server_core::jobs::control::ScheduleHoldReason::ActionFailed),
         rules_by_action: ActionKind::ALL.into_iter().map(|a| (a, 1, 1)).collect(),
         rules: vec![RuleMetrics {
             id: "night-limit".into(),

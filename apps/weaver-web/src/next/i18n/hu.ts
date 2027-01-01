@@ -82,6 +82,14 @@ export const nextHu: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} egymást követő hiba",
   "next.attention.quotaReached": "Elérte a szolgáltatói kvótát",
   "next.attention.scheduleHold": "A letöltéseket egy ütemezés visszatartja",
+  "next.attention.hold.initial_replay":
+    "A letöltések várnak, amíg az ütemezések életbe nem lépnek",
+  "next.attention.hold.state_unavailable":
+    "A letöltések várnak: az ütemezések nem olvashatók",
+  "next.attention.hold.action_failed":
+    "A letöltések várnak: egy ütemezett művelet meghiúsult",
+  "next.attention.hold.evaluation_failed":
+    "A letöltések várnak: az ütemezések nem értékelhetők ki",
   "next.attention.waitingForWifi": "Várakozás Wi-Fire",
   "next.attention.resumes": "folytatás: {{time}}",
   "next.provider.state.healthy": "egészséges",
