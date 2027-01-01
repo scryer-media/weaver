@@ -13,6 +13,13 @@ const MAX_LINE_LENGTH: usize = 16 * 1024;
 // Maximum size for a multi-line response body (256 MB).
 const MAX_MULTILINE_LENGTH: usize = 256 * 1024 * 1024;
 
+// Maximum size for the block of a CAPABILITIES or HEAD reply. Real capability
+// listings are hundreds of bytes and article headers a few KiB.
+pub(crate) const SMALL_REPLY_LENGTH: usize = 1024 * 1024;
+
+// The longest line that ends a block: `.\r\n`.
+const TERMINATOR_LENGTH: usize = 3;
+
 // A chunk from streaming multiline decode.
 #[derive(Debug, PartialEq, Eq)]
 pub enum StreamChunk {
@@ -45,6 +52,8 @@ pub struct NntpCodec {
     // When true, multiline data is returned without dot-unstuffing.
     // The caller is responsible for handling dot-stuffed lines.
     raw_multiline: bool,
+    // The most bytes the block being read may hold, set once per reply.
+    multiline_limit: usize,
     // Scan progress for raw multiline bodies.
     //
     // BODY fetches append to the same buffer across many socket reads. In raw
@@ -103,15 +112,23 @@ impl NntpCodec {
             multiline: false,
             streaming_multiline: false,
             raw_multiline: false,
+            multiline_limit: MAX_MULTILINE_LENGTH,
             scan_from: ScanFrom::default(),
             streaming_end_pending: false,
         }
+    }
+
+    // Hold the next block to `limit` bytes. Leaving multi-line mode puts the
+    // ordinary limit back.
+    pub(crate) fn set_multiline_limit(&mut self, limit: usize) {
+        self.multiline_limit = limit;
     }
 
     // Switch to multi-line mode for reading the next data block.
     pub fn set_multiline(&mut self, multiline: bool) {
         self.multiline = multiline;
         if !multiline {
+            self.multiline_limit = MAX_MULTILINE_LENGTH;
             self.scan_from = ScanFrom::default();
             self.streaming_end_pending = false;
         }
@@ -239,10 +256,14 @@ impl NntpCodec {
     // Decode a multi-line data block terminated by `\r\n.\r\n` (or bare `\n` variants).
     fn decode_multiline(&mut self, src: &mut BytesMut) -> Result<Option<NntpFrame>, NntpError> {
         // The end is looked for once in each byte, however many reads bring
-        // the block, and the dots are taken out once it is found.
-        match scan_multiline_raw(src, &mut self.scan_from) {
+        // the block, and the dots are taken out once it is found. Nothing past
+        // the limit is looked at: what lies there is either too much of this
+        // block or the replies behind it.
+        let limit = self.multiline_limit;
+        let reach = src.len().min(limit.saturating_add(TERMINATOR_LENGTH));
+        match scan_multiline_raw(&src[..reach], &mut self.scan_from) {
             Some(scan) => {
-                if scan.data_end > MAX_MULTILINE_LENGTH {
+                if scan.data_end > limit {
                     return Err(ResponseFault::BlockTooLarge.into());
                 }
                 let scan = if self.raw_multiline {
@@ -255,7 +276,7 @@ impl NntpCodec {
                 Ok(Some(NntpFrame::MultiLineData(chunk.data)))
             }
             None => {
-                if src.len() > MAX_MULTILINE_LENGTH {
+                if src.len() > limit {
                     return Err(ResponseFault::BlockTooLarge.into());
                 }
                 Ok(None)
@@ -679,6 +700,63 @@ mod tests {
             assert_eq!(data, whole.replace("..stuffed", ".stuffed").as_bytes());
             assert_eq!(&buf[..], b"200 next\r\n");
         }
+    }
+
+    // A block past its limit is refused with nothing beyond the limit looked
+    // at, whether it came in one read or many.
+    #[test]
+    fn a_block_past_its_limit_is_refused_without_a_look_at_the_rest() {
+        let sent = "HDR\r\n".repeat(200);
+        for read_size in [7, sent.len()] {
+            let mut codec = NntpCodec::new();
+            codec.set_multiline(true);
+            codec.set_multiline_limit(100);
+            let mut buf = BytesMut::new();
+            let error = sent
+                .as_bytes()
+                .chunks(read_size)
+                .find_map(|read| {
+                    buf.extend_from_slice(read);
+                    codec.decode(&mut buf).err()
+                })
+                .expect("the block never ends within its limit");
+            assert!(matches!(
+                error,
+                NntpError::MalformedResponse(ResponseFault::BlockTooLarge)
+            ));
+            assert!(codec.scan_from.looked_at <= 100 + TERMINATOR_LENGTH);
+        }
+    }
+
+    // The limit is the block's own: one that fills it passes, and the replies
+    // already waiting behind it are not counted.
+    #[test]
+    fn a_block_at_its_limit_passes_with_more_replies_behind_it() {
+        let block = "HDR\r\n".repeat(20);
+        let behind = "223 0 <next@test>\r\n".repeat(50);
+        let mut codec = NntpCodec::new();
+        codec.set_multiline(true);
+        codec.set_multiline_limit(block.len());
+        let mut buf = BytesMut::from(format!("{block}.\r\n{behind}").as_bytes());
+        let Some(NntpFrame::MultiLineData(data)) = codec.decode(&mut buf).unwrap() else {
+            panic!("the block is whole");
+        };
+        assert_eq!(data, block.as_bytes());
+        assert_eq!(buf, behind.as_bytes());
+    }
+
+    // A limit lasts for one reply.
+    #[test]
+    fn a_reply_after_a_small_one_has_the_ordinary_limit() {
+        let mut codec = NntpCodec::new();
+        codec.set_multiline(true);
+        codec.set_multiline_limit(SMALL_REPLY_LENGTH);
+        codec.set_multiline(false);
+
+        codec.set_multiline(true);
+        let block = "x".repeat(SMALL_REPLY_LENGTH + 1);
+        let mut buf = BytesMut::from(format!("{block}\r\n.\r\n").as_bytes());
+        assert!(codec.decode(&mut buf).unwrap().is_some());
     }
 
     #[test]

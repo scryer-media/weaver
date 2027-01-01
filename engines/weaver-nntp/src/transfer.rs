@@ -117,6 +117,14 @@ impl TransferClock {
         now: waits_only::now,
         pass: Some(waits_only::pass),
     };
+
+    // The same clock, moved on five minutes by every reading, so a loop that
+    // watches it comes to its deadline without waiting for it.
+    #[cfg(test)]
+    pub(crate) const EACH_READING: Self = Self {
+        now: waits_only::now_after_a_step,
+        pass: Some(waits_only::pass),
+    };
 }
 
 #[cfg(test)]
@@ -133,6 +141,11 @@ mod waits_only {
 
     pub(super) fn now() -> Instant {
         *ORIGIN.get_or_init(Instant::now) + WAITED.get()
+    }
+
+    pub(super) fn now_after_a_step() -> Instant {
+        pass(Duration::from_secs(300));
+        now()
     }
 
     pub(super) fn pass(delay: Duration) {
@@ -180,7 +193,6 @@ impl ActiveTransferBudget {
     }
 
     // A budget that reads `clock`.
-    #[cfg(test)]
     pub(crate) fn with_clock(clock: TransferClock, limit: Duration) -> Self {
         Self {
             clock,

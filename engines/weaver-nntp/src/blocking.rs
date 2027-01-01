@@ -31,7 +31,7 @@ use crate::client::{
     BodyLaneMode, BodyLaneTraceMeta, DecodedBody, DecodedBodyCpu, DecodedBodyError, DecodedBodyIo,
     DecodedBodyTrace, FetchAttemptOutcome, FetchAttemptTrace, ProbeBatchResult,
 };
-use crate::codec::{NntpCodec, NntpFrame};
+use crate::codec::{NntpCodec, NntpFrame, SMALL_REPLY_LENGTH};
 use crate::commands::Command;
 use crate::connection::{NntpBufferProfile, ServerConfig};
 use crate::error::{NntpError, Result};
@@ -50,7 +50,7 @@ use crate::tls::{
 };
 use crate::transfer::{
     ActiveTransferBudget, BodyTransferAccounting, QuotaRejection, ServerTransferControl,
-    StableServerId, active_transfer_read_timeout, active_transfer_timeout,
+    StableServerId, TransferClock, active_transfer_read_timeout, active_transfer_timeout,
 };
 use crate::types::{ArticleId, Capabilities, Response};
 
@@ -270,6 +270,8 @@ pub struct BlockingNntpConnection {
     port: u16,
     remote_addr: Option<SocketAddr>,
     command_timeout: Duration,
+    // What [`Self::reply_budget`] reads the time from.
+    reply_clock: TransferClock,
     current_group: Option<String>,
     credentials: Option<(String, String)>,
     poisoned: bool,
@@ -1455,6 +1457,7 @@ impl BlockingNntpConnection {
             port: config.port,
             remote_addr,
             command_timeout: config.command_timeout.max(MIN_TIMEOUT),
+            reply_clock: TransferClock::REAL,
             current_group: None,
             credentials: None,
             poisoned: false,
@@ -1686,11 +1689,14 @@ impl BlockingNntpConnection {
     // Ask CAPABILITIES and parse the listing. `None` when the server answers
     // with anything but a listing; the connection is in step either way.
     fn request_capabilities(&mut self) -> Result<Option<Capabilities>> {
-        let resp = self.send_command(&Command::Capabilities)?;
+        let budget = self.reply_budget();
+        let resp = self
+            .send_command_with_active_budget(&Command::Capabilities, Some(&budget))
+            .inspect_err(|error| self.poison_on_soft_timeout(error))?;
         if resp.code.raw() != 101 {
             return Ok(None);
         }
-        let data = self.read_multiline_data()?;
+        let data = self.read_small_block(&budget)?;
         let listing = Capabilities::parse(&data);
         trace!(caps = ?listing, "parsed blocking NNTP capabilities");
         Ok(Some(listing))
@@ -2157,12 +2163,26 @@ impl BlockingNntpConnection {
         }
     }
 
-    fn read_multiline_data(&mut self) -> Result<bytes::Bytes> {
+    // The time one small reply has, its status line and its block together.
+    // It is never given more for bytes that arrive, so it is a deadline.
+    fn reply_budget(&self) -> ActiveTransferBudget {
+        ActiveTransferBudget::with_clock(self.reply_clock, self.command_timeout)
+    }
+
+    // The block of a CAPABILITIES or HEAD reply, within what is left of its
+    // `budget` and [`SMALL_REPLY_LENGTH`]. A block that fails leaves the
+    // socket inside it, so the connection is not used again.
+    fn read_small_block(&mut self, budget: &ActiveTransferBudget) -> Result<bytes::Bytes> {
         self.codec.set_multiline(true);
         self.codec.set_raw_multiline(false);
-        let frame = self.read_frame();
+        self.codec.set_multiline_limit(SMALL_REPLY_LENGTH);
+        let frame = self.read_frame_with_active_budget(Some(budget));
         self.codec.set_multiline(false);
         self.codec.set_raw_multiline(false);
+        if let Err(error) = &frame {
+            self.poison_on_soft_timeout(error);
+            self.fail_body_pipeline();
+        }
         match frame {
             Ok(NntpFrame::MultiLineData(data)) => Ok(data.freeze()),
             Ok(NntpFrame::Line(line)) => Err(ResponseFault::LineForBlock { line }.into()),
@@ -2290,7 +2310,7 @@ impl BlockingNntpConnection {
         misses: Option<&mut Vec<CheckMiss>>,
     ) -> Result<Vec<bool>> {
         let ids: Vec<&str> = message_ids.iter().map(String::as_str).collect();
-        self.probe_batch(&ids, Command::Stat, misses, |conn, response, id| {
+        self.probe_batch(&ids, Command::Stat, misses, |conn, response, id, _| {
             conn.classify_stat_response(response, id, proof)
         })
     }
@@ -2301,9 +2321,12 @@ impl BlockingNntpConnection {
         message_ids: &[&str],
         misses: Option<&mut Vec<CheckMiss>>,
     ) -> Result<Vec<bool>> {
-        self.probe_batch(message_ids, Command::Head, misses, |conn, response, _| {
-            conn.classify_head_response(response)
-        })
+        self.probe_batch(
+            message_ids,
+            Command::Head,
+            misses,
+            |conn, response, _, budget| conn.classify_head_response(response, budget),
+        )
     }
 
     // Ask `command` of every id, in one write where the server pipelines,
@@ -2325,7 +2348,12 @@ impl BlockingNntpConnection {
         message_ids: &[&str],
         command: fn(ArticleId) -> Command,
         mut misses: Option<&mut Vec<CheckMiss>>,
-        mut classify: impl FnMut(&mut Self, &Response, &str) -> Result<Result<bool>>,
+        mut classify: impl FnMut(
+            &mut Self,
+            &Response,
+            &str,
+            &ActiveTransferBudget,
+        ) -> Result<Result<bool>>,
     ) -> Result<Vec<bool>> {
         let mut results = vec![false; message_ids.len()];
         let mut refusal = None;
@@ -2341,7 +2369,10 @@ impl BlockingNntpConnection {
                 if !pipelined {
                     self.write_probe_batch(std::iter::once(message_ids[index]), command)?;
                 }
-                let response = self.read_response()?;
+                let budget = self.reply_budget();
+                let response = self
+                    .read_response_with_active_budget(Some(&budget))
+                    .inspect_err(|error| self.poison_on_soft_timeout(error))?;
                 if response.code.raw() == 480 && !logged_in && !self.login_unproven {
                     wants_login.push(index);
                     continue;
@@ -2350,7 +2381,7 @@ impl BlockingNntpConnection {
                     // Any other answer: the login holds.
                     self.login_unproven = false;
                 }
-                match classify(self, &response, message_ids[index])? {
+                match classify(self, &response, message_ids[index], &budget)? {
                     Ok(exists) => {
                         results[index] = exists;
                         if !exists && let Some(misses) = misses.as_deref_mut() {
@@ -2451,11 +2482,15 @@ impl BlockingNntpConnection {
     // line can be read, so the multi-line body is consumed and discarded in
     // place; only its arrival matters. The outer result is the socket
     // failing, the inner one the server's answer.
-    fn classify_head_response(&mut self, response: &Response) -> Result<Result<bool>> {
+    fn classify_head_response(
+        &mut self,
+        response: &Response,
+        budget: &ActiveTransferBudget,
+    ) -> Result<Result<bool>> {
         Ok(match response.code.raw() {
             221 => {
                 self.note_answered();
-                self.read_multiline_data()?;
+                self.read_small_block(budget)?;
                 Ok(true)
             }
             430 | 423 | 451 => Ok(false),

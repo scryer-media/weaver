@@ -19,6 +19,7 @@ mod buffer_cap;
 mod group_discovery;
 mod idle;
 mod login_refusal;
+mod small_replies;
 mod socket_use;
 
 enum TestArticle {
