@@ -1341,8 +1341,7 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.useInstead": "Χρήση στη θέση του",
   "next.proxies.chooseInstead": "Επιλέξτε proxy",
   "next.proxies.takeOut": "Τίποτα: απλώς αφαίρεση",
-  "next.proxies.useInsteadHelp":
-    "Ό,τι χρησιμοποιούσε αυτό το proxy περνά σε εκείνο που επιλέγετε. Καμία διαδρομή δεν αλλάζει σε απευθείας σύνδεση.",
+  "next.proxies.noOther": "Κανένα άλλο proxy",
   "next.proxies.inUseByBoth":
     "Χρησιμοποιείται ακόμα από: {{routes}}. Βρίσκεται επίσης σε δεξαμενή: {{pools}}.",
   "next.proxies.forgetKey": "Διαγραφή κλειδιού",

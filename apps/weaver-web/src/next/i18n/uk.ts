@@ -1391,8 +1391,7 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.useInstead": "Використовувати замість нього",
   "next.proxies.chooseInstead": "Виберіть проксі",
   "next.proxies.takeOut": "Нічого: просто вилучити",
-  "next.proxies.useInsteadHelp":
-    "Усе, що використовувало цей проксі, перейде на вибраний. Жоден маршрут не перемикається на пряме з'єднання.",
+  "next.proxies.noOther": "Інших проксі немає",
   "next.proxies.inUseByBoth":
     "Досі використовує: {{routes}}. Також у пулі: {{pools}}.",
   "next.proxies.forgetKey": "Забути ключ",

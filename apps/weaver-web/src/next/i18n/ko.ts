@@ -1275,8 +1275,7 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.useInstead": "대신 사용",
   "next.proxies.chooseInstead": "프록시 선택",
   "next.proxies.takeOut": "없음: 빼기만 하기",
-  "next.proxies.useInsteadHelp":
-    "이 프록시를 사용하던 모든 항목이 선택한 프록시로 옮겨집니다. 직접 연결로 바뀌는 경로는 없습니다.",
+  "next.proxies.noOther": "다른 프록시 없음",
   "next.proxies.inUseByBoth":
     "아직 사용 중: {{routes}}. 풀에도 속해 있음: {{pools}}.",
   "next.proxies.forgetKey": "키 지우기",

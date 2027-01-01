@@ -1301,8 +1301,7 @@ export const nextJa: LocaleDictionary = {
   "next.proxies.useInstead": "代わりに使用",
   "next.proxies.chooseInstead": "プロキシを選択",
   "next.proxies.takeOut": "なし：外すだけ",
-  "next.proxies.useInsteadHelp":
-    "このプロキシを使っていたものはすべて、選んだプロキシに移ります。直接接続に切り替わるルートはありません。",
+  "next.proxies.noOther": "ほかのプロキシはありません",
   "next.proxies.inUseByBoth":
     "まだ使用中：{{routes}}。プールにも入っています：{{pools}}。",
   "next.proxies.forgetKey": "鍵を削除",

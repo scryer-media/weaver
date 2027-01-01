@@ -1314,8 +1314,7 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.useInstead": "Käytä tilalla",
   "next.proxies.chooseInstead": "Valitse välityspalvelin",
   "next.proxies.takeOut": "Ei mitään: poista vain",
-  "next.proxies.useInsteadHelp":
-    "Kaikki tätä välityspalvelinta käyttänyt siirtyy valitsemaasi. Mitään reittiä ei vaihdeta suoraan yhteyteen.",
+  "next.proxies.noOther": "Ei muuta välityspalvelinta",
   "next.proxies.inUseByBoth":
     "Yhä käytössä: {{routes}}. Lisäksi poolissa: {{pools}}.",
   "next.proxies.forgetKey": "Unohda avain",

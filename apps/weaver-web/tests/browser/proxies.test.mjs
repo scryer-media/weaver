@@ -559,6 +559,7 @@ test("a proxy is removed from its own line once confirmed, and one in a pool is 
     // No other proxy is of the pool's kind, so it can only be taken out.
     await action(line(page, "Relay"), "Remove").click();
     await action(confirm, "Remove proxy").click();
+    await confirm.getByText("No other proxy", { exact: true }).waitFor();
     await action(confirm, "Use instead").click();
     assert.deepEqual(await page.getByRole("menuitemradio").allTextContents(), [
       "Nothing: take it out",
@@ -616,6 +617,28 @@ test("a proxy a route uses says so from its editor too, and goes once the route 
         { id: 1, replaceWith: 2, takeOut: false },
       ],
     );
+  } finally {
+    await page.close();
+  }
+});
+
+test("what a proxy may be replaced with is read again when it could not be", async () => {
+  const page = await open("?choicesfail");
+  try {
+    await action(line(page, "Amsterdam"), "Remove").click();
+    const confirm = page.getByRole("dialog", {
+      name: "Remove proxy",
+      exact: true,
+    });
+    await action(confirm, "Remove proxy").click();
+    await confirm
+      .getByRole("alert")
+      .getByText("DATABASE_UNAVAILABLE", { exact: true })
+      .waitFor();
+    assert.equal(await action(confirm, "Use instead").count(), 0);
+    assert.equal(await action(confirm, "Remove proxy").isDisabled(), true);
+    await action(confirm, "Retry").click();
+    await action(confirm, "Use instead").waitFor();
   } finally {
     await page.close();
   }

@@ -1324,8 +1324,7 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.useInstead": "Користи уместо њега",
   "next.proxies.chooseInstead": "Изаберите прокси",
   "next.proxies.takeOut": "Ништа: само га уклони",
-  "next.proxies.useInsteadHelp":
-    "Све што је користило овај прокси прелази на онај који изаберете. Ниједна рута се не пребацује на директну везу.",
+  "next.proxies.noOther": "Нема другог проксија",
   "next.proxies.inUseByBoth":
     "Још га користи: {{routes}}. Такође је у пулу: {{pools}}.",
   "next.proxies.forgetKey": "Заборави кључ",

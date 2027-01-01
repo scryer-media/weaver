@@ -1366,8 +1366,7 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.useInstead": "Folosește în loc",
   "next.proxies.chooseInstead": "Alegeți un proxy",
   "next.proxies.takeOut": "Nimic: doar scoate-l",
-  "next.proxies.useInsteadHelp":
-    "Tot ce folosea acest proxy trece la cel pe care îl alegeți. Nicio rută nu este trecută la o conexiune directă.",
+  "next.proxies.noOther": "Niciun alt proxy",
   "next.proxies.inUseByBoth":
     "Încă folosit de: {{routes}}. Este și într-un pool: {{pools}}.",
   "next.proxies.forgetKey": "Uită cheia",

@@ -1313,8 +1313,7 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.useInstead": "Használat helyette",
   "next.proxies.chooseInstead": "Válasszon proxyt",
   "next.proxies.takeOut": "Semmi: csak vegye ki",
-  "next.proxies.useInsteadHelp":
-    "Minden, ami ezt a proxyt használta, a kiválasztottra vált. Egyetlen útvonal sem vált közvetlen kapcsolatra.",
+  "next.proxies.noOther": "Nincs másik proxy",
   "next.proxies.inUseByBoth":
     "Még használja: {{routes}}. Készletben is van: {{pools}}.",
   "next.proxies.forgetKey": "Kulcs elfelejtése",

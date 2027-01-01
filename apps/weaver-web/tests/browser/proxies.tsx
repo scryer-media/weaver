@@ -250,6 +250,11 @@ function graphql(name: string, variables: Record<string, unknown>) {
     );
     return { data: { deleteProxyProfile: true } };
   }
+  // With `?choicesfail` what a proxy may be replaced with cannot be read the first time.
+  if (name === "ProxyChoices" && query.has("choicesfail")) {
+    const asked = requests.filter((request) => request.name === name).length;
+    if (asked <= 1) return refusal("DATABASE_UNAVAILABLE");
+  }
   return { data: { proxyProfiles: profiles.map(view) } };
 }
 

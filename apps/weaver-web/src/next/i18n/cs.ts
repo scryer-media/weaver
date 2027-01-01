@@ -1324,8 +1324,7 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.useInstead": "Použít místo ní",
   "next.proxies.chooseInstead": "Vyberte proxy",
   "next.proxies.takeOut": "Nic: jen ji odebrat",
-  "next.proxies.useInsteadHelp":
-    "Vše, co tuto proxy používalo, přejde na tu, kterou vyberete. Žádná trasa se nepřepne na přímé připojení.",
+  "next.proxies.noOther": "Žádná jiná proxy",
   "next.proxies.inUseByBoth":
     "Stále ji používá: {{routes}}. Je také v poolu: {{pools}}.",
   "next.proxies.forgetKey": "Zapomenout klíč",

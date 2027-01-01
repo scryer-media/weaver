@@ -1361,8 +1361,7 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.useInstead": "Использовать вместо него",
   "next.proxies.chooseInstead": "Выберите прокси",
   "next.proxies.takeOut": "Ничего: просто убрать",
-  "next.proxies.useInsteadHelp":
-    "Всё, что использовало этот прокси, перейдёт на выбранный. Ни один маршрут не переключается на прямое соединение.",
+  "next.proxies.noOther": "Других прокси нет",
   "next.proxies.inUseByBoth":
     "Ещё используется: {{routes}}. Также входит в пул: {{pools}}.",
   "next.proxies.forgetKey": "Забыть ключ",

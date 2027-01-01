@@ -1293,8 +1293,7 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.useInstead": "Använd i stället",
   "next.proxies.chooseInstead": "Välj en proxy",
   "next.proxies.takeOut": "Inget: ta bara bort den",
-  "next.proxies.useInsteadHelp":
-    "Allt som använde den här proxyn flyttas till den du väljer. Ingen rutt växlas till en direktanslutning.",
+  "next.proxies.noOther": "Ingen annan proxy",
   "next.proxies.inUseByBoth":
     "Används fortfarande av: {{routes}}. Ingår också i en pool: {{pools}}.",
   "next.proxies.forgetKey": "Glöm nyckel",

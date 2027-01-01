@@ -1244,8 +1244,7 @@ export const nextZhHk: LocaleDictionary = {
   "next.proxies.useInstead": "改用",
   "next.proxies.chooseInstead": "選擇代理",
   "next.proxies.takeOut": "無：只將它移出",
-  "next.proxies.useInsteadHelp":
-    "所有使用此代理的項目會改用您選擇的代理。不會有路由切換為直接連線。",
+  "next.proxies.noOther": "沒有其他代理",
   "next.proxies.inUseByBoth": "仍在使用：{{routes}}。亦在代理池中：{{pools}}。",
   "next.proxies.forgetKey": "忘記密鑰",
   "next.proxies.forgetBody":

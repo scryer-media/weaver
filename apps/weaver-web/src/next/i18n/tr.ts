@@ -1299,8 +1299,7 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.useInstead": "Yerine kullan",
   "next.proxies.chooseInstead": "Bir proksi seçin",
   "next.proxies.takeOut": "Hiçbiri: yalnızca çıkar",
-  "next.proxies.useInsteadHelp":
-    "Bu proksiyi kullanan her şey seçtiğinize geçer. Hiçbir rota doğrudan bağlantıya geçirilmez.",
+  "next.proxies.noOther": "Başka proxy yok",
   "next.proxies.inUseByBoth":
     "Hâlâ kullanan: {{routes}}. Ayrıca bir havuzda: {{pools}}.",
   "next.proxies.forgetKey": "Anahtarı unut",

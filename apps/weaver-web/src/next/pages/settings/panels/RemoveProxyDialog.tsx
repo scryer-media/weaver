@@ -6,9 +6,10 @@ import { useMutation, useQuery } from "urql";
 import { DELETE_PROXY_MUTATION, PROXY_CHOICES_QUERY } from "@/graphql/proxies";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { ProxyProfile } from "@/lib/proxies";
+import { refusalCodeOf, refusalMessage } from "@/lib/refusal";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
-import { Select } from "../../../components/controls";
+import { SecondaryButton, Select } from "../../../components/controls";
 
 type Choice = Pick<ProxyProfile, "id" | "name" | "kind" | "enabled">;
 
@@ -38,7 +39,9 @@ export function RemoveProxyDialog({
   const [refused, setRefused] = useState<string | null>(null);
   const [inUse, setInUse] = useState<{ pooled: boolean } | null>(null);
   const [instead, setInstead] = useState("");
-  const [{ data }] = useQuery<{ proxyProfiles: Choice[] }>({
+  const [{ data, error, fetching }, readChoices] = useQuery<{
+    proxyProfiles: Choice[];
+  }>({
     query: PROXY_CHOICES_QUERY,
     pause: inUse === null,
   });
@@ -48,12 +51,14 @@ export function RemoveProxyDialog({
     inUse?.pooled || profile.kind === "I2P"
       ? choice.kind === profile.kind
       : choice.kind !== "I2P";
+  const others = (data?.proxyProfiles ?? []).filter(
+    (choice) => choice.id !== profile.id && choice.enabled && fits(choice),
+  );
   const options = [
-    ...(data?.proxyProfiles ?? [])
-      .filter(
-        (choice) => choice.id !== profile.id && choice.enabled && fits(choice),
-      )
-      .map((choice) => ({ value: String(choice.id), label: choice.name })),
+    ...others.map((choice) => ({
+      value: String(choice.id),
+      label: choice.name,
+    })),
     { value: TAKE_OUT, label: t("next.proxies.takeOut") },
   ];
 
@@ -68,7 +73,7 @@ export function RemoveProxyDialog({
       onRemoved();
       return;
     }
-    const code = result.error.graphQLErrors[0]?.extensions?.code;
+    const code = refusalCodeOf(result.error);
     setRefused(await namedRefusal(result.error));
     if (code === "PROXY_IN_USE" || code === "PROXY_IN_POOL") {
       setInUse({ pooled: code === "PROXY_IN_POOL" });
@@ -97,17 +102,37 @@ export function RemoveProxyDialog({
           {inUse === null ? null : (
             <div className="mt-4 flex flex-col gap-2">
               <span className="text-wv-fg">{t("next.proxies.useInstead")}</span>
-              <Select
-                label={t("next.proxies.useInstead")}
-                value={instead}
-                placeholder={t("next.proxies.chooseInstead")}
-                options={options}
-                onChange={setInstead}
-                className="w-full"
-              />
-              <span className="text-[12px] text-wv-muted">
-                {t("next.proxies.useInsteadHelp")}
-              </span>
+              {error ? (
+                <>
+                  <span role="alert" className="text-wv-error-text">
+                    {refusalMessage(t, error)}
+                  </span>
+                  <SecondaryButton
+                    onClick={() =>
+                      readChoices({ requestPolicy: "network-only" })
+                    }
+                    disabled={fetching}
+                  >
+                    {t("next.errorPage.retry")}
+                  </SecondaryButton>
+                </>
+              ) : data === undefined ? (
+                <span role="status">{t("next.common.loading")}</span>
+              ) : (
+                <>
+                  {others.length === 0 ? (
+                    <span role="status">{t("next.proxies.noOther")}</span>
+                  ) : null}
+                  <Select
+                    label={t("next.proxies.useInstead")}
+                    value={instead}
+                    placeholder={t("next.proxies.chooseInstead")}
+                    options={options}
+                    onChange={setInstead}
+                    className="w-full"
+                  />
+                </>
+              )}
             </div>
           )}
         </>

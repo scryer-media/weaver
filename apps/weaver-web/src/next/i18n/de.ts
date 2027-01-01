@@ -1334,8 +1334,7 @@ export const nextDe: LocaleDictionary = {
   "next.proxies.useInstead": "Stattdessen verwenden",
   "next.proxies.chooseInstead": "Proxy wählen",
   "next.proxies.takeOut": "Nichts: nur herausnehmen",
-  "next.proxies.useInsteadHelp":
-    "Alles, was diesen Proxy verwendet hat, wechselt zu dem, den du wählst. Keine Route wird auf eine direkte Verbindung umgestellt.",
+  "next.proxies.noOther": "Kein anderer Proxy",
   "next.proxies.inUseByBoth":
     "Noch verwendet von: {{routes}}. Außerdem in einem Pool: {{pools}}.",
   "next.proxies.forgetKey": "Schlüssel vergessen",
