@@ -28,7 +28,7 @@ pub use weaver_server_torrent_store::torrents::usenet_sources;
 
 pub use availability::{
     SeatUnavailableTorrents, TORRENT_ADD_UNAVAILABLE, TORRENTS_ENV, TORRENTS_UNAVAILABLE,
-    TorrentAvailability,
+    TorrentAvailability, TorrentsUnavailable,
 };
 pub use model::{
     ContentLayout, FilePriority, Infohash, KeptIntent, TorrentCounters, TorrentFile, TorrentInsert,

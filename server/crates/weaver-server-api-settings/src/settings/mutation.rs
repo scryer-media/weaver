@@ -195,7 +195,7 @@ pub(crate) async fn save_general_settings(
                     .map_err(|refusal| {
                         weaver_server_api_core::auth::graphql_error(
                             RefusalCode::TorrentsUnavailable,
-                            refusal,
+                            refusal.to_string(),
                         )
                     })?;
             }

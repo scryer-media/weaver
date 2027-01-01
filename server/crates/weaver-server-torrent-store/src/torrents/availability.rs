@@ -20,6 +20,19 @@ pub const TORRENTS_ENV: &str = "WEAVER_TORRENTS";
 /// The refusal of turning torrents on while they are unavailable.
 pub const TORRENTS_UNAVAILABLE: &str = "torrents are not available on this server: the server was started with WEAVER_TORRENTS turned off; remove it or set it to 1 and restart Weaver, then turn them on";
 
+/// Torrents cannot be turned on: this run of the server has none. Told by
+/// [`TORRENTS_UNAVAILABLE`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TorrentsUnavailable;
+
+impl std::fmt::Display for TorrentsUnavailable {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(TORRENTS_UNAVAILABLE)
+    }
+}
+
+impl std::error::Error for TorrentsUnavailable {}
+
 /// The refusal of a torrent handed to a server that has none: by an upload,
 /// a watch folder, a feed or the API. It names the variable, since no switch
 /// the operator can see turns them on.
@@ -49,11 +62,11 @@ impl TorrentAvailability {
 
     /// Whether the saved setting may be turned on: refused, naming the
     /// variable, while torrents are unavailable.
-    pub fn may_turn_on(self) -> Result<(), &'static str> {
+    pub fn may_turn_on(self) -> Result<(), TorrentsUnavailable> {
         if self.0 {
             Ok(())
         } else {
-            Err(TORRENTS_UNAVAILABLE)
+            Err(TorrentsUnavailable)
         }
     }
 
