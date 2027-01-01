@@ -862,7 +862,7 @@ impl DownloadFailure {
             // content. Server health and parked retries bound repeated faults.
             NntpError::ServiceUnavailable
             | NntpError::Timeout
-            | NntpError::SoftTimeout(_)
+            | NntpError::SoftTimeout { .. }
             | NntpError::ConnectionClosed
             | NntpError::ServerDisconnectedMidBody
             | NntpError::TruncatedMultilineBody

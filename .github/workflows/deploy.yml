@@ -1407,7 +1407,7 @@ jobs:
           name: ${{ env.WEB_ARTIFACT_NAME }}
           path: apps/weaver-web/dist
       # No target CPU flags step: the portable lane adds none for 32-bit targets.
-      # The machine outliner off, as on arm64: with it the fat-LTO final
+      # The machine outliner off, as on arm64: with it the final
       # compile peaks above 22 GB; without it near 10.5 GB.
       - name: Build release binary
         run: |
@@ -1948,8 +1948,6 @@ jobs:
       AWS_LC_SYS_CMAKE_BUILDER: "0"
       CFLAGS_x86_64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
       CXXFLAGS_x86_64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
-      # Fat LTO on the Intel runner is the slowest link in the release.
-      CARGO_PROFILE_RELEASE_LTO: thin
       # Pull requests only prove the tree compiles and links, so they build
       # the fast ci-throwaway profile, as Scryer does. Tags build release.
       WEAVER_CARGO_PROFILE: ${{ github.event_name == 'pull_request' && 'ci-throwaway' || 'release' }}
@@ -2173,8 +2171,6 @@ jobs:
       AWS_LC_SYS_CMAKE_BUILDER: "0"
       CFLAGS_aarch64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
       CXXFLAGS_aarch64_apple_darwin: "-DNDEBUG -ffunction-sections -fdata-sections -fvisibility=hidden"
-      # Thin LTO, as on the Intel package.
-      CARGO_PROFILE_RELEASE_LTO: thin
       # Release builds link aws-lc's C and Rust with cross-language ThinLTO,
       # using the LLVM release that matches rustc's LLVM. The archive is pinned to the
       # release's published size and SHA-256 digest.
@@ -2853,8 +2849,6 @@ jobs:
       # cfg(not(windows)) dependency and is never compiled here.
       CC_aarch64_pc_windows_msvc: clang-cl
       CXX_aarch64_pc_windows_msvc: clang-cl
-      # Thin LTO, as on the macOS packages.
-      CARGO_PROFILE_RELEASE_LTO: thin
       # Release builds link aws-lc's C and Rust with cross-language ThinLTO,
       # using the LLVM release that matches rustc's LLVM, once its archive is
       # pinned to the release's published size and SHA-256 digest. Until then

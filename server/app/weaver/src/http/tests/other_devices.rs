@@ -18,6 +18,7 @@ use weaver_server_oidc::{OsRandom, RandomSource};
 
 use super::oauth_linking::{Answer, NoRandom, Server, Setting, question, returned};
 use super::*;
+use crate::desktop_proof::{PROOF_PATH, ProofNonce, ProofSecret};
 
 const TOKEN: &str = "0707070707070707070707070707070707070707070707070707070707070707";
 // What another device opens, and what the app opens, on the same listener.
@@ -450,6 +451,7 @@ fn mounted(
     base_url: &str,
     security: RuntimeSecurityConfig,
     dir: &std::path::Path,
+    desktop_secret: Option<ProofSecret>,
 ) -> (Router, HttpMetricsHandle) {
     let db = Database::open_in_memory().unwrap();
     let TestQueue { handle, state } = test_scheduler_handle();
@@ -523,6 +525,7 @@ fn mounted(
         )),
         http_metrics: http_metrics.clone(),
         log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer::new(1),
+        desktop_secret,
     });
     (router, http_metrics)
 }
@@ -532,7 +535,7 @@ async fn the_oauth_metadata_is_refused_to_other_devices_as_registering_is() {
     let dir = tempfile::tempdir().unwrap();
     for base_url in ["", "/weaver"] {
         let security = app_security(false);
-        let (router, http_metrics) = mounted(base_url, security.clone(), dir.path());
+        let (router, http_metrics) = mounted(base_url, security.clone(), dir.path(), None);
         let ask = async |peer: SocketAddr, method: &str, path: String| {
             let request = Request::builder()
                 .method(method)
@@ -568,6 +571,48 @@ async fn the_oauth_metadata_is_refused_to_other_devices_as_registering_is() {
         assert_eq!(answered.status, StatusCode::OK, "{}", answered.body);
         assert_eq!(answered.body["issuer"], format!("{LAN_ORIGIN}{base_url}"));
     }
+}
+
+// The proof a server started by the desktop app answers with: to a loopback
+// peer alone, and not there on a server started any other way.
+#[tokio::test]
+async fn the_desktop_proof_is_answered_to_the_app_and_to_nobody_else() {
+    let dir = tempfile::tempdir().unwrap();
+    let secret = ProofSecret::generate().unwrap();
+    let nonce = ProofNonce::generate().unwrap();
+    let ask = async |router: &Router, peer: SocketAddr, path: &str| {
+        let request = Request::get(path)
+            .extension(axum::extract::ConnectInfo(peer))
+            .header(header::HOST, LAN_HOST)
+            .body(Body::empty())
+            .unwrap();
+        let response = router.clone().oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = axum::body::to_bytes(response.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        (status, body)
+    };
+    let own = at("127.0.0.1");
+
+    let security = app_security(false);
+    let (router, _) = mounted("", security.clone(), dir.path(), Some(secret.clone()));
+    let (status, proof) = ask(&router, own, &nonce.question()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(secret.proved_by(&nonce, &proof));
+    let (status, _) = ask(&router, own, PROOF_PATH).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    // Refused by the gate, and by the route once other devices are allowed.
+    for allowed in ["false", "true"] {
+        security.apply_stored_other_devices(Some(allowed));
+        let (status, body) = ask(&router, phone(), &nonce.question()).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!secret.proved_by(&nonce, &body));
+    }
+
+    let (router, _) = mounted("", app_security(false), dir.path(), None);
+    let (status, _) = ask(&router, own, &nonce.question()).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
 }
 
 #[tokio::test]

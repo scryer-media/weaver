@@ -13,9 +13,8 @@
 //! Only the `release` profile of these targets is covered:
 //!
 //! - musl Linux: ThinLTO, with the `clang-N` and `lld-N` packages of the
-//!   distribution's LLVM. The release profile's `lto = "fat"` is set to `thin`
-//!   for these builds by the environment this prints, so Rust and aws-lc agree.
-//! - macOS: ThinLTO, matching the `thin` LTO those jobs build with, linked by
+//!   distribution's LLVM, matching the release profile's `lto = "thin"`.
+//! - macOS: ThinLTO, matching the release profile, linked by
 //!   `ld64.lld` from an LLVM release toolchain named with `--llvm-bin`.
 //! - Windows on Arm: ThinLTO, linked by `lld-link` from an LLVM release
 //!   toolchain named with `--llvm-bin`.
@@ -386,12 +385,6 @@ fn linux_thin_env(inputs: &CrossLtoInputs<'_>, multiarch: &str) -> Vec<(String, 
             )),
         ),
         aws_lc_cflags(&target_env, aws_lc_extra),
-        // Rust's bitcode has to be the same kind as aws-lc's, or lld links
-        // the two as separate programs.
-        (
-            "CARGO_PROFILE_RELEASE_LTO".to_string(),
-            Set("thin".to_string()),
-        ),
         ("RUSTFLAGS".to_string(), Append(rustflags.join(" "))),
     ]
 }
@@ -667,7 +660,6 @@ mod tests {
             "-flto=thin -nostdinc -isystem /usr/include/aarch64-linux-musl \
              -isystem /usr/lib/llvm-23/lib/clang/23/include"
         );
-        assert_eq!(get(&env, "CARGO_PROFILE_RELEASE_LTO"), "thin");
         let rustflags = get(&env, "RUSTFLAGS");
         assert!(rustflags.starts_with("-C linker-plugin-lto -C linker=clang-23"));
         assert!(rustflags.contains("-C link-arg=-fuse-ld=lld"));

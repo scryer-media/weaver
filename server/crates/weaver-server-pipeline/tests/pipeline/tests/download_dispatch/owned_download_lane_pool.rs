@@ -1461,11 +1461,16 @@ async fn an_outage_never_spends_article_retry_budget() {
 
 #[test]
 fn lane_acquire_failure_preserves_retry_semantics() {
-    for error in [
-        weaver_nntp::NntpError::SoftTimeout(15),
+    let soft_timeouts = || {
+        weaver_nntp::SoftRead::ALL.map(|reading| weaver_nntp::NntpError::SoftTimeout {
+            reading,
+            seconds: 15,
+        })
+    };
+    for error in soft_timeouts().into_iter().chain([
         weaver_nntp::NntpError::TruncatedMultilineBody,
         weaver_nntp::NntpError::MalformedMultilineTerminator,
-    ] {
+    ]) {
         let failure = FailureClassification::from_nntp(error);
         assert_eq!(failure.kind(), FailureKind::ESTABLISHED_TRANSPORT);
         assert!(failure.kind().preserves_article_retry_budget());
@@ -1488,10 +1493,10 @@ fn lane_acquire_failure_preserves_retry_semantics() {
     ));
     assert_eq!(pool_miss.kind(), FailureKind::CAPACITY_UNAVAILABLE);
 
-    let timeout = FailureClassification::from_lane_acquire_failure(Some(
-        weaver_nntp::NntpError::SoftTimeout(15),
-    ));
-    assert_eq!(timeout.kind(), FailureKind::CONNECTION_ESTABLISHMENT);
+    for error in soft_timeouts() {
+        let timeout = FailureClassification::from_lane_acquire_failure(Some(error));
+        assert_eq!(timeout.kind(), FailureKind::CONNECTION_ESTABLISHMENT);
+    }
 
     let io_failure =
         FailureClassification::from_lane_acquire_failure(Some(weaver_nntp::NntpError::from(

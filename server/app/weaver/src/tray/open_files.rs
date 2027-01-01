@@ -24,6 +24,7 @@ use std::ffi::OsString;
 use std::fmt;
 use std::path::{Path, PathBuf};
 
+use crate::error::TrayError;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use weaver_server_disk::store::{Disk, DiskError, Location, OpenMode};
@@ -295,16 +296,15 @@ pub(crate) fn parse_page_message(text: &str) -> Option<PageMessage> {
 /// `.nzb` or `.torrent` path or `magnet:` link is accepted.
 pub(crate) fn parse_open_argument(
     mut rest: impl Iterator<Item = OsString>,
-) -> Result<OpenTarget, String> {
+) -> Result<OpenTarget, TrayError> {
     let target = rest
         .next()
         .filter(|target| !target.is_empty())
-        .ok_or_else(|| format!("{OPEN_ARGUMENT} needs a file or a magnet link"))?;
+        .ok_or(TrayError::OpenWithoutTarget)?;
     if rest.next().is_some() {
-        return Err(format!("{OPEN_ARGUMENT} takes one file or magnet link"));
+        return Err(TrayError::OpenWithManyTargets);
     }
-    classify_open_target(target)
-        .ok_or_else(|| format!("{OPEN_ARGUMENT} takes an .nzb or .torrent file or a magnet link"))
+    classify_open_target(target).ok_or(TrayError::OpenUnsupported)
 }
 
 /// The `WM_COPYDATA` payload that sends a target to the running tray: its
@@ -400,7 +400,9 @@ mod tests {
     #[test]
     fn an_open_argument_error_never_carries_the_link() {
         let broken = "magnet:?xt=urn:btih:abc&tr=https://tracker.invalid/secret passkey";
-        let error = parse_open_argument(args(&[broken])).unwrap_err();
+        let error = parse_open_argument(args(&[broken]))
+            .unwrap_err()
+            .to_string();
         assert!(!error.contains("secret"), "{error}");
     }
 

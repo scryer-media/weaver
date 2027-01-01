@@ -11,6 +11,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::desktop_proof::{ProofFault, ProofSecret};
 use tracing::{error, info};
 use weaver_server_core::runtime::restart::{
     RestartRefused, current_restart_capability, resolvable_executable,
@@ -21,6 +22,7 @@ use weaver_server_core::runtime::restart::{
 pub(crate) enum RestartFault {
     Refused(RestartRefused),
     NoExecutable,
+    Desktop(ProofFault),
     #[cfg(unix)]
     NotExecuted {
         executable: PathBuf,
@@ -40,6 +42,7 @@ impl std::fmt::Display for RestartFault {
             Self::NoExecutable => f.write_str(
                 "Weaver cannot find its own program file, so it cannot start itself again",
             ),
+            Self::Desktop(fault) => write!(f, "{fault}"),
             #[cfg(unix)]
             Self::NotExecuted { executable, error } => {
                 write!(f, "failed to re-execute {}: {error}", executable.display())
@@ -59,7 +62,13 @@ impl std::error::Error for RestartFault {}
 // The capability is settled again here rather than trusted from whenever the
 // button was rendered: the deployment cannot change under a running process,
 // but the program file can — an upgrade may have replaced or removed it.
-pub(crate) fn restart_now(drain_logs: impl FnOnce()) -> Result<(), RestartFault> {
+//
+// `desktop_secret` goes to the next process, so the desktop app that started
+// this one still knows it.
+pub(crate) fn restart_now(
+    desktop_secret: Option<&ProofSecret>,
+    drain_logs: impl FnOnce(),
+) -> Result<(), RestartFault> {
     if let Some(reason) = current_restart_capability().refused {
         error!(%reason, "refusing to restart Weaver");
         return Err(RestartFault::Refused(reason));
@@ -68,7 +77,7 @@ pub(crate) fn restart_now(drain_logs: impl FnOnce()) -> Result<(), RestartFault>
 
     info!(executable = %executable.display(), "restarting Weaver");
     drain_logs();
-    restart_process(&executable).inspect_err(|error| {
+    restart_process(&executable, desktop_secret).inspect_err(|error| {
         // The file sink is stopped: this must survive through the supervisor's
         // stderr capture (or the native service's stderr), even with RUST_LOG=off.
         eprintln!("Weaver restart failed: {error}");
@@ -80,7 +89,10 @@ pub(crate) fn restart_now(drain_logs: impl FnOnce()) -> Result<(), RestartFault>
 // this is the right primitive for every native Unix install, service-managed
 // or not. Returns only on failure.
 #[cfg(unix)]
-fn restart_process(executable: &Path) -> Result<(), RestartFault> {
+fn restart_process(
+    executable: &Path,
+    desktop_secret: Option<&ProofSecret>,
+) -> Result<(), RestartFault> {
     use std::os::unix::process::CommandExt;
 
     let mut arguments = std::env::args_os();
@@ -90,6 +102,12 @@ fn restart_process(executable: &Path) -> Result<(), RestartFault> {
         .next()
         .unwrap_or_else(|| executable.as_os_str().to_os_string());
     let mut command = std::process::Command::new(executable);
+    // This process has read its own standard input dry.
+    if let Some(secret) = desktop_secret {
+        secret
+            .hand_to(&mut command)
+            .map_err(RestartFault::Desktop)?;
+    }
     // The Android app's pipes are this process's stdin and stdout, and stay
     // so across the exec; what the app last said of the network is carried.
     #[cfg(target_os = "android")]
@@ -108,12 +126,15 @@ fn restart_process(executable: &Path) -> Result<(), RestartFault> {
 // Windows has no exec. Either the tray supervises this process and owns the
 // relaunch, or nothing does and the process starts its own replacement.
 #[cfg(windows)]
-fn restart_process(executable: &Path) -> Result<(), RestartFault> {
+fn restart_process(
+    executable: &Path,
+    desktop_secret: Option<&ProofSecret>,
+) -> Result<(), RestartFault> {
     if post_tray_restart() {
         eprintln!("handed the restart to the Weaver tray");
         return Ok(());
     }
-    spawn_replacement(executable)
+    spawn_replacement(executable, desktop_secret)
 }
 
 // Ask the tray to restart the server it owns. False when no tray is running
@@ -148,11 +169,20 @@ fn post_tray_restart() -> bool {
 // ran before this released the listening socket, so the replacement can bind
 // the same port while this process is still exiting.
 #[cfg(windows)]
-fn spawn_replacement(executable: &Path) -> Result<(), RestartFault> {
+fn spawn_replacement(
+    executable: &Path,
+    desktop_secret: Option<&ProofSecret>,
+) -> Result<(), RestartFault> {
     use std::os::windows::process::CommandExt;
     use windows_sys::Win32::System::Threading::{CREATE_NEW_PROCESS_GROUP, DETACHED_PROCESS};
 
-    let child = std::process::Command::new(executable)
+    let mut command = std::process::Command::new(executable);
+    if let Some(secret) = desktop_secret {
+        secret
+            .hand_to(&mut command)
+            .map_err(RestartFault::Desktop)?;
+    }
+    let child = command
         .args(std::env::args_os().skip(1))
         .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP)
         .spawn()

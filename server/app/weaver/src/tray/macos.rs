@@ -54,12 +54,13 @@ use objc2_web_kit::{
 
 use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
+use super::error::{ClipboardFault, DiskStep, OsStep, TrayError};
 use super::open_files::{
     self, OpenTarget, OpenedItem, PageMessage, PendingOpens, open_message_json, parse_page_message,
 };
 use super::shared::{
-    self, DEFAULT_PORT, POPOVER_WIDTH, PopoverContent, SERVER_READY_TIMEOUT, SMOKE_SUCCESS_LINE,
-    SMOKE_TIMEOUT, ServerSupervisor, SupervisedServer,
+    self, DEFAULT_PORT, POPOVER_WIDTH, PopoverContent, PortGate, PortUse, SERVER_READY_TIMEOUT,
+    SMOKE_SUCCESS_LINE, SMOKE_TIMEOUT, ServerSupervisor, SupervisedServer,
 };
 
 // The notification a second invocation posts so the running instance shows
@@ -81,15 +82,18 @@ const READY_POLL_INTERVAL: f64 = 0.25;
 // that and costs a `waitpid` poll.
 const SUPERVISION_POLL_INTERVAL: f64 = 1.0;
 
-fn copy_setup_code_to_clipboard(code: &str) -> std::io::Result<()> {
+fn copy_setup_code_to_clipboard(code: &str) -> Result<(), TrayError> {
     let mut child = Command::new("/usr/bin/pbcopy")
         .stdin(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(ClipboardFault::Tool)?;
     if let Some(stdin) = child.stdin.as_mut() {
-        stdin.write_all(code.as_bytes())?;
+        stdin
+            .write_all(code.as_bytes())
+            .map_err(ClipboardFault::Tool)?;
     }
-    if !child.wait()?.success() {
-        return Err(std::io::Error::other("clipboard copy failed"));
+    if !child.wait().map_err(ClipboardFault::Tool)?.success() {
+        return Err(ClipboardFault::NotCopied.into());
     }
     Ok(())
 }
@@ -102,9 +106,32 @@ const WINDOW_MIN_WIDTH: f64 = 720.0;
 const WINDOW_MIN_HEIGHT: f64 = 480.0;
 
 // Result of the background readiness probe, read by the main-thread timer.
-const PROBE_PENDING: u8 = 0;
-const PROBE_READY: u8 = 1;
-const PROBE_TIMED_OUT: u8 = 2;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadyProbe {
+    Pending,
+    Ready,
+    TimedOut,
+}
+
+impl ReadyProbe {
+    // The value held in the atomic the probe thread writes.
+    const fn stored(self) -> u8 {
+        match self {
+            Self::Pending => 0,
+            Self::Ready => 1,
+            Self::TimedOut => 2,
+        }
+    }
+
+    // A value nothing stores ends the wait.
+    const fn from_stored(value: u8) -> Self {
+        match value {
+            0 => Self::Pending,
+            1 => Self::Ready,
+            _ => Self::TimedOut,
+        }
+    }
+}
 
 // The menu-bar glyph: one drawing per menu-bar appearance, at both
 // backing-store scales. The files are named for the appearance they serve —
@@ -149,7 +176,7 @@ enum LaunchMode {
     PrintVersion,
 }
 
-pub(super) fn run() -> Result<(), String> {
+pub(super) fn run() -> Result<(), TrayError> {
     match launch_mode(std::env::args_os().skip(1))? {
         LaunchMode::WebviewSmoke => run_webview_smoke(),
         LaunchMode::Interactive => run_interactive(),
@@ -163,7 +190,9 @@ pub(super) fn run() -> Result<(), String> {
 // Files and links reach the running app through `application:openURLs:`, not
 // through arguments, so `--open` and a bare path are refused like any other
 // unknown argument.
-fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchMode, String> {
+fn launch_mode(
+    arguments: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<LaunchMode, TrayError> {
     let mut mode = LaunchMode::Interactive;
     for argument in arguments {
         if argument == "--version" || argument == "-V" {
@@ -178,10 +207,7 @@ fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<La
             // number when opening a bundle. It is not an argument the wrapper
             // chose to receive, so it must not be an error.
         } else {
-            return Err(format!(
-                "unrecognized weaver-tray argument: {}",
-                argument.to_string_lossy()
-            ));
+            return Err(TrayError::UnknownArgument(argument));
         }
     }
     Ok(mode)
@@ -189,7 +215,7 @@ fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<La
 
 const PROCESS_SERIAL_NUMBER_PREFIX: &str = "-psn_";
 
-fn run_interactive() -> Result<(), String> {
+fn run_interactive() -> Result<(), TrayError> {
     let profile_dir = shared::desktop_profile_dir()?;
     let supervisor = ServerSupervisor::new(profile_dir, DEFAULT_PORT);
     supervisor.ensure_profile_dirs()?;
@@ -208,8 +234,7 @@ fn run_interactive() -> Result<(), String> {
     // file open for the whole run is the entire mechanism.
     std::mem::forget(lock);
 
-    let mtm = MainThreadMarker::new()
-        .ok_or_else(|| "the Weaver wrapper must start on the main thread".to_string())?;
+    let mtm = MainThreadMarker::new().ok_or(TrayError::NotMainThread)?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
@@ -225,19 +250,17 @@ fn run_interactive() -> Result<(), String> {
 // A file lock is used rather than a pid file because the kernel releases it on
 // every exit path, including a crash — a stale pid file would leave the user
 // with a wrapper that refuses to start and no way to tell why.
-fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, String> {
+fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, TrayError> {
     let at = Location::local(profile_dir).join(INSTANCE_LOCK_FILE);
     // The lock is taken on the system's own file.
     let file = Disk::local()
         .open_blocking(&at, OpenMode::ReadWrite)
         .and_then(DiskFile::into_local)
-        .map_err(|error| format!("failed to open the Weaver instance lock at {at}: {error}"))?;
+        .map_err(|error| TrayError::disk(DiskStep::OpenInstanceLock(at.clone()), error))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(format!(
-            "failed to take the Weaver instance lock at {at}: {error}"
-        )),
+        Err(TryLockError::Error(error)) => Err(TrayError::os(OsStep::TakeInstanceLock(at), error)),
     }
 }
 
@@ -269,6 +292,10 @@ struct PopoverViews {
 // State the delegate owns for the whole run.
 struct DelegateState {
     supervisor: RefCell<ServerSupervisor>,
+    // Whether anything may be sent to what is on the port.
+    gate: PortGate,
+    // Set while the user is being asked about a foreign listener.
+    asking: Cell<bool>,
     window: RefCell<Option<Retained<NSWindow>>>,
     webview: RefCell<Option<Retained<WKWebView>>>,
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
@@ -327,16 +354,20 @@ define_class!(
 
         #[unsafe(method(openInBrowser:))]
         fn menu_open_in_browser(&self, _sender: Option<&AnyObject>) {
-            let result = self
-                .ensure_server_ready()
-                .and_then(|()| open_external(&self.ivars().url));
+            let result = self.ensure_server_ready().and_then(|ready| {
+                if ready {
+                    open_external(&self.ivars().url)
+                } else {
+                    Ok(())
+                }
+            });
             self.report(result);
         }
 
         #[unsafe(method(startWeaver:))]
         fn menu_start_weaver(&self, _sender: Option<&AnyObject>) {
-            let result = self.ivars().supervisor.borrow_mut().start();
-            self.report(result);
+            let started = self.ivars().supervisor.borrow_mut().start();
+            self.report_start(started);
         }
 
         #[unsafe(method(stopWeaver:))]
@@ -347,8 +378,8 @@ define_class!(
 
         #[unsafe(method(restartWeaver:))]
         fn menu_restart_weaver(&self, _sender: Option<&AnyObject>) {
-            let result = self.ivars().supervisor.borrow_mut().restart();
-            self.report(result);
+            let started = self.ivars().supervisor.borrow_mut().restart();
+            self.report_start(started);
         }
 
         #[unsafe(method(openLogs:))]
@@ -356,10 +387,7 @@ define_class!(
             let logs = self.ivars().supervisor.borrow().logs_dir();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&logs.to_string_lossy()));
             if !NSWorkspace::sharedWorkspace().openURL(&url) {
-                self.report(Err(format!(
-                    "macOS could not open the Weaver log folder at {}",
-                    logs.display()
-                )));
+                self.report(Err(TrayError::LogFolderNotOpened(logs)));
             }
         }
 
@@ -390,16 +418,23 @@ define_class!(
                 .ready_probe
                 .borrow()
                 .as_ref()
-                .map_or(PROBE_TIMED_OUT, |probe| probe.load(Ordering::Relaxed));
+                .map_or(ReadyProbe::TimedOut, |probe| {
+                    ReadyProbe::from_stored(probe.load(Ordering::Relaxed))
+                });
             match state {
-                PROBE_PENDING => {}
-                PROBE_READY => {
+                ReadyProbe::Pending => {}
+                ReadyProbe::Ready => {
                     self.stop_ready_polling();
                     self.load_app();
                 }
-                _ => {
+                ReadyProbe::TimedOut => {
                     self.stop_ready_polling();
-                    self.load_html(&startup_failure_html());
+                    // Another program took the port before the server could.
+                    if self.ivars().gate.refuses() {
+                        self.report(self.open_weaver());
+                    } else {
+                        self.load_html(&startup_failure_html());
+                    }
                 }
             }
         }
@@ -629,6 +664,11 @@ define_class!(
                 }
                 return;
             }
+            if self.loads_the_app(navigation_action) && self.ivars().gate.refuses() {
+                decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                self.reopen();
+                return;
+            }
             decision_handler.call((WKNavigationActionPolicy::Allow,));
         }
     }
@@ -737,6 +777,8 @@ impl WeaverDelegate {
     fn new(mtm: MainThreadMarker, supervisor: ServerSupervisor) -> Retained<Self> {
         let port = supervisor.port();
         let this = Self::alloc(mtm).set_ivars(DelegateState {
+            gate: supervisor.gate(),
+            asking: Cell::new(false),
             supervisor: RefCell::new(supervisor),
             window: RefCell::new(None),
             webview: RefCell::new(None),
@@ -845,15 +887,17 @@ impl WeaverDelegate {
     // The window is shown before the server answers, on purpose: the user
     // asked for a window and the wait is the interesting part, so the splash
     // is what they see while the server comes up.
-    fn open_weaver(&self) -> Result<(), String> {
-        self.ivars().supervisor.borrow_mut().start()?;
+    fn open_weaver(&self) -> Result<(), TrayError> {
+        let port_use = self.ivars().supervisor.borrow_mut().start()?;
+        if !self.may_use_port(port_use) {
+            return Ok(());
+        }
         self.show_window();
 
-        let port = self.ivars().supervisor.borrow().port();
         // Re-checking here is what makes "Stop Weaver" followed by "Open
         // Weaver" work: the window is still showing the UI it loaded before
         // the server went away, and that page is now dead.
-        if self.ivars().showing_app.get() && shared::server_ready(port) {
+        if self.ivars().showing_app.get() && self.ivars().gate.ready() {
             return Ok(());
         }
         self.ivars().showing_app.set(false);
@@ -862,15 +906,66 @@ impl WeaverDelegate {
         Ok(())
     }
 
-    // Used by the menu items that only need a server, not a window.
-    fn ensure_server_ready(&self) -> Result<(), String> {
-        {
-            let mut supervisor = self.ivars().supervisor.borrow_mut();
-            supervisor.start()?;
-            supervisor.wait_until_ready()?;
+    // Used by the menu items that only need a server, not a window. False
+    // when the user would not open what holds the port.
+    fn ensure_server_ready(&self) -> Result<bool, TrayError> {
+        let started = self.ivars().supervisor.borrow_mut().start()?;
+        if !self.may_use_port(started) {
+            return Ok(false);
+        }
+        let waited = self.ivars().supervisor.borrow_mut().wait_until_ready()?;
+        if !self.may_use_port(waited) {
+            return Ok(false);
         }
         self.show_setup_code_if_needed();
-        Ok(())
+        Ok(true)
+    }
+
+    // Opening the window is what asks about a foreign listener.
+    fn report_start(&self, started: Result<PortUse, TrayError>) {
+        self.report(started.and_then(|port_use| match port_use {
+            PortUse::Allowed => Ok(()),
+            PortUse::AskFirst => self.open_weaver(),
+        }));
+    }
+
+    // Load the app again through the one path that asks about a foreign
+    // listener first.
+    fn reopen(&self) {
+        self.ivars().page_ready.set(false);
+        self.ivars().showing_app.set(false);
+        self.report(self.open_weaver());
+    }
+
+    // Whether the port may be used, asking the user about a foreign listener.
+    // Anything but opening it quits.
+    fn may_use_port(&self, port_use: PortUse) -> bool {
+        match port_use {
+            PortUse::Allowed => return true,
+            PortUse::AskFirst => {}
+        }
+        // The alert runs the event loop, which can ask for the window again.
+        if self.ivars().asking.replace(true) {
+            return false;
+        }
+        let port = self.ivars().supervisor.borrow().port();
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(&shared::foreign_listener_question(
+            port,
+        )));
+        alert.addButtonWithTitle(&NSString::from_str("Open it"));
+        alert.addButtonWithTitle(&NSString::from_str("Quit"));
+        let open = alert.runModal() == NSAlertFirstButtonReturn;
+        self.ivars().asking.set(false);
+        if open {
+            self.ivars().gate.open_foreign();
+            // Whatever the window shows was loaded from something else.
+            self.ivars().showing_app.set(false);
+        } else {
+            self.ivars().quit_confirmed.set(true);
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
+        open
     }
 
     fn show_setup_code_if_needed(&self) {
@@ -967,16 +1062,16 @@ impl WeaverDelegate {
         if self.ivars().ready_timer.borrow().is_some() {
             return;
         }
-        let port = self.ivars().supervisor.borrow().port();
-        let probe = Arc::new(AtomicU8::new(PROBE_PENDING));
+        let gate = self.ivars().gate.clone();
+        let probe = Arc::new(AtomicU8::new(ReadyProbe::Pending.stored()));
         let worker = Arc::clone(&probe);
         std::thread::spawn(move || {
-            let outcome = if shared::wait_for_server(port, SERVER_READY_TIMEOUT) {
-                PROBE_READY
+            let outcome = if gate.wait_until_ready(SERVER_READY_TIMEOUT) {
+                ReadyProbe::Ready
             } else {
-                PROBE_TIMED_OUT
+                ReadyProbe::TimedOut
             };
-            worker.store(outcome, Ordering::Relaxed);
+            worker.store(outcome.stored(), Ordering::Relaxed);
         });
         *self.ivars().ready_probe.borrow_mut() = Some(probe);
 
@@ -1046,16 +1141,16 @@ impl WeaverDelegate {
             // Not running from a bundle: there is nothing to relaunch, and the
             // server should never have asked. Start it again so the user is not
             // left with a wrapper supervising nothing.
-            self.report(self.ivars().supervisor.borrow_mut().start());
+            let started = self.ivars().supervisor.borrow_mut().start();
+            self.report_start(started);
             self.begin_supervision_polling();
             return;
         };
         if let Err(error) = shared::relaunch_app_bundle(&bundle) {
-            self.report(Err(format!(
-                "Weaver was updated, but the updated app could not be started: {error}\n\n\
-                 Open {} yourself to finish.",
-                bundle.display()
-            )));
+            self.report(Err(TrayError::UpdatedAppNotOpened {
+                error: Box::new(error),
+                bundle,
+            }));
             return;
         }
         self.ivars().quit_confirmed.set(true);
@@ -1100,11 +1195,7 @@ impl WeaverDelegate {
         let popover = self.popover(mtm);
         if !popover.isShown() {
             if !self.ivars().queue_answered.get() {
-                self.render_popover(&PopoverContent {
-                    status: None,
-                    rows: Vec::new(),
-                    message: Some("Checking Weaver…".to_string()),
-                });
+                self.render_popover(&PopoverContent::Checking);
             }
             popover.showRelativeToRect_ofView_preferredEdge(
                 button.bounds(),
@@ -1220,14 +1311,14 @@ impl WeaverDelegate {
             return;
         };
 
-        match content.status.as_deref() {
+        match content.status() {
             Some(status) => {
                 views.status.setStringValue(&NSString::from_str(status));
                 views.status.setHidden(false);
             }
             None => views.status.setHidden(true),
         }
-        match content.message.as_deref() {
+        match content.message() {
             Some(message) => {
                 views.message.setStringValue(&NSString::from_str(message));
                 views.message.setHidden(false);
@@ -1236,7 +1327,7 @@ impl WeaverDelegate {
         }
 
         for (index, row) in views.rows.iter().enumerate() {
-            match content.rows.get(index) {
+            match content.rows().get(index) {
                 Some(item) => {
                     row.name.setStringValue(&NSString::from_str(&item.name));
                     row.detail
@@ -1287,7 +1378,7 @@ impl WeaverDelegate {
     // Fetch off the main thread. A menu bar that stalls while a socket times
     // out is worse than a popover that fills in a moment late.
     fn spawn_queue_fetch(&self) {
-        let port = self.ivars().supervisor.borrow().port();
+        let gate = self.ivars().gate.clone();
         let result = Arc::clone(&self.ivars().queue_result);
         let cookie = Arc::clone(&self.ivars().queue_cookie);
         let fetching = Arc::clone(&self.ivars().queue_fetching);
@@ -1299,7 +1390,7 @@ impl WeaverDelegate {
                 let mut cookie = cookie
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                shared::fetch_popover_content(port, &mut cookie)
+                shared::fetch_popover_content(&gate, &mut cookie)
             };
             *result
                 .lock()
@@ -1341,25 +1432,16 @@ impl WeaverDelegate {
     // pointing somewhere else is the page doing its job, not the user
     // following a link out of the app.
     fn leaves_the_app(&self, navigation_action: &WKNavigationAction) -> bool {
-        // SAFETY: These are the action's own properties, read on the thread
-        // WebKit called us on.
-        let is_main_frame = unsafe {
-            navigation_action
-                .targetFrame()
-                .is_some_and(|frame| frame.isMainFrame())
-        };
-        if !is_main_frame {
-            return false;
-        }
-        // SAFETY: As above.
-        let Some(url) = (unsafe { navigation_action.request().URL() }) else {
-            return false;
-        };
-        // SAFETY: As above.
-        let Some(url) = url.absoluteString() else {
-            return false;
-        };
-        shared::opens_in_external_browser(&self.ivars().origin, &url.to_string())
+        main_frame_url(navigation_action)
+            .is_some_and(|url| shared::opens_in_external_browser(&self.ivars().origin, &url))
+    }
+
+    // Whether a navigation loads a page from the app's own port.
+    fn loads_the_app(&self, navigation_action: &WKNavigationAction) -> bool {
+        main_frame_url(navigation_action).is_some_and(|url| {
+            shared::http_origin(&url)
+                .is_some_and(|origin| origin.eq_ignore_ascii_case(&self.ivars().origin))
+        })
     }
 
     // Gives the app's pages `window.weaverDesktop`, and listens to what they
@@ -1388,7 +1470,12 @@ impl WeaverDelegate {
     // Hands every waiting file and link to the page, once it is ready. An
     // item the page did not take goes back to wait for its next ready.
     fn deliver_pending_opens(&self) {
-        if !self.ivars().page_ready.get() {
+        if !self.ivars().page_ready.get() || self.ivars().pending_opens.borrow().is_empty() {
+            return;
+        }
+        // The page would send them on to whatever holds the port now.
+        if self.ivars().gate.refuses() {
+            self.reopen();
             return;
         }
         let Some(webview) = self.ivars().webview.borrow().clone() else {
@@ -1511,9 +1598,9 @@ impl WeaverDelegate {
         })
     }
 
-    fn report(&self, result: Result<(), String>) {
+    fn report(&self, result: Result<(), TrayError>) {
         if let Err(error) = result {
-            show_error_on_main_thread(self.mtm(), "Weaver", &error);
+            show_error_on_main_thread(self.mtm(), "Weaver", &error.to_string());
         }
     }
 
@@ -1799,14 +1886,31 @@ fn document_html(heading: &str, body: &str) -> String {
     )
 }
 
-fn open_external(url: &str) -> Result<(), String> {
+// The address a navigation of the main frame goes to.
+fn main_frame_url(navigation_action: &WKNavigationAction) -> Option<String> {
+    // SAFETY: These are the action's own properties, read on the thread
+    // WebKit called us on.
+    let is_main_frame = unsafe {
+        navigation_action
+            .targetFrame()
+            .is_some_and(|frame| frame.isMainFrame())
+    };
+    if !is_main_frame {
+        return None;
+    }
+    // SAFETY: As above.
+    let url = unsafe { navigation_action.request().URL() }?;
+    Some(url.absoluteString()?.to_string())
+}
+
+fn open_external(url: &str) -> Result<(), TrayError> {
     let Some(target) = NSURL::URLWithString(&NSString::from_str(url)) else {
-        return Err(format!("{url} is not a URL macOS can open"));
+        return Err(TrayError::NotAUrl(url.to_string()));
     };
     if NSWorkspace::sharedWorkspace().openURL(&target) {
         Ok(())
     } else {
-        Err(format!("macOS could not open {url}"))
+        Err(TrayError::UrlNotOpened(url.to_string()))
     }
 }
 
@@ -1834,7 +1938,7 @@ fn show_error_on_main_thread(mtm: MainThreadMarker, title: &str, message: &str) 
 // This is the check that would have caught a missing framework, a webview
 // that silently fails to start its content process, or a sandbox that
 // refuses the loopback connection.
-fn run_webview_smoke() -> Result<(), String> {
+fn run_webview_smoke() -> Result<(), TrayError> {
     let port = shared::start_smoke_server()?;
     let url = shared::app_url(port);
 
@@ -2012,24 +2116,35 @@ mod tests {
 
     use super::{
         LaunchMode, OpenedItem, PAGE_BRIDGE_HANDLER, PAGE_BRIDGE_SCRIPT, PAGE_TOOK_ITEM,
-        SMOKE_TIMEOUT, document_html, launch_mode, page_receive_script, splash_html,
-        startup_failure_html,
+        ReadyProbe, SMOKE_TIMEOUT, TrayError, document_html, launch_mode, page_receive_script,
+        splash_html, startup_failure_html,
     };
 
-    fn mode(arguments: &[&str]) -> Result<LaunchMode, String> {
+    fn mode(arguments: &[&str]) -> Result<LaunchMode, TrayError> {
         launch_mode(arguments.iter().map(OsString::from))
     }
 
     #[test]
     fn launch_arguments_are_known_or_refused() {
-        assert_eq!(mode(&[]), Ok(LaunchMode::Interactive));
-        assert_eq!(mode(&["-psn_0_12345"]), Ok(LaunchMode::Interactive));
-        assert_eq!(mode(&["--webview-smoke"]), Ok(LaunchMode::WebviewSmoke));
-        assert_eq!(mode(&["--version"]), Ok(LaunchMode::PrintVersion));
+        assert_eq!(mode(&[]).unwrap(), LaunchMode::Interactive);
+        assert_eq!(mode(&["-psn_0_12345"]).unwrap(), LaunchMode::Interactive);
+        assert_eq!(
+            mode(&["--webview-smoke"]).unwrap(),
+            LaunchMode::WebviewSmoke
+        );
+        assert_eq!(mode(&["--version"]).unwrap(), LaunchMode::PrintVersion);
         // Files and links arrive through the app delegate, never as arguments.
         assert!(mode(&["--open", "/tmp/Show.nzb"]).is_err());
         assert!(mode(&["/tmp/Show.nzb"]).is_err());
         assert!(mode(&["magnet:?xt=urn:btih:abc"]).is_err());
+    }
+
+    #[test]
+    fn every_probe_result_survives_its_stored_value() {
+        for probe in [ReadyProbe::Pending, ReadyProbe::Ready, ReadyProbe::TimedOut] {
+            assert_eq!(ReadyProbe::from_stored(probe.stored()), probe);
+        }
+        assert_eq!(ReadyProbe::from_stored(u8::MAX), ReadyProbe::TimedOut);
     }
 
     #[test]

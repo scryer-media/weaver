@@ -20,6 +20,34 @@ fn acquire_timeout_message(seconds: u64) -> String {
     }
 }
 
+// What was being read when a server's reply ran out of time. It decides the
+// words of the fault and nothing else.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SoftRead {
+    ArticleBody,
+    CapabilityListing,
+    // Whether the server has an article: the reply to STAT or HEAD.
+    ArticleProbe,
+}
+
+impl SoftRead {
+    pub const ALL: [Self; 3] = [
+        Self::ArticleBody,
+        Self::CapabilityListing,
+        Self::ArticleProbe,
+    ];
+}
+
+impl fmt::Display for SoftRead {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::ArticleBody => "article fetch soft timeout",
+            Self::CapabilityListing => "timed out reading the server's capability listing",
+            Self::ArticleProbe => "timed out checking whether the server has an article",
+        })
+    }
+}
+
 // Errors that can occur during NNTP operations.
 #[derive(Debug, Error)]
 pub enum NntpError {
@@ -174,13 +202,13 @@ pub enum NntpError {
     #[error("transfer stopped by its caller")]
     Stopped,
 
-    // An article fetch exceeded the soft timeout, triggering failover to the next server.
+    // A reply exceeded its time, triggering failover to the next server.
     //
     // This is a *live connection* condition: the command was sent (or the
     // socket was already ours) and the reply never arrived in time, so the
     // server is implicated.
-    #[error("article fetch soft timeout ({0}s)")]
-    SoftTimeout(u64),
+    #[error("{reading} ({seconds}s)")]
+    SoftTimeout { reading: SoftRead, seconds: u64 },
 
     // No pooled connection became available before the caller's deadline.
     //

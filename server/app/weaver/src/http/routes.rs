@@ -153,6 +153,7 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         torrent_create,
         torrent_availability,
         log_buffer,
+        desktop_secret,
     } = runtime;
     let base_url_ext = super::assets::BaseUrl(Arc::new(base_url.clone()));
     let session_token = super::SessionToken(Arc::new(generate_api_key()));
@@ -297,6 +298,8 @@ pub(super) fn build_router(runtime: super::ServerRuntime) -> Router {
         // the Host allowlist rather than opening an unguarded side door.
         .route("/healthz", get(super::health::healthz_handler))
         .route("/readyz", get(super::health::readyz_handler))
+        // Public, and not found unless the desktop app started this server.
+        .merge(super::desktop_proof::routes(desktop_secret))
         // Public while I2P browsing is on, and not found otherwise.
         .route(
             "/i2p/proxy.pac",
