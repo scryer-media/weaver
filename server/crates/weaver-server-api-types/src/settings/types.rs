@@ -9,6 +9,7 @@ use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
 use weaver_server_core::settings::{Leaf, Level};
+use weaver_server_core::watch_folder::WatchFolderMode;
 
 #[derive(SimpleObject)]
 pub struct ArchivePasswordSettings {
@@ -228,9 +229,40 @@ pub struct DuplicatePolicySettingsInput {
     pub normalized_name: Option<DuplicateActionGql>,
 }
 
+/// How the watch folder is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "WatchFolderMode")]
+pub enum WatchFolderModeGql {
+    Off,
+    /// Listed every poll interval.
+    Polling,
+    /// Read as the system tells of a change.
+    Realtime,
+}
+
+impl From<WatchFolderMode> for WatchFolderModeGql {
+    fn from(mode: WatchFolderMode) -> Self {
+        match mode {
+            WatchFolderMode::Off => Self::Off,
+            WatchFolderMode::Polling => Self::Polling,
+            WatchFolderMode::Realtime => Self::Realtime,
+        }
+    }
+}
+
+impl From<WatchFolderModeGql> for WatchFolderMode {
+    fn from(mode: WatchFolderModeGql) -> Self {
+        match mode {
+            WatchFolderModeGql::Off => Self::Off,
+            WatchFolderModeGql::Polling => Self::Polling,
+            WatchFolderModeGql::Realtime => Self::Realtime,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct WatchFolderSettings {
-    pub mode: String,
+    pub mode: WatchFolderModeGql,
     pub path: Option<String>,
     pub poll_interval_secs: u64,
     pub stability_secs: u64,
@@ -241,7 +273,7 @@ pub struct WatchFolderSettings {
 impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderSettings {
     fn from(value: &weaver_server_core::watch_folder::WatchFolderConfig) -> Self {
         Self {
-            mode: value.mode.as_str().to_string(),
+            mode: value.mode.into(),
             path: value.path.clone(),
             poll_interval_secs: value.poll_interval_secs,
             stability_secs: value.stability_secs,
@@ -253,7 +285,7 @@ impl From<&weaver_server_core::watch_folder::WatchFolderConfig> for WatchFolderS
 
 #[derive(Debug, Clone, Default, InputObject)]
 pub struct WatchFolderSettingsInput {
-    pub mode: Option<String>,
+    pub mode: Option<WatchFolderModeGql>,
     pub path: MaybeUndefined<String>,
     pub poll_interval_secs: Option<u64>,
     pub stability_secs: Option<u64>,

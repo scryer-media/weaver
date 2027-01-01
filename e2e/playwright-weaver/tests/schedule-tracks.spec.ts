@@ -371,7 +371,7 @@ test("C01 a downloads rule leaves post-processing, watch intake, speed, servers 
       } finally {
         await resumeAll(request);
         await nzbgetRpc(request, key, "resumepost", []);
-        await updateSettings(request, { watchFolder: { mode: "off", scanningPaused: false } });
+        await updateSettings(request, { watchFolder: { mode: "OFF", scanningPaused: false } });
         await restoreServer(request, "nntp2");
       }
     });
@@ -779,7 +779,7 @@ test("O05 an operator watch-folder resume overrides a rule until its next occurr
       await rules.create({ actionType: "PAUSE_WATCH_FOLDER_SCANNING", time: "10:00", times: ["10:00", "10:30"] });
       setClock(at(day, 10, 0));
       await expect.poll(() => watchFolderPaused(request), { message: "O05 paused at 10:00", timeout: 0 }).toBe(true);
-      await updateSettings(request, { watchFolder: { mode: "off", scanningPaused: false } });
+      await updateSettings(request, { watchFolder: { mode: "OFF", scanningPaused: false } });
       await witnessTick(request);
       expect(await watchFolderPaused(request), "the 10:00 pause does not reapply").toBe(false);
       setClock(at(day, 10, 30));

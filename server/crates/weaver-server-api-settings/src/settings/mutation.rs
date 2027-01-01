@@ -1356,23 +1356,13 @@ struct NormalizedWatchFolderSettingsInput {
 fn normalize_watch_folder_update(
     input: WatchFolderSettingsInput,
 ) -> Result<NormalizedWatchFolderSettingsInput> {
-    let mode = input
-        .mode
-        .as_deref()
-        .map(str::trim)
-        .filter(|value| !value.is_empty())
-        .map(|value| {
-            WatchFolderMode::parse(value)
-                .ok_or_else(|| invalid_input("watch_folder.mode must be off, polling, or realtime"))
-        })
-        .transpose()?;
     if input.poll_interval_secs == Some(0) {
         return Err(invalid_input(
             "watch_folder.poll_interval_secs must be greater than 0",
         ));
     }
     Ok(NormalizedWatchFolderSettingsInput {
-        mode,
+        mode: input.mode.map(Into::into),
         path: normalize_settings_path_update(&input.path),
         poll_interval_secs: input.poll_interval_secs,
         stability_secs: input.stability_secs,

@@ -28,7 +28,7 @@ import {
  * a file is the whole reason this screen exists.
  */
 
-type WatchFolderMode = "off" | "polling" | "realtime";
+type WatchFolderMode = "OFF" | "POLLING" | "REALTIME";
 
 interface WatchFolder {
   mode: WatchFolderMode;
@@ -57,7 +57,7 @@ interface ScanReport {
 }
 
 const DEFAULTS: WatchFolder = {
-  mode: "off",
+  mode: "OFF",
   path: null,
   pollIntervalSecs: 60,
   stabilitySecs: 3,
@@ -67,9 +67,9 @@ const DEFAULTS: WatchFolder = {
 
 /** Option labels are translation keys, resolved when the panel renders. */
 const MODES: { value: string; label: string }[] = [
-  { value: "off", label: "next.common.off" },
-  { value: "polling", label: "next.watchFolder.polling" },
-  { value: "realtime", label: "next.watchFolder.live" },
+  { value: "OFF", label: "next.common.off" },
+  { value: "POLLING", label: "next.watchFolder.polling" },
+  { value: "REALTIME", label: "next.watchFolder.live" },
 ];
 
 export function WatchFolderPanel() {
@@ -106,7 +106,7 @@ export function WatchFolderPanel() {
       draft.revert();
     },
     save: () => {
-      if (values.mode !== "off" && !values.path.trim()) {
+      if (values.mode !== "OFF" && !values.path.trim()) {
         setError(t("next.watchFolder.folderRequired"));
         return;
       }
@@ -195,7 +195,7 @@ export function WatchFolderPanel() {
             onChange: (next) => draft.set({ path: next }),
           },
         },
-        ...(values.mode === "polling"
+        ...(values.mode === "POLLING"
           ? [
               {
                 id: "pollIntervalSecs",

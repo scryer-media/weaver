@@ -256,7 +256,7 @@ export async function resumeAll(request: APIRequestContext): Promise<void> {
 }
 
 export type WatchFolder = {
-  mode: string; path: string | null; pollIntervalSecs: number; stabilitySecs: number;
+  mode: "OFF" | "POLLING" | "REALTIME"; path: string | null; pollIntervalSecs: number; stabilitySecs: number;
   categoryFromSubfolders: boolean; scanningPaused: boolean;
 };
 
@@ -296,14 +296,14 @@ export function dropFile(directory: string, name: string, contents: string): str
 export async function armWatchFolder(request: APIRequestContext, directory: string): Promise<void> {
   const sentinel = dropFile(directory, "sentinel.nzb", "not an nzb\n");
   await updateSettings(request, { watchFolder: {
-    mode: "polling", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
+    mode: "POLLING", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
     categoryFromSubfolders: false, scanningPaused: false,
   } });
   await expect.poll(() => fs.existsSync(`${sentinel}.error`), { message: `first watch pass over ${directory}`, timeout: 0 }).toBe(true);
 }
 
 export async function disarmWatchFolder(request: APIRequestContext): Promise<void> {
-  await updateSettings(request, { watchFolder: { mode: "off", scanningPaused: false } });
+  await updateSettings(request, { watchFolder: { mode: "OFF", scanningPaused: false } });
 }
 
 /** Post one article and drop an NZB for it, returning the NZB's path. */

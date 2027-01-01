@@ -49,7 +49,7 @@ test("T03 a legacy resume rule resumes downloads only", async ({ request }) => {
   await withRules(request, "t03", async rules => {
     try {
       await updateSettings(request, { watchFolder: {
-        mode: "polling", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
+        mode: "POLLING", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
         categoryFromSubfolders: false, scanningPaused: true,
       } });
       expect(await watchFolderPaused(request)).toBe(true);

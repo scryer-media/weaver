@@ -688,7 +688,7 @@ async fn update_watch_folder_settings() {
             r#"mutation {
                 updateSettings(input: {
                     watchFolder: {
-                        mode: "polling",
+                        mode: POLLING,
                         path: "/tmp/watch-nzbs",
                         pollIntervalSecs: 30,
                         stabilitySecs: 5,
@@ -711,7 +711,7 @@ async fn update_watch_folder_settings() {
     assert_no_errors(&resp);
     let data = response_data(&resp);
     let watch = &data["updateSettings"]["watchFolder"];
-    assert_eq!(watch["mode"].as_str().unwrap(), "polling");
+    assert_eq!(watch["mode"].as_str().unwrap(), "POLLING");
     assert_eq!(watch["path"].as_str().unwrap(), "/tmp/watch-nzbs");
     assert_eq!(watch["pollIntervalSecs"].as_u64().unwrap(), 30);
     assert_eq!(watch["stabilitySecs"].as_u64().unwrap(), 5);
