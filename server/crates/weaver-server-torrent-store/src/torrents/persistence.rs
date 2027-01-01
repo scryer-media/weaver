@@ -1408,6 +1408,7 @@ pub trait TorrentsPersistenceInsertTorrentQueries {
         dir: &str,
         carried: Carried,
         owed: OwedMove,
+        folder: FolderRecord,
     ) -> Result<bool, StateError>;
     fn write_torrent_folders(&self, found: &[(JobId, String)]) -> Result<(), StateError>;
     fn record_torrent_recheck(&self, job_id: JobId, leads: Option<&str>) -> Result<(), StateError>;
@@ -2004,6 +2005,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
         dir: &str,
         carried: Carried,
         owed: OwedMove,
+        folder: FolderRecord,
     ) -> Result<bool, StateError> {
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::StorageDir(dir))?);
@@ -2019,11 +2021,13 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertTorrentQueries for T {
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET storage_dir = {}, held_set = FALSE, \
-                             resolved_dir = CASE WHEN files_dir IS NULL THEN {} ELSE resolved_dir END, \
+                             resolved_dir = CASE WHEN files_dir IS NULL AND {} THEN {} \
+                                                 ELSE resolved_dir END, \
                              move_to = CASE WHEN {} THEN NULL ELSE move_to END \
                              WHERE job_id = {}",
                             &[
                                 SqlArg::Text(dir),
+                                SqlArg::Bool(folder == FolderRecord::AsFound),
                                 SqlArg::OptText(leads),
                                 SqlArg::Bool(owed == OwedMove::Done),
                                 SqlArg::I64(id),
@@ -2415,6 +2419,18 @@ pub struct FilesMove<'a> {
     pub checking: bool,
     pub carried: Carried,
     pub owed: OwedMove,
+    pub folder: FolderRecord,
+}
+
+// What a move writes of where its torrent's files lead (`resolved_dir`).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FolderRecord {
+    // Where the new folder leads.
+    #[default]
+    AsFound,
+    // What it was: its files are not known to be at the new folder until they
+    // are checked there.
+    Kept,
 }
 
 // What a move makes of the one its torrent owes, from the folder it
@@ -3126,6 +3142,7 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
             checking,
             carried,
             owed,
+            folder,
         } = moved;
         let id = stored(job_id.0)?;
         let paths = Arc::new(self.path_rows_after(job_id, PathChange::FilesDir(Some(to)))?);
@@ -3144,12 +3161,14 @@ impl<T: TorrentDatabase> TorrentsPersistenceInsertPlacedTorrentInternalQueries f
                     let changed = tx
                         .execute(
                             "UPDATE torrents SET files_dir = {}, save_path = {}, \
-                             resolved_dir = {}, held_set = {}, \
+                             resolved_dir = CASE WHEN {} THEN {} ELSE resolved_dir END, \
+                             held_set = {}, \
                              move_to = CASE WHEN {} THEN NULL ELSE move_to END \
                              WHERE job_id = {}",
                             &[
                                 SqlArg::OptText(Some(to.clone())),
                                 SqlArg::OptText(Some(to)),
+                                SqlArg::Bool(folder == FolderRecord::AsFound),
                                 SqlArg::OptText(leads),
                                 SqlArg::Bool(true),
                                 SqlArg::Bool(owed == OwedMove::Done),

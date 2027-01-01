@@ -11,7 +11,9 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
-use crate::torrents::persistence::{BeginsWith, FilesMove, OwedMove, TorrentSettingRows};
+use crate::torrents::persistence::{
+    BeginsWith, FilesMove, FolderRecord, OwedMove, TorrentSettingRows,
+};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
@@ -3114,8 +3116,39 @@ fn a_row_records_where_its_save_folder_leads() {
     db.insert_torrent(&later, &[]).unwrap();
     assert_eq!(leads(2), None);
 
-    db.record_torrent_dir_move(JobId(1), &text("b"), Carried::Renamed, OwedMove::Stays)
-        .unwrap();
+    // A folder that leads elsewhere is said to be another with what it led to
+    // kept, until a recheck.
+    let mut kept = torrent(3, Some([3; 20]), None);
+    kept.storage_dir = Some(text("to-a"));
+    db.insert_torrent(&kept, &[]).unwrap();
+    db.record_torrent_dir_move(
+        JobId(3),
+        &text("b"),
+        Carried::Renamed,
+        OwedMove::Stays,
+        FolderRecord::Kept,
+    )
+    .unwrap();
+    assert_eq!(leads(3), Some(text("a")));
+    db.record_torrent_files_move(
+        JobId(3),
+        FilesMove {
+            to: &text("b"),
+            folder: FolderRecord::Kept,
+            ..FilesMove::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(leads(3), Some(text("a")));
+
+    db.record_torrent_dir_move(
+        JobId(1),
+        &text("b"),
+        Carried::Renamed,
+        OwedMove::Stays,
+        FolderRecord::AsFound,
+    )
+    .unwrap();
     assert_eq!(leads(1), Some(text("b")));
     db.record_torrent_files_move(
         JobId(1),
@@ -3127,8 +3160,14 @@ fn a_row_records_where_its_save_folder_leads() {
     .unwrap();
     assert_eq!(leads(1), Some(text("a")));
     // Its files are not in its own directory: that one moving is not theirs.
-    db.record_torrent_dir_move(JobId(1), &text("b"), Carried::Renamed, OwedMove::Stays)
-        .unwrap();
+    db.record_torrent_dir_move(
+        JobId(1),
+        &text("b"),
+        Carried::Renamed,
+        OwedMove::Stays,
+        FolderRecord::AsFound,
+    )
+    .unwrap();
     assert_eq!(leads(1), Some(text("a")));
 }
 

@@ -15,8 +15,9 @@ use weaver_torrent::TorrentFormat;
 use super::cross_seed::{CrossSeedQueries, StoredTorrents, alike};
 use super::file_index_tests::{add, execute, made};
 use super::persistence::{
-    BeginsWith, FilesMove, OwedMove, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
-    TorrentsPersistenceInsertTorrentQueries, TorrentsPersistenceMarkTorrentRetiringInternalQueries,
+    BeginsWith, FilesMove, FolderRecord, OwedMove,
+    TorrentsPersistenceInsertPlacedTorrentInternalQueries, TorrentsPersistenceInsertTorrentQueries,
+    TorrentsPersistenceMarkTorrentRetiringInternalQueries,
 };
 use super::queries::{TorrentsInternalQueries, TorrentsQueries};
 use super::snapshot::BetweenReads;
@@ -150,8 +151,14 @@ fn a_move_that_copied_hard_links_says_so_on_the_row() {
     }
     let link = |job_id| kept(&db, job_id).unwrap().link.unwrap();
     let dir = |job_id, carried| {
-        db.record_torrent_dir_move(JobId(job_id), "/moved", carried, OwedMove::Stays)
-            .unwrap()
+        db.record_torrent_dir_move(
+            JobId(job_id),
+            "/moved",
+            carried,
+            OwedMove::Stays,
+            FolderRecord::AsFound,
+        )
+        .unwrap()
     };
     let files = |job_id, carried| {
         let moved = FilesMove {

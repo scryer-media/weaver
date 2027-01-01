@@ -13,12 +13,12 @@ use crate::jobs::model::HistoryStatus;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::persistence::WriteLabel;
-use crate::torrents::persistence::OwedMove;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::persistence::{FolderRecord, OwedMove};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::service::cause::InvalidCause;
@@ -2101,6 +2101,7 @@ async fn a_row_with_its_files_known_and_no_held_paths_is_written_at_the_next_sta
             &dir.to_string_lossy(),
             Carried::Renamed,
             OwedMove::Stays,
+            FolderRecord::AsFound,
         )
         .unwrap();
     assert!(!held_set(&rig, job_id), "a folder's write marks it");

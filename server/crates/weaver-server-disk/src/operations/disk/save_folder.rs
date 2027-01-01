@@ -246,17 +246,21 @@ impl SaveFolder {
                         return Ok(held);
                     }
                 }
-                // Made below, or said to be missing there.
+                // Made below, or said there to be missing.
                 Err(error) if error.cause() == Cause::NotFound => {}
                 Err(error) => return Err(error.into()),
             }
         }
         match self.found() {
-            Err(BeneathError::Io(error))
-                if error.kind() == io::ErrorKind::NotFound && access == Access::Write =>
-            {
-                self.make()?;
-                self.judged(self.found()?)
+            Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
+                let place = self.place_when_made()?;
+                match access {
+                    Access::Read => Err(error.into()),
+                    Access::Write => {
+                        Disk::local().create_dir_all_blocking(&place)?;
+                        self.judged(self.found()?)
+                    }
+                }
             }
             found => self.judged(found?),
         }
@@ -309,20 +313,17 @@ impl SaveFolder {
         }
     }
 
-    // The folder made, in the place it is recorded at when it is: one whose
-    // path leads elsewhere by now is made in neither place.
-    fn make(&self) -> Result<(), BeneathError> {
-        let disk = Disk::local();
-        let recorded = self.recorded();
-        let Some(recorded) = recorded else {
-            return Ok(disk.create_dir_all_blocking(&self.dir)?);
+    // Where the folder, which is not there, is to be made: the place it is
+    // recorded at when it is. One whose path leads elsewhere by now is made in
+    // neither place.
+    fn place_when_made(&self) -> Result<Location, BeneathError> {
+        let Some(recorded) = self.recorded() else {
+            return Ok(self.dir.clone());
         };
         match leads_when_made(&self.dir)? {
             // A link to nothing: made as any folder is, which says so.
-            None => Ok(disk.create_dir_all_blocking(&self.dir)?),
-            Some(leads) if leads == recorded || key(&leads) == key(&recorded) => {
-                Ok(disk.create_dir_all_blocking(&recorded)?)
-            }
+            None => Ok(self.dir.clone()),
+            Some(leads) if leads == recorded || key(&leads) == key(&recorded) => Ok(recorded),
             Some(_) => Err(self.refuse()),
         }
     }

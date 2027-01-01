@@ -55,6 +55,8 @@ mod completion;
 mod cross_seed;
 mod departures;
 mod disk_room;
+#[cfg(unix)]
+mod folder_changed;
 mod import;
 mod intake;
 mod kept_folders;

@@ -95,6 +95,8 @@ pub enum InvalidCause {
     BeingRemoved,
     #[error("the torrent's files are not where they were")]
     FilesMissing,
+    #[error("the torrent's save folder leads elsewhere than it did; it needs a recheck")]
+    FolderChanged,
     #[error("the torrent has no files to move yet")]
     NoFilesToMove,
     #[error("the torrent has no files to rename yet")]

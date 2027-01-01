@@ -10,7 +10,7 @@ use weaver_server_history::history::persistence::unique_runs;
 pub use weaver_server_torrent_store::torrents::history_persistence::*;
 pub use weaver_server_torrent_store::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 pub use weaver_server_torrent_store::torrents::persistence::{
-    BeginsWith, FilesMove, MadeRead, OwedMove, RetiringMark, TORRENT_OUTPUTS_PAGE,
+    BeginsWith, FilesMove, FolderRecord, MadeRead, OwedMove, RetiringMark, TORRENT_OUTPUTS_PAGE,
     TorrentSeedWrites, TorrentSettingRows, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
     TorrentsPersistenceLiveHeldPathsInternalQueries, update_column_tx, update_table_column_tx,
 };

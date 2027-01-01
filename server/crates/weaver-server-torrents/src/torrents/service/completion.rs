@@ -174,6 +174,14 @@ impl TorrentService {
             ),
             _ => (None, Shortfall::of(&delivery, failure.as_ref())),
         };
+        // Nothing is placed in a folder that leads elsewhere than when the
+        // torrent's files were written: what it unpacked waits for the recheck.
+        let looking = Arc::clone(store);
+        let looked =
+            tokio::task::spawn_blocking(move || looking.files().folder().check().is_ok()).await;
+        if !matches!(looked, Ok(true)) {
+            return Placing::Waits;
+        }
         let claimed = self
             .with_torrent(job_id, |torrent| {
                 if torrent.moving.is_some() || torrent.removing {

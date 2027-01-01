@@ -49,9 +49,21 @@ pub struct Deletion {
     // The files left out of it because another torrent may list them: they
     // stay on disk, and stay listed as the torrent's.
     pub spared: Vec<Location>,
+    // The folder its files are in leads elsewhere than when they were written:
+    // none of what is there is its own, and nothing there is taken or listed.
+    pub elsewhere: bool,
 }
 
 impl Deletion {
+    // Nothing in the folder its files were in is its own any more.
+    pub fn leads_elsewhere(&mut self) {
+        self.paths.clear();
+        self.made.clear();
+        self.dir = None;
+        self.own = false;
+        self.elsewhere = true;
+    }
+
     // The torrent is going, and what is left in its folders is kept: none
     // reads as left by a placement that never ended.
     pub fn finish_dirs(&self) {
@@ -124,6 +136,7 @@ pub fn deletion(files: &Files, outputs: &[String], folder: FilesFolder) -> Delet
         work: None,
         download_dir: None,
         spared: Vec::new(),
+        elsewhere: false,
     }
 }
 
@@ -255,6 +268,11 @@ fn retiring_deletion(
     deletion.owner = Some(job_id);
     deletion.work = Some((work.clone(), unpacking_dir(work, job_id), job_id));
     deletion.download_dir = row.download_dir.as_deref().map(Location::from_text);
+    if base
+        .is_some_and(|base| folder_changed(&Location::from_text(base), row.resolved_dir.as_deref()))
+    {
+        deletion.leads_elsewhere();
+    }
     deletion
 }
 
@@ -361,6 +379,12 @@ pub fn recorded_folder(dir: &Location) -> Option<String> {
         return None;
     }
     canonical(dir.view()).map(Location::into_text)
+}
+
+// Whether `dir` leads elsewhere than `recorded`, a folder's path as
+// `recorded_folder` gave it: not when none is, nor when it is not there.
+pub fn folder_changed(dir: &Location, recorded: Option<&str>) -> bool {
+    recorded.is_some_and(|recorded| recorded_folder(dir).is_some_and(|leads| leads != recorded))
 }
 
 // `path`'s folder resolved, links and all, as far as it is there, and the
@@ -787,6 +811,13 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
     use weaver_server_jobs::jobs::working_dir::{
         OutputDirOwner, output_dir_owner, remove_emptied_output_dir_but,
     };
+    if deletion.elsewhere {
+        let job_id = deletion.owner.map(|owner| owner.0);
+        tracing::warn!(
+            job_id,
+            "a removed torrent's save folder leads elsewhere than when its files were written; they stay"
+        );
+    }
     if let Some((root, work, job_id)) = &deletion.work {
         match weaver_server_jobs::jobs::working_dir::remove_job_working_dir(root, work, *job_id) {
             Ok(_) => {}

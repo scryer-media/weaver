@@ -9,7 +9,7 @@ use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx, name_u
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
-use super::service::resolved;
+use super::service::{folder_changed, resolved};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
@@ -139,7 +139,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT t.job_id, t.retiring, t.name, t.custom_name, t.infohash_v1, t.infohash_v2, \
-                        t.storage_dir, t.files_dir, t.added_at_ms, \
+                        t.storage_dir, t.files_dir, t.resolved_dir, t.added_at_ms, \
                         CASE WHEN t.move_to IS NOT NULL THEN t.save_path END AS download_dir, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, \
@@ -328,6 +328,8 @@ pub struct RetiringRow {
     pub(crate) metainfo: Option<Vec<u8>>,
     pub(crate) storage_dir: Option<String>,
     pub(crate) files_dir: Option<String>,
+    // Where the folder its files are in led (`folder_changed`).
+    pub(crate) resolved_dir: Option<String>,
     // The folder it downloads in before it moves under its save path: set
     // only while a move is owed.
     pub(crate) download_dir: Option<String>,
@@ -433,6 +435,7 @@ fn retiring_row(
             }),
         storage_dir,
         files_dir,
+        resolved_dir: row.opt_text("resolved_dir")?,
         download_dir: row.opt_text("download_dir")?,
         outputs,
         renamed,
@@ -669,8 +672,9 @@ pub struct HistoryList {
     pub root: Option<Location>,
 }
 
-// The folder a finished torrent's files are in.
-const HISTORY_FILES_ROOT: &str = "SELECT COALESCE(completed_files_root, output_dir) AS root \
+// The folder a finished torrent's files are in, and where it led.
+const HISTORY_FILES_ROOT: &str = "SELECT COALESCE(completed_files_root, output_dir) AS root, \
+             completed_files_resolved AS led \
       FROM job_history WHERE job_id = {}";
 
 // Whether a finished torrent's list has a file at one of a path's
@@ -778,8 +782,9 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     }
 
     // The folder a finished torrent's files are in, and the name there of
-    // the one `requested` names, when its history row lists it. One read of
-    // the row and one of its list, each by its key.
+    // the one `requested` names, when its history row lists it. None once the
+    // folder leads elsewhere than when the row was written, where the row says
+    // where it led. One read of the row and one of its list, each by its key.
     fn history_file_named(
         &self,
         job_id: JobId,
@@ -787,20 +792,23 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     ) -> Result<Option<(Location, String)>, StateError> {
         let id = stored(job_id.0)?;
         let datastore = self.datastore();
-        let root = self.run_sql_blocking_read(async move {
+        let row = self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 HISTORY_FILES_ROOT,
                 &[SqlArg::I64(id)],
             )
             .await?
-            .map(|row| row.opt_text("root"))
+            .map(|row| Ok((row.opt_text("root")?, row.opt_text("led")?)))
             .transpose()
-            .map(Option::flatten)
         })?;
-        let Some(root) = root.as_deref().map(Location::from_text) else {
+        let Some((Some(root), led)) = row else {
             return Ok(None);
         };
+        let root = Location::from_text(&root);
+        if folder_changed(&root, led.as_deref()) {
+            return Ok(None);
+        }
         let Some(name) = name_under(&root, requested) else {
             return Ok(None);
         };

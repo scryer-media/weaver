@@ -318,6 +318,9 @@ impl TorrentService {
                 let Some(store) = torrent.store.clone() else {
                     return Err(ActionError::Invalid(InvalidCause::NoFilesToRename));
                 };
+                if store.folder_changed() {
+                    return Err(ActionError::Invalid(InvalidCause::FolderChanged));
+                }
                 let names = store.files().names();
                 torrent.settle(self.inner.clock.unix_ms());
                 torrent.moving = Some(Moving::Rename);
@@ -375,6 +378,9 @@ impl TorrentService {
                 files_dir,
                 ..
             } = renaming;
+            if store.files().folder().check().is_err() {
+                return Err(ActionError::Invalid(InvalidCause::FolderChanged));
+            }
             if let Some(given) = given {
                 kept_as_given(&store.files().dir(), &store.files().names(), &given)?;
             }

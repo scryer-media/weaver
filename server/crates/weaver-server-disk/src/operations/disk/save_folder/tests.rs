@@ -195,6 +195,9 @@ fn a_missing_folder_is_not_made_through_an_exchanged_link() {
     assert_eq!(told(&heard), [Found::Changed]);
     assert!(!recorded.exists());
     assert!(!places.second.join("job").exists());
+    // A look with nothing to open finds it too.
+    let (folder, _) = followed(&dir, Some(&recorded));
+    assert_eq!(folder.check(), Err(FolderChanged));
 }
 
 // Files Weaver moved are followed where they went. Those of a folder that led

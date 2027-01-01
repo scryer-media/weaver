@@ -1104,7 +1104,8 @@ pub(in crate::torrents) async fn read_written(of: WrittenOf) -> Wrote {
 // What a deletion of the torrent's files removes (libtorrent
 // `storage_utils::delete_files`): its listed files, whoever made them, what
 // unpacking placed beside them, and its tee's directory, nothing else. What
-// another torrent lists is left out as they go (`spare_shared`).
+// another torrent lists is left out as they go (`spare_shared`). Nothing under
+// a folder that leads elsewhere than when its files were written.
 fn written_paths(mut of: WrittenOf) -> Wrote {
     let job_id = of.job_id;
     let Some(store) = &of.store else {
@@ -1130,6 +1131,9 @@ fn written_paths(mut of: WrittenOf) -> Wrote {
     // With or without a tee: one whose unpacked files were not placed
     // keeps its directory past it. It goes only as the torrent's job's.
     deletion.work = Some((of.work.clone(), unpacking_dir(&of.work, job_id), job_id));
+    if store.files().folder().check().is_err() {
+        deletion.leads_elsewhere();
+    }
     Wrote { deletion, outputs }
 }
 
