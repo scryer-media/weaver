@@ -481,7 +481,8 @@ impl ApplicationUpgradeService {
         if let Some((run_id, phase)) = carried_over {
             return Err(ApplicationUpgradeError::Validation(format!(
                 "an application upgrade is already running (run {run_id}, phase {})",
-                phase.as_str()
+                // A phase this build does not know is told as just that.
+                phase.known().map_or("unknown", |phase| phase.as_str())
             )));
         }
 
@@ -3078,21 +3079,31 @@ mod tests {
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
         let request = test_request(temp.path().join("weaver"));
-        let mut run = ApplicationUpgradeRun::checking("carried-over".to_string(), &request);
-        run.phase = ApplicationUpgradePhase::RebootRequired.into();
-        service.publish(run);
+        for (phase, told) in [
+            (
+                ApplicationUpgradePhase::RebootRequired.into(),
+                "reboot_required",
+            ),
+            (StoredWord::read("sideways".to_string()), "unknown"),
+        ] {
+            let mut run = ApplicationUpgradeRun::checking("carried-over".to_string(), &request);
+            run.phase = phase;
+            service.publish(run);
 
-        let error = service
-            .start(ApplicationUpgradeStartRequest {
-                expected_tag: TEST_TAG.to_string(),
-                expected_version: TEST_VERSION.to_string(),
-            })
-            .await
-            .expect_err("a carried-over running run refuses a second start");
-        assert_eq!(
-            error.to_string(),
-            "an application upgrade is already running (run carried-over, phase reboot_required)"
-        );
+            let error = service
+                .start(ApplicationUpgradeStartRequest {
+                    expected_tag: TEST_TAG.to_string(),
+                    expected_version: TEST_VERSION.to_string(),
+                })
+                .await
+                .expect_err("a carried-over running run refuses a second start");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "an application upgrade is already running (run carried-over, phase {told})"
+                )
+            );
+        }
     }
 
     // The run survives a restart through the settings row, so the UI that
