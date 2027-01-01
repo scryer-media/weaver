@@ -191,7 +191,7 @@ pub struct Shape {
     pub piece_layers: Option<PieceLayers>,
     // Whether Weaver takes the metainfo, and why not.
     pub loads: bool,
-    pub load_error: Option<&'static str>,
+    pub load_error: Option<LoadError>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize)]
@@ -588,7 +588,7 @@ impl FileSummary {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum RedFlag {
-    DoesNotLoad { reason: &'static str },
+    DoesNotLoad { reason: LoadError },
     PrivateWithoutTrackers,
     NoTrackers,
     UnusableTrackers { trackers: u32 },
@@ -747,35 +747,109 @@ fn identity(source: Source, version: Option<Version>, hashes: InfoHashes) -> Ide
     }
 }
 
+/// Why Weaver does not take a metainfo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LoadError {
+    NoFiles,
+    FileWithoutName,
+    SingleAndMultiFile,
+    PathTraversal,
+    PathTooDeep,
+    SeparatorInName,
+    ZeroLength,
+    DuplicatePaths,
+    InvalidPieceIndex,
+    InvalidBencoding,
+    UnknownMetaVersion,
+    V2WithoutFileTree,
+    FileTreeWithoutV2,
+    InvalidPieceLength,
+    MissingPieceHashes,
+    V2PadFile,
+    InvalidFileLength,
+    V2MissingPiecesRoot,
+    HybridListingsDiffer,
+    InvalidPieceLayer,
+    TooManyPieces,
+    PieceHashCount,
+    TooManyBlocks,
+    TooLarge,
+}
+
+impl LoadError {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoFiles => "no_files",
+            Self::FileWithoutName => "file_without_name",
+            Self::SingleAndMultiFile => "single_and_multi_file",
+            Self::PathTraversal => "path_traversal",
+            Self::PathTooDeep => "path_too_deep",
+            Self::SeparatorInName => "separator_in_name",
+            Self::ZeroLength => "zero_length",
+            Self::DuplicatePaths => "duplicate_paths",
+            Self::InvalidPieceIndex => "invalid_piece_index",
+            Self::InvalidBencoding => "invalid_bencoding",
+            Self::UnknownMetaVersion => "unknown_meta_version",
+            Self::V2WithoutFileTree => "v2_without_file_tree",
+            Self::FileTreeWithoutV2 => "file_tree_without_v2",
+            Self::InvalidPieceLength => "invalid_piece_length",
+            Self::MissingPieceHashes => "missing_piece_hashes",
+            Self::V2PadFile => "v2_pad_file",
+            Self::InvalidFileLength => "invalid_file_length",
+            Self::V2MissingPiecesRoot => "v2_missing_pieces_root",
+            Self::HybridListingsDiffer => "hybrid_listings_differ",
+            Self::InvalidPieceLayer => "invalid_piece_layer",
+            Self::TooManyPieces => "too_many_pieces",
+            Self::PieceHashCount => "piece_hash_count",
+            Self::TooManyBlocks => "too_many_blocks",
+            Self::TooLarge => "too_large",
+        }
+    }
+}
+
+impl std::fmt::Display for LoadError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Serialize for LoadError {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
 // A stable reason for metainfo Weaver does not take; the error's own words
 // can quote the input.
-fn load_reason(error: &crate::core::Error) -> &'static str {
+fn load_reason(error: &crate::core::Error) -> LoadError {
     use crate::core::Error;
     match error {
-        Error::BadTorrentMultiFileEmpty | Error::BadTorrentNoFiles => "no_files",
-        Error::BadTorrentFileNoName | Error::BadTorrentEmptyFilename => "file_without_name",
-        Error::BadTorrentBothSingleAndMultiFile => "single_and_multi_file",
-        Error::BadTorrentPathTraversal => "path_traversal",
-        Error::BadTorrentPathTooDeep => "path_too_deep",
-        Error::BadTorrentSeparatorInName => "separator_in_name",
-        Error::BadTorrentZeroLength => "zero_length",
-        Error::BadTorrentDuplicateFilenames => "duplicate_paths",
-        Error::InvalidPieceIndex(_) => "invalid_piece_index",
-        Error::Bencode(_) | Error::InvalidBencoding => "invalid_bencoding",
-        Error::V2UnknownVersion(_) => "unknown_meta_version",
-        Error::V2MissingFileTree => "v2_without_file_tree",
-        Error::V2MissingMetaVersion => "file_tree_without_v2",
-        Error::V2InvalidPieceLength(_) | Error::InvalidPieceLength(_) => "invalid_piece_length",
-        Error::MissingPieces => "missing_piece_hashes",
-        Error::V2InvalidPadFile => "v2_pad_file",
-        Error::V2InvalidLength | Error::InvalidFileLength => "invalid_file_length",
-        Error::V2MissingPiecesRoot => "v2_missing_pieces_root",
-        Error::V2InconsistentFiles => "hybrid_listings_differ",
-        Error::V2InvalidPieceLayer => "invalid_piece_layer",
-        Error::TooManyPieces => "too_many_pieces",
-        Error::InvalidPieceHashes { .. } => "piece_hash_count",
-        Error::TooManyChunks => "too_many_blocks",
-        Error::TorrentTooLarge => "too_large",
+        Error::BadTorrentMultiFileEmpty | Error::BadTorrentNoFiles => LoadError::NoFiles,
+        Error::BadTorrentFileNoName | Error::BadTorrentEmptyFilename => LoadError::FileWithoutName,
+        Error::BadTorrentBothSingleAndMultiFile => LoadError::SingleAndMultiFile,
+        Error::BadTorrentPathTraversal => LoadError::PathTraversal,
+        Error::BadTorrentPathTooDeep => LoadError::PathTooDeep,
+        Error::BadTorrentSeparatorInName => LoadError::SeparatorInName,
+        Error::BadTorrentZeroLength => LoadError::ZeroLength,
+        Error::BadTorrentDuplicateFilenames => LoadError::DuplicatePaths,
+        Error::InvalidPieceIndex(_) => LoadError::InvalidPieceIndex,
+        Error::Bencode(_) | Error::InvalidBencoding => LoadError::InvalidBencoding,
+        Error::V2UnknownVersion(_) => LoadError::UnknownMetaVersion,
+        Error::V2MissingFileTree => LoadError::V2WithoutFileTree,
+        Error::V2MissingMetaVersion => LoadError::FileTreeWithoutV2,
+        Error::V2InvalidPieceLength(_) | Error::InvalidPieceLength(_) => {
+            LoadError::InvalidPieceLength
+        }
+        Error::MissingPieces => LoadError::MissingPieceHashes,
+        Error::V2InvalidPadFile => LoadError::V2PadFile,
+        Error::V2InvalidLength | Error::InvalidFileLength => LoadError::InvalidFileLength,
+        Error::V2MissingPiecesRoot => LoadError::V2MissingPiecesRoot,
+        Error::V2InconsistentFiles => LoadError::HybridListingsDiffer,
+        Error::V2InvalidPieceLayer => LoadError::InvalidPieceLayer,
+        Error::TooManyPieces => LoadError::TooManyPieces,
+        Error::InvalidPieceHashes { .. } => LoadError::PieceHashCount,
+        Error::TooManyChunks => LoadError::TooManyBlocks,
+        Error::TorrentTooLarge => LoadError::TooLarge,
     }
 }
 
@@ -1002,7 +1076,7 @@ fn shape<B: AsRef<[u8]>>(
     files: &[FileSummary],
     validated: Option<&crate::core::torrent_metainfo::ValidatedTorrentMetaV1Info<B>>,
     meta: &TorrentMetaV1<B>,
-    load_error: Option<&'static str>,
+    load_error: Option<LoadError>,
 ) -> Shape {
     let total_bytes: u64 = files.iter().map(|file| file.bytes).sum();
     let piece_length = info.piece_length;

@@ -6,7 +6,7 @@
 
 use std::fmt::Write as _;
 
-use super::{Endpoint, FileSummary, RedFlag, TorrentReport, anomalous_files};
+use super::{Endpoint, FileSummary, LoadError, RedFlag, TorrentReport, anomalous_files};
 
 // No line of the text form is wider than this.
 pub const MAX_COLUMNS: usize = 80;
@@ -177,7 +177,11 @@ fn shape(out: &mut Text, report: &TorrentReport) {
     if let Some(layers) = shape.piece_layers {
         let _ = write!(checks, "  layers {} of {}", layers.carried, layers.needed);
     }
-    let _ = write!(checks, "  loads {}", shape.load_error.unwrap_or("yes"));
+    let _ = write!(
+        checks,
+        "  loads {}",
+        shape.load_error.map_or("yes", LoadError::as_str)
+    );
     out.line(checks);
 }
 
