@@ -14,10 +14,6 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_db::persistence::stored_json::from_stored;
 
-const HISTORY_DELETE_KIND: &str = "history_delete";
-// Archiving an entry, which removes its files and keeps the entry: the same
-// queue, targets and worker as a delete, one operation kind more.
-const ARCHIVE_HISTORY_KIND: &str = "history_archive";
 const HISTORY_JOB_TARGET_KIND: &str = "history_job";
 // The outcome a queued archive ends with when a delete of the same
 // entry is accepted first.
@@ -96,27 +92,28 @@ impl AsyncOperationTargetState {
     }
 }
 
-// What a history operation does with its entries.
+// What a history operation does with its entries, stored as its kind.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HistoryOperationAction {
     // Deletes the entries, with or without their files.
     Delete,
-    // Removes the entries' files and keeps the entries.
+    // Removes the entries' files and keeps the entries: the same queue,
+    // targets and worker as a delete, one operation kind more.
     Archive,
 }
 
 impl HistoryOperationAction {
     fn kind(self) -> &'static str {
         match self {
-            Self::Delete => HISTORY_DELETE_KIND,
-            Self::Archive => ARCHIVE_HISTORY_KIND,
+            Self::Delete => "history_delete",
+            Self::Archive => "history_archive",
         }
     }
 
     fn from_kind(kind: &str) -> Result<Self, StateError> {
         match kind {
-            HISTORY_DELETE_KIND => Ok(Self::Delete),
-            ARCHIVE_HISTORY_KIND => Ok(Self::Archive),
+            "history_delete" => Ok(Self::Delete),
+            "history_archive" => Ok(Self::Archive),
             other => Err(StateError::from(HistoryStoreFault::OperationKind(
                 other.to_owned(),
             ))),
@@ -407,11 +404,20 @@ fn retention_step(row: &SqlRow, delete_files: bool) -> Result<RetentionStep, Sta
     if row.i64("held")? != 0 {
         return Ok(RetentionStep::Held);
     }
-    let refused = row.opt_text("target_state")?.as_deref() == Some("failed")
-        && row.opt_text("kind")?.as_deref() == Some(HISTORY_DELETE_KIND)
+    let target = row
+        .opt_text("target_state")?
+        .and_then(|word| AsyncOperationTargetState::parse(&word).ok());
+    let action = row
+        .opt_text("kind")?
+        .and_then(|word| HistoryOperationAction::from_kind(&word).ok());
+    let operation = row
+        .opt_text("operation_state")?
+        .and_then(|word| AsyncOperationState::parse(&word).ok());
+    let refused = target == Some(AsyncOperationTargetState::Failed)
+        && action == Some(HistoryOperationAction::Delete)
         && matches!(
-            row.opt_text("operation_state")?.as_deref(),
-            Some("completed" | "completed_with_errors")
+            operation,
+            Some(AsyncOperationState::Completed | AsyncOperationState::CompletedWithErrors)
         );
     if !refused {
         return Ok(RetentionStep::Queue);
@@ -463,7 +469,9 @@ async fn rearm_refused_history_deletes_tx(
         );
         let mut args = vec![SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())];
         args.extend(id_args(chunk));
-        args.push(SqlArg::Text(HISTORY_DELETE_KIND.to_string()));
+        args.push(SqlArg::Text(
+            HistoryOperationAction::Delete.kind().to_string(),
+        ));
         args.push(SqlArg::Text(
             AsyncOperationState::Completed.as_str().to_string(),
         ));
@@ -547,7 +555,9 @@ async fn count_locked_history_delete_targets(
         );
         let mut args = vec![SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())];
         args.extend(id_args(chunk));
-        args.push(SqlArg::Text(HISTORY_DELETE_KIND.to_string()));
+        args.push(SqlArg::Text(
+            HistoryOperationAction::Delete.kind().to_string(),
+        ));
         let row = tx.fetch_optional(&sql, &args).await?;
         total += row.map(|row| row.i64("count")).transpose()?.unwrap_or(0);
     }
@@ -582,7 +592,7 @@ async fn has_locked_history_delete_targets_tx(tx: &mut SqlTx<'_>) -> Result<bool
                AND t.state IN ('queued', 'running')
              LIMIT 1",
             &[
-                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
+                SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
                 SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
             ],
         )
@@ -612,7 +622,7 @@ async fn supersede_queued_archive_history_tx(
         vec![
             SqlArg::Text(SUPERSEDED_OUTCOME.to_string()),
             SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
-            SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+            SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
         ]
     };
     match ids {
@@ -1176,8 +1186,8 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                            )",
                             &[
                                 SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
-                                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                                SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                                SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
+                                SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
                             ],
                         )
                         .await?;
@@ -1188,8 +1198,8 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                          WHERE kind IN ({}, {})
                            AND state = 'running'",
                             &[
-                                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                                SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                                SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
+                                SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
                             ],
                         )
                         .await?;
@@ -1231,8 +1241,8 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                            AND state = 'running'",
                             &[
                                 SqlArg::I64(operation_id as i64),
-                                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                                SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                                SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
+                                SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
                             ],
                         )
                         .await?;
@@ -1263,8 +1273,10 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                              ORDER BY requested_at ASC, id ASC
                              LIMIT 1",
                                 &[
-                                    SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                                    SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                                    SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
+                                    SqlArg::Text(
+                                        HistoryOperationAction::Archive.kind().to_string(),
+                                    ),
                                 ],
                             )
                             .await?;
@@ -1504,14 +1516,18 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                 placeholders(ids.len())
             );
             let mut args = vec![
-                SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
-                SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()),
+                SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
+                SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
                 SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
             ];
             args.extend(id_args(&ids));
             args.push(SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()));
-            args.push(SqlArg::Text(HISTORY_DELETE_KIND.to_string()));
-            args.push(SqlArg::Text(ARCHIVE_HISTORY_KIND.to_string()));
+            args.push(SqlArg::Text(
+                HistoryOperationAction::Delete.kind().to_string(),
+            ));
+            args.push(SqlArg::Text(
+                HistoryOperationAction::Archive.kind().to_string(),
+            ));
             let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
             let mut out = HashMap::new();
             for row in rows {
@@ -1556,7 +1572,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                 &sql,
                 &[
                     SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
-                    SqlArg::Text(HISTORY_DELETE_KIND.to_string()),
+                    SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
                 ],
             )
             .await?;

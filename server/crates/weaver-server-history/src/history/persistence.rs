@@ -219,7 +219,7 @@ pub async fn insert_copied_job_history_tx(
     entry: &JobHistoryRow,
     status: &CopiedHistoryStatus,
 ) -> Result<(), StateError> {
-    write_job_history_row_tx(tx, entry, status.as_str()).await?;
+    write_job_history_row_tx(tx, entry, status).await?;
     match status {
         CopiedHistoryStatus::Parsed(status) => {
             weaver_server_jobs::jobs::duplicate_persistence::transition_duplicate_snapshot_for_history_tx(
@@ -254,7 +254,7 @@ fn warn_kept_word(job_id: u64, word: &KeptHistoryWord) {
 async fn write_job_history_row_tx(
     tx: &mut SqlTx<'_>,
     entry: &JobHistoryRow,
-    status: &str,
+    status: &CopiedHistoryStatus,
 ) -> Result<(), StateError> {
     tx.execute(
         &format!("{HISTORY_INSERT}{HISTORY_ROW}{HISTORY_UPSERT}"),
@@ -327,7 +327,7 @@ async fn insert_unique_job_histories_tx(
         let rows = vec![HISTORY_ROW; chunk.len()].join(", ");
         let args: Vec<SqlArg> = chunk
             .iter()
-            .flat_map(|(entry, status)| job_history_args(entry, status.as_str()))
+            .flat_map(|(entry, status)| job_history_args(entry, status))
             .collect();
         tx.execute(&format!("{HISTORY_INSERT}{rows}{HISTORY_UPSERT}"), &args)
             .await?;
@@ -452,7 +452,10 @@ impl<D: HistoryDatabase> HistoryPersistenceInsertJobHistoryQueries for D {
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::Test, |tx| {
                 let entry = entry_in_tx.clone();
-                Box::pin(async move { write_job_history_row_tx(tx, &entry, word).await })
+                Box::pin(async move {
+                    let status = CopiedHistoryStatus::of_stored(word.to_owned());
+                    write_job_history_row_tx(tx, &entry, &status).await
+                })
             })
             .await
         })?;
@@ -951,14 +954,14 @@ pub fn failure_cause_arg(cause: Option<&StoredFailureCause>) -> SqlArg {
     SqlArg::OptText(cause.map(|cause| cause.as_str().to_string()))
 }
 
-fn job_history_args(entry: &JobHistoryRow, status: &str) -> Vec<SqlArg> {
+fn job_history_args(entry: &JobHistoryRow, status: &CopiedHistoryStatus) -> Vec<SqlArg> {
     let (release_name, search_key) =
         crate::history::attributes::history_search_columns(&entry.name, &entry.metadata);
     let mut args = vec![
         SqlArg::I64(entry.job_id as i64),
         SqlArg::OptBytes(entry.job_hash.clone()),
         SqlArg::Text(entry.name.clone()),
-        SqlArg::Text(status.to_owned()),
+        SqlArg::Text(status.as_str().to_owned()),
         SqlArg::OptText(entry.error_message.clone()),
         failure_cause_arg(entry.failure_cause.as_ref()),
         SqlArg::I64(entry.total_bytes as i64),
