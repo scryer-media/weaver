@@ -326,7 +326,11 @@ impl AuthMutation {
                  precedence; change it there instead",
             ));
         }
-        let parsed_mode = AccessMode::from(mode);
+        let Some(parsed_mode) = mode.choice() else {
+            return Err(invalid_input(
+                "only WEAVER_TRUSTED_CIDRS in the environment sets this access mode",
+            ));
+        };
         if security.strict_security && !matches!(parsed_mode, AccessMode::LoginRequired) {
             return Err(graphql_error(
                 RefusalCode::StrictSecurity,

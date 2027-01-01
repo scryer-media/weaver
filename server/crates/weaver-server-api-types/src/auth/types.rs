@@ -171,6 +171,9 @@ pub enum AccessModeGql {
     LoginExceptLocal,
     /// There is no login; only this machine's own browsers get in.
     NoLogin,
+    /// The environment supplies the trusted networks, so no stored mode
+    /// applies. Answered only: `setAccessPolicy` refuses it.
+    EnvironmentPinned,
 }
 
 impl From<AccessMode> for AccessModeGql {
@@ -183,12 +186,15 @@ impl From<AccessMode> for AccessModeGql {
     }
 }
 
-impl From<AccessModeGql> for AccessMode {
-    fn from(mode: AccessModeGql) -> Self {
-        match mode {
-            AccessModeGql::LoginRequired => Self::LoginRequired,
-            AccessModeGql::LoginExceptLocal => Self::LoginExceptLocal,
-            AccessModeGql::NoLogin => Self::NoLogin,
+impl AccessModeGql {
+    /// The mode an operator can choose; none for the one only an environment
+    /// sets.
+    pub fn choice(self) -> Option<AccessMode> {
+        match self {
+            Self::LoginRequired => Some(AccessMode::LoginRequired),
+            Self::LoginExceptLocal => Some(AccessMode::LoginExceptLocal),
+            Self::NoLogin => Some(AccessMode::NoLogin),
+            Self::EnvironmentPinned => None,
         }
     }
 }
@@ -197,8 +203,7 @@ impl From<AccessModeGql> for AccessMode {
 /// it (`WEAVER_TRUSTED_CIDRS` pins it read-only, like the bind variable).
 #[derive(Debug, Clone, graphql_turbo::SimpleObject)]
 pub struct AccessPolicyStatus {
-    /// Null while the environment supplies the trusted networks, and for a
-    /// stored mode this version does not know.
+    /// Null for a stored mode this version does not know.
     pub mode: Option<AccessModeGql>,
     /// The trusted networks in force right now (live — policy edits apply
     /// immediately, unlike the bind address).

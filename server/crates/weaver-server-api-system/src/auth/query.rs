@@ -132,6 +132,7 @@ impl AuthQuery {
         &self,
         ctx: &Context<'_>,
     ) -> Result<weaver_server_api_types::auth::types::AccessPolicyStatus> {
+        use weaver_server_api_types::auth::types::AccessModeGql;
         use weaver_server_core::security::SETTING_ACCESS_MODE;
 
         let security = ctx.data::<weaver_server_core::security::RuntimeSecurityConfig>()?;
@@ -146,18 +147,19 @@ impl AuthQuery {
         let configured =
             security.authenticated_access_mode() || matches!(stored_mode, Some(Some(_)));
         let mode = if security.authenticated_access_mode() {
-            Some(AccessMode::LoginRequired)
+            Some(AccessModeGql::LoginRequired)
         } else if security.trust_env_pinned {
-            // The environment sets the networks, so no stored mode applies.
-            None
+            Some(AccessModeGql::EnvironmentPinned)
         } else {
             // A stored word that names no mode shows as none, and is never
             // counted as a choice the operator made.
-            stored_mode.unwrap_or(Some(AccessMode::LoginRequired))
+            stored_mode
+                .unwrap_or(Some(AccessMode::LoginRequired))
+                .map(Into::into)
         };
 
         Ok(weaver_server_api_types::auth::types::AccessPolicyStatus {
-            mode: mode.map(Into::into),
+            mode,
             trusted_networks: security
                 .trusted_cidrs()
                 .iter()

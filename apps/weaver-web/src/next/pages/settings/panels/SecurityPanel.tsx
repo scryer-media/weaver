@@ -27,7 +27,7 @@ import { noteLoginEnabled, useDeviceSession } from "@/lib/login-required";
 import { signInActions } from "@/lib/sign-in-actions";
 import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
-import type { AccessMode } from "@/lib/setup-flow";
+import type { AccessMode, PolicyMode } from "@/lib/setup-flow";
 import { Square } from "../../../components/chrome";
 import { TouchFact } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -92,7 +92,7 @@ interface BindAddressStatus {
 }
 
 interface AccessPolicyStatus {
-  mode: AccessMode | null;
+  mode: PolicyMode | null;
   trustedNetworks: string[];
   editable: boolean;
   envPinned: boolean;
@@ -145,6 +145,12 @@ interface ApiKey {
 }
 
 /** Labels are translation keys, resolved when the panel renders. */
+/** The mode the operator chose; null where the environment or an unknown word sets it. */
+function chosenMode(policy: AccessPolicyStatus | undefined): AccessMode | null {
+  const mode = policy?.mode ?? null;
+  return mode === "ENVIRONMENT_PINNED" ? null : mode;
+}
+
 const ACCESS_MODES: { value: AccessMode; label: string }[] = [
   { value: "LOGIN_REQUIRED", label: "next.security.mode.required" },
   { value: "LOGIN_EXCEPT_LOCAL", label: "next.security.mode.exceptTrusted" },
@@ -328,7 +334,7 @@ function SecurityPanelBody({
     setNetworks(storedNetworks);
     setProxies(storedProxies);
     if (policy) {
-      setMode(policy.mode);
+      setMode(chosenMode(policy));
     }
   }, [dirty, policy, storedNetworks, storedProxies]);
 
@@ -385,7 +391,7 @@ function SecurityPanelBody({
   const revert = () => {
     setMcpDraft(null);
     setAddress(bind?.storedAddress ?? "");
-    setMode(policy?.mode ?? null);
+    setMode(chosenMode(policy));
     setNetworks(storedNetworks);
     setProxies(storedProxies);
     setDirty(false);
@@ -538,7 +544,7 @@ function SecurityPanelBody({
     if (
       policy &&
       !policy.envPinned &&
-      (mode !== policy.mode || networks !== storedNetworks)
+      (mode !== chosenMode(policy) || networks !== storedNetworks)
     ) {
       const result = await setAccessPolicy({
         mode,

@@ -27,6 +27,10 @@ import { offerSetupSignIn } from "@/lib/setup-sign-in";
 
 export type AccessMode = "LOGIN_REQUIRED" | "LOGIN_EXCEPT_LOCAL" | "NO_LOGIN";
 
+/// The admission in force: a mode the operator chose, or the environment's
+/// own networks, where no mode applies.
+export type PolicyMode = AccessMode | "ENVIRONMENT_PINNED";
+
 /// How `/api/auth/setup` names each mode.
 const SETUP_MODE_WORDS: Record<AccessMode, string> = {
   LOGIN_REQUIRED: "login_required",

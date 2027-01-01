@@ -97,7 +97,7 @@ async fn an_environment_pin_refuses_the_edit_and_names_the_variable() {
     let data = response_data(&response);
     assert_eq!(data["accessPolicy"]["editable"], false);
     assert_eq!(data["accessPolicy"]["envPinned"], true);
-    assert!(data["accessPolicy"]["mode"].is_null());
+    assert_eq!(data["accessPolicy"]["mode"], "ENVIRONMENT_PINNED");
 
     let response = harness
         .execute(r#"mutation { setAccessPolicy(mode: LOGIN_EXCEPT_LOCAL) }"#)
@@ -118,6 +118,26 @@ async fn an_environment_pin_refuses_the_edit_and_names_the_variable() {
         error_messages(&response).contains("WEAVER_HTTP_BIND_ADDRESS"),
         "bind refusal must name the variable: {}",
         error_messages(&response)
+    );
+}
+
+#[tokio::test]
+async fn the_mode_only_an_environment_sets_is_refused_as_a_choice() {
+    let harness = TestHarness::new().await;
+    let response = harness
+        .execute(r#"mutation { setAccessPolicy(mode: ENVIRONMENT_PINNED) }"#)
+        .await;
+    assert_has_errors(&response);
+    assert_eq!(
+        response.errors[0].extensions().get("code"),
+        Some(&graphql_turbo::Value::String("INVALID_INPUT".into()))
+    );
+
+    let response = harness.execute(ACCESS_POLICY_QUERY).await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["accessPolicy"]["mode"],
+        "LOGIN_REQUIRED"
     );
 }
 
