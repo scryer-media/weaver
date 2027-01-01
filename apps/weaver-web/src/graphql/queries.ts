@@ -3821,6 +3821,7 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
     script
     event
     kind
+    queueEvent
     adapter
     startedAtEpochMs
     timeoutSeconds
@@ -4238,6 +4239,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         instanceName
         event
         kind
+        queueEvent
         background
         adapter
         status

@@ -27,20 +27,20 @@ export type ScriptTrigger =
 /**
  * Reads what started a run.
  *
- * `event` is the trigger as the daemon stores it: `post_processing`, or a kind
- * and what it was for, as in `queue:NZB_ADDED`. The id after a feed or a
- * schedule tells a reader nothing and is dropped.
+ * `event` is the trigger as one word the daemon writes, shown only for a kind
+ * this page does not know.
  */
 export function readTrigger(run: {
   kind: string;
+  queueEvent: string | null;
   event: string;
 }): ScriptTrigger {
   const kind = readScriptKind(run.kind);
   switch (kind) {
     case "QUEUE": {
-      const named = run.event.split(":").slice(1).join(":");
+      const named = run.queueEvent;
       const event = QUEUE_EVENTS.find((known) => known === named) ?? null;
-      return event === null && named !== ""
+      return event === null && named !== null
         ? { kind: "UNKNOWN_QUEUE_EVENT", named }
         : { kind: "QUEUE", event };
     }

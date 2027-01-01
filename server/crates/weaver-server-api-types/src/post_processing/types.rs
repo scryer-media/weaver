@@ -13,8 +13,8 @@ use weaver_server_core::post_processing::listing::{
 };
 use weaver_server_core::post_processing::model::{
     GlobalScriptsRun, OptionValue, PostProcessingSettings, PostProcessingValidationError,
-    ScriptAdapter, ScriptName, ScriptOption, ScriptOptionType, ScriptResult, ScriptSelectValue,
-    UnwantedExtensionAction,
+    ScriptAdapter, ScriptEventLabel, ScriptName, ScriptOption, ScriptOptionType, ScriptResult,
+    ScriptSelectValue, UnwantedExtensionAction,
 };
 use weaver_server_core::post_processing::output::ScriptRun;
 use weaver_server_core::post_processing::preset::ScriptPreset;
@@ -548,6 +548,18 @@ pub struct ScriptPresetGql {
     pub inputs: Vec<ScriptPresetValueGql>,
 }
 
+// The queue event in a run's label, when a queue event started it.
+pub fn label_queue_event(label: &ScriptEventLabel) -> Option<QueueEventGql> {
+    match label {
+        ScriptEventLabel::Queue(event) => Some((*event).into()),
+        ScriptEventLabel::PostProcessing
+        | ScriptEventLabel::Scan
+        | ScriptEventLabel::Scheduler(_)
+        | ScriptEventLabel::Feed(_)
+        | ScriptEventLabel::Rule => None,
+    }
+}
+
 fn trigger_parts(trigger: InstanceTrigger) -> (ScriptKindGql, Option<QueueEventGql>) {
     let event = match trigger {
         InstanceTrigger::Queue(event) => Some(event.into()),
@@ -910,7 +922,13 @@ pub struct ScriptResultGql {
     pub instance_id: Option<String>,
     /// The script job's name as it was when it ran.
     pub instance_name: Option<String>,
+    /// What started the run, as one word: the kind, with the queue event, feed
+    /// or schedule it was for after a colon. `kind` and `queueEvent` are its
+    /// parts to decide on.
     pub event: String,
+    pub kind: ScriptKindGql,
+    /// Set when `kind` is `QUEUE`.
+    pub queue_event: Option<QueueEventGql>,
     /// The run was started without anything waiting for it.
     pub background: bool,
     pub adapter: ScriptAdapterGql,
@@ -936,6 +954,8 @@ impl From<ScriptResult> for ScriptResultGql {
             script: value.script.as_str().to_string(),
             instance_id: value.instance_id,
             instance_name: value.instance_name,
+            kind: value.event.kind().into(),
+            queue_event: label_queue_event(&value.event),
             event: value.event.to_string(),
             background: value.background,
             adapter: value.adapter.into(),
@@ -978,8 +998,13 @@ pub struct ScriptRunGql {
     pub instance_id: Option<String>,
     /// The script job's name as it was when it ran.
     pub instance_name: Option<String>,
+    /// What started the run, as one word: the kind, with the queue event, feed
+    /// or schedule it was for after a colon. `kind` and `queueEvent` are its
+    /// parts to decide on.
     pub event: String,
     pub kind: ScriptKindGql,
+    /// Set when `kind` is `QUEUE`.
+    pub queue_event: Option<QueueEventGql>,
     /// The run was started without anything waiting for it.
     pub background: bool,
     pub adapter: ScriptAdapterGql,
@@ -1009,6 +1034,7 @@ impl From<ScriptRun> for ScriptRunGql {
             instance_id: result.instance_id,
             instance_name: result.instance_name,
             kind: result.event.kind().into(),
+            queue_event: label_queue_event(&result.event),
             event: result.event.to_string(),
             background: result.background,
             adapter: result.adapter.into(),
@@ -1182,8 +1208,13 @@ pub struct ScriptTestRunGql {
     pub instance_id: String,
     pub instance_name: String,
     pub script: String,
+    /// What started the run, as one word: the kind, with the queue event, feed
+    /// or schedule it was for after a colon. `kind` and `queueEvent` are its
+    /// parts to decide on.
     pub event: String,
     pub kind: ScriptKindGql,
+    /// Set when `kind` is `QUEUE`.
+    pub queue_event: Option<QueueEventGql>,
     pub adapter: ScriptAdapterGql,
     pub started_at_epoch_ms: i64,
     /// The run is ended after this long.
@@ -1224,6 +1255,7 @@ impl From<ScriptTestSnapshot> for ScriptTestRunGql {
             instance_name: value.instance_name,
             script: value.script.as_str().to_string(),
             kind: value.event.kind().into(),
+            queue_event: label_queue_event(&value.event),
             event: value.event.to_string(),
             adapter: value.adapter.into(),
             started_at_epoch_ms: value.started_at_epoch_ms,
