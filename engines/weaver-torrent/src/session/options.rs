@@ -50,7 +50,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::Notify;
 use tokio_util::sync::CancellationToken;
 
-use super::{SUPPORTED_SCHEMES, TorrentId, read_local_file_including_stdin};
+use super::{AddScheme, TorrentId, read_local_file_including_stdin};
 
 /// Options for adding new torrents to the session.
 //
@@ -457,7 +457,7 @@ impl<'a> AddTorrent<'a> {
     // Don't call this from HTTP API.
     #[inline(never)]
     pub fn from_cli_argument(path: &'a str) -> anyhow::Result<Self> {
-        if SUPPORTED_SCHEMES.iter().any(|s| path.starts_with(s)) {
+        if AddScheme::of(path).is_some() {
             return Ok(Self::Url(Cow::Borrowed(path)));
         }
         if path.len() == 40 && !Path::new(path).exists() && Magnet::parse(path).is_ok() {

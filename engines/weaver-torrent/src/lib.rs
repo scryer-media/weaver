@@ -131,8 +131,8 @@ pub use piece_priority::{FilePriority, PiecePriority};
 pub use session::{
     AddEnded, AddFault, AddTorrent, AddTorrentOptions, AddTorrentResponse, AfterMetadata,
     DhtSessionConfig, Discovery, FetchPhase, FetchedMetadata, IpFilter, Ipv6RouteChange,
-    ListOnlyResponse, MetadataFetch, MetadataHook, SUPPORTED_SCHEMES, Session, SessionLimits,
-    SessionOptions, SessionPersistenceConfig, SharedLimits, TrackersChanged,
+    ListOnlyResponse, MetadataFetch, MetadataHook, Session, SessionLimits, SessionOptions,
+    SessionPersistenceConfig, SharedLimits, TrackersChanged,
 };
 pub use ssl::{SslIdentity, SslIdentityFault};
 pub use stream_connect::{
