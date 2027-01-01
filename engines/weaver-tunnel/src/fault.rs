@@ -257,6 +257,9 @@ pub enum ProxyFault {
     WireGuardPeerIsSelf,
     WireGuardNoDns,
     WireGuardNoHandshake { seconds: u64, public_key: String },
+    // A tunnel that was up, and whose peer answers no new handshake. Shown
+    // as `WireGuardFailed` is.
+    WireGuardPeerSilent { seconds: u64 },
     WireGuardFailed { detail: String },
 
     // HTTP/3.
@@ -276,6 +279,10 @@ pub enum ProxyFault {
     StreamFailed,
     TestNeedsDns,
 
+    // What the tunnel beneath a hop said of itself, passed up by the hop it
+    // carries. Shown as what it carries is. `beneath` builds it.
+    Beneath(Box<ProxyFault>),
+
     // Anything else, in the words it came in.
     Other { detail: String },
 }
@@ -284,7 +291,70 @@ impl ProxyFault {
     // Whether the fault is the egress's own: no route leaves by it, or it
     // cannot be used at all, so the proxy beyond it was never tried.
     pub fn is_egress_own(&self) -> bool {
-        matches!(self, Self::NoRouteVia { .. } | Self::EgressUnusable { .. })
+        match self {
+            Self::Beneath(carried) => carried.is_egress_own(),
+            fault => matches!(fault, Self::NoRouteVia { .. } | Self::EgressUnusable { .. }),
+        }
+    }
+    // Whether the proxy's server kept quiet to the key the proxy shows it,
+    // which another key may mend. What the tunnel beneath said of itself is
+    // about that tunnel's key, not this one's.
+    pub fn key_unanswered(&self) -> bool {
+        match self {
+            Self::WireGuardNoHandshake { .. } | Self::WireGuardPeerSilent { .. } => true,
+            Self::NameNotResolved
+            | Self::ConnectionRefused
+            | Self::HostUnreachable
+            | Self::NetworkUnreachable
+            | Self::NoRouteVia { .. }
+            | Self::ConnectionClosed
+            | Self::TimedOut { .. }
+            | Self::UdpTimedOut { .. }
+            | Self::EgressUnusable { .. }
+            | Self::NotAProxy { .. }
+            | Self::AuthRequired
+            | Self::AuthUnsupported
+            | Self::CredentialsRejected
+            | Self::CredentialsInvalid
+            | Self::ClosedDuringSignIn
+            | Self::ConnectRefused { .. }
+            | Self::DestinationRefused { .. }
+            | Self::DestinationUnreachable { .. }
+            | Self::DestinationTimedOut { .. }
+            | Self::DestinationForbidden { .. }
+            | Self::SshKeyMissing
+            | Self::SshKeyPassphrase
+            | Self::SshKeyNotEd25519 { .. }
+            | Self::SshKeyUnreadable { .. }
+            | Self::SshHostKeyChanged { .. }
+            | Self::SshKeyRejected { .. }
+            | Self::SshHandshakeFailed { .. }
+            | Self::SshForwardingRefused { .. }
+            | Self::WireGuardKeyInvalid
+            | Self::WireGuardPeerIsSelf
+            | Self::WireGuardNoDns
+            | Self::WireGuardFailed { .. }
+            | Self::Http3Tls
+            | Self::Http3HandshakeFailed
+            | Self::Http3Failed { .. }
+            | Self::I2pBridgeUnreachable
+            | Self::I2pSessionCreating
+            | Self::I2pSessionFailed
+            | Self::I2pBuiltinUnavailable
+            | Self::ProxyUnavailable
+            | Self::StreamFailed
+            | Self::TestNeedsDns
+            | Self::Beneath(_)
+            | Self::Other { .. } => false,
+        }
+    }
+    // `self` as the hop above passes it up. Words alone name no tunnel, and
+    // what was passed up already stays as it is.
+    fn beneath(self) -> Self {
+        match self {
+            fault @ (Self::Other { .. } | Self::Beneath(_)) => fault,
+            fault => Self::Beneath(Box::new(fault)),
+        }
     }
     pub fn code(&self) -> ProxyFaultCode {
         match self {
@@ -320,7 +390,9 @@ impl ProxyFault {
             Self::WireGuardPeerIsSelf => ProxyFaultCode::WireGuardPeerIsSelf,
             Self::WireGuardNoDns => ProxyFaultCode::WireGuardNoDns,
             Self::WireGuardNoHandshake { .. } => ProxyFaultCode::WireGuardNoHandshake,
-            Self::WireGuardFailed { .. } => ProxyFaultCode::WireGuardFailed,
+            Self::WireGuardPeerSilent { .. } | Self::WireGuardFailed { .. } => {
+                ProxyFaultCode::WireGuardFailed
+            }
             Self::Http3Tls => ProxyFaultCode::Http3Tls,
             Self::Http3HandshakeFailed => ProxyFaultCode::Http3HandshakeFailed,
             Self::Http3Failed { .. } => ProxyFaultCode::Http3Failed,
@@ -331,6 +403,7 @@ impl ProxyFault {
             Self::ProxyUnavailable => ProxyFaultCode::ProxyUnavailable,
             Self::StreamFailed => ProxyFaultCode::StreamFailed,
             Self::TestNeedsDns => ProxyFaultCode::TestNeedsDns,
+            Self::Beneath(carried) => carried.code(),
             Self::Other { .. } => ProxyFaultCode::Other,
         }
     }
@@ -350,6 +423,10 @@ impl ProxyFault {
             | Self::WireGuardFailed { detail }
             | Self::Http3Failed { detail }
             | Self::Other { detail } => vec![("detail", text(detail))],
+            Self::WireGuardPeerSilent { seconds } => {
+                vec![("detail", Param::Text(peer_silent(*seconds)))]
+            }
+            Self::Beneath(carried) => carried.params(),
             Self::NotAProxy { protocol } => vec![("protocol", text(protocol.as_str()))],
             Self::ConnectRefused { status } => vec![("status", Param::Number(u64::from(*status)))],
             Self::DestinationRefused { target }
@@ -506,6 +583,11 @@ impl fmt::Display for ProxyFault {
                 f,
                 "No handshake within {seconds} seconds. Check the endpoint, and that the server's peer list has public key {public_key}."
             ),
+            Self::WireGuardPeerSilent { seconds } => write!(
+                f,
+                "The WireGuard tunnel could not start: {}",
+                peer_silent(*seconds)
+            ),
             Self::WireGuardFailed { detail } => {
                 write!(f, "The WireGuard tunnel could not start: {detail}")
             }
@@ -535,9 +617,15 @@ impl fmt::Display for ProxyFault {
             Self::TestNeedsDns => f.write_str(
                 "Testing an HTTP/3 proxy needs a host and port, or DNS servers it resolves with.",
             ),
+            Self::Beneath(carried) => carried.fmt(f),
             Self::Other { detail } => f.write_str(detail),
         }
     }
+}
+
+// The engine's words for a peer that answers no new handshake.
+fn peer_silent(seconds: u64) -> String {
+    WireGuardCause::PeerSilent { seconds }.to_string()
 }
 
 // A host and port as a person types them: an IPv6 address goes in brackets,
@@ -726,8 +814,8 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
             Some(last) => classify(last, wait),
             None => ProxyFault::I2pSessionFailed,
         },
-        HopFault::Dial(error) => error.fault(wait),
-        HopFault::DialShared(error) => error.fault(wait),
+        HopFault::Dial(error) => dialled_beneath(error, wait),
+        HopFault::DialShared(error) => dialled_beneath(error, wait),
         HopFault::Io(error) => from_io(error, wait),
         HopFault::NoDnsServers
         | HopFault::MayNotBlock
@@ -756,6 +844,15 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         | HopFault::Above(_) => ProxyFault::Other {
             detail: fault.to_string(),
         },
+    }
+}
+
+// What a dial made beneath and carried whole came to. One that names a hop
+// is that hop's.
+fn dialled_beneath(error: &DialError, wait: Duration) -> ProxyFault {
+    match error {
+        DialError::Hop { source, .. } => classify(source, wait).beneath(),
+        error => error.fault(wait),
     }
 }
 
@@ -846,7 +943,7 @@ fn connect(cause: &ConnectCause, wait: Duration) -> ProxyFault {
         // own words.
         ConnectCause::Beneath(beneath) => match classify(beneath, wait) {
             ProxyFault::Other { .. } => handshake(),
-            fault => fault,
+            fault => fault.beneath(),
         },
     }
 }
@@ -946,15 +1043,17 @@ fn wireguard(cause: &WireGuardCause, wait: Duration) -> ProxyFault {
         // A carrier's failure, when it says more than its own words.
         WireGuardCause::Carrier(beneath) => match classify(beneath, wait) {
             ProxyFault::Other { .. } => failed(),
-            fault => fault,
+            fault => fault.beneath(),
         },
         WireGuardCause::EndpointNoAddress
         | WireGuardCause::EndpointResolveTimedOut
         | WireGuardCause::EndpointUnresolved { .. }
         | WireGuardCause::EndpointUnresolvedBeneath(_) => ProxyFault::NameNotResolved,
         WireGuardCause::Bind(kind) => from_kind(*kind, wait).unwrap_or_else(failed),
-        WireGuardCause::PeerSilent { .. }
-        | WireGuardCause::StillComingUp
+        WireGuardCause::PeerSilent { seconds } => {
+            ProxyFault::WireGuardPeerSilent { seconds: *seconds }
+        }
+        WireGuardCause::StillComingUp
         | WireGuardCause::StackStopped
         | WireGuardCause::NoResolver
         | WireGuardCause::BindAbandoned => failed(),

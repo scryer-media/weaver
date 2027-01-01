@@ -1158,8 +1158,10 @@ fn destination_timed_out(wait: crate::DestinationWait) -> DialError {
     ))
 }
 
-// Told when a watched hop turns. It is called with the hop's state held, so
-// turns arrive in order; it must not dial or wait.
+// Told when a watched hop turns: it works, it fails, or it fails in a way
+// that answers differently whether the fault is its egress's or its key went
+// unanswered. The same failure said again is not told. It is called with the
+// hop's state held, so turns arrive in order; it must not dial or wait.
 pub trait HopWatcher: Send + Sync {
     fn working(&self);
     fn failing(&self, fault: &ProxyFault);
@@ -1195,9 +1197,14 @@ impl HopFailure {
     fn record(&self, fault: ProxyFault) {
         let mut state = self.state.lock().expect("hop failure");
         // Failing for the egress and failing for the hop itself are two
-        // turns: the egress's fault says nothing of the proxy beyond it.
+        // turns: the egress's fault says nothing of the proxy beyond it. So
+        // are failing with the hop's key unanswered and failing otherwise:
+        // only the first is mended by another key.
         let turned = match &*state {
-            HopState::Failing(before) => before.is_egress_own() != fault.is_egress_own(),
+            HopState::Failing(before) => {
+                before.is_egress_own() != fault.is_egress_own()
+                    || before.key_unanswered() != fault.key_unanswered()
+            }
             _ => true,
         };
         if turned && let Some(watcher) = &self.watcher {

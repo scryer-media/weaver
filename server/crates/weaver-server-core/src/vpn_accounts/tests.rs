@@ -1223,6 +1223,57 @@ async fn a_failing_proxy_is_given_new_keys_with_growing_waits() {
     assert_eq!(next, now() + MEND_AGAIN_FIRST);
 }
 
+// What a WireGuard hop's failure to come up is told as.
+fn wireguard_fault(cause: weaver_tunnel::WireGuardCause) -> weaver_tunnel::fault::ProxyFault {
+    weaver_tunnel::fault::classify(&wireguard_error(cause), Duration::from_secs(30))
+}
+
+fn wireguard_error(cause: weaver_tunnel::WireGuardCause) -> weaver_tunnel::TunnelError {
+    weaver_tunnel::TunnelError::WireGuardConnect {
+        host: "wg.example".into(),
+        port: 51820,
+        cause,
+    }
+}
+
+// A key is registered only for one that went unanswered: a name that does
+// not resolve, a refused connection and a fault of the tunnel beneath are
+// not mended by another.
+#[tokio::test(start_paused = true)]
+async fn only_an_unanswered_key_is_replaced() {
+    use weaver_tunnel::WireGuardCause;
+    let r = registered().await;
+    let made = r.create(&["se"]).await.unwrap();
+    let id = made[0].id;
+    let created = r.asked();
+    let no_handshake = || WireGuardCause::NoHandshake {
+        seconds: 30,
+        public_key: PEER.into(),
+    };
+    for cause in [
+        WireGuardCause::EndpointNoAddress,
+        WireGuardCause::Bind(std::io::ErrorKind::ConnectionRefused),
+        WireGuardCause::Carrier(Box::new(wireguard_error(no_handshake()))),
+    ] {
+        let fault = wireguard_fault(cause);
+        r.hop(id).await.failing(&fault);
+        assert_eq!(r.service.mend_failing().await, None, "{fault:?}");
+        assert_eq!(r.asked(), created, "{fault:?}");
+    }
+    assert_eq!(r.proxies().await[0].secrets, made[0].secrets);
+
+    for (cause, tries) in [
+        (WireGuardCause::PeerSilent { seconds: 30 }, 1),
+        (no_handshake(), 2),
+    ] {
+        r.hop(id).await.failing(&wireguard_fault(cause));
+        let next = r.service.mend_failing().await.unwrap();
+        assert_eq!(r.asked(), created + tries);
+        tokio::time::advance(next - tokio::time::Instant::now()).await;
+    }
+    assert_ne!(r.proxies().await[0].secrets, made[0].secrets);
+}
+
 // A provider that cannot be reached is asked no more often, and one that
 // rejects the session is not asked again until the account signs in.
 #[tokio::test(start_paused = true)]

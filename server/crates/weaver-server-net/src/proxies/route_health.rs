@@ -161,7 +161,7 @@ struct Failure {
     worked: bool,
 }
 
-// A proxy with a failing hop and none that works.
+// A proxy with a hop whose key goes unanswered and none that works.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FailingProxy {
     // When its last hop to begin failing did.
@@ -193,10 +193,11 @@ fn tell(listeners: &mut Vec<mpsc::UnboundedSender<RouteEvent>>, event: RouteEven
 }
 
 impl State {
-    // Whether a hop that is failing goes through hop `beneath`.
-    fn fails_above(&self, beneath: &HopKey) -> bool {
-        self.failed.keys().any(|hop| {
-            hop.egress == beneath.egress
+    // Whether a hop whose key goes unanswered goes through hop `beneath`.
+    fn unanswered_above(&self, beneath: &HopKey) -> bool {
+        self.failed.iter().any(|(hop, failure)| {
+            failure.said.key_unanswered()
+                && hop.egress == beneath.egress
                 && hop.chain.len() > beneath.chain.len()
                 && hop.chain.starts_with(&beneath.chain)
         })
@@ -401,7 +402,8 @@ pub struct RouteHealth {
     clock: Arc<dyn Clock>,
     // Woken when a down starts to wait, so the follower can sleep to it.
     rearm: Arc<Notify>,
-    // Woken when a hop begins to fail, or what hid one failing is gone.
+    // Woken when a hop's key begins to go unanswered, or what hid one is
+    // gone.
     failing: Arc<Notify>,
 }
 impl RouteHealth {
@@ -590,7 +592,10 @@ impl RouteHealth {
         // What failed on it was hidden while it was down.
         let shown = change == RouteChange::Up
             && was_down
-            && state.failed.keys().any(|hop| hop.egress == id);
+            && state
+                .failed
+                .iter()
+                .any(|(hop, failure)| hop.egress == id && failure.said.key_unanswered());
         drop(state);
         if waits {
             self.rearm.notify_one();
@@ -631,9 +636,9 @@ impl RouteHealth {
         // A failure said again is no news, and neither is one more success.
         let told = match fault {
             Some(fault) => {
-                let (since, worked) = match state.failed.get(hop) {
-                    Some(failure) => (failure.since, failure.worked),
-                    None => (now, before == Some(true)),
+                let (since, worked, unanswered) = match state.failed.get(hop) {
+                    Some(failure) => (failure.since, failure.worked, failure.said.key_unanswered()),
+                    None => (now, before == Some(true), false),
                 };
                 state.failed.insert(
                     hop.clone(),
@@ -644,10 +649,15 @@ impl RouteHealth {
                         worked,
                     },
                 );
-                before != Some(false)
+                // A hop that worked hid the proxy's others.
+                (fault.key_unanswered() && !unanswered)
+                    || (before == Some(true)
+                        && state.failed.iter().any(|(other, failure)| {
+                            other.proxy() == proxy && failure.said.key_unanswered()
+                        }))
             }
             // What fails above it was hidden while it failed too.
-            None => state.failed.remove(hop).is_some() && state.fails_above(hop),
+            None => state.failed.remove(hop).is_some() && state.unanswered_above(hop),
         };
         let waits = state.turn_proxy(egress, proxy, fault, now);
         drop(state);
@@ -684,14 +694,16 @@ impl RouteHealth {
         })
     }
     // Woken each time `proxies_failing` may name another proxy, for the one
-    // follower that mends them: a hop begins to fail, or a failing one is no
-    // longer hidden. A failure said again wakes nothing.
+    // follower that mends them: a hop's key begins to go unanswered, or one
+    // such is no longer hidden. A failure said again wakes nothing, nor does
+    // one another key would not mend.
     pub fn failing_told(&self) -> Arc<Notify> {
         self.failing.clone()
     }
-    // Each proxy with a hop whose last word is a failure and none that
-    // works. A hop above one that fails itself does not count, nor does one
-    // on an egress that is down: what fails may be what is beneath it.
+    // Each proxy with a hop whose last word is that its key went unanswered,
+    // and none that works. A hop above one that fails itself does not count,
+    // nor does one on an egress that is down: what fails may be what is
+    // beneath it.
     pub fn proxies_failing(&self) -> HashMap<u32, FailingProxy> {
         let state = self.state.lock().expect("route health");
         let working: HashSet<u32> = state
@@ -702,6 +714,9 @@ impl RouteHealth {
             .collect();
         let mut failing: HashMap<u32, FailingProxy> = HashMap::new();
         for (hop, failure) in &state.failed {
+            if !failure.said.key_unanswered() {
+                continue;
+            }
             let beneath = (1..hop.chain.len()).any(|end| {
                 state.failed.contains_key(&HopKey {
                     egress: hop.egress,

@@ -783,13 +783,20 @@ fn a_chain_fails_now_when_any_of_its_hops_does() {
     );
 }
 
-// A proxy fails while one of its hops does and none works. A hop above one
+fn no_handshake() -> ProxyFault {
+    ProxyFault::WireGuardNoHandshake {
+        seconds: 30,
+        public_key: "KEY".into(),
+    }
+}
+
+// A proxy is told while a hop's key goes unanswered and none works. A hop above one
 // that fails, or on an egress that is down, says nothing of its own proxy.
 #[tokio::test]
 async fn a_failing_proxy_is_told_with_whether_it_worked_until_then() {
     let egresses = [interface(1), interface(2)];
     let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
-    let fault = ProxyFault::WireGuardKeyInvalid;
+    let fault = no_handshake();
     let worked = |id: u32| health.proxies_failing().get(&id).map(|proxy| proxy.worked);
     let alone = health.watcher(1, &[], 4, 1);
     let chained = health.watcher(1, &[5], 4, 1);
@@ -823,7 +830,7 @@ async fn a_failing_proxy_is_told_with_whether_it_worked_until_then() {
 fn a_failure_said_again_wakes_nothing() {
     let egresses = [interface(1)];
     let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
-    let fault = ProxyFault::WireGuardKeyInvalid;
+    let fault = no_handshake();
     let told = health.failing_told();
     let woken = || std::pin::pin!(told.notified()).as_mut().enable();
     let hop = health.watcher(1, &[], 4, 1);
@@ -859,7 +866,7 @@ fn a_failure_said_again_wakes_nothing() {
 fn a_failing_proxy_is_told_when_what_hid_it_works() {
     let egresses = [interface(1)];
     let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
-    let fault = ProxyFault::WireGuardKeyInvalid;
+    let fault = no_handshake();
     let told = health.failing_told();
     let woken = || std::pin::pin!(told.notified()).as_mut().enable();
     let carrier = health.watcher(1, &[], 5, 1);
@@ -877,4 +884,74 @@ fn a_failing_proxy_is_told_when_what_hid_it_works() {
     health.egress(1, &EgressHealth::Up);
     assert!(woken());
     assert!(health.proxies_failing().contains_key(&4));
+}
+
+// Only a key that goes unanswered is told. A hop that fails for another
+// cause is not, until it fails for that one: then once, and dated from when
+// it began to fail.
+#[test]
+fn only_a_key_that_goes_unanswered_is_told() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let hop = health.watcher(1, &[], 4, 1);
+    let silent = ProxyFault::WireGuardPeerSilent { seconds: 30 };
+    hop.working();
+    for fault in [
+        ProxyFault::NameNotResolved,
+        ProxyFault::ConnectionRefused,
+        ProxyFault::Beneath(Box::new(no_handshake())),
+    ] {
+        hop.failing(&fault);
+        assert!(!woken(), "{fault:?}");
+        assert!(health.proxies_failing().is_empty(), "{fault:?}");
+    }
+    for _ in 0..2 {
+        hop.failing(&silent);
+        assert!(woken());
+        for _ in 0..50 {
+            hop.failing(&silent);
+            hop.failing(&no_handshake());
+            assert!(!woken());
+        }
+        assert!(health.proxies_failing()[&4].worked);
+        hop.failing(&ProxyFault::NameNotResolved);
+        assert!(!woken());
+        assert!(health.proxies_failing().is_empty());
+    }
+
+    // What is beneath it, or its egress, working again shows nothing when
+    // its key is not what goes unanswered.
+    let carrier = health.watcher(1, &[], 5, 1);
+    carrier.failing(&ProxyFault::ConnectionRefused);
+    health
+        .watcher(1, &[5], 4, 1)
+        .failing(&ProxyFault::ConnectionRefused);
+    carrier.working();
+    assert!(!woken());
+    health.egress(1, &down(LegDown::InterfaceDown));
+    health.egress(1, &EgressHealth::Up);
+    assert!(!woken());
+}
+
+// A proxy that works on one path is hidden whatever its key does on another.
+// That path failing shows it, for whichever cause it fails.
+#[test]
+fn an_unanswered_key_is_told_when_the_path_that_worked_fails() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let alone = health.watcher(1, &[], 4, 1);
+    let chained = health.watcher(1, &[5], 4, 1);
+    chained.working();
+    alone.failing(&no_handshake());
+    assert!(woken());
+    assert!(health.proxies_failing().is_empty());
+    chained.failing(&ProxyFault::NameNotResolved);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    chained.failing(&ProxyFault::NameNotResolved);
+    assert!(!woken());
 }
