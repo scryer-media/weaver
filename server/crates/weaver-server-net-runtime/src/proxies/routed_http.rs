@@ -2,9 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::{
+    collections::HashSet,
     net::{IpAddr, SocketAddr},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -31,6 +32,10 @@ pub trait FetchPath: TunnelProvider {
     // Pins the checked addresses a dial of `host` uses.
     fn pin(&self, host: &str, addresses: Vec<IpAddr>);
     fn budget(&self) -> Duration;
+    // Whose route the path is of, when it knows.
+    fn route(&self) -> Option<Consumer> {
+        None
+    }
     // A response that came over this path failed while its body was read:
     // the destination's failure, not the path's.
     fn body_failed(&self) {}
@@ -212,7 +217,68 @@ async fn check_host(
         {
             Err(AdmitError::Private)
         }
-        Resolution::Unresolved => Ok(Vec::new()),
+        Resolution::Unresolved => {
+            let route = path.route();
+            if !allow_private_network && UNCHECKED.first(route) {
+                tracing::warn!(
+                    route = route.map(|route| tracing::field::display(route.key())),
+                    "a fetch held to public addresses is not checked on this route: its exit resolves the name"
+                );
+            }
+            Ok(Vec::new())
+        }
+    }
+}
+
+// The routes told of for a name their exit resolves.
+static UNCHECKED: LazyLock<ToldRoutes> = LazyLock::new(ToldRoutes::default);
+
+// Routes a line was written for, each once in a run of the process. The
+// paths that do not know their route are told of as one. Once `MOST` have
+// been, no further one is: what is kept does not grow with the routes saved.
+#[derive(Default)]
+struct ToldRoutes(Mutex<HashSet<Option<Consumer>>>);
+
+impl ToldRoutes {
+    const MOST: usize = 256;
+
+    // Whether `route` is told of now for the first time.
+    fn first(&self, route: Option<Consumer>) -> bool {
+        let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        told.len() < Self::MOST && told.insert(route)
+    }
+}
+
+#[cfg(test)]
+mod told_tests {
+    use super::*;
+
+    #[test]
+    fn a_route_is_told_of_once() {
+        let told = ToldRoutes::default();
+        for route in [
+            None,
+            Some(Consumer::Outbound),
+            Some(Consumer::Rss(1)),
+            Some(Consumer::Rss(2)),
+        ] {
+            assert!(told.first(route), "{route:?}");
+            assert!(!told.first(route), "{route:?} again");
+        }
+        assert!(!told.first(Some(Consumer::Outbound)));
+    }
+
+    #[test]
+    fn the_routes_told_of_are_bounded() {
+        let told = ToldRoutes::default();
+        let most = u32::try_from(ToldRoutes::MOST).unwrap();
+        let first = (0..most * 2)
+            .filter(|feed| told.first(Some(Consumer::Rss(*feed))))
+            .count();
+        assert_eq!(first, ToldRoutes::MOST);
+        assert_eq!(told.0.lock().unwrap().len(), ToldRoutes::MOST);
+        // None starts over once the room is used.
+        assert!(!told.first(Some(Consumer::Rss(0))));
     }
 }
 

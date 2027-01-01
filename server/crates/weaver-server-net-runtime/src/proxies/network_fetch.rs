@@ -11,6 +11,8 @@ use weaver_tunnel::{
 
 // A fetch attempt owns one concrete path for both DNS validation and HTTP.
 pub struct FetchAttempt {
+    // Whose route it is.
+    consumer: Consumer,
     route: Arc<LiveNetworkRoute>,
     guard: Arc<Revocable>,
     stage: Arc<dyn Dialer>,
@@ -161,6 +163,9 @@ impl FetchPath for FetchAttempt {
             .lock()
             .expect("fetch addresses")
             .insert(host.to_owned(), addresses);
+    }
+    fn route(&self) -> Option<Consumer> {
+        Some(self.consumer)
     }
     fn budget(&self) -> Duration {
         self.stage.budget()
@@ -561,6 +566,7 @@ impl NetworkRuntime {
                         .cloned()
                 {
                     leg_attempts.push(FetchAttempt {
+                        consumer,
                         route: route.clone(),
                         guard: leg.stage.clone(),
                         stage: Arc::new(BlockedPool(pool)),
@@ -626,6 +632,7 @@ impl NetworkRuntime {
                 let count = stages.len();
                 for (member_index, (stage, last)) in stages.into_iter().enumerate() {
                     leg_attempts.push(FetchAttempt {
+                        consumer,
                         route: route.clone(),
                         guard: leg.stage.clone(),
                         stage,
@@ -658,6 +665,7 @@ impl NetworkRuntime {
                     .is_none_or(|ladder| ladder.allows_rung(direct_rung, probing))
             {
                 leg_attempts.push(FetchAttempt {
+                    consumer,
                     route: route.clone(),
                     guard: leg.stage.clone(),
                     stage: bottom,
