@@ -424,7 +424,7 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             toast(R.string.incoming_unsupported)
             return
         }
-        val admission = app.inboundReads.submit {
+        val admission = app.inboundReads.submit(asksSender = sources.any { it is Incoming.Source.Content }) {
             val outcome = Incoming.read(app, app.inboundReads.watch, sources)
             main.post {
                 when (outcome.ending) {

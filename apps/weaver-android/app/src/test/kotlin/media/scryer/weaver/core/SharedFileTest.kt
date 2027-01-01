@@ -65,7 +65,7 @@ class SharedFileTest {
 
     private fun share(file: SharedFile): CompletableFuture<Result<OpenItem.File?>> {
         val ended = CompletableFuture<Result<OpenItem.File?>>()
-        val admission = reads.submit { ended.complete(runCatching { readShared(file, watch, ByteBudget()) }) }
+        val admission = reads.submit(asksSender = true) { ended.complete(runCatching { readShared(file, watch, ByteBudget()) }) }
         assertEquals(InboundReads.Admission.TAKEN, admission)
         return ended
     }
@@ -103,11 +103,23 @@ class SharedFileTest {
         details.end()
     }
 
+    @Test fun aLinkIsTakenWhileAsManyAsMayBeAreLeftBehind() {
+        val stuck = List(SenderWatch.MAX_STUCK) { Held<String?>(null) }
+        stuck.forEach { leftBehind(FakeFile(type = it), it) }
+
+        val link = CompletableFuture<OpenItem>()
+        val admission = reads.submit(asksSender = false) { link.complete(OpenItem.Link("magnet:?xt=urn:btih:1")) }
+        assertEquals(InboundReads.Admission.TAKEN, admission)
+        assertEquals(OpenItem.Link("magnet:?xt=urn:btih:1"), link.get())
+        assertEquals(InboundReads.Admission.SENDERS_STUCK, reads.submit(asksSender = true) { error("not run") })
+        stuck.forEach { it.end() }
+    }
+
     @Test fun noMoreIsAskedWhileAsManyAsMayBeAreLeftBehind() {
         val stuck = List(SenderWatch.MAX_STUCK) { Held<String?>(null) }
         stuck.forEach { leftBehind(FakeFile(type = it), it) }
 
-        assertEquals(InboundReads.Admission.SENDERS_STUCK, reads.submit { error("not run") })
+        assertEquals(InboundReads.Admission.SENDERS_STUCK, reads.submit(asksSender = true) { error("not run") })
         // A share taken before that asks nothing either.
         val asked = object : SenderCall<String?>() {
             override fun answer(): String? = error("asked")

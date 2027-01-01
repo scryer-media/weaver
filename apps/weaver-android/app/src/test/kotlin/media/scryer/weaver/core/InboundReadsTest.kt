@@ -15,16 +15,16 @@ class InboundReadsTest {
         val rest = CountDownLatch(2)
         assertEquals(
             InboundReads.Admission.TAKEN,
-            reads.submit {
+            reads.submit(asksSender = true) {
                 started.countDown()
                 answer.await()
             },
         )
         // Read on a thread of its own: the caller is not held by it.
         started.await()
-        assertEquals(InboundReads.Admission.TAKEN, reads.submit { rest.countDown() })
-        assertEquals(InboundReads.Admission.TAKEN, reads.submit { rest.countDown() })
-        assertEquals(InboundReads.Admission.FULL, reads.submit { error("not run") })
+        assertEquals(InboundReads.Admission.TAKEN, reads.submit(asksSender = true) { rest.countDown() })
+        assertEquals(InboundReads.Admission.TAKEN, reads.submit(asksSender = true) { rest.countDown() })
+        assertEquals(InboundReads.Admission.FULL, reads.submit(asksSender = true) { error("not run") })
         answer.countDown()
         rest.await()
     }

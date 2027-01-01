@@ -38,7 +38,7 @@ class SenderWatchTest {
         val ended = CompletableFuture<Throwable?>()
         assertEquals(
             InboundReads.Admission.TAKEN,
-            reads.submit {
+            reads.submit(asksSender = true) {
                 ended.complete(runCatching { watch.reading(stream, ByteBudget()::read) }.exceptionOrNull())
             },
         )
@@ -56,7 +56,7 @@ class SenderWatchTest {
 
         // The next hand-over is read.
         val next = CountDownLatch(1)
-        assertEquals(InboundReads.Admission.TAKEN, reads.submit { next.countDown() })
+        assertEquals(InboundReads.Admission.TAKEN, reads.submit(asksSender = true) { next.countDown() })
         next.await()
         background.shutdown()
     }

@@ -27,9 +27,12 @@ class InboundReads(maxWaiting: Int = MAX_WAITING, val watch: SenderWatch = Sende
         ThreadPoolExecutor.AbortPolicy(),
     ).apply { allowCoreThreadTimeOut(true) }
 
-    /** Runs [read] only when it is [Admission.TAKEN]. */
-    fun submit(read: Runnable): Admission {
-        if (watch.exhausted) return Admission.SENDERS_STUCK
+    /**
+     * Runs [read] only when it is [Admission.TAKEN]. One that asks no other app for anything, as
+     * [asksSender] says, is not held up by senders that never answered.
+     */
+    fun submit(asksSender: Boolean, read: Runnable): Admission {
+        if (asksSender && watch.exhausted) return Admission.SENDERS_STUCK
         return try {
             worker.execute(read)
             Admission.TAKEN
