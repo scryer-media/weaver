@@ -14,6 +14,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use weaver_server_net::proxies::Consumer;
 pub use weaver_server_net::proxies::network_metrics::LegDialResult;
 use weaver_server_net::proxies::network_metrics::egress_counters;
 use weaver_tunnel::pipe::RungState;
@@ -267,7 +268,17 @@ pub fn since<K: Eq + std::hash::Hash, S: PartialEq + Copy>(
 
 pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
     let now = now_epoch_ms();
+    let sessions = runtime.torrent_traffic();
     let mut legs = Vec::new();
+    // A leg torrent sessions run on counts what they hold there.
+    let mut push = |consumer: Consumer, mut leg: LegMetrics| {
+        if let Some(traffic) = sessions.get(&(consumer, leg.position)) {
+            leg.live = true;
+            (leg.open, leg.opening) = traffic.connections(leg.open, leg.opening);
+            leg.bytes_per_second += traffic.bytes_per_second;
+        }
+        legs.push(leg);
+    };
     for route in runtime.live_routes() {
         let consumer = route.consumer.key();
         let allocations = route.weighted.allocations();
@@ -275,51 +286,49 @@ pub fn snapshot(runtime: &NetworkRuntime) -> NetworkMetricsSnapshot {
         for (position, definition) in definitions.iter().enumerate() {
             let allocation = allocations.iter().find(|a| a.position == position);
             let state = allocation.map_or(LegStateLabel::Up, |a| LegStateLabel::of(&a.health));
-            legs.push(LegMetrics {
-                consumer: consumer.clone(),
-                position,
-                egress_id: definition.definition.egress_id,
-                live: true,
-                state,
-                state_since_epoch_ms: 0,
-                target: allocation.map_or(0, |a| u64::from(a.target)),
-                open: allocation.map_or(0, |a| u64::from(a.open)),
-                opening: allocation.map_or(0, |a| u64::from(a.opening)),
-                bytes_per_second: allocation.map_or(0, |a| a.bytes_per_second),
-                rung: allocation
-                    .and_then(|a| a.path.as_ref())
-                    .and_then(|p| p.rung),
-                rungs: definition
-                    .rung_states()
-                    .into_iter()
-                    .map(RungStateLabel::of)
-                    .collect(),
-            });
+            push(
+                route.consumer,
+                LegMetrics {
+                    consumer: consumer.clone(),
+                    position,
+                    egress_id: definition.definition.egress_id,
+                    live: true,
+                    state,
+                    state_since_epoch_ms: 0,
+                    target: allocation.map_or(0, |a| u64::from(a.target)),
+                    open: allocation.map_or(0, |a| u64::from(a.open)),
+                    opening: allocation.map_or(0, |a| u64::from(a.opening)),
+                    bytes_per_second: allocation.map_or(0, |a| a.bytes_per_second),
+                    rung: allocation
+                        .and_then(|a| a.path.as_ref())
+                        .and_then(|p| p.rung),
+                    rungs: definition
+                        .rung_states()
+                        .into_iter()
+                        .map(RungStateLabel::of)
+                        .collect(),
+                },
+            );
         }
     }
-    let sessions = runtime.torrent_traffic();
     for dormant in runtime.dormant_legs() {
-        legs.push(LegMetrics {
-            consumer: dormant.consumer.key(),
-            position: dormant.position,
-            egress_id: dormant.definition.egress_id,
-            live: false,
-            state: LegStateLabel::of(&dormant.health),
-            state_since_epoch_ms: 0,
-            target: 0,
-            open: 0,
-            opening: 0,
-            bytes_per_second: 0,
-            rung: None,
-            rungs: Vec::new(),
-        });
-    }
-    for leg in &mut legs {
-        if let Some(traffic) = sessions.get(&(leg.consumer.clone(), leg.position)) {
-            leg.live = true;
-            (leg.open, leg.opening) = traffic.connections(leg.open, leg.opening);
-            leg.bytes_per_second += traffic.bytes_per_second;
-        }
+        push(
+            dormant.consumer,
+            LegMetrics {
+                consumer: dormant.consumer.key(),
+                position: dormant.position,
+                egress_id: dormant.definition.egress_id,
+                live: false,
+                state: LegStateLabel::of(&dormant.health),
+                state_since_epoch_ms: 0,
+                target: 0,
+                open: 0,
+                opening: 0,
+                bytes_per_second: 0,
+                rung: None,
+                rungs: Vec::new(),
+            },
+        );
     }
     legs.sort_by(|a, b| (&a.consumer, a.position).cmp(&(&b.consumer, b.position)));
 

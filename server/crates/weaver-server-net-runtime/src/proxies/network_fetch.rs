@@ -489,7 +489,7 @@ impl NetworkRuntime {
             .routes
             .lock()
             .expect("network routes")
-            .get(&consumer.key())
+            .get(&consumer)
             .cloned()
             .ok_or(MissingPart::RunningRoute)?;
         let attempts = self.attempts_on(route, consumer, purpose, legacy_status, Some(position))?;
@@ -525,9 +525,13 @@ impl NetworkRuntime {
             let bottom = Self::bottom(&config, leg.definition.egress_id, Duration::from_secs(30))?;
             let names = match consumer {
                 Consumer::Torrent(_) => {
-                    let owner = consumer.key();
-                    let profile = config.dns_profile_of(&owner);
-                    Some(self.names_slot(&config, owner, profile, leg.definition.egress_id))
+                    let profile = config.dns_profile_of(consumer);
+                    Some(self.names_slot(
+                        &config,
+                        NamesOwner::Route(consumer),
+                        profile,
+                        leg.definition.egress_id,
+                    ))
                 }
                 _ => None,
             };

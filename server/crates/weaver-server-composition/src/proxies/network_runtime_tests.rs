@@ -3207,7 +3207,7 @@ fn proxy_name_slots(runtime: &NetworkRuntime, proxy: u32) -> Vec<Arc<NamesSlot>>
         .unwrap()
         .slots
         .iter()
-        .filter(|((owner, _), _)| *owner == proxy_name_owner(proxy))
+        .filter(|((owner, _), _)| *owner == NamesOwner::Proxy(proxy))
         .map(|(_, slot)| slot.clone())
         .collect()
 }

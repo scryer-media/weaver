@@ -193,7 +193,7 @@ pub struct Reloads {
 pub struct ProxyRuntime {
     pub network: Arc<NetworkRuntime>,
     db: NetDb,
-    policies: RwLock<HashMap<String, RoutingPolicy>>,
+    policies: RwLock<HashMap<Consumer, RoutingPolicy>>,
     consumers: RwLock<std::collections::HashSet<Consumer>>,
     routes: Mutex<HashMap<Consumer, Arc<ConsumerRoute>>>,
     pub mutations: tokio::sync::Mutex<()>,
@@ -254,7 +254,7 @@ impl ProxyRuntime {
         allowance: I2pAllowance,
     ) -> Result<Arc<Self>, ReloadError> {
         let db = db.into();
-        let policies = db.list_proxy_routes()?.into_iter().collect();
+        let policies = policies_by_consumer(db.list_proxy_routes()?);
         let consumers = Self::load_consumers(&db)?;
         let runtime = Arc::new(Self {
             network: NetworkRuntime::with_limits(db.clone(), handle, quota_policy, allowance)?,
@@ -405,7 +405,7 @@ impl ProxyRuntime {
         self.policies
             .read()
             .expect("proxy policies")
-            .get(&consumer.key())
+            .get(&consumer)
             .cloned()
             .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
     }
@@ -537,7 +537,7 @@ impl ProxyRuntime {
                 let _ = release.await;
             }
         }
-        let policies: HashMap<_, _> = policies.into_iter().collect();
+        let policies = policies_by_consumer(policies);
         let (obsolete, new_feeds) = {
             let mut routes = self.routes.lock().expect("proxy routes");
             let keys: Vec<_> = routes
@@ -547,7 +547,7 @@ impl ProxyRuntime {
                         || legacy_policy_changed(
                             &route.policy,
                             &policies
-                                .get(&consumer.key())
+                                .get(*consumer)
                                 .cloned()
                                 .unwrap_or_else(|| RoutingPolicy::unsaved(**consumer)),
                         )
@@ -594,6 +594,15 @@ impl ProxyRuntime {
             route.revoke().await;
         }
     }
+}
+
+// The saved policies by consumer. A stored key no consumer has names a route
+// nothing asks for, so it is left out.
+fn policies_by_consumer(saved: Vec<(String, RoutingPolicy)>) -> HashMap<Consumer, RoutingPolicy> {
+    saved
+        .into_iter()
+        .filter_map(|(key, policy)| Consumer::from_key(&key).map(|consumer| (consumer, policy)))
+        .collect()
 }
 
 // The refusal a consumer meets while the routes are mid-reload. It is a short

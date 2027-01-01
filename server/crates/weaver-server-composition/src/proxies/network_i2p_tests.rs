@@ -827,7 +827,7 @@ async fn a_router_confirmed_on_system_dns_asks_the_host_for_its_reseed_names() {
         _ = handle.listen() => panic!("the router ended before its reseed name was answered"),
     }
     let names = runtime.route_names.lock().unwrap().slots
-        [&("i2p-bootstrap".to_owned(), SYSTEM_EGRESS_ID)]
+        [&(NamesOwner::I2pBootstrap, SYSTEM_EGRESS_ID)]
         .clone();
     assert_eq!(
         names.get().unwrap().choice(),
@@ -906,7 +906,7 @@ async fn built_in_dns_cutover_keeps_session_generation_and_identity() {
     let before = caps.borrow().clone();
     let identity = store.load_identity().await.unwrap().unwrap();
     let slot = runtime.route_names.lock().unwrap().slots
-        [&("i2p-bootstrap".to_owned(), SYSTEM_EGRESS_ID)]
+        [&(NamesOwner::I2pBootstrap, SYSTEM_EGRESS_ID)]
         .clone();
     let mut next = runtime.configuration.read().unwrap().clone();
     let mut dns = listed_dns("192.0.2.53:53".parse().unwrap());

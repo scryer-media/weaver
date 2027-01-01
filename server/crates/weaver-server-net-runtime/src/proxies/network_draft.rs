@@ -318,7 +318,7 @@ impl NetworkRuntime {
             // route's, and says so wherever the probe asks.
             let profile = policy
                 .dns_profile_id
-                .unwrap_or_else(|| config.dns_profile_of(&consumer.key()));
+                .unwrap_or_else(|| config.dns_profile_of(consumer));
             config
                 .policies
                 .entry(consumer.key())
