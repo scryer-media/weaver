@@ -9,10 +9,45 @@
  */
 export type ApplicationUpgradeRunStatus = "RUNNING" | "COMPLETED" | "FAILED";
 
+export type ApplicationUpgradePhase =
+  | "CHECKING"
+  | "DOWNLOADING"
+  | "VERIFYING"
+  | "STAGING"
+  | "APPLYING"
+  | "AWAITING_ELEVATION"
+  | "RESTARTING"
+  | "REBOOT_REQUIRED";
+
+/** What each phase is called on screen. */
+export const UPGRADE_PHASE_LABELS = {
+  CHECKING: "applicationUpgrade.phase.checking",
+  DOWNLOADING: "applicationUpgrade.phase.downloading",
+  VERIFYING: "applicationUpgrade.phase.verifying",
+  STAGING: "applicationUpgrade.phase.staging",
+  APPLYING: "applicationUpgrade.phase.applying",
+  AWAITING_ELEVATION: "applicationUpgrade.phase.awaiting_elevation",
+  RESTARTING: "applicationUpgrade.phase.restarting",
+  REBOOT_REQUIRED: "applicationUpgrade.phase.reboot_required",
+} as const satisfies Record<ApplicationUpgradePhase, string>;
+
+export type ApplicationUpgradeEligibility =
+  | "DISABLED_BY_OPERATOR"
+  | "MANAGED_BY_DOCKER"
+  | "MANAGED_BY_HOMEBREW"
+  | "WINDOWS_SUPERVISED"
+  | "MANAGED_BY_WINGET"
+  | "ELIGIBLE"
+  | "UNSUPPORTED_LAYOUT"
+  | "INSTALL_DIR_NOT_WRITABLE"
+  | "APP_BUNDLE_TRANSLOCATED"
+  | "APP_BUNDLE_READ_ONLY_VOLUME"
+  | "APP_BUNDLE_NOT_TRAY_SUPERVISED";
+
 export interface ApplicationUpgradeRun {
   runId: string;
   status: ApplicationUpgradeRunStatus;
-  phase: string;
+  phase: ApplicationUpgradePhase | null;
   downloadedBytes: number;
   totalBytes: number;
   targetVersion: string;
@@ -23,15 +58,30 @@ export interface ApplicationUpgradeRun {
   completedAtEpochMs: number | null;
 }
 
+/** How this installation was put in place, as the server names it. */
+export type ApplicationInstallationKind =
+  | "PORTABLE"
+  | "DIRECT_MSI"
+  | "MACOS_APP_BUNDLE"
+  | "DOCKER"
+  | "HOMEBREW"
+  | "WINGET"
+  | "WINDOWS_SUPERVISED"
+  | "DISABLED"
+  | "UNSUPPORTED";
+
+/** Who upgrades this installation. */
+export type ApplicationUpgradeOwner = "IN_APP" | "OPERATOR";
+
 export interface ApplicationUpgradeStatus {
   currentVersion: string;
   updateVersion: string | null;
   updateTag: string | null;
   updateAvailable: boolean;
-  installationKind: string;
-  managementOwner: string;
+  installationKind: ApplicationInstallationKind;
+  managementOwner: ApplicationUpgradeOwner;
   eligible: boolean;
-  eligibilityReason: string;
+  eligibilityReason: ApplicationUpgradeEligibility;
   activeRun: ApplicationUpgradeRun | null;
   latestRun: ApplicationUpgradeRun | null;
 }

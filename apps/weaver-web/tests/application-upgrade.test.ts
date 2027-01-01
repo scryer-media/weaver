@@ -18,7 +18,7 @@ function run(
   return {
     runId: "run-1",
     status: "RUNNING",
-    phase: "downloading",
+    phase: "DOWNLOADING",
     downloadedBytes: 0,
     totalBytes: 0,
     targetVersion: "9.8.7",
@@ -42,7 +42,7 @@ function status(
     installationKind: "PORTABLE",
     managementOwner: "IN_APP",
     eligible: true,
-    eligibilityReason: "eligible",
+    eligibilityReason: "ELIGIBLE",
     activeRun: null,
     latestRun: null,
     ...overrides,
@@ -93,7 +93,7 @@ test("offers nothing when there is no update, or the install is managed elsewher
   );
   assert.equal(
     installableUpgrade(
-      status({ eligible: false, eligibilityReason: "managed_by_docker" }),
+      status({ eligible: false, eligibilityReason: "MANAGED_BY_DOCKER" }),
     ),
     undefined,
   );
@@ -128,7 +128,7 @@ test("a release notice goes to the installer only on an installation that upgrad
     true,
   );
   assert.equal(
-    upgradesInApp(status({ eligible: false, managementOwner: "HOMEBREW" })),
+    upgradesInApp(status({ eligible: false, managementOwner: "OPERATOR" })),
     false,
     "a managed install upgrades through its manager, so the notice keeps the release page",
   );

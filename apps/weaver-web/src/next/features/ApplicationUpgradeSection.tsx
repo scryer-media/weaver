@@ -51,7 +51,7 @@ export function ApplicationUpgradeSection() {
       {status.updateAvailable && !status.eligible ? (
         <div className={`${row} text-wv-muted`}>
           {t("applicationUpgrade.notEligible", {
-            reason: status.eligibilityReason,
+            reason: status.eligibilityReason.toLowerCase(),
           })}
         </div>
       ) : null}

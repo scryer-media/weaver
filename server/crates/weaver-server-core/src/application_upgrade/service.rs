@@ -41,7 +41,9 @@ use super::error::{
     ApplicationUpgradeError, ApplicationUpgradeResult, map_updater_error, to_updater_error,
 };
 use super::manifest::{UpgradeArtifact, UpgradeManifest};
+use super::phase::ApplicationUpgradePhase;
 use super::product::{JOURNAL_SCHEMA, WEAVER_PRODUCT};
+use crate::jobs::stored_word::StoredWord;
 use crate::persistence::Database;
 use crate::proxies::{Consumer, ProxyRuntime, with_routed_client};
 use crate::update_check::{UpdateCheckService, release_tag_for_version};
@@ -114,7 +116,7 @@ impl ApplicationUpgradeRunStatus {
 pub struct ApplicationUpgradeRun {
     pub run_id: String,
     pub status: ApplicationUpgradeRunStatus,
-    pub phase: String,
+    pub phase: StoredWord<ApplicationUpgradePhase>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     // The version this run installs.
@@ -137,7 +139,7 @@ impl ApplicationUpgradeRun {
         Self {
             run_id,
             status: ApplicationUpgradeRunStatus::Running,
-            phase: phases::CHECKING.to_string(),
+            phase: ApplicationUpgradePhase::Checking.into(),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: request.expected_version.clone(),
@@ -157,7 +159,7 @@ impl ApplicationUpgradeRun {
         Self {
             run_id: journal.run_id.clone(),
             status: ApplicationUpgradeRunStatus::Running,
-            phase: journal.phase.clone(),
+            phase: StoredWord::read(journal.phase.clone()),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: journal.expected_version.clone(),
@@ -415,7 +417,8 @@ impl ApplicationUpgradeService {
             .map(|run| (run.run_id.clone(), run.phase.clone()));
         if let Some((run_id, phase)) = carried_over {
             return Err(ApplicationUpgradeError::Validation(format!(
-                "an application upgrade is already running (run {run_id}, phase {phase})"
+                "an application upgrade is already running (run {run_id}, phase {})",
+                phase.as_str()
             )));
         }
 
@@ -519,7 +522,7 @@ impl ApplicationUpgradeService {
         }
         let artifact = select_artifact(manifest, request.installation_kind)?.clone();
 
-        self.advance(run, phases::DOWNLOADING, 0, artifact.size);
+        self.advance(run, ApplicationUpgradePhase::Downloading, 0, artifact.size);
         // A bundle is promoted by renaming it inside its own parent directory,
         // so its replacement has to be staged on the same filesystem. Every
         // other installation kind stages under the profile directory.
@@ -549,15 +552,30 @@ impl ApplicationUpgradeService {
         )
         .await?;
 
-        self.advance(run, phases::VERIFYING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Verifying,
+            artifact.size,
+            artifact.size,
+        );
         verify_artifact_hash(&download_path, &artifact)?;
         validate_archive_members(&download_path, &artifact)?;
 
-        self.advance(run, phases::STAGING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Staging,
+            artifact.size,
+            artifact.size,
+        );
         let extracted_dir = staging_dir.join("extracted");
         extract_archive(&download_path, &artifact, &extracted_dir)?;
 
-        self.advance(run, phases::APPLYING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Applying,
+            artifact.size,
+            artifact.size,
+        );
         #[cfg(windows)]
         {
             return self
@@ -620,7 +638,12 @@ impl ApplicationUpgradeService {
                 return Err(error);
             }
 
-            self.advance(run, phases::RESTARTING, artifact.size, artifact.size);
+            self.advance(
+                run,
+                ApplicationUpgradePhase::Restarting,
+                artifact.size,
+                artifact.size,
+            );
             let restart = match self.restart_controller().await {
                 Ok(restart) => restart,
                 Err(error) => {
@@ -699,7 +722,12 @@ impl ApplicationUpgradeService {
             return Err(error);
         }
 
-        self.advance(run, phases::RESTARTING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Restarting,
+            artifact.size,
+            artifact.size,
+        );
         let restart = match self.restart_controller().await {
             Ok(restart) => restart,
             Err(error) => {
@@ -774,7 +802,12 @@ impl ApplicationUpgradeService {
             )));
         }
         write_journal(&handoff.plan.journal_path, &handoff.journal)?;
-        self.advance(run, handoff.progress_phase, artifact.size, artifact.size);
+        self.advance(
+            run,
+            StoredWord::read(handoff.progress_phase.to_string()),
+            artifact.size,
+            artifact.size,
+        );
         let helper_dir = self.helper_dir();
         let plan_path = helper_dir.join("plan.json");
         let helper_path = helper_dir.join(WEAVER_PRODUCT.windows_helper_executable);
@@ -797,12 +830,12 @@ impl ApplicationUpgradeService {
     fn advance(
         &self,
         run: &ApplicationUpgradeRun,
-        phase: &str,
+        phase: impl Into<StoredWord<ApplicationUpgradePhase>>,
         downloaded_bytes: u64,
         total_bytes: u64,
     ) {
         let mut next = run.clone();
-        next.phase = phase.to_string();
+        next.phase = phase.into();
         next.downloaded_bytes = downloaded_bytes;
         next.total_bytes = total_bytes;
         self.publish(next);
@@ -819,7 +852,7 @@ impl ApplicationUpgradeService {
         total_bytes: u64,
     ) {
         let mut next = run.clone();
-        next.phase = phases::DOWNLOADING.to_string();
+        next.phase = ApplicationUpgradePhase::Downloading.into();
         next.downloaded_bytes = downloaded_bytes;
         next.total_bytes = total_bytes;
         self.inner.state.send_replace(Some(next));
@@ -943,7 +976,7 @@ impl ApplicationUpgradeService {
         };
         warn!(
             run_id = %run.run_id,
-            phase = %run.phase,
+            phase = run.phase.as_str(),
             "application upgrade was interrupted by a restart before it was applied"
         );
         self.fail_run(
@@ -987,7 +1020,7 @@ impl ApplicationUpgradeService {
             let still_waiting = service.inner.state.borrow().as_ref().is_some_and(|run| {
                 run.run_id == journal.run_id
                     && !run.status.is_terminal()
-                    && run.phase == phases::REBOOT_REQUIRED
+                    && run.phase.known() == Some(ApplicationUpgradePhase::RebootRequired)
             });
             if still_waiting {
                 service.fail_abandoned_reboot_wait(&journal, REBOOT_WAIT_EXPIRED_ERROR);
@@ -1045,7 +1078,8 @@ impl ApplicationUpgradeService {
         let expected_executable_booted =
             canonical_path(&booted_path) == canonical_path(&journal.executable_path);
 
-        if journal.phase == phases::REBOOT_REQUIRED {
+        let phase = ApplicationUpgradePhase::parse(&journal.phase);
+        if phase == Some(ApplicationUpgradePhase::RebootRequired) {
             let outcome = reboot_required_outcome(
                 journal.written_at,
                 boot_time.map(DateTime::<Utc>::from),
@@ -1075,7 +1109,7 @@ impl ApplicationUpgradeService {
             return Ok(Vec::new());
         }
 
-        if journal.phase != phases::RESTARTING {
+        if phase != Some(ApplicationUpgradePhase::Restarting) {
             return Err(ApplicationUpgradeError::Validation(format!(
                 "unsupported application upgrade journal phase '{}'",
                 journal.phase
@@ -1240,7 +1274,7 @@ impl ApplicationUpgradeService {
             return;
         }
         run.status = status;
-        run.phase = journal.phase.clone();
+        run.phase = StoredWord::read(journal.phase.clone());
         run.error = error;
         run.completed_at_epoch_ms = Some(epoch_ms_now());
         run.installer_log_path = self
@@ -2429,7 +2463,7 @@ mod tests {
         let failed = |target: &str, error: &str| ApplicationUpgradeRun {
             run_id: "journal-gone".to_string(),
             status: ApplicationUpgradeRunStatus::Failed,
-            phase: phases::RESTARTING.to_string(),
+            phase: ApplicationUpgradePhase::Restarting.into(),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: target.to_string(),
@@ -2935,7 +2969,7 @@ mod tests {
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
         let request = test_request(temp.path().join("weaver"));
         let mut run = ApplicationUpgradeRun::checking("interrupted-run".to_string(), &request);
-        run.phase = phases::DOWNLOADING.to_string();
+        run.phase = ApplicationUpgradePhase::Downloading.into();
         service.publish(run);
         let staging = service.staging_dir();
         fs::create_dir_all(&staging).expect("staging dir");
@@ -2968,7 +3002,7 @@ mod tests {
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
         let request = test_request(temp.path().join("weaver"));
         let mut run = ApplicationUpgradeRun::checking("carried-over".to_string(), &request);
-        run.phase = phases::REBOOT_REQUIRED.to_string();
+        run.phase = ApplicationUpgradePhase::RebootRequired.into();
         service.publish(run);
 
         let error = service
@@ -3050,13 +3084,13 @@ mod tests {
         let request = test_request(temp.path().join("weaver"));
         let started = ApplicationUpgradeRun::checking("late-failure".to_string(), &request);
         service.publish(started.clone());
-        service.advance(&started, phases::STAGING, 4096, 8192);
+        service.advance(&started, ApplicationUpgradePhase::Staging, 4096, 8192);
 
         service.fail_run(&started, "staging failed".to_string());
 
         let failed = service.snapshot().latest_run.expect("the run is published");
         assert_eq!(failed.status, ApplicationUpgradeRunStatus::Failed);
-        assert_eq!(failed.phase, phases::STAGING);
+        assert_eq!(failed.phase, ApplicationUpgradePhase::Staging.into());
         assert_eq!(failed.downloaded_bytes, 4096);
         assert_eq!(failed.total_bytes, 8192);
         assert_eq!(failed.error.as_deref(), Some("staging failed"));

@@ -1105,6 +1105,85 @@ impl From<weaver_server_core::application_upgrade::ManagementOwner>
     }
 }
 
+/// Why this installation can or cannot upgrade itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ApplicationUpgradeEligibilityValue {
+    /// Turned off by the operator.
+    DisabledByOperator,
+    /// A container: the image is replaced instead.
+    ManagedByDocker,
+    /// Homebrew owns the installation.
+    ManagedByHomebrew,
+    /// Runs under the Windows service.
+    WindowsSupervised,
+    /// WinGet owns the installation.
+    ManagedByWinget,
+    /// Nothing stands in the way.
+    Eligible,
+    /// An installation layout Weaver does not replace.
+    UnsupportedLayout,
+    /// The program folder cannot be written.
+    InstallDirNotWritable,
+    /// Runs from a read-only copy the system made of the bundle.
+    AppBundleTranslocated,
+    /// The bundle is on a read-only volume.
+    AppBundleReadOnlyVolume,
+    /// The tray in the bundle does not run Weaver, so nothing could restart it.
+    AppBundleNotTraySupervised,
+}
+
+impl From<weaver_server_core::application_upgrade::EligibilityReason>
+    for ApplicationUpgradeEligibilityValue
+{
+    fn from(value: weaver_server_core::application_upgrade::EligibilityReason) -> Self {
+        use weaver_server_core::application_upgrade::EligibilityReason;
+        match value {
+            EligibilityReason::DisabledByOperator => Self::DisabledByOperator,
+            EligibilityReason::ManagedByDocker => Self::ManagedByDocker,
+            EligibilityReason::ManagedByHomebrew => Self::ManagedByHomebrew,
+            EligibilityReason::WindowsSupervised => Self::WindowsSupervised,
+            EligibilityReason::ManagedByWinget => Self::ManagedByWinget,
+            EligibilityReason::Eligible => Self::Eligible,
+            EligibilityReason::UnsupportedLayout => Self::UnsupportedLayout,
+            EligibilityReason::InstallDirNotWritable => Self::InstallDirNotWritable,
+            EligibilityReason::AppBundleTranslocated => Self::AppBundleTranslocated,
+            EligibilityReason::AppBundleReadOnlyVolume => Self::AppBundleReadOnlyVolume,
+            EligibilityReason::AppBundleNotTraySupervised => Self::AppBundleNotTraySupervised,
+        }
+    }
+}
+
+/// How far an upgrade attempt has got.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+pub enum ApplicationUpgradePhaseValue {
+    Checking,
+    Downloading,
+    Verifying,
+    Staging,
+    Applying,
+    AwaitingElevation,
+    Restarting,
+    RebootRequired,
+}
+
+impl From<weaver_server_core::application_upgrade::ApplicationUpgradePhase>
+    for ApplicationUpgradePhaseValue
+{
+    fn from(value: weaver_server_core::application_upgrade::ApplicationUpgradePhase) -> Self {
+        use weaver_server_core::application_upgrade::ApplicationUpgradePhase;
+        match value {
+            ApplicationUpgradePhase::Checking => Self::Checking,
+            ApplicationUpgradePhase::Downloading => Self::Downloading,
+            ApplicationUpgradePhase::Verifying => Self::Verifying,
+            ApplicationUpgradePhase::Staging => Self::Staging,
+            ApplicationUpgradePhase::Applying => Self::Applying,
+            ApplicationUpgradePhase::AwaitingElevation => Self::AwaitingElevation,
+            ApplicationUpgradePhase::Restarting => Self::Restarting,
+            ApplicationUpgradePhase::RebootRequired => Self::RebootRequired,
+        }
+    }
+}
+
 /// How an upgrade attempt ended, or that it is still going.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum ApplicationUpgradeRunStatusValue {
@@ -1131,9 +1210,8 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRunStatus>
 pub struct ApplicationUpgradeRunPayload {
     pub run_id: String,
     pub status: ApplicationUpgradeRunStatusValue,
-    /// Stable phase name: checking, downloading, verifying, staging, applying,
-    /// awaiting_elevation, restarting or reboot_required.
-    pub phase: String,
+    /// Null for a phase this version does not know.
+    pub phase: Option<ApplicationUpgradePhaseValue>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     pub target_version: String,
@@ -1154,7 +1232,7 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRun>
         Self {
             run_id: value.run_id,
             status: value.status.into(),
-            phase: value.phase,
+            phase: value.phase.known().map(Into::into),
             downloaded_bytes: value.downloaded_bytes,
             total_bytes: value.total_bytes,
             target_version: value.target_version,
@@ -1181,8 +1259,8 @@ pub struct ApplicationUpgradeStatus {
     pub installation_kind: ApplicationInstallationKindValue,
     pub management_owner: ApplicationUpgradeOwnerValue,
     pub eligible: bool,
-    /// Stable snake_case code explaining the eligibility verdict.
-    pub eligibility_reason: String,
+    /// Why this installation can or cannot upgrade itself.
+    pub eligibility_reason: ApplicationUpgradeEligibilityValue,
     /// The run in flight, if one is.
     pub active_run: Option<ApplicationUpgradeRunPayload>,
     /// The newest run, in flight or finished.
@@ -1201,7 +1279,7 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeSnapshot>
             installation_kind: value.installation_kind.into(),
             management_owner: value.management_owner.into(),
             eligible: value.eligible,
-            eligibility_reason: value.eligibility_reason.as_str().to_string(),
+            eligibility_reason: value.eligibility_reason.into(),
             active_run: value.active_run.map(Into::into),
             latest_run: value.latest_run.map(Into::into),
         }
