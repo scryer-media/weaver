@@ -5,7 +5,7 @@ pub(crate) use weaver_server_migrations::schema_migrations::egress_quotas_v53::*
 
 #[cfg(test)]
 mod tests {
-    use crate::bandwidth::QuotaWeekday;
+    use crate::bandwidth::Weekday;
     use crate::persistence::sql_runtime::SqlConn;
     use crate::servers::{ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
     use chrono::Local;
@@ -97,7 +97,7 @@ mod tests {
             limit_bytes: 5_000,
             period: ServerDownloadQuotaPeriod::Monthly,
             reset_time_minutes_local: 120,
-            weekly_reset_weekday: QuotaWeekday::Wed,
+            weekly_reset_weekday: Weekday::Wed,
             monthly_reset_day: 3,
         };
         let window = crate::servers::transfer_policy::quota_window(now, (&quota).into()).unwrap();

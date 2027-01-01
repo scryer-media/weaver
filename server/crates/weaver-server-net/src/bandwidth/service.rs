@@ -5,7 +5,7 @@ use chrono::{
     DateTime, Datelike, Duration, Local, LocalResult, NaiveDate, NaiveDateTime, TimeZone,
 };
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 use crate::servers::{ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
 use std::range::Range;
 
@@ -84,15 +84,15 @@ fn resolve_local_datetime(mut naive: NaiveDateTime) -> DateTime<Local> {
     }
 }
 
-fn weekday_to_chrono(weekday: QuotaWeekday) -> chrono::Weekday {
+fn weekday_to_chrono(weekday: Weekday) -> chrono::Weekday {
     match weekday {
-        QuotaWeekday::Mon => chrono::Weekday::Mon,
-        QuotaWeekday::Tue => chrono::Weekday::Tue,
-        QuotaWeekday::Wed => chrono::Weekday::Wed,
-        QuotaWeekday::Thu => chrono::Weekday::Thu,
-        QuotaWeekday::Fri => chrono::Weekday::Fri,
-        QuotaWeekday::Sat => chrono::Weekday::Sat,
-        QuotaWeekday::Sun => chrono::Weekday::Sun,
+        Weekday::Mon => chrono::Weekday::Mon,
+        Weekday::Tue => chrono::Weekday::Tue,
+        Weekday::Wed => chrono::Weekday::Wed,
+        Weekday::Thu => chrono::Weekday::Thu,
+        Weekday::Fri => chrono::Weekday::Fri,
+        Weekday::Sat => chrono::Weekday::Sat,
+        Weekday::Sun => chrono::Weekday::Sun,
     }
 }
 
@@ -127,7 +127,7 @@ fn compute_daily_window(now: DateTime<Local>, reset_minutes: u16) -> QuotaWindow
 
 fn compute_weekly_window(
     now: DateTime<Local>,
-    reset_weekday: QuotaWeekday,
+    reset_weekday: Weekday,
     reset_minutes: u16,
 ) -> QuotaWindow {
     let now_date = now.date_naive();
@@ -182,7 +182,7 @@ fn compute_monthly_window(now: DateTime<Local>, reset_day: u8, reset_minutes: u1
 pub struct QuotaCalendar {
     pub period: ServerDownloadQuotaPeriod,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: QuotaWeekday,
+    pub weekly_reset_weekday: Weekday,
     pub monthly_reset_day: u8,
 }
 
@@ -224,7 +224,7 @@ mod tests {
             period,
             limit_bytes: 1_000,
             reset_time_minutes_local: 8 * 60,
-            weekly_reset_weekday: QuotaWeekday::Mon,
+            weekly_reset_weekday: Weekday::Mon,
             monthly_reset_day: 31,
         }
     }

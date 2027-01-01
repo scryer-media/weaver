@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 use crate::servers::{ServerConfig, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,7 +24,7 @@ pub struct ServerRecord {
     pub download_quota_limit_bytes: u64,
     pub download_quota_period: ServerDownloadQuotaPeriod,
     pub download_quota_reset_time_minutes_local: u16,
-    pub download_quota_weekly_reset_weekday: QuotaWeekday,
+    pub download_quota_weekly_reset_weekday: Weekday,
     pub download_quota_monthly_reset_day: u8,
     pub tls_ca_cert: Option<String>,
     pub tls_name_mismatch_certificate_der: Option<Vec<u8>>,
@@ -91,30 +91,5 @@ impl ServerRecord {
             tls_name_mismatch_certificate_der: server.tls_name_mismatch_certificate_der.clone(),
             posting_allowed: server.posting_allowed,
         }
-    }
-}
-
-pub fn quota_weekday_str(value: QuotaWeekday) -> &'static str {
-    match value {
-        QuotaWeekday::Mon => "mon",
-        QuotaWeekday::Tue => "tue",
-        QuotaWeekday::Wed => "wed",
-        QuotaWeekday::Thu => "thu",
-        QuotaWeekday::Fri => "fri",
-        QuotaWeekday::Sat => "sat",
-        QuotaWeekday::Sun => "sun",
-    }
-}
-
-pub fn parse_quota_weekday(value: &str) -> Option<QuotaWeekday> {
-    match value {
-        "mon" => Some(QuotaWeekday::Mon),
-        "tue" => Some(QuotaWeekday::Tue),
-        "wed" => Some(QuotaWeekday::Wed),
-        "thu" => Some(QuotaWeekday::Thu),
-        "fri" => Some(QuotaWeekday::Fri),
-        "sat" => Some(QuotaWeekday::Sat),
-        "sun" => Some(QuotaWeekday::Sun),
-        _ => None,
     }
 }

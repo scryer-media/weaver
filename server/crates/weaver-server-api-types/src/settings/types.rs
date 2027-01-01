@@ -577,10 +577,11 @@ impl TryFrom<ScheduleSpeedLimit> for weaver_server_core::bandwidth::SpeedLimitCh
     }
 }
 
-/// A day of the week a schedule runs on.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+/// A day of the week a schedule runs on, or a weekly quota starts anew on.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Enum)]
 #[graphql(name = "Weekday")]
 pub enum WeekdayGql {
+    #[default]
     Mon,
     Tue,
     Wed,

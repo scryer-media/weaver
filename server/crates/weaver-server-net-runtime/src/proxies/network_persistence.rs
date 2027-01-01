@@ -10,7 +10,6 @@ use super::{
     ProxyPool, ProxyProfile, Route, RoutingPolicy, Rung,
 };
 use crate::servers::ServerDownloadQuotaPeriod;
-use crate::servers::record::{parse_quota_weekday, quota_weekday_str};
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_db::persistence::{RoutingStoreFault, StateError};
@@ -93,7 +92,7 @@ fn quota_row(row: &SqlRow) -> Result<EgressQuota, StateError> {
             .ok_or_else(|| error(RoutingStoreFault::UnknownQuotaPeriod(period.clone())))?,
         reset_time_minutes_local: u16::try_from(row.i64("quota_reset_time_minutes_local")?)
             .map_err(error)?,
-        weekly_reset_weekday: parse_quota_weekday(&weekday)
+        weekly_reset_weekday: weaver_server_net::bandwidth::Weekday::parse(&weekday)
             .ok_or_else(|| error(RoutingStoreFault::UnknownQuotaWeekday(weekday.clone())))?,
         monthly_reset_day: u8::try_from(row.i64("quota_monthly_reset_day")?).map_err(error)?,
     })
@@ -549,7 +548,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                         SqlArg::Bool(egress.enabled), opt_arg(egress.download_bps), opt_arg(egress.upload_bps),
                         opt_arg(quota.download_bytes), SqlArg::Bool(quota.download_bytes.is_some()), opt_arg(quota.upload_soft_bytes), SqlArg::I64(quota.upload_trickle_bps as i64), opt_arg(quota.upload_hard_bytes),
                         SqlArg::Text(quota.period.as_str().into()),
-                        SqlArg::I64(i64::from(quota.reset_time_minutes_local)), SqlArg::Text(quota_weekday_str(quota.weekly_reset_weekday).into()),
+                        SqlArg::I64(i64::from(quota.reset_time_minutes_local)), SqlArg::Text(quota.weekly_reset_weekday.as_str().into()),
                         SqlArg::I64(i64::from(quota.monthly_reset_day)),
                         SqlArg::I64(now), SqlArg::I64(now),
                     ]).await?;

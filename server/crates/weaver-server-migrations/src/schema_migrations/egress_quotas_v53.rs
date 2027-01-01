@@ -17,7 +17,7 @@ use chrono::{DateTime, Local};
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
-use weaver_server_net::bandwidth::QuotaWeekday;
+use weaver_server_net::bandwidth::Weekday;
 use weaver_server_net::servers::{ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
 
 pub const HOOK_ID: &str = "move_isp_cap_to_system_egress_v53";
@@ -120,13 +120,13 @@ fn saved_cap(
         _ => return None,
     };
     let weekly_reset_weekday = match saved.get(WEEKDAY_KEY)?.as_str() {
-        "mon" => QuotaWeekday::Mon,
-        "tue" => QuotaWeekday::Tue,
-        "wed" => QuotaWeekday::Wed,
-        "thu" => QuotaWeekday::Thu,
-        "fri" => QuotaWeekday::Fri,
-        "sat" => QuotaWeekday::Sat,
-        "sun" => QuotaWeekday::Sun,
+        "mon" => Weekday::Mon,
+        "tue" => Weekday::Tue,
+        "wed" => Weekday::Wed,
+        "thu" => Weekday::Thu,
+        "fri" => Weekday::Fri,
+        "sat" => Weekday::Sat,
+        "sun" => Weekday::Sun,
         _ => return None,
     };
     let cap = ServerDownloadQuotaConfig {
@@ -203,10 +203,7 @@ async fn copy_cap(conn: &mut SqlConn<'_>, carried: &CarriedCap) -> Result<(), St
             SqlArg::I64(cap.limit_bytes as i64),
             SqlArg::Text(cap.period.as_str().into()),
             SqlArg::I64(i64::from(cap.reset_time_minutes_local)),
-            SqlArg::Text(
-                weaver_server_net::servers::record::quota_weekday_str(cap.weekly_reset_weekday)
-                    .into(),
-            ),
+            SqlArg::Text(cap.weekly_reset_weekday.as_str().into()),
             SqlArg::I64(i64::from(cap.monthly_reset_day)),
             SqlArg::I64(SYSTEM_EGRESS_ID),
         ],

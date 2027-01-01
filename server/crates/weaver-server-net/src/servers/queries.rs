@@ -72,7 +72,7 @@ impl ServersQueries for Database {
                         )?,
                         download_quota_weekly_reset_weekday: {
                             let value = row.text("download_quota_weekly_reset_weekday")?;
-                            crate::servers::record::parse_quota_weekday(&value).ok_or(ServerChoiceFault::QuotaWeekday(value))?
+                            crate::bandwidth::Weekday::parse(&value).ok_or(ServerChoiceFault::QuotaWeekday(value))?
                         },
                         download_quota_monthly_reset_day: u8_from_i64(
                             row.i64("download_quota_monthly_reset_day")?,

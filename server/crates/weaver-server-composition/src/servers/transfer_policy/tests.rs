@@ -6,7 +6,7 @@ use crate::servers::persistence::ServersPersistenceQueries;
 use crate::servers::repository::ServersRepositoryQueries;
 use chrono::{Local, TimeZone};
 
-use weaver_server_net::bandwidth::QuotaWeekday;
+use weaver_server_net::bandwidth::Weekday;
 
 use super::*;
 
@@ -16,7 +16,7 @@ fn quota(period: ServerDownloadQuotaPeriod) -> ServerDownloadQuotaConfig {
         limit_bytes: 1_000,
         period,
         reset_time_minutes_local: 4 * 60,
-        weekly_reset_weekday: QuotaWeekday::Mon,
+        weekly_reset_weekday: Weekday::Mon,
         monthly_reset_day: 31,
     }
 }

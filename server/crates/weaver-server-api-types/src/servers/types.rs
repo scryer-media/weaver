@@ -6,12 +6,12 @@ use crate::resolve::routes::{
     policy_for, posting_policy_for, posting_route_for, posting_status_for, status_for,
 };
 use crate::resolve::servers::certificate_fingerprint;
+use crate::settings::types::WeekdayGql;
 use base64::Engine;
 use chrono::Local;
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
 use weaver_server_api_core::observability::spawn_blocking_db;
 use weaver_server_core::Database;
-use weaver_server_core::bandwidth::QuotaWeekday;
 use weaver_server_core::proxies::{Consumer, ProxiesPersistenceQueries};
 use weaver_server_core::servers::{
     DownloadLimitsFault, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
@@ -49,53 +49,13 @@ impl From<ServerDownloadQuotaPeriodGql> for ServerDownloadQuotaPeriod {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Enum)]
-pub enum ServerDownloadQuotaWeekdayGql {
-    #[default]
-    Mon,
-    Tue,
-    Wed,
-    Thu,
-    Fri,
-    Sat,
-    Sun,
-}
-
-impl From<QuotaWeekday> for ServerDownloadQuotaWeekdayGql {
-    fn from(value: QuotaWeekday) -> Self {
-        match value {
-            QuotaWeekday::Mon => Self::Mon,
-            QuotaWeekday::Tue => Self::Tue,
-            QuotaWeekday::Wed => Self::Wed,
-            QuotaWeekday::Thu => Self::Thu,
-            QuotaWeekday::Fri => Self::Fri,
-            QuotaWeekday::Sat => Self::Sat,
-            QuotaWeekday::Sun => Self::Sun,
-        }
-    }
-}
-
-impl From<ServerDownloadQuotaWeekdayGql> for QuotaWeekday {
-    fn from(value: ServerDownloadQuotaWeekdayGql) -> Self {
-        match value {
-            ServerDownloadQuotaWeekdayGql::Mon => Self::Mon,
-            ServerDownloadQuotaWeekdayGql::Tue => Self::Tue,
-            ServerDownloadQuotaWeekdayGql::Wed => Self::Wed,
-            ServerDownloadQuotaWeekdayGql::Thu => Self::Thu,
-            ServerDownloadQuotaWeekdayGql::Fri => Self::Fri,
-            ServerDownloadQuotaWeekdayGql::Sat => Self::Sat,
-            ServerDownloadQuotaWeekdayGql::Sun => Self::Sun,
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct ServerDownloadQuota {
     pub enabled: bool,
     pub limit_bytes: u64,
     pub period: ServerDownloadQuotaPeriodGql,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: ServerDownloadQuotaWeekdayGql,
+    pub weekly_reset_weekday: WeekdayGql,
     pub monthly_reset_day: u8,
     pub lifetime_bytes: u64,
     pub used_bytes: u64,
@@ -189,7 +149,7 @@ pub struct ServerDownloadQuotaInput {
     #[graphql(default = 0)]
     pub reset_time_minutes_local: u16,
     #[graphql(default)]
-    pub weekly_reset_weekday: ServerDownloadQuotaWeekdayGql,
+    pub weekly_reset_weekday: WeekdayGql,
     #[graphql(default = 1)]
     pub monthly_reset_day: u8,
 }
