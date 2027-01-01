@@ -229,10 +229,6 @@ impl SourceFiles for JobFolder {
     fn opened(&self, name: &Path) -> io::Result<Entry> {
         self.open(name)?.entry()
     }
-
-    fn local_path(&self, name: &Path) -> Option<PathBuf> {
-        self.place(name).local_path().map(Path::to_path_buf)
-    }
 }
 
 // Whether a share refused to open what is there for being a link or a
@@ -337,10 +333,6 @@ impl SourceFiles for StagingFolder {
 
     fn opened(&self, name: &Path) -> io::Result<Entry> {
         self.0.opened(name)
-    }
-
-    fn local_path(&self, name: &Path) -> Option<PathBuf> {
-        Some(self.path(name))
     }
 }
 

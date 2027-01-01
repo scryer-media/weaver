@@ -3564,6 +3564,67 @@ fn a_job_folder_a_link_has_replaced_is_not_read() {
     refused(&folder);
 }
 
+// A job's PAR3 set is made of the files below the folder it was planned in:
+// one a link has led elsewhere since, with the same names, lengths and change
+// times, is not read.
+#[cfg(unix)]
+#[test]
+fn a_par3_set_is_not_made_from_a_folder_a_link_has_replaced() {
+    use weaver_posting::recovery::{Par3Request, create_par3};
+    use weaver_posting::{
+        IdentityPlan, JobSeed, JobSettings, Obfuscation, PostCancel, Recovery, SourceFiles,
+        plan_job,
+    };
+
+    let root = temp();
+    let (job, away) = (root.path().join("job"), root.path().join("away"));
+    let changed = std::time::UNIX_EPOCH + Duration::from_secs(1_700_000_000);
+    for (folder, byte) in [(&job, 1u8), (&away, 2)] {
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        let file = folder.join("sub/a.bin");
+        std::fs::write(&file, vec![byte; 300_000]).unwrap();
+        let file = std::fs::File::options().write(true).open(&file).unwrap();
+        file.set_modified(changed).unwrap();
+    }
+    let identity = IdentityPlan {
+        seed: JobSeed([9; 32]),
+        obfuscation: Obfuscation::None,
+        from: "poster <poster@example.invalid>".into(),
+        domain: Some("example.invalid".into()),
+    };
+    let mut settings = JobSettings::new(identity, vec!["alt.binaries.test".into()], 0, 1);
+    settings.recovery = Recovery::Par3;
+    let source: Arc<dyn SourceFiles> = Arc::new(crate::sources::JobFolder::new(&job));
+    let plan = plan_job("set", source.as_ref(), &["sub".into()], settings).unwrap();
+    let staged = root.path().join("staging");
+    std::fs::create_dir(&staged).unwrap();
+    let staging = crate::sources::StagingFolder::new(&staged);
+    let create = || {
+        create_par3(
+            &plan.files,
+            &plan.empty_files,
+            &plan.empty_paths,
+            &plan.empty_dirs,
+            &Par3Request {
+                source: &source,
+                staging: &staging,
+                stem: "set",
+                shape: plan.par3.as_ref().unwrap(),
+                memory_limit: 64 << 20,
+                progress: None,
+            },
+            &PostCancel::new(),
+            &mut |_| {},
+        )
+    };
+    create().unwrap();
+    // Made again over the first, as a resumed job makes it.
+    create().unwrap();
+    std::fs::rename(job.join("sub"), job.join("old")).unwrap();
+    std::os::unix::fs::symlink(away.join("sub"), job.join("sub")).unwrap();
+    assert!(create().is_err());
+}
+
 // A job saved with a plan of format 3, before plans saved read paths, is
 // still run: each file is read from its name, to the NZB the same job gives
 // when it is saved now with its PAR2 files cut at the fixed article size, as
