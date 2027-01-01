@@ -11,7 +11,7 @@ use crate::{
     chunk_tracker::Moved,
     core::lengths::ValidPieceIndex,
     torrent_state::{
-        live::peer::pieces::{PeerPieces, Pieces},
+        live::peer::pieces::{Counting, PeerPieces},
         utils::{atomic_dec, atomic_inc},
     },
     type_aliases::BS,
@@ -24,16 +24,21 @@ use crate::{
 /// A bitfield that holds every piece is counted once, in `seeds`, not piece
 /// by piece: a seed joins and leaves at the cost of one count, and moves no
 /// piece in the picker's order (libtorrent `inc_refcount_all`,
-/// `dec_refcount_all`, `break_one_seed`). [`Pieces`] says which of the two
-/// a peer is.
+/// `dec_refcount_all`, `break_one_seed`). One that had every piece and lost
+/// some is counted once too, in `lacking`, and the pieces it lacks are taken
+/// off their counts: what it costs to count in or out is what it said it
+/// lost, never the torrent's pieces. [`Counting`] says which a peer is.
 ///
 /// Each change is also logged for the piece picker, which moves the pieces
 /// it names in its order at its next pick (libtorrent `inc_refcount` and
 /// `dec_refcount`). The log lock is a leaf: it is taken under a peer's entry
 /// and under the torrent's state lock, and nothing is taken under it.
 pub(crate) struct Availability {
+    // Short of a piece's count by `lacking`: below zero, wrapped, for a piece
+    // more peers of those lack than others have.
     counts: Box<[AtomicU32]>,
     seeds: AtomicU32,
+    lacking: AtomicU32,
     moved: Mutex<Moved>,
     // How many times a whole bitfield was counted piece by piece.
     #[cfg(test)]
@@ -45,6 +50,7 @@ impl Availability {
         Self {
             counts: (0..total_pieces).map(|_| AtomicU32::new(0)).collect(),
             seeds: AtomicU32::new(0),
+            lacking: AtomicU32::new(0),
             moved: Mutex::default(),
             #[cfg(test)]
             counted_whole: AtomicU32::new(0),
@@ -66,7 +72,18 @@ impl Availability {
     }
 
     fn counted(&self, piece: ValidPieceIndex) -> u32 {
-        self.counts[piece.get_usize()].load(Ordering::Relaxed)
+        self.sum(&self.counts[piece.get_usize()])
+    }
+
+    // A peer is counted in two places when it lacks pieces: a read between
+    // the two is never taken for more peers than there are.
+    fn sum(&self, count: &AtomicU32) -> u32 {
+        count
+            .load(Ordering::Relaxed)
+            .wrapping_add(self.lacking.load(Ordering::Relaxed))
+            .cast_signed()
+            .max(0)
+            .cast_unsigned()
     }
 
     fn seeds(&self) -> u32 {
@@ -77,10 +94,7 @@ impl Availability {
     #[cfg(test)]
     pub fn counts(&self) -> Vec<u32> {
         let seeds = self.seeds();
-        self.counts
-            .iter()
-            .map(|c| c.load(Ordering::Relaxed) + seeds)
-            .collect()
+        self.counts.iter().map(|c| self.sum(c) + seeds).collect()
     }
 
     /// The pieces whose count moved since the last call.
@@ -111,8 +125,8 @@ impl Availability {
     }
 
     /// A peer lost `piece`. `was_whole` is its bitfield, `piece` gone, when
-    /// that held every piece before: the peer is a seed no longer, and the
-    /// pieces it keeps are counted one by one.
+    /// that held every piece before: the peer is a seed no longer, and is
+    /// counted once as one that lacks `piece`.
     pub(super) fn peer_lost(&self, piece: usize, was_whole: Option<&BS>) {
         match was_whole {
             None => {
@@ -121,24 +135,34 @@ impl Availability {
             }
             Some(bitfield) => {
                 self.seed_leaves();
-                self.count(bitfield, atomic_inc);
+                atomic_inc(&self.lacking);
+                atomic_dec(&self.counts[piece]);
+                self.log(self.counts.len() - 1, bitfield.iter_ones());
             }
         }
     }
 
     pub(super) fn add(&self, pieces: &PeerPieces) {
-        match pieces.claim() {
-            Pieces::Untold | Pieces::Nothing => {}
-            Pieces::Everything => self.seed_joins(),
-            Pieces::Map(bytes) => self.count(BS::from_slice(bytes), atomic_inc),
+        match pieces.counting() {
+            Counting::Nothing => {}
+            Counting::Seed => self.seed_joins(),
+            Counting::Lacking { map, held } => {
+                atomic_inc(&self.lacking);
+                self.lacks(map, held, atomic_dec);
+            }
+            Counting::Each(map) => self.count(map, atomic_inc),
         }
     }
 
     pub(super) fn remove(&self, pieces: &PeerPieces) {
-        match pieces.claim() {
-            Pieces::Untold | Pieces::Nothing => {}
-            Pieces::Everything => self.seed_leaves(),
-            Pieces::Map(bytes) => self.count(BS::from_slice(bytes), atomic_dec),
+        match pieces.counting() {
+            Counting::Nothing => {}
+            Counting::Seed => self.seed_leaves(),
+            Counting::Lacking { map, held } => {
+                atomic_dec(&self.lacking);
+                self.lacks(map, held, atomic_inc);
+            }
+            Counting::Each(map) => self.count(map, atomic_dec),
         }
     }
 
@@ -162,6 +186,15 @@ impl Availability {
             pieces: Vec::new(),
             all: true,
         };
+    }
+
+    // Moves the count of each piece `map` lacks by `step`, and logs the
+    // `held` it has, whose counts `lacking` moved.
+    fn lacks(&self, map: &BS, held: usize, step: fn(&AtomicU32) -> u32) {
+        for piece in map[..self.counts.len()].iter_zeros() {
+            step(&self.counts[piece]);
+        }
+        self.log(held, map.iter_ones());
     }
 
     // Moves the count of each piece `bitfield` holds by `step`, and logs them.

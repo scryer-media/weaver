@@ -21,7 +21,8 @@ pub(crate) enum Pieces<M> {
     Nothing,
     /// Counted once by the availability, as a seed.
     Everything,
-    /// Counted piece by piece.
+    /// Counted piece by piece, or by the pieces it lacks when it had every
+    /// one ([`Counting`]).
     Map(M),
 }
 
@@ -58,9 +59,7 @@ struct Counted {
     held: usize,
     // How many of them are everything: the torrent's total, or more than
     // there are for a peer that had every piece and lost one. That one stays
-    // mapped, and counted piece by piece, if the piece comes back, or a peer
-    // that names one piece as lost and had in turn would have every piece
-    // counted each time.
+    // mapped, and counted by the pieces it lacks, if the piece comes back.
     whole: usize,
 }
 
@@ -79,6 +78,19 @@ impl PieceMap {
     fn bits_mut(&mut self) -> &mut BS {
         BS::from_slice_mut(&mut self.0)
     }
+}
+
+/// How the availability counts a peer's pieces.
+pub(crate) enum Counting<'a> {
+    /// It has none.
+    Nothing,
+    /// Once, as one that has every piece.
+    Seed,
+    /// Once, as one that has every piece but those its map lacks: it had
+    /// every one and lost some, `held` of them left.
+    Lacking { map: &'a BS, held: usize },
+    /// Piece by piece.
+    Each(&'a BS),
 }
 
 /// What a HAVE changed.
@@ -146,6 +158,22 @@ impl PeerPieces {
             Pieces::Nothing => Pieces::Nothing,
             Pieces::Everything => Pieces::Everything,
             Pieces::Map(_) => Pieces::Map(self.bytes()),
+        }
+    }
+
+    /// How the availability counts what the peer has.
+    pub fn counting(&self) -> Counting<'_> {
+        match self.told {
+            Pieces::Untold | Pieces::Nothing => Counting::Nothing,
+            Pieces::Everything => Counting::Seed,
+            Pieces::Map(Counted {
+                held,
+                whole: NEVER_WHOLE,
+            }) => Counting::Lacking {
+                map: BS::from_slice(self.bytes()),
+                held,
+            },
+            Pieces::Map(_) => Counting::Each(BS::from_slice(self.bytes())),
         }
     }
 

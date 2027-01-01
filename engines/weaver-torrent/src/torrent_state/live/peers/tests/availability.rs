@@ -271,11 +271,11 @@ fn a_seed_counts_once_and_a_dont_have_breaks_it_into_pieces() {
     assert_eq!(ranked(&peers), [1, 1, 2, 0, 1, 1, 1, 1]);
 }
 
-// A peer that names one piece as lost and had in turn: its pieces are counted
-// one by one once, when it stops being a seed, and every count stays right
-// through each turn and when it leaves.
+// A peer that names one piece as lost and had in turn: the pieces it keeps are
+// never counted one by one, and every count stays right through each turn and
+// when it leaves.
 #[test]
-fn a_piece_lost_and_had_in_turn_counts_the_others_once() {
+fn a_piece_lost_and_had_in_turn_counts_no_other() {
     let peers = make_peer_states();
     let total = u32::try_from(TOTAL_PIECES).unwrap();
     let counted = || {
@@ -298,9 +298,52 @@ fn a_piece_lost_and_had_in_turn_counts_the_others_once() {
         );
         assert_eq!(availability(&peers), [2; TOTAL_PIECES]);
     }
-    assert_eq!(counted() - before, 1);
+    assert_eq!(counted(), before);
     peers.drop_peer(a.into()).unwrap();
     assert_eq!(availability(&peers), [1; TOTAL_PIECES]);
+}
+
+// A peer that says it has every piece and then that it lost one, over and over,
+// with or without saying it has none between: no turn counts the pieces it
+// keeps one by one, every count and the order the picker reads stay right, for
+// a piece no one else has too, and nothing of it is left when it goes.
+#[test]
+fn every_piece_claimed_and_one_lost_in_turn_counts_no_other() {
+    let peers = make_peer_states();
+    let total = u32::try_from(TOTAL_PIECES).unwrap();
+    let counted = || {
+        peers
+            .availability
+            .counted_whole
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let ranked = || -> Vec<u32> {
+        (0..total)
+            .map(|i| peers.availability.ranked(piece(total, i)))
+            .collect()
+    };
+    let (a, _rx_a) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (b, _rx_b) = add_live_peer(&peers, "127.0.0.2:1235");
+    peers.update_bitfield(b.into(), bitfield_of(&[2])).unwrap();
+    let before = counted();
+    for turn in 0..50 {
+        if turn % 2 == 1 {
+            peers.has_all_or_none(a.into(), false).unwrap();
+            assert_eq!(availability(&peers), [0, 0, 1, 0, 0, 0, 0, 0]);
+        }
+        peers.has_all_or_none(a.into(), true).unwrap();
+        assert_eq!(availability(&peers), [1, 1, 2, 1, 1, 1, 1, 1]);
+        assert_eq!(live_seeders(&peers), (1, 1));
+        peers.peer_lost(a.into(), piece(total, 2)).unwrap();
+        peers.peer_lost(a.into(), piece(total, 5)).unwrap();
+        assert_eq!(availability(&peers), [1, 1, 1, 1, 1, 0, 1, 1]);
+        assert_eq!(ranked(), availability(&peers));
+        assert_eq!(live_seeders(&peers), (0, 0));
+    }
+    assert_eq!(counted(), before);
+    peers.drop_peer(a.into()).unwrap();
+    assert_eq!(availability(&peers), [0, 0, 1, 0, 0, 0, 0, 0]);
+    assert_eq!(ranked(), availability(&peers));
 }
 
 // A peer that says it has every piece, then none, over and over has no map
