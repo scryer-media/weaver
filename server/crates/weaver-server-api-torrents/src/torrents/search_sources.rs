@@ -488,7 +488,9 @@ fn prepare(
 }
 
 // Saves `input` as a new source, or over the one of `id`. Where a named secret
-// is sent is changed only by who may change secrets.
+// is sent is changed only by who may change secrets. No other save runs from the
+// read of the saved source to the write over it, so what was judged against is
+// what is replaced, and the route is the one its host was held to.
 async fn save(
     ctx: &Context<'_>,
     id: Option<u32>,
@@ -496,8 +498,9 @@ async fn save(
 ) -> Result<CrossSeedSearchSourceGql> {
     require_search_sources(ctx).await?;
     let db = ctx.data::<Database>()?.clone();
+    let runtime = weaver_server_api_shared::routes::runtime(ctx)?;
+    let guard = runtime.mutations.lock().await;
     let on_i2p = {
-        let runtime = weaver_server_api_shared::routes::runtime(ctx)?;
         let policy = runtime.policy(Consumer::CrossSeedSearch);
         runtime.network.policy_ends_in_i2p(&policy)
     };
@@ -542,6 +545,7 @@ async fn save(
         |error| error,
     )
     .await?;
+    drop(guard);
     ctx.data::<RssService>()?.search_changed();
     Ok(saved)
 }
