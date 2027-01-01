@@ -34,6 +34,29 @@ use crate::proxies::{
 use std::sync::Arc;
 use std::time::Duration;
 
+// The words one field of a provider's list takes that Weaver reads, each
+// once. A word not listed, and a field left out, is `Other`.
+macro_rules! provider_words {
+    ($name:ident { $($word:ident => $said:literal,)* }) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+        #[serde(from = "String")]
+        enum $name {
+            $($word,)*
+            #[default]
+            Other,
+        }
+        impl From<String> for $name {
+            fn from(word: String) -> Self {
+                match word.as_str() {
+                    $($said => Self::$word,)*
+                    _ => Self::Other,
+                }
+            }
+        }
+    };
+}
+pub(crate) use provider_words;
+
 // What a provider's sign-in is handed. Every field is the operator's own,
 // typed for this one attempt: none is stored or logged.
 #[derive(Clone, Default)]

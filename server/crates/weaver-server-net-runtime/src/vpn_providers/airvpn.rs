@@ -56,6 +56,8 @@ struct Status {
     servers: Vec<Server>,
 }
 
+super::provider_words! { Health { Ok => "ok", } }
+
 #[derive(Deserialize)]
 struct Server {
     #[serde(default)]
@@ -73,7 +75,7 @@ struct Server {
     #[serde(default)]
     ip_v6_in1: String,
     #[serde(default)]
-    health: String,
+    health: Health,
 }
 
 pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
@@ -81,7 +83,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
     let servers = status
         .servers
         .into_iter()
-        .filter(|server| server.health == "ok")
+        .filter(|server| server.health == Health::Ok)
         .map(|server| {
             let code = bounded(&server.country_code);
             let mut row = base_server(&format!("{code}.vpn.airdns.org"), PUBLIC_KEY);

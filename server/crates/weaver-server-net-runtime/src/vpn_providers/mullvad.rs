@@ -49,6 +49,8 @@ impl VpnProvider for Mullvad {
     }
 }
 
+super::provider_words! { RelayKind { WireGuard => "wireguard", } }
+
 #[derive(Deserialize)]
 struct Relay {
     #[serde(default)]
@@ -68,7 +70,7 @@ struct Relay {
     #[serde(default)]
     ipv6_addr_in: String,
     #[serde(default, rename = "type")]
-    kind: String,
+    kind: RelayKind,
     #[serde(default)]
     pubkey: String,
 }
@@ -78,7 +80,7 @@ pub fn parse(body: &[u8]) -> Result<Vec<ProviderServer>, VpnProviderRefusal> {
     let codes = CountryCodes::new();
     let servers = relays
         .into_iter()
-        .filter(|relay| relay.active && relay.kind == "wireguard")
+        .filter(|relay| relay.active && relay.kind == RelayKind::WireGuard)
         .map(|relay| {
             let mut row = base_server(&relay.hostname, &relay.pubkey);
             row.entry_ipv4 = relay.ipv4_addr_in.parse().ok();
