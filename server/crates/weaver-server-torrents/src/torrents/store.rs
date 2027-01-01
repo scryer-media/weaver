@@ -511,9 +511,12 @@ impl TorrentStore {
     // The only files written here are those the side store's head names
     // and `ignored` does not: their shares of the pieces kept are copied
     // out to them. Nothing reads or writes the store before it is made, so
-    // that copy comes before all else, as a change of levels's does.
+    // that copy comes before all else, as a change of levels's does. While
+    // the folder leads elsewhere nothing is copied: the files the head names
+    // stay set aside, for a change of levels to copy out once a recheck has
+    // followed the folder.
     pub(crate) fn with_side(mut self, side: Location, ignored: &[bool]) -> io::Result<Self> {
-        let aside: Vec<bool> = self
+        let mut aside: Vec<bool> = self
             .layout
             .files()
             .enumerate()
@@ -525,6 +528,11 @@ impl TorrentStore {
             // files' shares were there alone: the store vouches for no
             // piece it had, and every piece is checked again.
             self.check_every_piece();
+        }
+        if self.folder_changed() {
+            for (file, aside) in aside.iter_mut().enumerate() {
+                *aside |= opened.recorded(file);
+            }
         }
         let checking = self.have().unchecked.any();
         // The files the copies out are written to are its own first.
@@ -542,14 +550,8 @@ impl TorrentStore {
         if !written.is_empty() {
             // A share of a file another torrent lists is not copied to it:
             // its piece is had no longer, and the torrent stops as it is
-            // fetched or checked again. Nor is any copied to a folder that
-            // leads elsewhere by now.
-            let elsewhere = self.folder_changed();
-            let listed = if elsewhere {
-                Arc::default()
-            } else {
-                self.look()?
-            };
+            // fetched or checked again.
+            let listed = self.look()?;
             let refused: Vec<u32> = opened
                 .pieces()
                 .into_iter()
@@ -557,7 +559,7 @@ impl TorrentStore {
                     self.layout.spans(*piece).iter().any(|span| {
                         opened.recorded(span.file)
                             && !aside[span.file]
-                            && (elsewhere || listed.by.contains_key(&span.file))
+                            && listed.by.contains_key(&span.file)
                     })
                 })
                 .collect();

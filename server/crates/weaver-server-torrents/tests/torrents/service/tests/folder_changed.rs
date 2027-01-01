@@ -865,3 +865,23 @@ async fn a_held_torrent_is_removed_with_a_copy_waiting() {
         assert!(!dir.join("side/side/b.bin").exists());
     }
 }
+
+// So does one wanted again and then started again while still held: the start
+// neither copies its share to the folder that is there now nor lets go of it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_copy_waiting_for_the_recheck_waits_through_a_start() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (job_id, first, second) = held_with_one_aside(&rig).await;
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Normal)])
+        .await
+        .unwrap();
+    waits_for_its_copy(&rig.service, job_id, [&first, &second]).await;
+
+    let again = stopped(&rig).await;
+    reopen(&again).await;
+    waits_for_its_copy(&again, job_id, [&first, &second]).await;
+    copied_after_a_recheck(&again, &rig.db, job_id, [&first, &second]).await;
+    again.stop().await;
+}
