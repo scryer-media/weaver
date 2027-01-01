@@ -807,6 +807,30 @@ mod tests {
         .await;
     }
 
+    // 0213: a failed upgrade run stored without its cause takes the one its
+    // text says.
+    #[tokio::test]
+    async fn postgres_0213_a_failed_upgrade_takes_its_cause_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::upgrade_run_failure_v213::{
+            RUNS, held, the_run_has_the_cause,
+        };
+
+        for (status, error, cause) in RUNS {
+            in_scoped_schema(|pool| async move {
+                upgrade_from(&pool, 212, |pool| async move {
+                    sqlx::raw_sql(AssertSqlSafe(held(status, error)))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                the_run_has_the_cause(&StoreDatastore::Postgres { pool }, cause).await;
+            })
+            .await;
+        }
+    }
+
     // 0200: a tracker rule's client is one a torrent may go as.
     #[tokio::test]
     async fn postgres_0200_rewrites_a_rules_client_when_configured() {

@@ -18,7 +18,8 @@ mod service;
 pub(crate) mod trust;
 
 pub use error::{
-    ApplicationUpgradeError, ApplicationUpgradeResult, map_updater_error, to_updater_error,
+    ApplicationUpgradeError, ApplicationUpgradeFailure, ApplicationUpgradeResult,
+    map_updater_error, to_updater_error,
 };
 pub use phase::ApplicationUpgradePhase;
 pub use product::{

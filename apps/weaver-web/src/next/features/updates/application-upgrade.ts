@@ -84,6 +84,7 @@ export interface ApplicationUpgradeRun {
   targetTag: string;
   fromVersion: string;
   error: string | null;
+  failure: ApplicationUpgradeFailure | null;
   startedAtEpochMs: number;
   completedAtEpochMs: number | null;
 }
@@ -141,17 +142,18 @@ export function installableUpgrade(
 
 /** Temporary release-host failures have a retry message; other failures keep their details. */
 export function upgradeFailureKey(
-  error: string | null,
+  failure: ApplicationUpgradeFailure | null,
 ): "applicationUpgrade.githubUnavailable" | "applicationUpgrade.failed" {
-  const unavailable =
-    error !== null &&
-    /HTTP status server error \(5\d{2}\b/.test(error) &&
-    /https:\/\/(?:github\.com|api\.github\.com|(?:release-assets|github-releases)\.githubusercontent\.com)[/)]/.test(
-      error,
-    );
-  return unavailable
-    ? "applicationUpgrade.githubUnavailable"
-    : "applicationUpgrade.failed";
+  switch (failure) {
+    case "RELEASE_HOST_UNAVAILABLE":
+      return "applicationUpgrade.githubUnavailable";
+    case "UNEXPECTED_BOOT":
+    case "REBOOT_DID_NOT_INSTALL":
+    case "REBOOT_WAIT_EXPIRED":
+    case "OTHER":
+    case null:
+      return "applicationUpgrade.failed";
+  }
 }
 
 /** How far the download has got, or `undefined` while no size is known yet. */

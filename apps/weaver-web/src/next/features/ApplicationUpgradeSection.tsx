@@ -73,7 +73,7 @@ export function ApplicationUpgradeSection() {
 
       {!status.activeRun && run?.status === "FAILED" ? (
         <div role="alert" className={`${row} text-wv-error`}>
-          {t(upgradeFailureKey(run.error), {
+          {t(upgradeFailureKey(run.failure), {
             version: run.targetVersion,
             error: run.error ?? "",
           })}

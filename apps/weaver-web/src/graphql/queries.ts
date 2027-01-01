@@ -420,6 +420,7 @@ const APPLICATION_UPGRADE_FIELDS = `
     targetTag
     fromVersion
     error
+    failure
     startedAtEpochMs
     completedAtEpochMs
   }
@@ -433,6 +434,7 @@ const APPLICATION_UPGRADE_FIELDS = `
     targetTag
     fromVersion
     error
+    failure
     startedAtEpochMs
     completedAtEpochMs
   }
@@ -467,6 +469,7 @@ export const START_APPLICATION_UPGRADE_MUTATION = gql`
         targetTag
         fromVersion
         error
+        failure
         startedAtEpochMs
         completedAtEpochMs
       }

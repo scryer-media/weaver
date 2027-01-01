@@ -113,7 +113,10 @@ fn map_application_upgrade_error(
     match error {
         ApplicationUpgradeError::Validation(_) => graphql_error(RefusalCode::InvalidInput, message),
         ApplicationUpgradeError::NotFound(_) => graphql_error(RefusalCode::NotFound, message),
-        ApplicationUpgradeError::Repository(_) => graphql_error(RefusalCode::Internal, message),
+        ApplicationUpgradeError::Repository(_)
+        | ApplicationUpgradeError::ReleaseHostUnavailable(_) => {
+            graphql_error(RefusalCode::Internal, message)
+        }
     }
 }
 

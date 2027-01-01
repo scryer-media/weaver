@@ -1205,6 +1205,37 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRunStatus>
     }
 }
 
+/// Why an upgrade attempt failed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
+#[graphql(name = "ApplicationUpgradeFailure")]
+pub enum ApplicationUpgradeFailureValue {
+    /// The host the releases are on answered with a server error.
+    ReleaseHostUnavailable,
+    /// The boot after it was not the version it installed.
+    UnexpectedBoot,
+    /// Windows restarted, and the previous version still runs.
+    RebootDidNotInstall,
+    /// No Windows restart finished it in the time it may wait for one.
+    RebootWaitExpired,
+    /// Anything else, which `error` words.
+    Other,
+}
+
+impl From<weaver_server_core::application_upgrade::ApplicationUpgradeFailure>
+    for ApplicationUpgradeFailureValue
+{
+    fn from(value: weaver_server_core::application_upgrade::ApplicationUpgradeFailure) -> Self {
+        use weaver_server_core::application_upgrade::ApplicationUpgradeFailure;
+        match value {
+            ApplicationUpgradeFailure::ReleaseHostUnavailable => Self::ReleaseHostUnavailable,
+            ApplicationUpgradeFailure::UnexpectedBoot => Self::UnexpectedBoot,
+            ApplicationUpgradeFailure::RebootDidNotInstall => Self::RebootDidNotInstall,
+            ApplicationUpgradeFailure::RebootWaitExpired => Self::RebootWaitExpired,
+            ApplicationUpgradeFailure::Other => Self::Other,
+        }
+    }
+}
+
 /// One upgrade attempt, as the UI follows it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
 pub struct ApplicationUpgradeRunPayload {
@@ -1218,6 +1249,10 @@ pub struct ApplicationUpgradeRunPayload {
     pub target_tag: String,
     pub from_version: String,
     pub error: Option<String>,
+    /// Why it failed; null for a run that did not, or for a cause this version
+    /// does not know.
+    #[serde(default)]
+    pub failure: Option<ApplicationUpgradeFailureValue>,
     pub started_at_epoch_ms: i64,
     pub completed_at_epoch_ms: Option<i64>,
     /// Where the Windows installer wrote its verbose log for this run, once it
@@ -1239,6 +1274,10 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRun>
             target_tag: value.target_tag,
             from_version: value.from_version,
             error: value.error,
+            failure: value
+                .failure
+                .and_then(|failure| failure.known())
+                .map(Into::into),
             started_at_epoch_ms: value.started_at_epoch_ms,
             completed_at_epoch_ms: value.completed_at_epoch_ms,
             installer_log_path: value.installer_log_path,

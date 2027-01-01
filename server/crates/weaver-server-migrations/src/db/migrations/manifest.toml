@@ -3380,3 +3380,20 @@ kind = "sql"
 file = "migrations/0212_i2p_site_icons/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 213
+description = "The cause of an application upgrade that failed before its cause was stored"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0213_upgrade_run_failure/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0213_upgrade_run_failure/postgres.sql"
+engine = "postgres"
+scope = "all"

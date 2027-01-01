@@ -27,6 +27,7 @@ function run(
     targetTag: "weaver-v9.8.7",
     fromVersion: "9.8.6",
     error: null,
+    failure: null,
     startedAtEpochMs: 0,
     completedAtEpochMs: null,
     ...overrides,
@@ -67,16 +68,14 @@ test("a release host that is down explains that the update can be tried again la
 });
 
 test("other upgrade failures keep their specific explanation", () => {
-  for (const error of [
+  for (const failure of [
     null,
-    "signature verification failed",
-    "not enough disk space",
-    "failed to fetch v2 upgrade manifest: HTTP status client error (404 Not Found) (https://github.com/releases/manifest.json)",
-    "failed to fetch v2 upgrade manifest: HTTP status client error (429 Too Many Requests) (https://github.com/releases/manifest.json)",
-    "HTTP status server error (504 Gateway Timeout) (https://example.invalid/manifest.json)",
-    "HTTP status server error (504 Gateway Timeout) (https://github.com.example.invalid/manifest.json)",
-  ]) {
-    assert.equal(upgradeFailureKey(error), "applicationUpgrade.failed");
+    "UNEXPECTED_BOOT",
+    "REBOOT_DID_NOT_INSTALL",
+    "REBOOT_WAIT_EXPIRED",
+    "OTHER",
+  ] as const) {
+    assert.equal(upgradeFailureKey(failure), "applicationUpgrade.failed");
   }
 });
 
