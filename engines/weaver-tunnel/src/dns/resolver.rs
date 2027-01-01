@@ -55,11 +55,22 @@ impl Resolver for ExitResolver {
 // asked.
 pub(crate) struct Refusing<'a>(pub(crate) &'a crate::pipe::NamesRefused);
 
+// A name no one was asked for, and why.
+#[derive(Debug, thiserror::Error)]
+#[error("{host}: {refused}")]
+struct NameRefused {
+    host: String,
+    refused: crate::pipe::NamesRefused,
+}
+
 impl Resolver for Refusing<'_> {
     fn refuse(&self, host: &str) -> Result<(), DialError> {
-        let said = format!("{}: {}", crate::i2p::shown(host), self.0);
-        record::failed(host, LookupFailure::Other, || said.clone());
-        Err(DialError::Destination(io::Error::other(said)))
+        let refused = NameRefused {
+            host: crate::i2p::shown(host),
+            refused: self.0.clone(),
+        };
+        record::failed(host, LookupFailure::Other, || refused.to_string());
+        Err(DialError::Destination(io::Error::other(refused)))
     }
 
     fn asker(&self, _proxy: u32) -> Asker {
