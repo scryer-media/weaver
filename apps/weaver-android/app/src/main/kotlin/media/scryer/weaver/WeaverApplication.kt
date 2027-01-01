@@ -8,6 +8,7 @@ import android.app.UiModeManager
 import android.content.Context
 import android.content.pm.PackageManager
 import android.content.res.Configuration
+import media.scryer.weaver.core.InboundReads
 import media.scryer.weaver.server.AppSettings
 import media.scryer.weaver.server.Notifications
 import media.scryer.weaver.server.ServerModel
@@ -18,6 +19,9 @@ class WeaverApplication : Application() {
         private set
     lateinit var settings: AppSettings
         private set
+
+    /** One for the app, so an activity created anew does not start another beside a read that never ends. */
+    val inboundReads = InboundReads()
 
     /** Android TV and Google TV: D-pad first, no browser. */
     var isTv: Boolean = false
