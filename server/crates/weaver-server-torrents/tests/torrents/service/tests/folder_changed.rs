@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
 use crate::torrents::service::cause::InvalidCause;
@@ -583,9 +584,12 @@ async fn unpacked_files_wait_for_the_recheck_of_an_exchanged_folder() {
     .await;
     let (first, second) = places.unwrap();
     held(&rig.service, job_id).await;
-    for dir in [&first, &second] {
-        assert_eq!(names_in(&dir.join("set")), ["set.rar"]);
-    }
+    // The torrent's own has its marker beside it.
+    assert_eq!(
+        names_in(&first.join("set")),
+        [".weaver-output-dir", "set.rar"]
+    );
+    assert_eq!(names_in(&second.join("set")), ["set.rar"]);
     assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
 
     rig.service.recheck(job_id).await.unwrap();
@@ -620,14 +624,18 @@ async fn a_landing_from_an_exchanged_folder_waits_for_the_recheck() {
     fetch_pieces(&rig.service, job_id, &WHOLE, None, |torrent| {
         let store = torrent.store.as_ref().unwrap();
         assert!(store.files().dir().lies_in(&Location::local(&incomplete)));
-        places = Some(exchanged(rig.dir.path(), &[("set/set/a.bin", &WHOLE)]));
+        let at = PathBuf::from(store.files().dir().to_string())
+            .join(store.files().names()[0].as_ref().unwrap());
+        let at = at.strip_prefix(&incomplete).unwrap().to_owned();
+        let (first, second) = exchanged(rig.dir.path(), &[(at.to_str().unwrap(), &WHOLE)]);
+        places = Some([first, second].map(|dir| dir.join(&at)));
         store.files().release();
     })
     .await;
-    let (first, second) = places.unwrap();
+    let [first, second] = places.unwrap();
     held(&rig.service, job_id).await;
-    for dir in [&first, &second] {
-        assert_eq!(std::fs::read(dir.join("set/set/a.bin")).unwrap(), WHOLE);
+    for file in [&first, &second] {
+        assert_eq!(std::fs::read(file).unwrap(), WHOLE);
     }
     assert!(!done.join("set").exists());
 
@@ -641,8 +649,8 @@ async fn a_landing_from_an_exchanged_folder_waits_for_the_recheck() {
     })
     .await;
     assert_eq!(std::fs::read(done.join("set/set/a.bin")).unwrap(), WHOLE);
-    assert!(!second.join("set/set/a.bin").exists());
-    assert!(first.join("set/set/a.bin").exists());
+    assert!(!second.exists());
+    assert!(first.exists());
     assert!(!says_changed(&rig.service.torrent(job_id).await.unwrap()));
     rig.service.stop().await;
 }
@@ -896,7 +904,10 @@ async fn a_torrent_removed_before_its_folder_is_recorded_leaves_it_in_history() 
     for (name, seed) in [("one", 1), ("two", 2), ("three", 3)] {
         jobs.push(with_every_piece_of(&rig, name, seed).await.0);
     }
+    // As each row is until the first tick after its folder is found.
     for job_id in &jobs {
+        recorded(&rig.service, &rig.db, *job_id).await;
+        rig.db.record_torrent_recheck(*job_id, None).unwrap();
         assert_eq!(leads(&rig.db, *job_id), None);
     }
     rig.service.remove(jobs[0], false).await.unwrap();
