@@ -133,7 +133,7 @@ async fn run_postgres_rust_hook(
         stored_forms_v200::HOOK_ID => {
             stored_forms_v200::store_one_form(
                 &mut SqlConn::Postgres(tx),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .await
         }

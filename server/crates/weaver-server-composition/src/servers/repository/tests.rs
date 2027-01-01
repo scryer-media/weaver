@@ -112,9 +112,9 @@ fn replacing_servers_deletes_the_removed_servers_routes() {
 fn usage_roundtrip_reset_and_delete_cascade() {
     let db = Database::open_in_memory().unwrap();
     db.insert_server(&server(7)).unwrap();
-    let start = DateTime::from_timestamp(1_700_000_000, 0).unwrap();
-    let end = DateTime::from_timestamp(1_700_086_400, 0).unwrap();
-    let updated_at = DateTime::from_timestamp(1_700_000_123, 0).unwrap();
+    let start = Timestamp::from_second(1_700_000_000).unwrap();
+    let end = Timestamp::from_second(1_700_086_400).unwrap();
+    let updated_at = Timestamp::from_second(1_700_000_123).unwrap();
     let usage = ServerDownloadUsage {
         server_id: 7,
         lifetime_bytes: 5_000,

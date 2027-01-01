@@ -183,7 +183,7 @@ impl JobsQuery {
             ),
             items,
             latest_cursor,
-            generated_at: chrono::Utc::now(),
+            generated_at: jiff::Timestamp::now(),
         })
     }
     /// Current global queue state facade.

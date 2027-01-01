@@ -26,7 +26,9 @@ use axum::extract::{ConnectInfo, Extension, FromRequest, Multipart, Query, Reque
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::any;
+use jiff::Timestamp;
 use weaver_json::{Map, Value, json};
+use weaver_server_core::date_text::rfc2822;
 
 use weaver_server_core::auth::{
     ApiKeyCache, CallerScope, LoginAuthCache, generate_api_key, hash_api_key,
@@ -108,6 +110,14 @@ const SESSION_CAP: usize = 1024;
 const ETA_UNKNOWN: u64 = 8_640_000;
 // `app/version`: qBittorrent 5.3.0's own string, whose WebAPI is 2.16.2.
 const QBT_VERSION: &str = "v5.3.0";
+
+// A feed article's date as qBittorrent writes it; empty for a second no date is for.
+fn article_date(seconds: i64) -> String {
+    Timestamp::from_second(seconds)
+        .ok()
+        .and_then(rfc2822)
+        .unwrap_or_default()
+}
 
 #[derive(Clone)]
 pub(super) struct TorrentFacadeContext {
@@ -6561,11 +6571,7 @@ async fn rss_items(ctx: &TorrentFacadeContext, with_data: bool, scope: CallerSco
             let articles: Vec<Value> = seen
                 .iter()
                 .map(|article| {
-                    let date = chrono::DateTime::from_timestamp(
-                        article.published_at.unwrap_or(article.seen_at),
-                        0,
-                    )
-                    .map_or_default(|date| date.to_rfc2822());
+                    let date = article_date(article.published_at.unwrap_or(article.seen_at));
                     let url = match &article.item_url {
                         Some(url) if scope.is_admin() => url.clone(),
                         Some(url) => redacted_article_link(url),

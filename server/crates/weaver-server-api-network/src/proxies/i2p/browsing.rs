@@ -5,8 +5,8 @@
 //! give, and the address book.
 
 use super::*;
-use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
+use jiff::Timestamp;
 use std::num::NonZeroU16;
 use weaver_server_api_shared::torrents::left_out;
 use weaver_server_core::auth::{hash_api_key, new_browsing_password, new_browsing_username};
@@ -133,7 +133,7 @@ pub(super) struct I2pAddressBookPage {
     next_after: Option<String>,
     /// The release held. Null while there is none.
     release: Option<u32>,
-    fetched_at: Option<DateTime<Utc>>,
+    fetched_at: Option<Timestamp>,
     /// Whether an update that was asked for has not ended yet.
     updating: bool,
     /// Why the last update gave no book. Null once one succeeds.
@@ -544,7 +544,7 @@ pub(super) async fn book(
         release: held.map(|held| held.release.get()),
         fetched_at: held.and_then(|held| {
             let seconds = i64::try_from(held.fetched_at.0).ok()?;
-            DateTime::from_timestamp(seconds, 0)
+            Timestamp::from_second(seconds).ok()
         }),
         updating: network.i2p_browsing().book_updating(),
         update_failure: network.i2p_browsing().book_failure().map(Into::into),

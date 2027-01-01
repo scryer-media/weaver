@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use chrono::{DateTime, Utc};
 use graphql_turbo::SimpleObject;
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use weaver_server_api_core::refusal_code::RefusalWord;
 use weaver_server_api_core::release_display::release_display_info;
@@ -44,7 +44,8 @@ pub struct QueueSnapshot {
     pub metrics: Metrics,
     pub global_state: GlobalQueueState,
     pub latest_cursor: String,
-    pub generated_at: DateTime<Utc>,
+    #[serde(with = "weaver_server_core::date_text::stored")]
+    pub generated_at: Timestamp,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
@@ -70,7 +71,8 @@ pub struct QueuePage {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, SimpleObject)]
 pub struct QueueEvent {
     pub cursor: String,
-    pub occurred_at: DateTime<Utc>,
+    #[serde(with = "weaver_server_core::date_text::stored")]
+    pub occurred_at: Timestamp,
     pub kind: QueueEventKind,
     pub item_id: Option<u64>,
     pub item: Option<QueueItem>,

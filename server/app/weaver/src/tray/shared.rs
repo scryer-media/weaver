@@ -958,7 +958,12 @@ fn describe_exit(status: ExitStatus) -> String {
 }
 
 fn wrapper_timestamp() -> String {
-    chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, true)
+    wrapper_stamp(&weaver_server_core::local_zone::now())
+}
+
+fn wrapper_stamp(now: &jiff::ZonedDateTime) -> String {
+    use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339_zoned};
+    rfc3339_zoned(now, Fraction::Millis, UtcMark::Z)
 }
 
 fn parse_setup_code_line(line: &str) -> Option<String> {
@@ -1596,6 +1601,18 @@ mod tests {
     // The Windows installer cannot read the constant, so its own wait for the
     // old processes is held to it here.
     #[cfg(any(unix, windows))]
+    #[test]
+    fn a_wrapper_line_is_stamped_in_milliseconds_with_its_offset() {
+        let at = jiff::Timestamp::new(1_767_323_045, 678_900_000).unwrap();
+        for (hours, expected) in [
+            (0, "2026-01-02T03:04:05.678Z"),
+            (-7, "2026-01-01T20:04:05.678-07:00"),
+        ] {
+            let now = at.to_zoned_datetime(jiff::tz::offset(hours).to_time_zone());
+            assert_eq!(super::wrapper_stamp(&now), expected);
+        }
+    }
+
     #[test]
     fn the_installer_waits_as_long_as_the_tray_before_it_kills() {
         let installer = include_str!("../../../../../packaging/windows/weaver.wxs");

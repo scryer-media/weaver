@@ -72,6 +72,7 @@ use serde::Serialize;
 
 use weaver_server_api::WeaverSchema;
 use weaver_server_core::closed_words::{closed_words, serialize_as_word};
+use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_core::operations::disk::{OnDemandSpace, Reach, StorageCapacity};
 use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
@@ -264,7 +265,7 @@ pub(super) async fn diagnostics_package_handler(
         Err(refusal) => return *refusal,
     };
 
-    let generated_at_utc = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let generated_at_utc = rfc3339(jiff::Timestamp::now(), Fraction::Seconds, UtcMark::Z);
     let filename = archive::archive_filename(&generated_at_utc);
 
     let (components, sanitized) = collect_components(

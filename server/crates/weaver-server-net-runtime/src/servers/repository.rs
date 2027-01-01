@@ -4,7 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use weaver_server_db::persistence::WriteLabel;
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 
 use crate::servers::ServerDownloadUsage;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
@@ -134,7 +134,7 @@ impl ServersRepositoryQueries for SqlDatabase {
         server_id: u32,
     ) -> Result<ServerDownloadUsage, StateError> {
         let datastore = self.datastore();
-        let updated_at = Utc::now().timestamp();
+        let updated_at = Timestamp::now().as_second();
         self.run_sql_blocking(async move {
             SqlRuntime::execute(
                 datastore.write_exec(),
@@ -378,9 +378,9 @@ fn server_download_usage_args(usage: &ServerDownloadUsage) -> Result<Vec<SqlArg>
             usage.quota_baseline_bytes,
             UsageField::QuotaBaselineBytes,
         )?),
-        SqlArg::OptI64(usage.window_start.map(|value| value.timestamp())),
-        SqlArg::OptI64(usage.window_end.map(|value| value.timestamp())),
-        SqlArg::I64(usage.updated_at.timestamp()),
+        SqlArg::OptI64(usage.window_start.map(|value| value.as_second())),
+        SqlArg::OptI64(usage.window_end.map(|value| value.as_second())),
+        SqlArg::I64(usage.updated_at.as_second()),
     ])
 }
 
@@ -406,12 +406,10 @@ fn u32_from_i64(value: i64, field: UsageField) -> Result<u32, StateError> {
 fn optional_timestamp(
     value: Option<i64>,
     field: UsageField,
-) -> Result<Option<DateTime<Utc>>, StateError> {
+) -> Result<Option<Timestamp>, StateError> {
     value.map(|value| timestamp(value, field)).transpose()
 }
 
-fn timestamp(value: i64, field: UsageField) -> Result<DateTime<Utc>, StateError> {
-    Utc.timestamp_opt(value, 0)
-        .single()
-        .ok_or_else(|| ServerStoreFault::UsageInvalid(field).into())
+fn timestamp(value: i64, field: UsageField) -> Result<Timestamp, StateError> {
+    Timestamp::from_second(value).map_err(|_| ServerStoreFault::UsageInvalid(field).into())
 }

@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::settings::types::WeekdayGql;
-use chrono::{DateTime, TimeZone, Utc};
 use graphql_turbo::{Enum, InputObject, MaybeUndefined, SimpleObject};
+use jiff::Timestamp;
 use weaver_server_core::post_processing::confinement::{Confinement, UnconfinedCause};
 use weaver_server_core::post_processing::instances::{
     InstanceInputDraft, InstanceTrigger, ScriptInstance, ScriptInstanceDraft,
@@ -484,16 +484,16 @@ impl From<SecretUse> for SecretUseGql {
 pub struct SecretGql {
     pub id: String,
     pub name: String,
-    pub created_at: DateTime<Utc>,
-    pub updated_at: DateTime<Utc>,
+    pub created_at: Timestamp,
+    pub updated_at: Timestamp,
     /// The script jobs that link it, by name.
     pub used_by: Vec<ScriptInstanceRefGql>,
     /// Everything that links it, by kind, then by name.
     pub uses: Vec<SecretUseGql>,
 }
 
-fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
-    Utc.timestamp_millis_opt(ms).single().unwrap_or_default()
+fn ms_to_datetime(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or_default()
 }
 
 impl From<Secret> for SecretGql {

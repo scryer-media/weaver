@@ -36,6 +36,7 @@ use crate::proxies::{
     BodyError, Consumer, FetchFailure, FetchOptions, ProxyRuntime, read_body, routed_fetch,
 };
 use crate::script_runtimes::ScriptRuntimes;
+use weaver_server_base::date_text;
 
 // Releases API for this project's public repository.
 //
@@ -728,8 +729,8 @@ pub(crate) fn parse_release_payload(body: &[u8]) -> Result<Option<ReleaseInfo>, 
     let published_at_epoch_ms = payload
         .get("published_at")
         .and_then(weaver_json::Value::as_str)
-        .and_then(|value| chrono::DateTime::parse_from_rfc3339(value).ok())
-        .map(|value| value.timestamp_millis());
+        .and_then(|value| date_text::parse_rfc3339(value).ok())
+        .map(date_text::unix_millis);
 
     Ok(Some(ReleaseInfo {
         version: version.to_string(),

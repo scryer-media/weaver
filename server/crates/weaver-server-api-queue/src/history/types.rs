@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use chrono::{DateTime, Utc};
 use graphql_turbo::{ComplexObject, SimpleObject};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use weaver_server_api_core::observability::{spawn_blocking_with, state_error};
 use weaver_server_api_core::release_display::release_display_info;
@@ -70,16 +70,18 @@ pub struct HistoryItem {
     /// kept.
     #[serde(default)]
     pub failure: Option<weaver_server_api_types::jobs::types::ShareSendFailureGql>,
-    pub created_at: DateTime<Utc>,
-    pub completed_at: DateTime<Utc>,
+    #[serde(with = "weaver_server_core::date_text::stored")]
+    pub created_at: Timestamp,
+    #[serde(with = "weaver_server_core::date_text::stored")]
+    pub completed_at: Timestamp,
     pub attention: Option<QueueAttention>,
     pub delete_operation: Option<HistoryDeleteRowState>,
     #[serde(default)]
     pub duplicate_summary: Option<DuplicateSummaryInfo>,
     /// When the entry was archived: its files removed and the entry kept.
     /// Null while it is not archived.
-    #[serde(default)]
-    pub archived_at: Option<DateTime<Utc>>,
+    #[serde(default, with = "weaver_server_core::date_text::stored::optional")]
+    pub archived_at: Option<Timestamp>,
     // The job's stored record of full file names, read only when a query
     // selects `fullFileNames`.
     #[graphql(skip)]
@@ -335,8 +337,8 @@ fn split_attributes(metadata: &[(String, String)]) -> (Option<String>, Vec<Attri
     )
 }
 
-fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp(secs, 0).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+fn secs_to_datetime(secs: i64) -> Timestamp {
+    Timestamp::from_second(secs).unwrap_or_default()
 }
 
 fn attention_for_history_row(row: &JobHistoryRow, state: QueueItemState) -> Option<QueueAttention> {

@@ -543,7 +543,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                         EgressBinding::Interface { name } => (EgressBindingKind::Interface, Some(name.clone())),
                         EgressBinding::SourceAddress { address } => (EgressBindingKind::SourceAddress, Some(address.to_string())),
                     };
-                    let now = chrono::Utc::now().timestamp();
+                    let now = jiff::Timestamp::now().as_second();
                     let quota = &egress.quota;
                     tx.execute("INSERT INTO egress_interfaces (id, name, binding_kind, binding_value, enabled, download_bps, upload_bps, quota_download_bytes, quota_download_enabled, quota_upload_soft_bytes, quota_upload_trickle_bps, quota_upload_hard_bytes, quota_period, quota_reset_time_minutes_local, quota_weekly_reset_weekday, quota_monthly_reset_day, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, binding_kind = excluded.binding_kind, binding_value = excluded.binding_value, enabled = excluded.enabled, download_bps = excluded.download_bps, upload_bps = excluded.upload_bps, quota_download_bytes = COALESCE(excluded.quota_download_bytes, egress_interfaces.quota_download_bytes), quota_download_enabled = excluded.quota_download_enabled, quota_upload_soft_bytes = excluded.quota_upload_soft_bytes, quota_upload_trickle_bps = excluded.quota_upload_trickle_bps, quota_upload_hard_bytes = excluded.quota_upload_hard_bytes, quota_period = excluded.quota_period, quota_reset_time_minutes_local = excluded.quota_reset_time_minutes_local, quota_weekly_reset_weekday = excluded.quota_weekly_reset_weekday, quota_monthly_reset_day = excluded.quota_monthly_reset_day, updated_at = excluded.updated_at", &[
                         SqlArg::I64(i64::from(egress.id)), SqlArg::Text(egress.name.clone()), SqlArg::Text(kind.as_str().into()), SqlArg::OptText(value),
@@ -597,7 +597,7 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                             }
                         }
                     }
-                    let now = chrono::Utc::now().timestamp();
+                    let now = jiff::Timestamp::now().as_second();
                     tx.execute("INSERT INTO proxy_pools (id, name, kind, member_ids, enabled, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, kind = excluded.kind, member_ids = excluded.member_ids, enabled = excluded.enabled, updated_at = excluded.updated_at", &[
                         SqlArg::I64(i64::from(pool.id)), SqlArg::Text(pool.name.clone()), SqlArg::Text(weaver_json::to_string(&pool.kind).map_err(error)?), SqlArg::Text(weaver_json::to_string(&pool.member_ids).map_err(error)?), SqlArg::Bool(pool.enabled), SqlArg::I64(now), SqlArg::I64(now),
                     ]).await?;

@@ -43,8 +43,8 @@ use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri, he
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use bytes::Bytes;
-use chrono::Utc;
 use graphql_turbo::futures_util::stream;
+use jiff::Timestamp;
 use serde::Serialize;
 use tokio::sync::Semaphore;
 use tower_http::limit::RequestBodyLimitLayer;
@@ -835,7 +835,7 @@ impl Shared {
             }
         }
         headers.insert(header::ACCEPT_ENCODING, coding::asked(&given.headers));
-        if let Some(cookies) = self.cookies.of(host, path, Utc::now()) {
+        if let Some(cookies) = self.cookies.of(host, path, Timestamp::now()) {
             headers.insert(header::COOKIE, cookies);
         }
         // Many a site takes a form from its own pages alone.
@@ -859,7 +859,7 @@ impl Shared {
             host,
             path,
             answer.headers.get_all(header::SET_COOKIE).iter(),
-            Utc::now(),
+            Timestamp::now(),
         );
         let mut body = Body::new(body);
         let answers = answer.status.is_success() && given.method != Method::HEAD;

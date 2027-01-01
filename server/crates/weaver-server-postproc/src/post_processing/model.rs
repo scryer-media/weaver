@@ -1448,7 +1448,7 @@ impl PostProcessingResume {
                         output_tail: String::new(),
                         output_truncated: false,
                         error_message: None,
-                        finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+                        finished_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
                         confinement: Default::default(),
                     });
                 }

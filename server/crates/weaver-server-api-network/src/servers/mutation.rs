@@ -477,7 +477,7 @@ impl ServerRemoval {
                 let _usage_writes = recorder
                     .as_deref()
                     .map(weaver_server_core::operations::UsageRecorder::hold_writes_blocking);
-                let removal = db.delete_server_at(id, chrono::Local::now())?;
+                let removal = db.delete_server_at(id, &weaver_server_core::local_zone::now())?;
                 if removal.removed
                     && let Some(recorder) = &recorder
                 {

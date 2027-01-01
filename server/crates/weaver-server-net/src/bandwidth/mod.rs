@@ -11,4 +11,4 @@ pub mod service;
 pub mod upload;
 mod weekday;
 pub use limits::QuotaState;
-pub use weekday::Weekday;
+pub use weekday::{Weekday, time_of_day};

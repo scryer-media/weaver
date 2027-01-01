@@ -10,10 +10,10 @@ use crate::settings::types::{
 use crate::torrents::cross_seed::{
     CrossSeedLinkGql, CrossSeedOriginGql, CrossSeedPageGql, CrossSeedSourceKindGql,
 };
-use chrono::{DateTime, Utc};
 use graphql_turbo::{
     ComplexObject, Context, Enum, InputObject, OneofObject, Result, SimpleObject, Upload,
 };
+use jiff::Timestamp;
 use weaver_server_api_core::auth::{AdminGuard, graphql_error};
 use weaver_server_api_core::refusal_code::RefusalCode;
 use weaver_server_core::auth::CallerScope;
@@ -1163,11 +1163,11 @@ pub struct TorrentTrackerGql {
     /// Announces to it that failed in a row.
     pub fails: u32,
     /// When it was last announced to.
-    pub last_announce_at: Option<DateTime<Utc>>,
+    pub last_announce_at: Option<Timestamp>,
     /// When it is next announced to.
-    pub next_announce_at: Option<DateTime<Utc>>,
+    pub next_announce_at: Option<Timestamp>,
     /// The earliest the tracker takes the next announce.
-    pub min_announce_at: Option<DateTime<Utc>>,
+    pub min_announce_at: Option<Timestamp>,
     /// Who resolves its host; none for an address.
     pub resolved_by: Option<ResolvedBy>,
 }
@@ -1358,7 +1358,7 @@ pub struct TorrentGql {
     /// each time the torrent starts.
     pub wasted_bytes: u64,
     /// The last time a complete copy was in reach.
-    pub last_seen_complete_at: Option<DateTime<Utc>>,
+    pub last_seen_complete_at: Option<Timestamp>,
     /// How many pieces it has, once its metainfo is in hand.
     pub piece_count: Option<u32>,
     /// Its piece size in bytes, once its metainfo is in hand.
@@ -1368,13 +1368,13 @@ pub struct TorrentGql {
     /// The program its metainfo says made it.
     pub created_by: Option<String>,
     /// When its metainfo says it was made.
-    pub metainfo_created_at: Option<DateTime<Utc>>,
+    pub metainfo_created_at: Option<Timestamp>,
     /// Its metainfo's comment.
     pub comment: Option<String>,
     /// When it was added.
-    pub added_at: DateTime<Utc>,
+    pub added_at: Timestamp,
     /// When it completed.
-    pub completed_at: Option<DateTime<Utc>>,
+    pub completed_at: Option<Timestamp>,
     /// The folder its files are written in.
     pub storage_dir: Option<String>,
     /// The name of its own folder, the one its files sit in and

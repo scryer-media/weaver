@@ -299,7 +299,7 @@ async fn run_rust_hook(
         stored_forms_v200::HOOK_ID => {
             stored_forms_v200::store_one_form_past_history(
                 &mut SqlConn::Sqlite(tx),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .await
         }

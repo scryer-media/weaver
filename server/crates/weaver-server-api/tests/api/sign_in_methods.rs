@@ -56,7 +56,7 @@ impl Api {
             .security
             .apply_stored_access_policy_revision(None, None, false);
         harness.db.set_auth_credentials("admin", "hash").unwrap();
-        open_session(&harness, FRESH, chrono::Utc::now().timestamp());
+        open_session(&harness, FRESH, jiff::Timestamp::now().as_second());
         let clock = ManualClock::at(NOW);
         Self {
             codes: OneTimeCodes::new(Arc::new(clock.clone()), Arc::new(CountingRandom::default())),

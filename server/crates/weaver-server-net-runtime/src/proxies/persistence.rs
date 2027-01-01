@@ -474,7 +474,7 @@ async fn route_i2p_torrents_as_confirmed(
     proxy: u32,
     confirmed: &I2pFirstEnable,
 ) -> Result<(), StateError> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let rule = weaver_server_settings::settings::repository::i2p_tracker_rule(tx, now_ms).await?;
     let consumer = Consumer::Torrent(super::TorrentScope::TrackerRule(rule));
     write_routing(tx, consumer, Some(&confirmed.route(proxy))).await
@@ -486,7 +486,7 @@ async fn route_i2p_torrents(
     tx: &mut weaver_server_db::persistence::sql_runtime::SqlTx<'_>,
     proxy: u32,
 ) -> Result<(), StateError> {
-    let now_ms = chrono::Utc::now().timestamp_millis();
+    let now_ms = jiff::Timestamp::now().as_millisecond();
     let Some(rule) =
         weaver_server_settings::settings::repository::offer_i2p_tracker_rule(tx, now_ms).await?
     else {

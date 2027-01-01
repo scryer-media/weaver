@@ -801,7 +801,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         getrandom::fill(&mut entropy).map_err(storage)?;
         let id = hex::encode(entropy);
         let datastore = self.datastore();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         let created = id.clone();
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateScriptInstance, |tx| {
@@ -833,7 +833,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
     ) -> Result<ScriptInstance, ScriptInstanceError> {
         let instance = self.validate_script_instance(draft)?;
         let datastore = self.datastore();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         let target = id.to_string();
         let found = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateScriptInstance, |tx| {

@@ -214,7 +214,7 @@ async fn read(conn: &mut SqlConn<'_>) -> Result<Saved, StateError> {
 }
 
 async fn write(conn: &mut SqlConn<'_>, plan: &Plan) -> Result<(), StateError> {
-    let now = chrono::Utc::now().timestamp_millis();
+    let now = jiff::Timestamp::now().as_millisecond();
     for secret in &plan.secrets {
         conn.execute(
             "INSERT INTO secrets (id, name, name_key, value, created_at_ms, updated_at_ms)

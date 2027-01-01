@@ -547,7 +547,7 @@ async fn import_stable_state_to_postgres(pool: PgPool, src: PathBuf) -> Result<(
     // Such an archive can carry the values migration 200 rewrites.
     stored_forms_v200::store_one_form(
         &mut SqlConn::Postgres(&mut tx),
-        chrono::Utc::now().timestamp(),
+        jiff::Timestamp::now().as_second(),
     )
     .await?;
 
@@ -1122,7 +1122,7 @@ impl OperationsBackupQueries for SqlDatabase {
                             // Such an archive can carry the values migration 200 rewrites.
                             stored_forms_v200::store_one_form(
                                 &mut SqlConn::Sqlite(&mut tx),
-                                chrono::Utc::now().timestamp(),
+                                jiff::Timestamp::now().as_second(),
                             )
                             .await?;
 

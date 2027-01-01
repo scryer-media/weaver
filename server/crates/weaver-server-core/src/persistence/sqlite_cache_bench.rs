@@ -79,7 +79,7 @@ const HISTORY_JOBS: u64 = 50_000;
 const EVENTS_PER_JOB: u64 = 20;
 const LONG_JOBS: u64 = 20;
 const EVENTS_PER_LONG_JOB: u64 = 5_000;
-const USAGE_DAYS: u64 = 400;
+const USAGE_DAYS: i64 = 400;
 const BANDWIDTH_MINUTES: i64 = 60 * 24 * 40;
 const METRICS_POINTS: i64 = 6 * 60 * 24;
 // The first history job's id: live jobs sit below it.
@@ -265,7 +265,7 @@ fn no_rollup() -> MetricsHistoryWritePlan {
     }
 }
 
-fn usage_rows(day: chrono::NaiveDate) -> Vec<UsageDayRow> {
+fn usage_rows(day: jiff::civil::Date) -> Vec<UsageDayRow> {
     let mut rows = Vec::new();
     for (kind, consumers) in [
         (UsageConsumerKind::Server, 8),
@@ -291,10 +291,11 @@ fn usage_rows(day: chrono::NaiveDate) -> Vec<UsageDayRow> {
     rows
 }
 
-fn today() -> chrono::NaiveDate {
-    chrono::DateTime::from_timestamp(NOW, 0)
+fn today() -> jiff::civil::Date {
+    jiff::Timestamp::from_second(NOW)
         .unwrap()
-        .date_naive()
+        .to_zoned_datetime(jiff::tz::TimeZone::UTC)
+        .date()
 }
 
 // Seeded under another name and renamed whole, so a database at `path` is a
@@ -369,7 +370,7 @@ fn seed(path: &Path) {
     }
     for age in (0..USAGE_DAYS).rev() {
         db.write_usage_flush(&UsageFlush {
-            rows: usage_rows(today() - chrono::Days::new(age)),
+            rows: usage_rows(today() - jiff::Span::new().days(age)),
             fold_before: None,
             expire_removed_at: None,
         })
@@ -554,7 +555,7 @@ fn perform(db: &Database, op: Op, run: usize) {
             db.get_job_event_stage_bounds(&ids, STAGE_KINDS).unwrap();
         }
         Op::Overview => {
-            let from = today() - chrono::Days::new(365);
+            let from = today() - jiff::Span::new().days(365);
             db.read_usage_days(Some(from), today(), None).unwrap();
             db.read_usage_totals(None).unwrap();
             db.count_finished_jobs(Some(NOW - 30 * 86_400), NOW)

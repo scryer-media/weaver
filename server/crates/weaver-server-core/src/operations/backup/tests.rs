@@ -138,13 +138,13 @@ async fn export_and_import_stable_state_roundtrip() {
     src.save_config(&sample_config()).unwrap();
     src.add_metered_bandwidth_usage_minutes(&[(42, true, 120), (42, false, 300)])
         .unwrap();
-    let usage_updated_at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let usage_updated_at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     src.upsert_server_download_usage(&crate::servers::ServerDownloadUsage {
         server_id: 1,
         lifetime_bytes: 8_000,
         quota_baseline_bytes: 3_000,
         window_start: Some(usage_updated_at),
-        window_end: Some(usage_updated_at + chrono::Duration::days(1)),
+        window_end: Some(usage_updated_at + jiff::SignedDuration::from_hours(24)),
         updated_at: usage_updated_at,
     })
     .unwrap();

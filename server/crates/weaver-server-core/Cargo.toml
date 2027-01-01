@@ -28,7 +28,7 @@ async-trait = { workspace = true }
 blake3 = { workspace = true }
 blake3-scryer-media = { workspace = true }
 bytes = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 httpdate = { workspace = true }
 pbkdf2 = { workspace = true }

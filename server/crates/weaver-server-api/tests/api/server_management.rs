@@ -982,7 +982,7 @@ async fn remove_server_dropped_mid_delete_still_retires_its_usage() {
         .await;
     assert_no_errors(&resp);
     let id = response_data(&resp)["addServer"]["id"].as_u64().unwrap();
-    let today = chrono::Local::now().date_naive();
+    let today = weaver_server_core::local_zone::now().date();
     recorder.prime(&UsageReading::default(), 1_000);
     recorder.note_next_expiry(None);
     assert_eq!(recorder.take(today).expire_removed_at, None);

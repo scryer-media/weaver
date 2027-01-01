@@ -31,7 +31,7 @@ use application_updater::pipeline::{
     DownloadProgress, FetchedUpgradeManifest, PortablePromotionFailure, PortableUpgradePaths,
     ProgressFuture, rename_path,
 };
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, watch};
@@ -48,6 +48,7 @@ use crate::jobs::stored_word::StoredWord;
 use crate::persistence::Database;
 use crate::proxies::{Consumer, ProxyRuntime, with_routed_client};
 use crate::update_check::{UpdateCheckService, release_tag_for_version};
+use weaver_server_base::date_text;
 use weaver_server_base::runtime::restart::RestartController;
 use weaver_server_disk::store::{Disk, Location};
 
@@ -138,7 +139,7 @@ const fn a_later_boot_can_complete(cause: ApplicationUpgradeFailure) -> bool {
 // indefinitely. Seven days is long past any reboot an operator meant to do
 // soon, and failing the run only reopens admission: a later boot of the
 // expected build still completes it.
-const REBOOT_WAIT_LIMIT: chrono::TimeDelta = chrono::TimeDelta::days(7);
+const REBOOT_WAIT_LIMIT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 // Settings key holding the JSON-encoded latest [`ApplicationUpgradeRun`].
 const APPLICATION_UPGRADE_RUN_SETTING_KEY: &str = "application_upgrade_run";
@@ -229,9 +230,8 @@ impl ApplicationUpgradeRun {
             from_version: String::new(),
             error: None,
             failure: None,
-            started_at_epoch_ms: journal
-                .written_at
-                .map_or_else(epoch_ms_now, |at| at.timestamp_millis()),
+            started_at_epoch_ms: journal_written_at(journal)
+                .map_or_else(epoch_ms_now, date_text::unix_millis),
             completed_at_epoch_ms: None,
             installer_log_path: None,
         }
@@ -668,7 +668,7 @@ impl ApplicationUpgradeService {
                 backup_paths: vec![paths.backup_path.clone()],
                 phase: phases::RESTARTING.to_string(),
                 helper_error: None,
-                written_at: Some(Utc::now()),
+                written_at: Some(SystemTime::now().into()),
                 macos_bundle_upgrade: false,
                 staging_dir: None,
             };
@@ -754,7 +754,7 @@ impl ApplicationUpgradeService {
             backup_paths: vec![paths.backup_path.clone()],
             phase: phases::RESTARTING.to_string(),
             helper_error: None,
-            written_at: Some(Utc::now()),
+            written_at: Some(SystemTime::now().into()),
             macos_bundle_upgrade: true,
             staging_dir: Some(paths.staging_dir.clone()),
         };
@@ -853,7 +853,7 @@ impl ApplicationUpgradeService {
             direct_relaunch_args: &direct_relaunch_args,
             direct_relaunch_cwd: &direct_relaunch_cwd,
             current_version: WEAVER_VERSION,
-            written_at: Utc::now(),
+            written_at: SystemTime::now().into(),
         })?;
         if let Some(existing_backup) = handoff.journal.backup_paths.iter().find(|path| {
             Disk::local()
@@ -1062,10 +1062,12 @@ impl ApplicationUpgradeService {
         let awaiting = self.finalize_journal_with_boot_time(super::operating_system_boot_time())?;
         if let Some(journal) = load_journal(&self.journal_path())?
             && awaiting.contains(&journal.run_id)
-            && let Some(written_at) = journal.written_at
+            && let Some(written_at) = journal_written_at(&journal)
         {
-            let remaining = (written_at + REBOOT_WAIT_LIMIT - Utc::now())
-                .to_std()
+            let waited = Timestamp::now().duration_since(written_at);
+            let remaining = REBOOT_WAIT_LIMIT
+                .saturating_sub(waited)
+                .try_into()
                 .unwrap_or_default();
             self.schedule_reboot_wait_expiry(journal, remaining);
         }
@@ -1099,7 +1101,7 @@ impl ApplicationUpgradeService {
         &self,
         boot_time: Option<SystemTime>,
     ) -> ApplicationUpgradeResult<Vec<String>> {
-        self.finalize_journal_at(boot_time, Utc::now())
+        self.finalize_journal_at(boot_time, Timestamp::now())
     }
 
     // [`Self::finalize_journal_with_boot_time`] with an injectable clock, so
@@ -1107,7 +1109,7 @@ impl ApplicationUpgradeService {
     fn finalize_journal_at(
         &self,
         boot_time: Option<SystemTime>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) -> ApplicationUpgradeResult<Vec<String>> {
         let journal_path = self.journal_path();
         let Some(journal) = load_journal(&journal_path)? else {
@@ -1147,7 +1149,7 @@ impl ApplicationUpgradeService {
         if phase == Some(ApplicationUpgradePhase::RebootRequired) {
             let outcome = reboot_required_outcome(
                 journal.written_at,
-                boot_time.map(DateTime::<Utc>::from),
+                boot_time.map(Into::into),
                 expected_version_booted,
                 expected_executable_booted,
             );
@@ -1155,7 +1157,7 @@ impl ApplicationUpgradeService {
                 self.complete_journal_run(&journal, &journal_path)?;
                 return Ok(Vec::new());
             }
-            if let Some(why) = abandoned_reboot_wait(outcome, journal.written_at, now) {
+            if let Some(why) = abandoned_reboot_wait(outcome, journal_written_at(&journal), now) {
                 self.fail_abandoned_reboot_wait(&journal, why);
                 return Ok(Vec::new());
             }
@@ -1632,6 +1634,16 @@ fn copy_and_spawn_windows_upgrade_helper(
     .map_err(map_updater_error)
 }
 
+// When a journal was written. One naming a moment past the range of
+// `Timestamp` reads as one that names none.
+fn journal_written_at(journal: &ApplicationUpgradeJournal) -> Option<Timestamp> {
+    const LAST_NANOSECOND: u32 = 999_999_999;
+    let at = journal.written_at?;
+    // A leap second counts its nanoseconds on past the second.
+    let nanos = at.timestamp_subsec_nanos().min(LAST_NANOSECOND);
+    Timestamp::new(at.timestamp(), i32::try_from(nanos).ok()?).ok()
+}
+
 // Why a run waiting on a Windows restart can no longer be finished by it, or
 // `None` while it still can.
 //
@@ -1642,14 +1654,14 @@ fn copy_and_spawn_windows_upgrade_helper(
 // written time cannot be judged by either rule and keeps waiting.
 fn abandoned_reboot_wait(
     outcome: RebootRequiredOutcome,
-    written_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
+    written_at: Option<Timestamp>,
+    now: Timestamp,
 ) -> Option<AbandonedReboot> {
     match outcome {
         RebootRequiredOutcome::Complete => None,
         RebootRequiredOutcome::NotInstalled => Some(AbandonedReboot::DidNotInstall),
         RebootRequiredOutcome::AwaitReboot => written_at
-            .filter(|written_at| now.signed_duration_since(*written_at) >= REBOOT_WAIT_LIMIT)
+            .filter(|written_at| now.duration_since(*written_at) >= REBOOT_WAIT_LIMIT)
             .map(|_| AbandonedReboot::WaitExpired),
     }
 }
@@ -2415,7 +2427,7 @@ mod tests {
             backup_paths: vec![backup_path],
             phase: phase.to_string(),
             helper_error: None,
-            written_at: Some(Utc::now()),
+            written_at: Some(SystemTime::now().into()),
             macos_bundle_upgrade: false,
             staging_dir: None,
         }
@@ -2663,10 +2675,10 @@ mod tests {
     fn reboot_journal(
         temp: &Path,
         expected_version: &str,
-        written_at: DateTime<Utc>,
+        written_at: Timestamp,
     ) -> ApplicationUpgradeJournal {
         ApplicationUpgradeJournal {
-            written_at: Some(written_at),
+            written_at: Some(system_time(written_at).into()),
             ..journal_for(
                 "reboot-run",
                 expected_version,
@@ -2677,23 +2689,27 @@ mod tests {
         }
     }
 
-    fn hours(hours: i64) -> chrono::TimeDelta {
-        chrono::TimeDelta::hours(hours)
+    fn hours(hours: i64) -> SignedDuration {
+        SignedDuration::from_hours(hours)
+    }
+
+    fn system_time(at: Timestamp) -> SystemTime {
+        at.try_into().expect("a time the system clock can hold")
     }
 
     // The verdict on a reboot wait as the boot-time check reaches it: the
     // shared classification of this boot, then the time bound.
     fn judge(
-        written_at: Option<DateTime<Utc>>,
-        boot_time: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        written_at: Option<Timestamp>,
+        boot_time: Option<Timestamp>,
+        now: Timestamp,
         expected_version_booted: bool,
         expected_executable_booted: bool,
     ) -> Option<AbandonedReboot> {
         abandoned_reboot_wait(
             reboot_required_outcome(
-                written_at,
-                boot_time,
+                written_at.map(|at| system_time(at).into()),
+                boot_time.map(|at| system_time(at).into()),
                 expected_version_booted,
                 expected_executable_booted,
             ),
@@ -2704,7 +2720,7 @@ mod tests {
 
     #[test]
     fn a_reboot_wait_is_abandoned_only_when_no_restart_can_finish_it() {
-        let written = Utc::now() - hours(48);
+        let written = Timestamp::now() - hours(48);
         let rebooted = Some(written + hours(1));
         let not_rebooted = Some(written - hours(1));
         let soon = written + hours(2);
@@ -2763,7 +2779,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
         let log_path = application_updater::msi_log_path_beside_journal(
@@ -2775,9 +2791,9 @@ mod tests {
         let log_path = log_path.display().to_string();
 
         // While the run waits, the republished run already points at the log.
-        let boot_before = SystemTime::from(written - hours(1));
+        let boot_before = system_time(written - hours(1));
         service
-            .finalize_journal_at(Some(boot_before), Utc::now())
+            .finalize_journal_at(Some(boot_before), Timestamp::now())
             .expect("finalize");
         let waiting = service.snapshot().active_run.expect("still waiting");
         assert_eq!(
@@ -2785,9 +2801,9 @@ mod tests {
             Some(log_path.as_str())
         );
 
-        let boot_after = SystemTime::from(written + hours(1));
+        let boot_after = system_time(written + hours(1));
         service
-            .finalize_journal_at(Some(boot_after), Utc::now())
+            .finalize_journal_at(Some(boot_after), Timestamp::now())
             .expect("finalize");
         let run = service.snapshot().latest_run.expect("published");
         assert_eq!(run.status, ApplicationUpgradeRunStatus::Failed);
@@ -2839,15 +2855,15 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let backup_path = temp.path().join("weaver.pre-upgrade-old");
         fs::write(&backup_path, b"previous build").expect("write the backup");
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
-        let boot = SystemTime::from(written + hours(1));
+        let boot = system_time(written + hours(1));
         let awaiting = service
-            .finalize_journal_at(Some(boot), Utc::now())
+            .finalize_journal_at(Some(boot), Timestamp::now())
             .expect("finalize");
         assert!(
             awaiting.is_empty(),
@@ -2866,10 +2882,10 @@ mod tests {
         assert!(backup_path.exists(), "nothing the upgrade left is removed");
 
         // Every later boot of the same build leaves the verdict alone.
-        let later_boot = SystemTime::from(written + hours(2));
+        let later_boot = system_time(written + hours(2));
         assert!(
             service
-                .finalize_journal_at(Some(later_boot), Utc::now())
+                .finalize_journal_at(Some(later_boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2883,11 +2899,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now();
+        let written = Timestamp::now();
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).unwrap();
         service
-            .finalize_journal_at(Some(SystemTime::from(written - hours(1))), written)
+            .finalize_journal_at(Some(system_time(written - hours(1))), written)
             .unwrap();
         let expiry =
             service.schedule_reboot_wait_expiry(journal, std::time::Duration::from_secs(60));
@@ -2909,11 +2925,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - REBOOT_WAIT_LIMIT - hours(1);
+        let written = Timestamp::now() - REBOOT_WAIT_LIMIT - hours(1);
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
         // Booted before the write: no restart since the installer asked for one.
-        let boot = SystemTime::from(written - hours(1));
+        let boot = system_time(written - hours(1));
 
         let within_limit = written + REBOOT_WAIT_LIMIT - hours(1);
         assert_eq!(
@@ -2927,7 +2943,7 @@ mod tests {
 
         assert!(
             service
-                .finalize_journal_at(Some(boot), Utc::now())
+                .finalize_journal_at(Some(boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2946,12 +2962,12 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let stale = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &stale).expect("write journal");
-        let boot = SystemTime::from(written + hours(1));
+        let boot = system_time(written + hours(1));
         service
-            .finalize_journal_at(Some(boot), Utc::now())
+            .finalize_journal_at(Some(boot), Timestamp::now())
             .expect("finalize");
         assert_eq!(
             service.snapshot().latest_run.expect("published").status,
@@ -2965,7 +2981,7 @@ mod tests {
         write_journal(&service.journal_path(), &installed).expect("write journal");
         assert!(
             service
-                .finalize_journal_at(Some(boot), Utc::now())
+                .finalize_journal_at(Some(boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2982,7 +2998,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
         let request = test_request(temp.path().join("weaver"));
@@ -2991,10 +3007,10 @@ mod tests {
         newer.error = Some("the download was refused".to_string());
         service.publish(newer.clone());
 
-        let boot = SystemTime::from(written + hours(1));
+        let boot = system_time(written + hours(1));
         assert!(
             service
-                .finalize_journal_at(Some(boot), Utc::now())
+                .finalize_journal_at(Some(boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );

@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use chrono::{DateTime, Utc};
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
+use jiff::Timestamp;
 use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::posting::store::JobFailureReason;
@@ -792,8 +792,8 @@ impl PostingProgressGql {
     }
 }
 
-fn at(ms: i64) -> Option<DateTime<Utc>> {
-    DateTime::<Utc>::from_timestamp_millis(ms)
+fn at(ms: i64) -> Option<Timestamp> {
+    Timestamp::from_millisecond(ms).ok()
 }
 
 /// The code of an upload job's row, given as the text it is stored as.
@@ -845,9 +845,9 @@ pub struct UploadJobGql {
     pub kind: UploadKindGql,
     pub name: String,
     pub status: UploadJobStatusGql,
-    pub created_at: Option<DateTime<Utc>>,
-    pub started_at: Option<DateTime<Utc>>,
-    pub settled_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
+    pub started_at: Option<Timestamp>,
+    pub settled_at: Option<Timestamp>,
     /// The profile it was made from.
     pub profile_name: Option<String>,
     /// The folder its file names are relative to.

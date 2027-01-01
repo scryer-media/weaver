@@ -19,7 +19,7 @@ weaver-server-disk = { path = "../weaver-server-disk" }
 async-stream = { version = "0.3", default-features = false }
 axum = { workspace = true }
 base64 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 graphql-turbo = { workspace = true }
 reqwest = { workspace = true }
 serde = { workspace = true }

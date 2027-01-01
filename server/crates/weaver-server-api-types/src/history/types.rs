@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::jobs::types::JobStatusGql;
-use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use weaver_server_core::history::timeline::JOB_EVENT_DOWNLOAD_FINALIZATION_MARKER;
 use weaver_server_core::{
@@ -96,7 +96,7 @@ pub struct HistoryDeleteOperation {
     pub running_targets: u32,
     pub completed_targets: u32,
     pub failed_targets: u32,
-    pub requested_at: DateTime<Utc>,
+    pub requested_at: Timestamp,
 }
 
 /// What archiving one history entry did. The entry stays either way.
@@ -559,8 +559,8 @@ pub fn history_delete_operation_from_core(
         running_targets: summary.running_targets,
         completed_targets: summary.completed_targets,
         failed_targets: summary.failed_targets,
-        requested_at: DateTime::from_timestamp_millis(summary.requested_at_epoch_ms)
-            .unwrap_or_else(Utc::now),
+        requested_at: Timestamp::from_millisecond(summary.requested_at_epoch_ms)
+            .unwrap_or_else(|_| Timestamp::now()),
     }
 }
 

@@ -1420,7 +1420,7 @@ async fn store_older_values_in_one_form(
     source_schema_version: i64,
 ) -> Result<(), StateError> {
     if source_schema_version < stored_forms_v200::SCHEMA_VERSION {
-        stored_forms_v200::store_one_form(conn, chrono::Utc::now().timestamp()).await?;
+        stored_forms_v200::store_one_form(conn, jiff::Timestamp::now().as_second()).await?;
     }
     Ok(())
 }

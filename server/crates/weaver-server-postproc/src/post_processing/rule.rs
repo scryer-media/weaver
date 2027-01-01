@@ -119,7 +119,7 @@ fn not_started(instance: ScriptInstance, refused: Option<ExecutionRefusal>) -> S
         output_tail: String::new(),
         output_truncated: false,
         error_message: refused.map(|refusal| refusal.to_string()),
-        finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        finished_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
         confinement: Confinement::NotRecorded,
     }
 }

@@ -153,7 +153,7 @@ fn disabled_servers_go_before_lower_priority_ones_and_leave_no_rows() {
     servers.extend((6..=8).map(|id| placed(id, if id == 8 { 2 } else { 1 }, false, false)));
     servers.extend((9..=55).map(|id| placed(id, 3 + id % 3, false, true)));
     let db = stored(&servers);
-    let at = chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap();
+    let at = jiff::Timestamp::from_second(1_700_000_000).unwrap();
     for id in 1..=55u32 {
         db.upsert_server_download_usage(&crate::servers::ServerDownloadUsage {
             server_id: id,

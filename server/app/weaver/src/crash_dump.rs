@@ -81,17 +81,19 @@ struct DumpTarget {
 // The name carries the process start time and id rather than the crash time:
 // the filter cannot safely format a path, and one process can crash at most
 // once, so a per-run name is already unique.
+fn dump_name(started: &jiff::ZonedDateTime, process_id: u32) -> String {
+    let started = started.strftime("%Y%m%d-%H%M%S");
+    format!("weaver-crash-{started}-{process_id}.dmp")
+}
+
 pub(crate) fn install_unhandled_exception_filter() {
     let log_file = weaver_server_core::runtime::log_buffer::log_file_path();
     let Some(directory) = dump_directory(log_file) else {
         warn!("no writable directory for crash dumps; unhandled exceptions will not be captured");
         return;
     };
-    let path = directory.join(format!(
-        "weaver-crash-{}-{}.dmp",
-        chrono::Local::now().format("%Y%m%d-%H%M%S"),
-        std::process::id()
-    ));
+    let now = weaver_server_core::local_zone::now();
+    let path = directory.join(dump_name(&now, std::process::id()));
     let target = DumpTarget {
         dump_wide_path: wide_path(&path),
         dump_display_path: path.display().to_string(),
@@ -475,6 +477,17 @@ impl LineBuffer {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_dump_is_named_for_its_local_start_and_process() {
+        let started = jiff::Timestamp::from_second(1_767_323_045)
+            .expect("a time")
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC);
+        assert_eq!(
+            dump_name(&started, 42),
+            "weaver-crash-20260102-030405-42.dmp"
+        );
+    }
 
     #[test]
     fn the_crash_line_is_shaped_like_a_logger_error_line() {

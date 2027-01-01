@@ -11,7 +11,7 @@ test-support = ["weaver-server-jobs/test-support", "weaver-server-history/test-s
 
 [dependencies]
 blake3 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 getrandom = { workspace = true }
 hex = { workspace = true }
 rmp-serde = { workspace = true, default-features = false }

@@ -3,6 +3,7 @@
 
 use weaver_server_api_core::refusal_code::RefusalCode;
 use weaver_server_api_types::system::types::DatabaseEngineGql;
+use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_core::operations::BackupServiceError;
 
 pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::StatusCode {
@@ -64,13 +65,17 @@ pub enum BackupArtifactStatusGql {
     Failed,
 }
 
+fn created_at_text(created_at: jiff::Timestamp) -> String {
+    rfc3339(created_at, Fraction::Shortest, UtcMark::Numeric)
+}
+
 impl From<weaver_server_core::operations::backup::BackupInfo> for BackupInfoGql {
     fn from(info: weaver_server_core::operations::backup::BackupInfo) -> Self {
         use weaver_server_core::operations::backup::{BackupArtifactStatus, BackupTrigger};
         Self {
             filename: info.filename,
             size_bytes: info.size_bytes,
-            created_at: info.created_at.to_rfc3339(),
+            created_at: created_at_text(info.created_at),
             format_version: info.format_version,
             source_weaver_version: info.source_weaver_version,
             source_engine: info.source_engine.known().map(Into::into),
@@ -136,6 +141,19 @@ pub struct AutoBackupSettingsInputGql {
 mod tests {
     use super::*;
     use weaver_server_core::operations::backup::{BackupFault, BackupIoFault};
+
+    #[test]
+    fn a_backup_time_is_written_with_a_numeric_utc_offset() {
+        for (nanos, expected) in [
+            (0, "2026-01-02T03:04:05+00:00"),
+            (678_000_000, "2026-01-02T03:04:05.678+00:00"),
+            (678_901_000, "2026-01-02T03:04:05.678901+00:00"),
+            (678_901_234, "2026-01-02T03:04:05.678901234+00:00"),
+        ] {
+            let at = jiff::Timestamp::new(1_767_323_045, nanos).unwrap();
+            assert_eq!(created_at_text(at), expected);
+        }
+    }
 
     // The GraphQL code follows the /api status of each kind; the sentence
     // is unchanged.

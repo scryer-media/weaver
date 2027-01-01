@@ -122,7 +122,7 @@ struct Inner {
 }
 
 fn now_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }
 
 fn refused(refusal: VpnProviderRefusal) -> StateError {

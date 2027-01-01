@@ -4,8 +4,8 @@
 // The Python and Go toolchains Weaver installs for scripts. Every request
 // answers at once: the downloads and checks run behind it.
 
-use chrono::{DateTime, Utc};
 use graphql_turbo::{Context, Enum, InputObject, Object, Result, SimpleObject};
+use jiff::Timestamp;
 use weaver_server_core::script_runtimes as core;
 
 use weaver_server_api_core::auth::{AdminGuard, graphql_error};
@@ -217,7 +217,7 @@ pub struct ScriptRuntime {
     /// Whether a check runs now.
     pub checking: bool,
     /// When the last check ended.
-    pub checked_at: Option<DateTime<Utc>>,
+    pub checked_at: Option<Timestamp>,
     /// Why the last check failed. What an earlier one found still stands.
     pub check_error: Option<ScriptRuntimeError>,
 }
@@ -264,7 +264,9 @@ impl From<core::RuntimeStatus> for ScriptRuntime {
                 })
                 .collect(),
             checking: status.checking,
-            checked_at: status.checked_at.map(Into::into),
+            checked_at: status
+                .checked_at
+                .and_then(|at| Timestamp::try_from(at).ok()),
             check_error: status.check_error.map(ScriptRuntimeError::of),
         }
     }

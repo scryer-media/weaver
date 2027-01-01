@@ -20,6 +20,7 @@ use crate::tags::TagsQueries;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc as StdArc;
+use weaver_server_base::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_db::persistence::WriteLabel;
 
 use crate::JobHistoryRow;
@@ -1093,7 +1094,7 @@ fn background_egress_usage_keeps_a_restore_target_pristine() {
         quota_baseline_bytes: 0,
         window_start: None,
         window_end: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     db.upsert_egress_download_usage(&usage).unwrap();
     assert!(db.restore_target_is_pristine().unwrap());
@@ -2449,7 +2450,7 @@ async fn backup_download_tokens_expire_without_wall_clock_waits() {
 
 #[tokio::test(start_paused = true)]
 async fn automatic_scheduler_follows_injected_calendar_and_settings_without_duplicate_runs() {
-    use chrono::TimeZone;
+    use jiff::{SignedDuration, Timestamp};
     use std::sync::atomic::{AtomicI64, Ordering};
     let root = tempfile::tempdir().unwrap();
     let db = Database::open(&root.path().join("state.db")).unwrap();
@@ -2464,10 +2465,14 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
         })
         .await
         .unwrap();
-    let before = chrono::Local
-        .with_ymd_and_hms(2026, 1, 2, 2, 59, 0)
+    let zone = weaver_server_base::local_zone::local_zone();
+    let before = jiff::civil::date(2026, 1, 2)
+        .at(2, 59, 0, 0)
+        .to_zoned_datetime(zone.clone())
         .unwrap();
-    let clock = StdArc::new(AtomicI64::new(before.timestamp()));
+    let reported =
+        |at: jiff::ZonedDateTime| rfc3339(at.timestamp(), Fraction::Shortest, UtcMark::Numeric);
+    let clock = StdArc::new(AtomicI64::new(before.timestamp().as_second()));
     // Keep Tokio from auto-advancing past blocking database/archive work. Only
     // the paired calendar + timer advances below move the simulated clocks.
     let runnable = tokio::spawn(async {
@@ -2477,13 +2482,11 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
     });
     let source = clock.clone();
     let scheduler = service.start_auto_backup_scheduler_with_clock(move || {
-        chrono::Local
-            .timestamp_opt(source.load(Ordering::SeqCst), 0)
+        Timestamp::from_second(source.load(Ordering::SeqCst))
             .unwrap()
+            .to_zoned_datetime(zone.clone())
     });
-    let scheduled = (before + chrono::Duration::minutes(1))
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339();
+    let scheduled = reported(&before + SignedDuration::from_mins(1));
     while service.inner.next_run.read().unwrap().as_deref() != Some(scheduled.as_str()) {
         tokio::task::yield_now().await;
     }
@@ -2500,9 +2503,7 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
         }
         tokio::task::yield_now().await;
     };
-    let tomorrow = (before + chrono::Duration::days(1) + chrono::Duration::minutes(1))
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339();
+    let tomorrow = reported(&before + SignedDuration::from_mins(24 * 60 + 1));
     while service.inner.next_run.read().unwrap().as_deref() != Some(tomorrow.as_str()) {
         tokio::task::yield_now().await;
     }
@@ -2515,9 +2516,7 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
         })
         .await
         .unwrap();
-    let changed = (before + chrono::Duration::minutes(61))
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339();
+    let changed = reported(&before + SignedDuration::from_mins(61));
     while service.inner.next_run.read().unwrap().as_deref() != Some(changed.as_str()) {
         tokio::task::yield_now().await;
     }

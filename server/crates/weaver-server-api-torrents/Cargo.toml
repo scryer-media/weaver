@@ -13,7 +13,7 @@ weaver-server-api-types = { path = "../weaver-server-api-types" }
 weaver-server-core = { path = "../weaver-server-core", default-features = false }
 async-stream = { version = "0.3", default-features = false }
 base64 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 graphql-turbo = { workspace = true }
 hex = { workspace = true }
 regex = { workspace = true }
