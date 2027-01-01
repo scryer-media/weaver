@@ -26,6 +26,7 @@ use crate::torrents::{FilePriority, KeptIntent, UnpackEnd};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
+use weaver_server_disk::operations::disk::save_folder::FolderChanged;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_server_torrent_store::torrents::listed::ListersUnknown;
 use weaver_torrent::{Identity, Leave, Session};
@@ -1345,12 +1346,19 @@ impl TorrentService {
             let copied = loop {
                 let mut ticks = self.ticks();
                 ticks.mark_unchanged();
-                let copied = relevel_off(Arc::clone(&store), ignored.clone()).await;
-                // Not known yet who else lists the files: the copy waits for
-                // that, as a write does. The torrent's end ends this wait,
-                // and so does the service's: nothing was copied, and the
-                // next start's store copies them out as it is made.
-                if !matches!(&copied, Err(error) if ListersUnknown::is_io(error)) {
+                // Nothing is copied to a folder that leads elsewhere.
+                let copied = if store.folder_changed() {
+                    Err(FolderChanged.into())
+                } else {
+                    relevel_off(Arc::clone(&store), ignored.clone()).await
+                };
+                // Not known yet who else lists the files, or the folder
+                // leads elsewhere until a recheck: the copy waits for that,
+                // as a write does. The torrent's end ends this wait, and so
+                // does the service's: nothing was copied, and the next
+                // start's store copies them out as it is made.
+                let waits = matches!(&copied, Err(error) if ListersUnknown::is_io(error) || store.folder_changed());
+                if !waits {
                     break copied;
                 }
                 tokio::select! {
@@ -1358,6 +1366,18 @@ impl TorrentService {
                         break copied;
                     },
                     () = self.inner.file_work.closed() => return,
+                }
+                let holds = {
+                    let live = self.inner.live.lock().await;
+                    live.get(&job_id)
+                        .and_then(|torrent| torrent.store.as_ref())
+                        .is_some_and(|own| Arc::ptr_eq(own, &store))
+                };
+                if !holds {
+                    break copied;
+                }
+                if store.folder_changed() {
+                    continue;
                 }
                 let asked = Arc::clone(&store);
                 let _ = tokio::task::spawn_blocking(move || asked.look_again()).await;

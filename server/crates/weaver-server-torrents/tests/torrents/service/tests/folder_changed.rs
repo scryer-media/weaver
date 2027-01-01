@@ -740,3 +740,128 @@ async fn looked_at(service: &TorrentService, job_id: JobId) {
         settles.changed().await.unwrap();
     }
 }
+
+fn two_files() -> Vec<u8> {
+    (0..3584_u32).map(|at| (at * 7 % 251) as u8).collect()
+}
+
+// A torrent of `two_files`, a.bin whole and b.bin ignored, held for an
+// exchanged folder that has a.bin: piece 1 is a's last 512 bytes and b's first
+// 512, which the side store keeps.
+async fn held_with_one_aside(rig: &Rig) -> (JobId, PathBuf, PathBuf) {
+    let bytes = two_files();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "side",
+            &[
+                ("side/a.bin", &bytes[..1536]),
+                ("side/b.bin", &bytes[1536..]),
+            ],
+            1024,
+            false,
+        ))))
+        .await
+        .unwrap();
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Ignored)])
+        .await
+        .unwrap();
+    fetch_pieces(&rig.service, job_id, &bytes, Some(&[0, 1]), |_| {}).await;
+    super::unpacking::stored_complete(&rig.service, &rig.db, job_id).await;
+    recorded(&rig.service, &rig.db, job_id).await;
+    assert_eq!(store_of(&rig.service, job_id).await.side_pieces(), [1]);
+    let (first, second) = met(rig, job_id, &[("side/side/a.bin", &bytes[..1536])]).await;
+    (job_id, first, second)
+}
+
+async fn leveling(service: &TorrentService, job_id: JobId) -> bool {
+    service.inner.live.lock().await[&job_id].leveling.is_some()
+}
+
+// A held torrent's b.bin, wanted again, still has its share in the side store
+// and waits for it.
+async fn waits_for_its_copy(service: &TorrentService, job_id: JobId, places: [&Path; 2]) {
+    for _ in 0..3 {
+        service.tick().await;
+    }
+    held(service, job_id).await;
+    assert!(leveling(service, job_id).await);
+    assert_eq!(store_of(service, job_id).await.side_pieces(), [1]);
+    for dir in places {
+        assert!(!dir.join("side/side/b.bin").exists());
+    }
+}
+
+// The recheck lets go of it, and the copy then runs to its end.
+async fn copied_after_a_recheck(
+    service: &TorrentService,
+    db: &Database,
+    job_id: JobId,
+    [first, second]: [&Path; 2],
+) {
+    service.recheck(job_id).await.unwrap();
+    while leveling(service, job_id).await {
+        service.tick().await;
+    }
+    assert_eq!(
+        std::fs::read(second.join("side/side/b.bin")).unwrap(),
+        two_files()[1536..2048]
+    );
+    assert!(!first.join("side/side/b.bin").exists());
+    assert!(store_of(service, job_id).await.side_pieces().is_empty());
+    assert_eq!(checked(service, job_id).await, 2048);
+    let row = db.get_torrent(job_id).unwrap().unwrap();
+    assert_eq!(row.intent(), TorrentIntent::Resumed);
+    let view = service.torrent(job_id).await.unwrap();
+    assert!(view.stated.is_none(), "{:?}", view.stated);
+    assert_eq!(
+        service.inner.live.lock().await[&job_id].levels,
+        [FilePriority::Normal; 2]
+    );
+}
+
+// A file wanted again while the torrent is held waits for the recheck with the
+// bytes the side store keeps of it: it is no failure of the copy.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_wanted_again_while_held_is_copied_out_after_the_recheck() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (job_id, first, second) = held_with_one_aside(&rig).await;
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Normal)])
+        .await
+        .unwrap();
+    waits_for_its_copy(&rig.service, job_id, [&first, &second]).await;
+    copied_after_a_recheck(&rig.service, &rig.db, job_id, [&first, &second]).await;
+    rig.service.stop().await;
+}
+
+// A removal does not wait for a copy that waits for a recheck.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_held_torrent_is_removed_with_a_copy_waiting() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (job_id, first, second) = held_with_one_aside(&rig).await;
+    rig.service
+        .set_file_priorities(job_id, &[(1, FilePriority::Normal)])
+        .await
+        .unwrap();
+    waits_for_its_copy(&rig.service, job_id, [&first, &second]).await;
+    let ticking = async {
+        loop {
+            rig.service.tick().await;
+            tokio::task::yield_now().await;
+        }
+    };
+    tokio::select! {
+        removed = rig.service.remove(job_id, true) => removed.unwrap(),
+        () = ticking => {}
+    }
+    rig.service.stop().await;
+    assert!(rig.db.get_torrent(job_id).unwrap().is_none());
+    for dir in [&first, &second] {
+        assert!(dir.join("side/side/a.bin").exists());
+        assert!(!dir.join("side/side/b.bin").exists());
+    }
+}
