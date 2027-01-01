@@ -994,11 +994,11 @@ pub fn archive_demoted_message(member: &str, container: &str, reason: GiveUpReas
         GiveUpReason::Unmapped => "the archive never placed it",
         GiveUpReason::TooDeep => "the archive is nested too deep",
         GiveUpReason::InvalidArchive => "the archive failed validation",
-        GiveUpReason::Unfound
-        | GiveUpReason::Scattered
-        | GiveUpReason::TooLarge
-        | GiveUpReason::OverMachine
-        | GiveUpReason::Packed => "of an unnamed reason",
+        GiveUpReason::Unfound => "one of its volumes never came",
+        GiveUpReason::Scattered => "the other volumes of its set lie elsewhere",
+        GiveUpReason::TooLarge => "decoding it needs more memory than is allowed",
+        GiveUpReason::OverMachine => "decoding it needs more memory than the machine has",
+        GiveUpReason::Packed => "it is a file of the release, not a layer of it",
     };
     let name = if member.is_empty() {
         "a member"
@@ -1934,24 +1934,14 @@ mod archive_demoted_tests {
     // Every reason the graph can give an archive up for has words of its own.
     #[test]
     fn every_demotion_reason_is_said_in_words() {
-        for reason in [
-            GiveUpReason::Compressed,
-            GiveUpReason::TailUnreachable,
-            GiveUpReason::EncryptedHeader,
-            GiveUpReason::Encrypted,
-            GiveUpReason::UnboundedEntry,
-            GiveUpReason::NotAFile,
-            GiveUpReason::Unrepairable,
-            GiveUpReason::FirstBytesLost,
-            GiveUpReason::HoldsBreached,
-            GiveUpReason::Unsupported,
-            GiveUpReason::Unmapped,
-            GiveUpReason::TooDeep,
-            GiveUpReason::InvalidArchive,
-        ] {
+        let mut said = std::collections::HashSet::new();
+        for &reason in GiveUpReason::ALL {
             let message = archive_demoted_message("pack.bin", "rar_store", reason);
             assert!(!message.contains("unnamed"), "{message}");
-            assert!(message.ends_with(&format!("({reason})")), "{message}");
+            let why = message
+                .strip_suffix(&format!(" ({reason})"))
+                .expect("the message ends with the reason's label");
+            assert!(said.insert(why.to_owned()), "said twice: {message}");
         }
         assert_eq!(
             archive_demoted_message("notes.bin", "", GiveUpReason::HoldsBreached),
