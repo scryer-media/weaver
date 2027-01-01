@@ -7,9 +7,11 @@ import type { Translate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import {
   countsMoved,
+  heldPage,
   withNextPage,
   type Answer,
   type CountedMatches,
+  type Held,
   type Page,
   type RequestFailure,
 } from "@/next/data/rules";
@@ -160,17 +162,17 @@ type Read<Row, Cursor> = (
 export function useRows<Row, Cursor>(
   read: Read<Row, Cursor>,
   again: (
-    held: Page<Row, Cursor>,
+    held: Held<Row, Cursor>,
     read: Read<Row, Cursor>,
-  ) => Promise<Answer<Page<Row, Cursor>>>,
+  ) => Promise<Answer<Held<Row, Cursor>>>,
 ) {
-  const [page, setPage] = useState<Page<Row, Cursor> | null>(null);
+  const [page, setPage] = useState<Held<Row, Cursor> | null>(null);
   const [loading, setLoading] = useState(true);
   const [failure, setFailure] = useState<RequestFailure | null>(null);
   // Only the newest request may land.
   const request = useRef(0);
 
-  const land = async (asked: Promise<Answer<Page<Row, Cursor>>>) => {
+  const land = async (asked: Promise<Answer<Held<Row, Cursor>>>) => {
     const mine = ++request.current;
     const answer = await asked;
     if (mine !== request.current) {
@@ -187,7 +189,13 @@ export function useRows<Row, Cursor>(
 
   const refresh = () => {
     if (page === null || !loading) {
-      void land(page === null ? read(null) : again(page, read));
+      void land(
+        page === null
+          ? read(null).then((answer) =>
+              answer.ok ? { ok: true, value: heldPage(answer.value) } : answer,
+            )
+          : again(page, read),
+      );
     }
   };
   const more = () => {
