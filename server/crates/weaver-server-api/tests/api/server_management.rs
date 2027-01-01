@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Duration;
 use weaver_nntp::transfer::StableServerId;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 
 struct ScriptStep {
     expect_prefix: Option<&'static str>,

@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;

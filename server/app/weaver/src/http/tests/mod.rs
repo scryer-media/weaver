@@ -2464,9 +2464,9 @@ async fn key_refused(
         r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#,
     )
     .data(CallerScope::Admin)
-    .data(weaver_server_api::auth::CallerIdentity::Jwt(session_hash(
-        cookie,
-    )));
+    .data(weaver_server_api_core::auth::CallerIdentity::Jwt(
+        session_hash(cookie),
+    ));
     let response = schema.execute(request).await;
     response
         .errors

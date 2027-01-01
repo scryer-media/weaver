@@ -8,7 +8,7 @@ use weaver_server_core::settings::SettingsSchedulesQueries;
 #[test]
 fn schedule_conversion_refuses_missing_action_parameters_without_fallbacks() {
     use graphql_turbo::{InputType, value};
-    use weaver_server_api::settings::types::ScheduleInput;
+    use weaver_server_api_types::settings::types::ScheduleInput;
 
     for action in [
         "set_server_active",

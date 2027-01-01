@@ -1,0 +1,38 @@
+[package]
+name = "weaver-server-api-settings"
+description = "GraphQL API for the settings: categories, scripts, rules, webhooks and the client import"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+weaver-json = { workspace = true }
+weaver-rules = { workspace = true }
+weaver-server-api-core = { path = "../weaver-server-api-core" }
+weaver-server-api-shared = { path = "../weaver-server-api-shared" }
+weaver-server-api-types = { path = "../weaver-server-api-types" }
+weaver-server-core = { path = "../weaver-server-core", default-features = false }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
+weaver-server-import = { path = "../weaver-server-import" }
+weaver-server-rules = { path = "../weaver-server-rules" }
+weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
+weaver-server-rules-store = { path = "../weaver-server-rules-store" }
+base64 = { workspace = true }
+chrono = { workspace = true }
+graphql-turbo = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tracing = { workspace = true }
+
+# The GraphQL library's JSON engine, by the conditions of `weaver-json`.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+graphql-turbo = { workspace = true, features = ["sonic-rs"] }
+
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+graphql-turbo = { workspace = true, features = ["serde_json"] }
+
+[dev-dependencies]
+serde_json = { workspace = true }

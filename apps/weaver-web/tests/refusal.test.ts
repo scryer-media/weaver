@@ -334,7 +334,7 @@ test("a speed test failure reads as our sentence for its code, and in the daemon
 test("every kind of speed test failure but OTHER has a sentence here", () => {
   const source = readFileSync(
     new URL(
-      "../../../server/crates/weaver-server-api/src/speed_test.rs",
+      "../../../server/crates/weaver-server-api-network/src/speed_test.rs",
       import.meta.url,
     ),
     "utf8",

@@ -6,7 +6,8 @@
 use crate::common::{TestHarness, assert_no_errors, response_data};
 use graphql_turbo::{Request, UploadValue, Variables};
 use std::sync::atomic::Ordering;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::proxies::ProxyRuntime;
 use weaver_server_core::speed_test::fixture::{

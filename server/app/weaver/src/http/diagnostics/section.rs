@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use weaver_server_api::WeaverSchema;
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
 use weaver_server_core::operations::disk::StorageCapacity;
 use weaver_server_core::runtime::log_buffer::LogRingBuffer;

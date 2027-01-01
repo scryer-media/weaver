@@ -26,7 +26,7 @@ use std::sync::OnceLock;
 use graphql_turbo::parser::types::{BaseType, TypeKind, TypeSystemDefinition};
 use graphql_turbo::{Request, Value as GqlValue};
 use weaver_server_api::WeaverSchema;
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
 
 // How deep a generated selection set may nest. Six levels reaches every leaf

@@ -8,7 +8,7 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::security::{BindAddressSource, RuntimeSecurityConfig};
 use weaver_server_core::settings::queries::SettingsQueries;
 

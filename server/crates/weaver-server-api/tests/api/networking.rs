@@ -5,7 +5,7 @@
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use serde_json::json;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
@@ -45,7 +45,7 @@ async fn networking_browser_against_isolated_graphql() {
                         .execute(
                             request
                                 .data(CallerScope::Local)
-                                .data(weaver_server_api::auth::CallerIdentity::Local([7; 32])),
+                                .data(weaver_server_api_core::auth::CallerIdentity::Local([7; 32])),
                         )
                         .await,
                 )
@@ -72,7 +72,7 @@ async fn networking_browser_against_isolated_graphql() {
                         });
                         let mut data = graphql_turbo::Data::default();
                         data.insert(CallerScope::Local);
-                        data.insert(weaver_server_api::auth::CallerIdentity::Local([7; 32]));
+                        data.insert(weaver_server_api_core::auth::CallerIdentity::Local([7; 32]));
                         let accepted = WebSocketOptions::default()
                             .accept(&RequestHead::new(
                                 "GET",

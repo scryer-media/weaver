@@ -1,37 +1,36 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-pub(crate) use weaver_server_api_core::selected_field::selected_fields;
-
 #[cfg(test)]
 mod tests {
-    use crate::auth::guards::ScriptRunQuery;
     use crate::auth::other_devices::OtherDevicesField;
-    use crate::history::types::{HistoryAttributeField, HistoryItemField};
+    use crate::history::query::{HistoryPageField, JobDetailField};
+    use crate::jobs::query::{
+        JobOutputTotalsField, QueueItemField, QueuePageField, QueueSnapshotField,
+    };
     use crate::posting::servers::PostingServerField;
     use crate::posting::types::{UploadJobField, UploadJobPageField, UploadTorrentTextField};
     use crate::proxies::i2p::browsing::{I2pAddressBookNameField, I2pAddressBookPageField};
     use crate::proxies::i2p::names::I2pNameField;
     use crate::proxies::i2p::{I2pRouterDetailField, I2pRouterSettingsField, I2pRouterStatusField};
-    use crate::schema::history_query::{HistoryPageField, JobDetailField};
-    use crate::schema::jobs_query::{
-        JobOutputTotalsField, QueueItemField, QueuePageField, QueueSnapshotField,
-    };
-    use crate::schema::rules_query::StandingField;
-    use crate::schema::settings_query::{
+    use crate::rules::query::StandingField;
+    use crate::settings::query::{
         HardwareProfileField, TrackerRuleCertificateField, TrackerRuleField,
     };
-    use crate::schema::system_query::{
+    use crate::system::query::{
         ServerHealthField, SystemInfoField, TorrentHistoryField, TorrentHistorySpanField,
     };
-    use crate::torrents::cross_seed::CrossSeedPageField;
     use crate::torrents::query::TorrentPageField;
     use crate::torrents::search_sources::SearchSourceField;
     use crate::torrents::subscription::TorrentChangesField;
-    use crate::torrents::{SharedTorrentField, TorrentField};
     use crate::vpn_providers::VpnServerPageField;
     use crate::webhooks::{WebhookPageField, WebhookRowField};
-    use weaver_server_api_types::resolve::torrents::{SubmitTorrentField, TorrentUnpackingField};
+    use weaver_server_api_core::auth::guards::ScriptRunQuery;
+    use weaver_server_api_types::history::types::{HistoryAttributeField, HistoryItemField};
+    use weaver_server_api_types::resolve::torrents::{
+        SharedTorrentField, SubmitTorrentField, TorrentField, TorrentUnpackingField,
+    };
+    use weaver_server_api_types::torrents::cross_seed::CrossSeedPageField;
 
     #[test]
     fn a_selected_field_is_named_as_the_schema_names_it() {

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use graphql_turbo::Response;
 use serde_json::{Value, json};
 use support::{CLIENT_ID, CLIENT_SECRET, DISCOVERY, EcKey, Idp, Method, Reply, SUBJECT};
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::oidc_sign_in::{OidcSignIn, ProviderConnector, SystemClock};
 use weaver_server_core::auth::repository::{AuthRepositoryQueries, BrowserSession};
 use weaver_server_core::auth::{CallerScope, OidcProviderQueries, SignInMethod, hash_api_key};

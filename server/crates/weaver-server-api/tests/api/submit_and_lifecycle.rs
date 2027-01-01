@@ -12,8 +12,9 @@ use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_d
 use base64::Engine;
 use graphql_turbo::{Request, UploadValue, Value, Variables};
 use serde_json::json;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
-use weaver_server_api::encode_event_cursor;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::jobs::types::encode_event_cursor;
+use weaver_server_core::auth::CallerScope;
 
 fn encode_nzb(xml: &str) -> String {
     base64::engine::general_purpose::STANDARD.encode(xml.as_bytes())

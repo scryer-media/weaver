@@ -314,7 +314,8 @@ async fn every_other_folder_refuses_a_share() {
 async fn a_rerun_tells_its_scripts_where_the_output_is() {
     use std::os::unix::fs::PermissionsExt;
 
-    use weaver_server_api::auth::{CallerIdentity, CallerScope};
+    use weaver_server_api_core::auth::CallerIdentity;
+    use weaver_server_core::auth::CallerScope;
     use weaver_server_core::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
     use weaver_server_core::post_processing::executor::PostProcessingExecutor;
     use weaver_server_core::post_processing::instances::{

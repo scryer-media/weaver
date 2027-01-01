@@ -4,8 +4,8 @@
 // A torrent that a framed I2P site leads to, from the site to the queue.
 
 use weaver_server_api::WeaverSchema;
-use weaver_server_api::auth::CallerIdentity;
 use weaver_server_api::proxies::I2pSitePasses;
+use weaver_server_api_core::auth::CallerIdentity;
 
 use super::torrent_graphql::{metainfo, mounted, schema_over, started};
 use super::*;

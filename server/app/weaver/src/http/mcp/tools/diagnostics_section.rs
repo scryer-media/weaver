@@ -6,7 +6,7 @@
 // ADMIN only, as the package is.
 
 use serde_json::{Map, Value, json};
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 
 use super::{
     Arguments, ToolContext, ToolEntry, ToolFuture, admit_diagnostics, capped_result,

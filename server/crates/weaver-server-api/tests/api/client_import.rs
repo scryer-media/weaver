@@ -6,8 +6,8 @@ use std::path::{MAIN_SEPARATOR, Path};
 use base64::Engine as _;
 use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerScope;
 use weaver_server_api::client_import::HomeFolder;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget, Weekday};
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries,

@@ -8,7 +8,8 @@ use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueri
 use crate::common::{TestHarness, assert_no_errors, response_data};
 use graphql_turbo::{Request, Response};
 use serde_json::json;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::post_processing::callbacks::{
     RequestRefused, RunAction, RunRequest, RunRequests,
 };

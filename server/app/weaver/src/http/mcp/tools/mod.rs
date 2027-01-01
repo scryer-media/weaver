@@ -26,8 +26,8 @@ use rmcp::ErrorData;
 use rmcp::model::{CallToolResult, JsonObject, Tool, ToolAnnotations};
 use serde_json::{Map, Value, json};
 use weaver_server_api::WeaverSchema;
-use weaver_server_api::auth::CallerIdentity;
-use weaver_server_api::auth::types::NetworkRequestSecurityContext;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::auth::types::NetworkRequestSecurityContext;
 
 use super::McpCaller;
 use super::catalog::Catalog;

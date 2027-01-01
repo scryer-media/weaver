@@ -1986,7 +1986,7 @@ async fn an_open_job_page_sees_the_entry_archived() {
     let request = graphql_turbo::Request::new(
         "subscription { jobDetailUpdates(jobId: 1) { historyItem { id archivedAt } } }",
     )
-    .data(weaver_server_api::auth::CallerScope::Read);
+    .data(weaver_server_core::auth::CallerScope::Read);
     let mut stream = h.schema.execute_stream(request);
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);
@@ -2103,7 +2103,7 @@ async fn an_open_page_of_a_just_finished_job_sees_it_archived() {
         "subscription { jobDetailUpdates(jobId: 900103) {
              queueItem { id } historyItem { id archivedAt } } }",
     )
-    .data(weaver_server_api::auth::CallerScope::Read);
+    .data(weaver_server_core::auth::CallerScope::Read);
     let mut stream = h.schema.execute_stream(request);
     let first = stream.next().await.expect("stream should stay open");
     assert!(first.errors.is_empty(), "{:?}", first.errors);

@@ -16,7 +16,7 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::oidc_reason::SignInReason;
 use weaver_server_core::auth::oidc_sign_in::{
     Completed, FLOW_TTL_SECS, FlowMode, LogoutRefusal, OidcSignIn, Started,
