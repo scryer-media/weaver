@@ -571,9 +571,11 @@ impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
         let planned = planned.into_iter().enumerate();
         let kinds =
             Kinds::of(planned.filter(|(_, planned)| !unread.contains(&queue_id(planned.job))));
-        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
-            .await;
+        // Off before on, so an upload that carries all it may can change one
+        // tag for another. No job has one tag in both.
         self.tag(TagChange::Remove, kinds.remove_tags, &uploads, &mut answers)
+            .await;
+        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
             .await;
         self.limit(
             Direction::Upload,

@@ -578,6 +578,39 @@ async fn an_upload_takes_no_more_tags_than_it_may_carry() {
     assert_eq!(db.tag_snapshot().unwrap().of(post).len(), MAX_JOB_TAGS);
 }
 
+// An upload that carries all the tags it may changes one for another in one
+// decision, whichever of the two is decided first.
+#[tokio::test]
+async fn a_full_upload_changes_one_tag_for_another() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let post = uploads.post("a post");
+    let carried: Vec<String> = (0..MAX_JOB_TAGS).map(|n| format!("tag {n}")).collect();
+    db.add_job_tags(&[post], carried.iter().map(String::as_str))
+        .unwrap();
+    let actions = Actions::new(
+        scheduler(&queue_of([])),
+        None,
+        Some(uploads),
+        db.clone(),
+        Notes::default(),
+        None::<Asks>,
+    );
+    let results = actions
+        .apply(vec![
+            plan(post.0, Action::AddTag("new".into())),
+            plan(post.0, Action::RemoveTag("tag 0".into())),
+        ])
+        .await;
+    assert_eq!(results, [Applied, Applied]);
+    let tags = db.tag_snapshot().unwrap();
+    let held = tags.of(post);
+    assert_eq!(held.len(), MAX_JOB_TAGS);
+    assert!(held.iter().any(|tag| tag == "new"));
+    assert!(!held.iter().any(|tag| tag == "tag 0"));
+}
+
 // The tags one decision changes are one change to the tags, however many
 // there are, each action answered at its place: an upload over its tag limit
 // is refused alone.
