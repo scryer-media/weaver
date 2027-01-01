@@ -5,6 +5,7 @@
 
 use super::*;
 use crate::vpn_providers::test_http::{MockHttp, Seen, answer};
+use weaver_server_base::clock::ManualClock;
 
 const SERVER_KEY: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 const API_TOKEN: &str = "https://apiv5.privateinternetaccess.com/api/client/v5/api_token";
@@ -23,8 +24,25 @@ const LIST: &str = concat!(
     "]}\n\nc2lnbmF0dXJl\n",
 );
 
+// Where each test's clock starts.
+const START_MS: i64 = 1_790_000_000_000;
+
+fn pia() -> Pia {
+    pia_on(Arc::new(ManualClock::at_unix_ms(START_MS)))
+}
+
+fn pia_on(clock: Arc<ManualClock>) -> Pia {
+    Pia {
+        clock,
+        ..Pia::default()
+    }
+}
+
+// The date `days` after the clock's start.
 fn in_days(days: i64) -> String {
-    (Utc::now() + TimeDelta::days(days)).to_rfc3339()
+    DateTime::from_timestamp_millis(START_MS + TimeDelta::days(days).num_milliseconds())
+        .unwrap()
+        .to_rfc3339()
 }
 
 fn session(api_days: i64, vpn_days: i64) -> SessionBlob {
@@ -101,7 +119,7 @@ fn key_request(seen: &Seen) -> (String, String, String, String) {
 #[tokio::test]
 async fn regions_with_a_wireguard_server_up_become_rows() {
     let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, LIST));
-    let rows = Pia::default().fetch_servers(&http, None).await.unwrap();
+    let rows = pia().fetch_servers(&http, None).await.unwrap();
     assert_eq!(
         rows.iter()
             .map(|row| (
@@ -125,7 +143,7 @@ async fn a_sign_in_keeps_tokens_and_not_the_password() {
     let http = MockHttp::default()
         .on(API_TOKEN, |_| answer(200, api_answer("api-new")))
         .on(VPN_TOKEN, |_| answer(200, vpn_answer("new")));
-    let outcome = Pia::default()
+    let outcome = pia()
         .sign_in(&http, credentials(" p0000000 ", "pass word&"))
         .await
         .unwrap();
@@ -151,7 +169,7 @@ async fn a_refused_sign_in_says_what_was_refused() {
     let none = MockHttp::default();
     for request in [credentials("", "right"), credentials("p0000000", "")] {
         assert_eq!(
-            Pia::default().sign_in(&none, request).await,
+            pia().sign_in(&none, request).await,
             Err(VpnProviderRefusal::CredentialsMissing)
         );
     }
@@ -159,7 +177,7 @@ async fn a_refused_sign_in_says_what_was_refused() {
 
     let wrong = MockHttp::default().on(API_TOKEN, |_| answer(401, "HTTP Token: Access denied."));
     assert_eq!(
-        Pia::default()
+        pia()
             .sign_in(&wrong, credentials("p0000000", "wrong"))
             .await,
         Err(VpnProviderRefusal::SignInRefused)
@@ -168,7 +186,7 @@ async fn a_refused_sign_in_says_what_was_refused() {
         .on(API_TOKEN, |_| answer(200, api_answer("api-new")))
         .on(VPN_TOKEN, |_| answer(401, ""));
     assert_eq!(
-        Pia::default()
+        pia()
             .sign_in(&no_plan, credentials("p0000000", "right"))
             .await,
         Err(VpnProviderRefusal::VpnScopeMissing)
@@ -178,16 +196,13 @@ async fn a_refused_sign_in_says_what_was_refused() {
 #[tokio::test]
 async fn tokens_with_time_left_are_kept_and_others_replaced() {
     let none = MockHttp::default();
-    assert_eq!(
-        Pia::default().renew_session(&none, &session(60, 60)).await,
-        Ok(None)
-    );
+    assert_eq!(pia().renew_session(&none, &session(60, 60)).await, Ok(None));
     assert!(none.seen().is_empty());
 
     let http = MockHttp::default()
         .on(REFRESH, |_| answer(200, api_answer("api-new")))
         .on(VPN_TOKEN, |_| answer(200, vpn_answer("new")));
-    let renewed = Pia::default()
+    let renewed = pia()
         .renew_session(&http, &session(5, 5))
         .await
         .unwrap()
@@ -202,13 +217,64 @@ async fn tokens_with_time_left_are_kept_and_others_replaced() {
     assert_eq!(seen[1].header("authorization"), Some("Token api-new"));
 }
 
+// A session is renewed as its tokens come to run out, by the clock the
+// provider is given.
+#[tokio::test]
+async fn a_session_is_renewed_as_its_tokens_run_out() {
+    let clock = Arc::new(ManualClock::at_unix_ms(START_MS));
+    let pia = pia_on(clock.clone());
+    let session = session(60, 60);
+    let silent = MockHttp::default();
+    clock.advance(Duration::from_secs(39 * 24 * 60 * 60));
+    assert_eq!(pia.renew_session(&silent, &session).await, Ok(None));
+    assert!(silent.seen().is_empty());
+
+    // Under three weeks left: PIA is asked, and the tokens still serve.
+    clock.advance(Duration::from_secs(1));
+    assert_eq!(pia.renew_session(&silent, &session).await, Ok(None));
+    assert_eq!(silent.seen().len(), 1);
+
+    // Run out: they serve no more.
+    clock.advance(Duration::from_secs(21 * 24 * 60 * 60));
+    assert!(pia.renew_session(&silent, &session).await.is_err());
+}
+
+// The servers read with the list serve registrations for ten minutes, and
+// are read again after.
+#[tokio::test]
+async fn a_list_read_a_while_ago_is_read_again_for_a_registration() {
+    let http = MockHttp::default()
+        .on(REGIONS_URL, |_| answer(200, LIST))
+        .on("https://198.51.100.1:1337/", |_| {
+            answer(200, key_answer("10.4.5.6"))
+        });
+    let clock = Arc::new(ManualClock::at_unix_ms(START_MS));
+    let pia = pia_on(clock.clone());
+    pia.fetch_servers(&http, None).await.unwrap();
+    for (later, reads) in [
+        (REGIONS_TTL - Duration::from_secs(1), 1),
+        (Duration::from_secs(1), 2),
+    ] {
+        clock.advance(later);
+        pia.register_tunnels(&http, Some(&session(60, 60)), &[wanted("uk", None)])
+            .await
+            .unwrap()
+            .remove(0)
+            .unwrap();
+        let read = http
+            .seen()
+            .iter()
+            .filter(|seen| seen.url.starts_with(REGIONS_URL))
+            .count();
+        assert_eq!(read, reads);
+    }
+}
+
 #[tokio::test]
 async fn a_renewal_that_fails_keeps_what_still_serves() {
     let rejecting = MockHttp::default().on(REFRESH, |_| answer(401, ""));
     assert_eq!(
-        Pia::default()
-            .renew_session(&rejecting, &session(5, 60))
-            .await,
+        pia().renew_session(&rejecting, &session(5, 60)).await,
         Err(VpnProviderRefusal::SessionRejected)
     );
     let other = SessionBlob {
@@ -216,18 +282,15 @@ async fn a_renewal_that_fails_keeps_what_still_serves() {
         data: serde_json::json!({}),
     };
     assert_eq!(
-        Pia::default().renew_session(&rejecting, &other).await,
+        pia().renew_session(&rejecting, &other).await,
         Err(VpnProviderRefusal::SessionRejected)
     );
 
     // PIA is unreachable: tokens with time left serve, spent ones do not.
     let silent = MockHttp::default();
-    assert_eq!(
-        Pia::default().renew_session(&silent, &session(5, 5)).await,
-        Ok(None)
-    );
+    assert_eq!(pia().renew_session(&silent, &session(5, 5)).await, Ok(None));
     assert!(
-        Pia::default()
+        pia()
             .renew_session(&silent, &session(-1, -1))
             .await
             .is_err()
@@ -238,7 +301,7 @@ async fn a_renewal_that_fails_keeps_what_still_serves() {
     let halfway = MockHttp::default()
         .on(REFRESH, |_| answer(200, api_answer("api-new")))
         .on(VPN_TOKEN, |_| answer(503, ""));
-    let renewed = Pia::default()
+    let renewed = pia()
         .renew_session(&halfway, &session(5, 5))
         .await
         .unwrap()
@@ -259,7 +322,7 @@ async fn each_registration_makes_its_own_key_at_a_server_of_its_region() {
         .on("https://198.51.100.1:1337/", |_| {
             answer(200, key_answer("10.4.5.6"))
         });
-    let pia = Pia::default();
+    let pia = pia();
     pia.fetch_servers(&http, None).await.unwrap();
     let answers = pia
         .register_tunnels(
@@ -323,7 +386,7 @@ async fn no_key_is_registered_without_random_bytes() {
     let http = MockHttp::default().on(REGIONS_URL, |_| answer(200, LIST));
     let pia = Pia {
         random: |_| Err(getrandom::Error::UNEXPECTED),
-        ..Pia::default()
+        ..pia()
     };
     pia.fetch_servers(&http, None).await.unwrap();
     let answers = pia
@@ -367,7 +430,7 @@ async fn a_key_goes_to_the_proxys_own_server_first_and_then_to_another() {
             answer(200, key_answer("10.1.2.4"))
         });
     let register = async |http: &MockHttp, current: &str| {
-        Pia::default()
+        pia()
             .register_tunnels(http, Some(&session(60, 60)), &[wanted("se", Some(current))])
             .await
             .unwrap()
@@ -408,13 +471,13 @@ async fn a_token_the_servers_refuse_needs_signing_in_again() {
         });
     let session = session(60, 60);
     assert_eq!(
-        Pia::default()
+        pia()
             .register_tunnels(&refusing, Some(&session), &[wanted("se", None)])
             .await,
         Err(VpnProviderRefusal::SessionRejected)
     );
     // Another server took the same token, so it is one server's word.
-    let mixed = Pia::default()
+    let mixed = pia()
         .register_tunnels(
             &refusing,
             Some(&session),
@@ -424,7 +487,7 @@ async fn a_token_the_servers_refuse_needs_signing_in_again() {
         .unwrap();
     assert!(mixed[0].is_err() && mixed[1].is_ok());
     assert_eq!(
-        Pia::default()
+        pia()
             .register_tunnels(&refusing, None, &[wanted("se", None)])
             .await,
         Err(VpnProviderRefusal::SessionRejected)
@@ -445,7 +508,7 @@ async fn an_answer_no_tunnel_can_be_made_from_is_refused() {
                 answer(200, bad.clone())
             });
         assert_eq!(
-            Pia::default()
+            pia()
                 .register_tunnels(&http, Some(&session(60, 60)), &[wanted("uk", None)])
                 .await
                 .unwrap(),

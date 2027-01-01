@@ -22,13 +22,14 @@ use super::{
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, TimeDelta, Utc};
+use chrono::{DateTime, TimeDelta};
 use futures::StreamExt as _;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
+use weaver_server_base::clock::{Clock, SystemClock};
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     id: BuiltinProvider::Pia,
@@ -86,6 +87,7 @@ pub struct Pia {
     // read is never kept.
     regions: Mutex<Option<(Arc<Regions>, Instant)>>,
     random: RandomSource,
+    clock: Arc<dyn Clock>,
 }
 
 impl Default for Pia {
@@ -93,6 +95,7 @@ impl Default for Pia {
         Self {
             regions: Mutex::default(),
             random: getrandom::fill,
+            clock: Arc::new(SystemClock),
         }
     }
 }
@@ -112,10 +115,12 @@ impl Token {
             ("expiresAt", self.expires_at.as_str()),
         ])
     }
-    // One whose date cannot be read counts as running out.
-    fn left(&self) -> TimeDelta {
-        DateTime::parse_from_rfc3339(&self.expires_at)
-            .map_or(TimeDelta::zero(), |at| at.to_utc() - Utc::now())
+    // Whether the token runs out within `span`. One whose date cannot be
+    // read does.
+    fn runs_out_within(&self, span: TimeDelta, clock: &dyn Clock) -> bool {
+        DateTime::parse_from_rfc3339(&self.expires_at).map_or(true, |at| {
+            at.timestamp_millis().saturating_sub(clock.unix_ms()) < span.num_milliseconds()
+        })
     }
 }
 
@@ -225,8 +230,12 @@ async fn vpn_token(
 
 // Replaces the tokens of `session` that are running out. Each one replaced
 // is kept even when the next fails: PIA may have ended the old one.
-async fn renew(http: &dyn ProviderHttp, session: &mut Session) -> Result<(), VpnProviderRefusal> {
-    if session.api.left() < RENEW_WITHIN {
+async fn renew(
+    http: &dyn ProviderHttp,
+    session: &mut Session,
+    clock: &dyn Clock,
+) -> Result<(), VpnProviderRefusal> {
+    if session.api.runs_out_within(RENEW_WITHIN, clock) {
         let request = api_request(
             "refresh",
             ProviderMethod::PostForm(Vec::new()),
@@ -235,7 +244,7 @@ async fn renew(http: &dyn ProviderHttp, session: &mut Session) -> Result<(), Vpn
         let response = http.send(request).await?;
         session.api = api_token(&authorized(response, VpnProviderRefusal::SessionRejected)?)?;
     }
-    if session.vpn.left() < RENEW_WITHIN {
+    if session.vpn.runs_out_within(RENEW_WITHIN, clock) {
         session.vpn = vpn_token(http, &session.api, VpnProviderRefusal::SessionRejected).await?;
     }
     Ok(())
@@ -278,12 +287,14 @@ impl VpnProvider for Pia {
         session: &SessionBlob,
     ) -> Result<Option<SessionBlob>, VpnProviderRefusal> {
         let mut renewed = Session::from_blob(session).ok_or(VpnProviderRefusal::SessionRejected)?;
-        match renew(http, &mut renewed).await {
+        match renew(http, &mut renewed, self.clock.as_ref()).await {
             Ok(()) => {}
             // Tokens with time left still serve; the next refresh asks again.
             Err(refusal)
                 if refusal != VpnProviderRefusal::SessionRejected
-                    && renewed.vpn.left() > TimeDelta::zero() =>
+                    && !renewed
+                        .vpn
+                        .runs_out_within(TimeDelta::zero(), self.clock.as_ref()) =>
             {
                 tracing::warn!(%refusal, "could not renew the PIA session yet");
             }
@@ -341,7 +352,7 @@ impl Pia {
             .lock()
             .expect("PIA regions")
             .as_ref()
-            .filter(|(_, read)| read.elapsed() < REGIONS_TTL)
+            .filter(|(_, read)| self.clock.now().saturating_duration_since(*read) < REGIONS_TTL)
             .map(|(regions, _)| regions.clone())
     }
 
@@ -352,7 +363,7 @@ impl Pia {
         let body = fetch_list(http, LABEL, REGIONS_URL, REGIONS_BODY_LIMIT).await?;
         let (rows, regions) = parse_off_runtime(move || parse(&body)).await?;
         let regions = Arc::new(regions);
-        *self.regions.lock().expect("PIA regions") = Some((regions.clone(), Instant::now()));
+        *self.regions.lock().expect("PIA regions") = Some((regions.clone(), self.clock.now()));
         Ok((rows, regions))
     }
 }
