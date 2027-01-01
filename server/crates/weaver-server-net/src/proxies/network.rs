@@ -663,15 +663,16 @@ impl Route {
     }
 
     // Takes out every rung that names proxy `id`, a chain through it whole:
-    // a chain short of a hop is not the path that was saved. False, and
+    // a chain short of a hop is not the path that was saved. A rung of one of
+    // `emptied`, the pools that held no other proxy, goes as well. False, and
     // nothing to save, when that leaves a ladder with no rung.
-    pub fn take_out_proxy(&mut self, id: u32) -> bool {
+    pub fn take_out_proxy(&mut self, id: u32, emptied: &HashSet<u32>) -> bool {
         self.legs.iter_mut().all(|leg| {
             let LegPath::Ladder { rungs, .. } = &mut leg.path else {
                 return true;
             };
             let before = rungs.len();
-            rungs.retain(|rung| !rung.names_proxy(id));
+            rungs.retain(|rung| !rung.names_proxy(id) && !rung.names_pool(emptied));
             rungs.len() == before || !rungs.is_empty()
         })
     }

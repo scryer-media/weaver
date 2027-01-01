@@ -628,6 +628,51 @@ fn a_proxy_is_taken_out_only_where_another_stays() {
     assert!(db.list_proxy_pools().unwrap()[0].member_ids.is_empty());
 }
 
+// A pool left with no proxy comes off every ladder that has another rung, and
+// stays saved with no member. A ladder that has only the pool refuses it.
+#[test]
+fn a_pool_left_empty_comes_off_the_ladders_that_have_another_rung() {
+    let (db, mut pool) = proxy_in_use_everywhere();
+    pool.member_ids = vec![1];
+    db.update_proxy_pool(&pool).unwrap();
+    let pooled = Rung::Pool { id: pool.id };
+    db.save_proxy_routing_policy(
+        Consumer::Outbound,
+        &ladder(vec![pooled.clone(), Rung::Proxy { id: 5 }], false),
+    )
+    .unwrap();
+
+    let StateError::Refused(refusal) = db
+        .remove_proxy_profile(1, ProxyRemoval::TakenOut)
+        .unwrap_err()
+    else {
+        panic!("not a refusal");
+    };
+    assert_eq!(refusal.code.as_str(), "PROXY_LAST_ON_ROUTE");
+    assert_eq!(
+        weaver_json::Value::Object(refusal.params),
+        weaver_json::json!({ "routes": ["rss:2"] })
+    );
+
+    db.save_proxy_routing_policy(
+        Consumer::Rss(2),
+        &ladder(vec![Rung::Proxy { id: 3 }, pooled], false),
+    )
+    .unwrap();
+    db.remove_proxy_profile(1, ProxyRemoval::TakenOut).unwrap();
+    for (consumer, left) in [(Consumer::Outbound, 5), (Consumer::Rss(2), 3)] {
+        let route = db.proxy_routing_policy(consumer).unwrap();
+        assert_eq!(
+            route.legs,
+            ladder(vec![Rung::Proxy { id: left }], false).legs
+        );
+        assert_eq!(route.proxy_ids, [left]);
+    }
+    let pools = db.list_proxy_pools().unwrap();
+    assert_eq!(pools[0].id, pool.id);
+    assert!(pools[0].member_ids.is_empty());
+}
+
 #[test]
 fn unused_resources_can_be_updated_and_deleted_without_affecting_system() {
     let db = Database::open_in_memory().unwrap();

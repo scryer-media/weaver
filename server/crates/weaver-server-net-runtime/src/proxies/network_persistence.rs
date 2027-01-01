@@ -210,6 +210,8 @@ pub(super) async fn release_proxy(
         return Err(NetworkRefusal::ProxyNotFound.into());
     }
 
+    // The pools left with no proxy. They stay, as one emptied by hand does,
+    // and no route names them any more.
     let mut emptied = HashSet::new();
     let mut pool_rows = Vec::with_capacity(changed.len());
     for pool in pools.iter_mut().filter(|pool| changed.contains(&pool.id)) {
@@ -230,9 +232,9 @@ pub(super) async fn release_proxy(
                 route.replace_proxy(id, with);
                 true
             }
-            None => route.take_out_proxy(id),
+            None => route.take_out_proxy(id, &emptied),
         };
-        if !kept || route.names_any(id, &emptied) {
+        if !kept {
             bare.push(*holder);
         }
     }
