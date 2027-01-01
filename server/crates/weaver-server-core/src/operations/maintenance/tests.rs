@@ -305,7 +305,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
         std::sync::Arc::new(|| None),
     );
     let posting = crate::posting::PostingService::start(db.clone(), env, true).await;
-    let rules = rules_over(&db, &config);
+    let rules = rules_over(&db, &config).await;
 
     run_history_retention(&db, &config, &posting, rules.rules()).await;
     assert!(store.job(id).unwrap().is_some());
@@ -315,7 +315,7 @@ async fn history_retention_prunes_upload_jobs_only_while_posting_is_on() {
     assert!(store.job(id).unwrap().is_none());
 }
 
-fn rules_over(db: &Database, config: &SharedConfig) -> weaver_server_rules_jobs::RulesServer {
+async fn rules_over(db: &Database, config: &SharedConfig) -> weaver_server_rules_jobs::RulesServer {
     let (events, _) = tokio::sync::broadcast::channel(16);
     let handle = crate::SchedulerHandle::new(
         events,
@@ -329,6 +329,7 @@ fn rules_over(db: &Database, config: &SharedConfig) -> weaver_server_rules_jobs:
         None,
         config.clone(),
     )
+    .await
     .unwrap()
 }
 
@@ -380,7 +381,7 @@ async fn history_retention_prunes_what_rules_did() {
         std::sync::Arc::new(|| None),
     );
     let posting = crate::posting::PostingService::start(db.clone(), env, false).await;
-    let rules = rules_over(&db, &config);
+    let rules = rules_over(&db, &config).await;
     let times = || -> Vec<i64> {
         store
             .actions_page(ActionFilter::All, None, 200)

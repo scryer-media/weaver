@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { useClient } from "urql";
 import type { Translate } from "@/lib/context/translate-context";
 import { refusalMessage } from "@/lib/refusal";
 import {
+  createRowsReader,
+  NO_ROWS,
+  type ReadRows,
+  type ReadRowsAgain,
+  type RowsShown,
+} from "@/next/data/rows-reader";
+import {
   countsMoved,
-  withNextPage,
-  type Answer,
   type CountedMatches,
-  type Page,
   type RequestFailure,
 } from "@/next/data/rules";
 import {
@@ -19,6 +23,7 @@ import {
   type RulesClient,
 } from "@/next/data/rules-client";
 import { useVisibleInterval } from "@/next/data/timers";
+import { createJobNames } from "./job-names";
 import type { RuleMode } from "./rules-model";
 
 /** How often a page of rules is read again while it shows. */
@@ -129,37 +134,16 @@ export function useRuleMode<Rule>({
   return { enabling, busy, choose, confirm, cancel: () => setEnabling(null) };
 }
 
-/** Most jobs named by one request. */
-const NAMES_AT_ONCE = 100;
-
 export type JobNames = {
   /** Null while it is not known, or when no job has the id. */
   of: (jobId: string) => string | null;
   want: (jobIds: readonly string[]) => void;
 };
 
-/** The names of the jobs asked for; each is asked for once. */
+/** The names of the jobs the page asks for. */
 export function useJobNames(api: RulesClient): JobNames {
   const [names, setNames] = useState<ReadonlyMap<string, string>>(new Map());
-  const asked = useRef(new Set<string>());
-  const want = useCallback(
-    async (jobIds: readonly string[]) => {
-      const missing = [...new Set(jobIds)].filter(
-        (id) => !asked.current.has(id),
-      );
-      missing.forEach((id) => asked.current.add(id));
-      for (let at = 0; at < missing.length; at += NAMES_AT_ONCE) {
-        const ids = missing.slice(at, at + NAMES_AT_ONCE);
-        const answer = await api.jobNames(ids);
-        if (answer.ok) {
-          setNames((current) => new Map([...current, ...answer.value]));
-        } else {
-          ids.forEach((id) => asked.current.delete(id));
-        }
-      }
-    },
-    [api],
-  );
+  const want = useMemo(() => createJobNames(api.jobNames, setNames), [api]);
   return useMemo(
     () => ({
       of: (jobId) => names.get(jobId) ?? null,
@@ -169,75 +153,28 @@ export function useJobNames(api: RulesClient): JobNames {
   );
 }
 
-type Read<Row, Cursor> = (
-  cursor: Cursor | null,
-) => Promise<Answer<Page<Row, Cursor>>>;
-
-/**
- * The rows of a list read page by page, and read again while the page shows.
- * `again` says how what is held and a fresh read come together.
- */
+/** The rows of a list read page by page, and read again while the page shows. */
 export function useRows<Row, Cursor>(
-  read: Read<Row, Cursor>,
-  again: (
-    held: Page<Row, Cursor>,
-    read: Read<Row, Cursor>,
-  ) => Promise<Answer<Page<Row, Cursor>>>,
+  read: ReadRows<Row, Cursor>,
+  again: ReadRowsAgain<Row, Cursor>,
 ) {
-  const [page, setPage] = useState<Page<Row, Cursor> | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [failure, setFailure] = useState<RequestFailure | null>(null);
-  // Only the newest request may land.
-  const request = useRef(0);
-
-  const land = async (asked: Promise<Answer<Page<Row, Cursor>>>) => {
-    const mine = ++request.current;
-    const answer = await asked;
-    if (mine !== request.current) {
-      return;
-    }
-    setLoading(false);
-    if (answer.ok) {
-      setPage(answer.value);
-      setFailure(null);
-    } else {
-      setFailure(answer.failure);
-    }
-  };
-
-  const refresh = () => {
-    if (page === null || !loading) {
-      void land(page === null ? read(null) : again(page, read));
-    }
-  };
-  const more = () => {
-    if (page === null || page.next === null) {
-      return;
-    }
-    setLoading(true);
-    void land(
-      read(page.next).then((answer) =>
-        answer.ok
-          ? { ok: true, value: withNextPage(page, answer.value) }
-          : answer,
-      ),
-    );
-  };
+  const [{ held, loading, failure }, setShown] =
+    useState<RowsShown<Row, Cursor>>(NO_ROWS);
+  const [reader] = useState(() => createRowsReader<Row, Cursor>(setShown));
+  const refresh = () => reader.refresh(read, again);
 
   const first = useRef(refresh);
   useEffect(() => {
     first.current();
-    return () => {
-      request.current += 1;
-    };
-  }, []);
+    return () => reader.stop();
+  }, [reader]);
   useVisibleInterval(refresh, RULES_POLL_MS);
 
   return {
-    rows: page?.rows ?? [],
-    hasMore: page?.next != null,
+    rows: held?.rows ?? [],
+    hasMore: held?.next != null,
     loading,
     failure,
-    more,
+    more: () => reader.more(read),
   };
 }

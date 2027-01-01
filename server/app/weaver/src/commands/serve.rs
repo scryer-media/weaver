@@ -612,7 +612,8 @@ pub(crate) async fn run(
         }),
         Some(rss.clone()),
         shared_config.clone(),
-    )?;
+    )
+    .await?;
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account

@@ -17,7 +17,7 @@ use weaver_server_pipeline::SchedulerHandle;
 use weaver_server_posting::PostingError;
 use weaver_server_posting_store::{UploadKind, check_tags};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_rules_store::{ActionResult, ScriptRun};
 use weaver_server_settings::tags::{TagsQueries, clean_tag};
 use weaver_server_torrent_create::TorrentCreateError;
 use weaver_server_torrents::torrents::model::CrossSeedSourceKind;
@@ -58,14 +58,11 @@ impl RuleSearches for RssService {
     }
 }
 
-/// Runs a script of the operator's for a job, for the rule that decided it.
+/// Runs scripts of the operator's for jobs, for the rules that decided it.
 pub trait RuleScripts: Send + Sync + 'static {
-    fn run(
-        &self,
-        job: RuleJobId,
-        rule: RuleId,
-        instance_id: Arc<str>,
-    ) -> impl Future<Output = ActionResult> + Send;
+    /// Takes on all of `runs` in one call, and answers for each in the order
+    /// given.
+    fn run(&self, runs: Vec<ScriptRun>) -> impl Future<Output = Vec<ActionResult>> + Send;
 }
 
 pub struct Actions<S, X> {
@@ -96,7 +93,7 @@ struct Kinds {
     pauses: Vec<At>,
     resumes: Vec<At>,
     stops: Vec<At>,
-    scripts: Vec<(usize, RuleJobId, RuleId, Arc<str>)>,
+    scripts: Vec<(usize, ScriptRun)>,
     searches: Vec<At>,
 }
 
@@ -113,7 +110,14 @@ impl Kinds {
                 Action::Pause => kinds.pauses.push(at),
                 Action::Resume => kinds.resumes.push(at),
                 Action::StopSeeding => kinds.stops.push(at),
-                Action::RunScript(instance) => kinds.scripts.push((place, job, rule, instance)),
+                Action::RunScript(instance_id) => kinds.scripts.push((
+                    place,
+                    ScriptRun {
+                        job,
+                        rule,
+                        instance_id,
+                    },
+                )),
                 Action::SearchCrossSeeds => kinds.searches.push(at),
             }
         }
@@ -571,9 +575,11 @@ impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
         let planned = planned.into_iter().enumerate();
         let kinds =
             Kinds::of(planned.filter(|(_, planned)| !unread.contains(&queue_id(planned.job))));
-        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
-            .await;
+        // Off before on, so an upload that carries all it may can change one
+        // tag for another. No job has one tag in both.
         self.tag(TagChange::Remove, kinds.remove_tags, &uploads, &mut answers)
+            .await;
+        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
             .await;
         self.limit(
             Direction::Upload,
@@ -595,8 +601,11 @@ impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
         self.stop_seeding(kinds.stops, &uploads, &mut answers).await;
         self.search(kinds.searches, &uploads, &mut answers).await;
         // Last, so a script finds the job as its rules left it.
-        for (place, job, rule, instance) in kinds.scripts {
-            answers.put(place, self.scripts.run(job, rule, instance).await);
+        if !kinds.scripts.is_empty() {
+            let (places, runs): (Vec<usize>, Vec<ScriptRun>) = kinds.scripts.into_iter().unzip();
+            for (place, result) in places.into_iter().zip(self.scripts.run(runs).await) {
+                answers.put(place, result);
+            }
         }
         answers.0
     }

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
+
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
@@ -122,6 +124,14 @@ fn paused(rule: RuleId, job: u64, at_ms: i64) -> NewAction {
         value: ActionValue::None,
         result: ActionResult::Applied,
         at_ms,
+    }
+}
+
+fn script(rule: RuleId, job: u64, instance_id: &str) -> ScriptRun {
+    ScriptRun {
+        job: JobId(job),
+        rule,
+        instance_id: instance_id.into(),
     }
 }
 
@@ -615,6 +625,7 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
     for &id in &ids {
         store.put_candidates(&[matched(id, 1)]).unwrap();
         store.record_actions(&[paused(id, 1, 1)]).unwrap();
+        store.add_script_runs(&[script(id, 1, "a")]).unwrap();
     }
     let mut left = ids.clone();
     // The middle, the last, then the first.
@@ -622,7 +633,12 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
         let gone = left.remove(at);
         store.delete_rule(gone).unwrap();
         assert_eq!(order(&store), left);
-        for table in ["rule_sources", "rule_candidates", "rule_actions"] {
+        for table in [
+            "rule_sources",
+            "rule_candidates",
+            "rule_actions",
+            "rule_script_runs",
+        ] {
             assert_eq!(count(&store, table, gone), 0, "{table}");
             assert_eq!(count(&store, table, left[0]), 1, "{table}");
         }
@@ -635,6 +651,46 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
             Err(RulesStoreError::NotFound)
         ));
     }
+}
+
+// Runs are held in the order they were added, one added again keeps its
+// place, and those of a rule that is gone are left out and told apart.
+#[test]
+fn script_runs_are_held_in_order_until_they_begin() {
+    let store = store();
+    let (one, two) = (add(&store, "one").id, add(&store, "two").id);
+    let gone = RuleId(99);
+    let first = [script(two, 9, "b"), script(one, 7, "a")];
+    assert_eq!(
+        store.add_script_runs(&first).unwrap(),
+        BTreeSet::from([one, two])
+    );
+    let again = [
+        script(one, 7, "b"),
+        script(two, 9, "b"),
+        script(gone, 7, "a"),
+    ];
+    assert_eq!(
+        store.add_script_runs(&again).unwrap(),
+        BTreeSet::from([one, two])
+    );
+    assert!(
+        store
+            .add_script_runs(&[script(gone, 7, "a")])
+            .unwrap()
+            .is_empty()
+    );
+    let held = [first[0].clone(), first[1].clone(), again[0].clone()];
+    assert_eq!(store.script_runs(10).unwrap(), held);
+    assert_eq!(store.script_runs(1).unwrap(), held[..1]);
+    store
+        .remove_script_runs(&[held[0].clone(), held[2].clone(), script(gone, 7, "a")])
+        .unwrap();
+    assert_eq!(store.script_runs(10).unwrap(), held[1..2]);
+    let writes = store.writes();
+    store.add_script_runs(&[]).unwrap();
+    store.remove_script_runs(&[]).unwrap();
+    assert_eq!(store.writes(), writes);
 }
 
 #[test]

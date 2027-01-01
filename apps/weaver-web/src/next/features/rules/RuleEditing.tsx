@@ -33,6 +33,7 @@ import { FailureLine } from "./list-parts";
 import {
   asForm,
   asText,
+  creationOf,
   draftChanged,
   hasForm,
   limitsChanged,
@@ -87,18 +88,45 @@ export function RuleEditing({
   stored,
   start,
   noForm,
-  standing,
-  onStanding,
+  standing: given,
+  onStanding: onGivenStanding,
   onCreated,
   shown,
-  onRefresh,
-  onReload,
+  onRefresh: onGivenRefresh,
+  onReload: onGivenReload,
   justCreated = false,
 }: RuleEditingProps) {
   const t = useTranslate();
   const [base, setBase] = useState(stored?.base ?? null);
   const [revision, setRevision] = useState(stored?.revision ?? null);
   const [draft, setDraft] = useState(start);
+  // The rule a new one became while it was edited on. Its page opens once the
+  // edits are saved or dropped.
+  const [created, setCreated] = useState<RuleStanding | null>(null);
+  const standing = given ?? created;
+  const onStanding = (rule: RuleStanding) => {
+    if (given === null) {
+      setCreated(rule);
+    }
+    onGivenStanding(rule);
+  };
+  const onRefresh = async () => {
+    if (created === null) {
+      onGivenRefresh();
+      return;
+    }
+    const answer = await api.standing(created.id);
+    if (answer.ok) {
+      setCreated(answer.value);
+    }
+  };
+  const onReload = () => {
+    if (created === null) {
+      onGivenReload();
+    } else {
+      onCreated(created);
+    }
+  };
   const [tab, setTab] = useState<RuleEditorMode>("BUILDER");
   const [refusal, setRefusal] = useState<RuleRefusal | null>(null);
   const [nameMissing, setNameMissing] = useState(false);
@@ -163,7 +191,10 @@ export function RuleEditing({
     setTab(inText ? "REGO" : "BUILDER");
   };
 
-  /** Runs one request at a time; what it answers is dropped once the rule was edited. */
+  /**
+   * Runs one request that changes nothing; what it answers is dropped once the
+   * rule was edited.
+   */
   const ask = async <T,>(
     request: Promise<Answer<T>>,
     then: (value: T) => void,
@@ -213,19 +244,43 @@ export function RuleEditing({
     }
   };
 
-  const create = (source: RuleSourceInput) => {
+  const create = async (source: RuleSourceInput) => {
     const { maxActionsPerRun, graceSeconds } = draft;
     const name = draft.name.trim();
-    void ask(
-      api.create({ name, source, maxActionsPerRun, graceSeconds }),
-      (saved) => {
-        if ("rule" in saved) {
-          onCreated(saved.rule);
-        } else {
-          refuse(saved.refusal);
-        }
-      },
-    );
+    const sent = edits.current;
+    setBusy(true);
+    setNote(null);
+    const answer = await api.create({
+      name,
+      source,
+      maxActionsPerRun,
+      graceSeconds,
+    });
+    setBusy(false);
+    if (!answer.ok) {
+      failed(answer.failure);
+      return;
+    }
+    const creation = creationOf(answer.value, sent !== edits.current);
+    switch (creation.kind) {
+      case "OPENED":
+        onCreated(creation.rule);
+        break;
+      case "EDITED_ON":
+        setCreated(creation.rule);
+        setRevision(creation.rule.revision);
+        setBase({ ...draft, name: creation.rule.name });
+        break;
+      case "REFUSED":
+        refuse(creation.refusal);
+        break;
+      case "OUTDATED":
+        break;
+      default: {
+        const unhandled: never = creation;
+        return unhandled;
+      }
+    }
   };
 
   /** Sends what changed, one part after another, and keeps what was taken. */
@@ -234,8 +289,10 @@ export function RuleEditing({
     setNote(null);
     const sent = edits.current;
     let held = from;
+    let last = standing;
     const take = (rule: RuleStanding, taken: Partial<RuleDraft>) => {
       held = { ...held, ...taken };
+      last = rule;
       setBase(held);
       setRevision(rule.revision);
       onStanding(rule);
@@ -277,6 +334,9 @@ export function RuleEditing({
       }
       if (sent === edits.current) {
         setDraft((current) => ({ ...current, name: held.name }));
+        if (given === null && last !== null) {
+          onCreated(last);
+        }
       }
       return null;
     };
@@ -285,7 +345,7 @@ export function RuleEditing({
     if (failure !== null) {
       failed(failure);
       if (failure.kind === "ERROR" && failure.code === "RULE_REVISION_MOVED") {
-        onRefresh();
+        void onRefresh();
       }
     }
   };
@@ -298,7 +358,7 @@ export function RuleEditing({
     if (standing === null || base === null || revision === null) {
       const source = ready();
       if (source !== null) {
-        create(source);
+        void create(source);
       }
       return;
     }
@@ -331,6 +391,9 @@ export function RuleEditing({
       editText(() => base ?? start);
       setNameMissing(false);
       setTab("BUILDER");
+      if (created !== null) {
+        onCreated(created);
+      }
     },
   });
 

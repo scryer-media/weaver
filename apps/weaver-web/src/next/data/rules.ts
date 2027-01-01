@@ -949,48 +949,97 @@ export type Page<Row, Cursor> = { rows: Row[]; next: Cursor | null };
 /** Rows a list asks for at a time. */
 export const PAGE_ROWS = 50;
 
+/** Where a page ended in the rows held: how many are over it, and its cursor. */
+type PageEnd<Cursor> = { rows: number; next: Cursor };
+
+/** The rows a list holds, page under page. */
+export type Held<Row, Cursor> = Page<Row, Cursor> & {
+  /** How many rows were paged to; rows past them may go. */
+  wanted: number;
+  /** From the top down. */
+  ends: readonly PageEnd<Cursor>[];
+};
+
+function endOf<Row, Cursor>(
+  page: Page<Row, Cursor>,
+  over: number,
+): PageEnd<Cursor>[] {
+  return page.rows.length === 0 || page.next === null
+    ? []
+    : [{ rows: over + page.rows.length, next: page.next }];
+}
+
+/** The first page of a list, as what is held. */
+export function heldPage<Row, Cursor>(
+  page: Page<Row, Cursor>,
+): Held<Row, Cursor> {
+  return { ...page, wanted: page.rows.length, ends: endOf(page, 0) };
+}
+
 /** The next page under the rows held; one without rows ends the list. */
 export function withNextPage<Row, Cursor>(
-  held: Page<Row, Cursor>,
+  held: Held<Row, Cursor>,
   page: Page<Row, Cursor>,
-): Page<Row, Cursor> {
+): Held<Row, Cursor> {
+  const rows = [...held.rows, ...page.rows];
   return {
-    rows: [...held.rows, ...page.rows],
+    rows,
     next: page.rows.length === 0 ? null : page.next,
+    wanted: rows.length,
+    ends: [...held.ends, ...endOf(page, held.rows.length)],
   };
 }
 
 /**
  * The first page read again over the rows held of a list that only grows at
- * its top. What is held stays, with the way to the rows under it, when the
- * page reaches it; otherwise the page takes its place.
+ * its top. What is held stays when the page reaches it, as far down as was
+ * paged to: the rows under the first page end past that go, and are read again
+ * from there. Otherwise the page takes the place of what is held.
  */
 export function withNewest<Row extends { id: string }, Cursor>(
-  held: Page<Row, Cursor>,
+  held: Held<Row, Cursor>,
   page: Page<Row, Cursor>,
-): Page<Row, Cursor> {
+): Held<Row, Cursor> {
   const known = new Set(held.rows.map((row) => row.id));
   const added = page.rows.filter((row) => !known.has(row.id));
   if (added.length === page.rows.length) {
-    return page;
+    return heldPage(page);
   }
-  return added.length === 0
-    ? held
-    : { rows: [...added, ...held.rows], next: held.next };
+  if (added.length === 0) {
+    return held;
+  }
+  const rows = [...added, ...held.rows];
+  const ends = [
+    ...endOf(page, 0),
+    ...held.ends
+      .map((end) => ({ ...end, rows: end.rows + added.length }))
+      .filter((end) => end.rows > page.rows.length),
+  ];
+  const last = ends.findIndex((end) => end.rows >= held.wanted);
+  const end = ends[last];
+  return end === undefined || end.rows >= rows.length
+    ? { ...held, rows, ends }
+    : {
+        rows: rows.slice(0, end.rows),
+        next: end.next,
+        wanted: held.wanted,
+        ends: ends.slice(0, last + 1),
+      };
 }
 
 /** Reads pages from the start until there are as many rows as were held. */
 export async function readAgain<Row, Cursor>(
   wanted: number,
   read: (after: Cursor | null) => Promise<Answer<Page<Row, Cursor>>>,
-): Promise<Answer<Page<Row, Cursor>>> {
-  let held: Page<Row, Cursor> = { rows: [], next: null };
+): Promise<Answer<Held<Row, Cursor>>> {
+  let held: Held<Row, Cursor> | null = null;
   do {
-    const answer = await read(held.next);
+    const answer: Answer<Page<Row, Cursor>> = await read(held?.next ?? null);
     if (!answer.ok) {
       return answer;
     }
-    held = withNextPage(held, answer.value);
+    held =
+      held === null ? heldPage(answer.value) : withNextPage(held, answer.value);
   } while (held.next !== null && held.rows.length < wanted);
   return { ok: true, value: held };
 }

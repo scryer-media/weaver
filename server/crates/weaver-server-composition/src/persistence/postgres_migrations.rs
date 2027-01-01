@@ -799,6 +799,25 @@ mod tests {
         .await;
     }
 
+    // 0215: the script runs of rules that have not begun are held once each, and
+    // go with their rule.
+    #[tokio::test]
+    async fn postgres_0215_holds_the_script_runs_of_rules_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rule_script_runs_v215::{
+            RULES, runs_are_held_once_and_go_with_their_rule,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 214, |pool| async move {
+                sqlx::raw_sql(RULES).execute(&pool).await.unwrap();
+            })
+            .await;
+            runs_are_held_once_and_go_with_their_rule(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0212: the icon of a site shown is held as last saved, and the oldest goes
     // first.
     #[tokio::test]

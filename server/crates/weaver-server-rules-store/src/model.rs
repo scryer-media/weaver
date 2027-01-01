@@ -4,6 +4,8 @@
 // Rules, the jobs that match them, and the codes each state is stored as. A
 // stored code never changes once released.
 
+use std::sync::Arc;
+
 use weaver_server_db::persistence::StateError;
 
 pub const MAX_RULES: usize = 200;
@@ -321,6 +323,15 @@ pub enum ActionFilter {
 
 // A column whose stored value is checked as it is read, or whose new value is
 // checked as it is written.
+// A script of the operator's to run for a job.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub struct ScriptRun {
+    pub job: JobId,
+    // The rule that decided it.
+    pub rule: RuleId,
+    pub instance_id: Arc<str>,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StoredColumn {
     RuleId,
@@ -349,6 +360,8 @@ pub enum StoredColumn {
     ActionValueUint,
     ActionValueText,
     ActionResult,
+    ScriptRunRuleId,
+    ScriptRunJobId,
 }
 
 impl StoredColumn {
@@ -378,6 +391,7 @@ impl StoredColumn {
             | Self::ActionValueUint
             | Self::ActionValueText
             | Self::ActionResult => "rule_actions",
+            Self::ScriptRunRuleId | Self::ScriptRunJobId => "rule_script_runs",
         }
     }
 
@@ -399,8 +413,8 @@ impl StoredColumn {
             Self::RuleConfirmedCount => "confirmed_count",
             Self::SourceRego => "rego",
             Self::SourceHash => "source_hash",
-            Self::CandidateRuleId | Self::ActionRuleId => "rule_id",
-            Self::CandidateJobId | Self::ActionJobId => "job_id",
+            Self::CandidateRuleId | Self::ActionRuleId | Self::ScriptRunRuleId => "rule_id",
+            Self::CandidateJobId | Self::ActionJobId | Self::ScriptRunJobId => "job_id",
             Self::CandidateState => "state",
             Self::ActionKind => "kind",
             Self::ActionValueUint => "value_uint",

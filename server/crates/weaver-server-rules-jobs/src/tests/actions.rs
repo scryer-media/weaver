@@ -19,7 +19,7 @@ use weaver_server_posting::{
 };
 use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId, ScriptRun};
 use weaver_server_settings::settings::model::CrossSeeding;
 use weaver_server_settings::tags::TagsQueries;
 use weaver_server_torrent_create::{
@@ -34,19 +34,32 @@ use super::{Rig, known_to_tags, queue_of, rig, uploads};
 use crate::actions::{of_action, of_creation, of_posting, of_scheduler, of_state};
 use crate::{Actions, RuleScripts, RuleSearches, rule_id};
 
-// The job a script was run for, the rule that asked, and which script.
-type Ran = (u64, RuleId, Arc<str>);
-
 const RULE: RuleId = RuleId(9);
 
-// Notes what it is asked to run.
+// Notes what it is asked to run, one entry for each call, and runs all but
+// the scripts named "refused".
 #[derive(Default, Clone)]
-struct Notes(Arc<Mutex<Vec<Ran>>>);
+struct Notes(Arc<Mutex<Vec<Vec<ScriptRun>>>>);
 
 impl RuleScripts for Notes {
-    async fn run(&self, job: RuleJobId, rule: RuleId, instance_id: Arc<str>) -> ActionResult {
-        self.0.lock().unwrap().push((job.0, rule, instance_id));
-        ActionResult::Applied
+    async fn run(&self, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
+        let answers = runs
+            .iter()
+            .map(|run| match &*run.instance_id {
+                "refused" => NotApplicable,
+                _ => Applied,
+            })
+            .collect();
+        self.0.lock().unwrap().push(runs);
+        answers
+    }
+}
+
+fn script(job: u64, instance_id: &str) -> ScriptRun {
+    ScriptRun {
+        job: RuleJobId(job),
+        rule: RULE,
+        instance_id: instance_id.into(),
     }
 }
 
@@ -178,7 +191,7 @@ async fn each_action_is_answered_in_the_order_given() {
     assert_eq!(tags.of(whole.torrent), ["seen"]);
     assert_eq!(tags.of(JobId(JOB)), ["seen"]);
     let ran = whole.notes.0.lock().unwrap().clone();
-    assert_eq!(ran, [(torrent, RULE, Arc::from("notify"))]);
+    assert_eq!(ran, [vec![script(torrent, "notify")]]);
 
     // No limit is a limit taken off.
     let lifted = plan(torrent, Action::SetUploadLimit(RateLimit::None));
@@ -271,6 +284,33 @@ async fn a_search_is_asked_for_the_torrents_and_queue_jobs_of_a_call_at_once() {
         [vec![
             (CrossSeedSourceKind::Torrent, torrent),
             (CrossSeedSourceKind::Usenet, JobId(JOB)),
+        ]]
+    );
+}
+
+// The scripts of a call are asked for at once, in the order given, and each is
+// answered at its place.
+#[tokio::test]
+async fn the_scripts_of_a_call_are_asked_for_at_once() {
+    let whole = whole().await;
+    let torrent = whole.torrent.0;
+    let run = |job, name: &str| plan(job, Action::RunScript(name.into()));
+    let results = whole
+        .actions
+        .apply(vec![
+            run(torrent, "notify"),
+            run(JOB, "refused"),
+            plan(JOB, Action::AddTag("seen".into())),
+            run(JOB, "notify"),
+        ])
+        .await;
+    assert_eq!(results, [Applied, NotApplicable, Applied, Applied]);
+    assert_eq!(
+        *whole.notes.0.lock().unwrap(),
+        [vec![
+            script(torrent, "notify"),
+            script(JOB, "refused"),
+            script(JOB, "notify"),
         ]]
     );
 }
@@ -434,7 +474,7 @@ async fn an_upload_takes_what_an_upload_can() {
     assert_eq!(status(post), UploadStatus::Paused);
     assert_eq!(status(make), UploadStatus::Paused);
     let ran = notes.0.lock().unwrap().clone();
-    assert_eq!(ran, [(make.0, RULE, Arc::from("notify"))]);
+    assert_eq!(ran, [vec![script(make.0, "notify")]]);
 
     // Paused twice is refused by its status; with no torrent client nothing
     // is made, so a torrent job is not resumed.
@@ -576,6 +616,39 @@ async fn an_upload_takes_no_more_tags_than_it_may_carry() {
     let results = actions.apply(vec![tag("a"), tag("b"), tag("tag 1")]).await;
     assert_eq!(results, [Applied, NotApplicable, Applied]);
     assert_eq!(db.tag_snapshot().unwrap().of(post).len(), MAX_JOB_TAGS);
+}
+
+// An upload that carries all the tags it may changes one for another in one
+// decision, whichever of the two is decided first.
+#[tokio::test]
+async fn a_full_upload_changes_one_tag_for_another() {
+    let db = Database::open_in_memory().unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    let uploads = uploads(&db, dir.path(), true).await;
+    let post = uploads.post("a post");
+    let carried: Vec<String> = (0..MAX_JOB_TAGS).map(|n| format!("tag {n}")).collect();
+    db.add_job_tags(&[post], carried.iter().map(String::as_str))
+        .unwrap();
+    let actions = Actions::new(
+        scheduler(&queue_of([])),
+        None,
+        Some(uploads),
+        db.clone(),
+        Notes::default(),
+        None::<Asks>,
+    );
+    let results = actions
+        .apply(vec![
+            plan(post.0, Action::AddTag("new".into())),
+            plan(post.0, Action::RemoveTag("tag 0".into())),
+        ])
+        .await;
+    assert_eq!(results, [Applied, Applied]);
+    let tags = db.tag_snapshot().unwrap();
+    let held = tags.of(post);
+    assert_eq!(held.len(), MAX_JOB_TAGS);
+    assert!(held.iter().any(|tag| tag == "new"));
+    assert!(!held.iter().any(|tag| tag == "tag 0"));
 }
 
 // The tags one decision changes are one change to the tags, however many
