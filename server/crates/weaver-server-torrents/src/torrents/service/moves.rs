@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_disk::operations::disk::beneath::{self, Under};
+use weaver_server_disk::operations::disk::beneath::Under;
 use weaver_server_disk::operations::disk::{NameRules, name_rules};
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, Location};

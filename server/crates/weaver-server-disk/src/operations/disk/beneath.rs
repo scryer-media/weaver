@@ -33,7 +33,8 @@ use std::ffi::OsString;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use crate::runtime::{file_cache, fs};
+use crate::runtime::file_cache;
+use crate::runtime::fs::{HeldEnd, rename_held_exclusive, sweep_held};
 pub use crate::store::Look;
 use crate::store::{
     Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, EntryLook, Folder, Handle, Location,
@@ -211,7 +212,7 @@ impl Holding {
     // (`fs::JobMoves`). One not there has none.
     pub fn sweep(&mut self, job: u64, root: &Location, at: &Location) {
         if let (Ok((folder, _)), Some(above)) = (self.end(root, at), at.above()) {
-            fs::sweep_held(job, folder, above);
+            sweep_held(job, folder, above);
         }
     }
 
@@ -237,10 +238,9 @@ impl Between {
         if from.1 == to.1 {
             return Ok(());
         }
-        let (source, source_name) = self.from.end(from.0, from.1)?;
-        let (target, target_name) = self.to.end(to.0, to.1)?;
-        let held = |folder, name| fs::HeldEnd { folder, name };
-        Ok(fs::rename_held_exclusive(
+        let (source, source_name, target, target_name) = self.ends(from, to)?;
+        let held = |folder, name| HeldEnd { folder, name };
+        Ok(rename_held_exclusive(
             (held(source, source_name.as_ref()), from.1),
             (held(target, target_name.as_ref()), to.1),
         )?)
@@ -248,9 +248,25 @@ impl Between {
 
     // The entry `from` moved to `to` in one rename, in place of a file there.
     pub fn rename_over(&mut self, from: Under<'_>, to: Under<'_>) -> Result<(), BeneathError> {
+        let (source, source_name, target, target_name) = self.ends(from, to)?;
+        Ok(source.rename_to(source_name, target, target_name)?)
+    }
+
+    // The folder each end is in, and its name there. Two ends in one folder
+    // are both in the folder `to` holds: it is not walked to again.
+    fn ends(
+        &mut self,
+        from: Under<'_>,
+        to: Under<'_>,
+    ) -> Result<(&DiskFolder, OsString, &DiskFolder, OsString), BeneathError> {
+        if from.0 == to.0 && from.1.above() == to.1.above() {
+            let (_, source_name) = self.to.end(from.0, from.1)?;
+            let (folder, target_name) = self.to.end(to.0, to.1)?;
+            return Ok((folder, source_name, folder, target_name));
+        }
         let (source, source_name) = self.from.end(from.0, from.1)?;
         let (target, target_name) = self.to.end(to.0, to.1)?;
-        Ok(source.rename_to(source_name, target, target_name)?)
+        Ok((source, source_name, target, target_name))
     }
 
     // The file `from` copied, permissions too, to `to`, whose name must be

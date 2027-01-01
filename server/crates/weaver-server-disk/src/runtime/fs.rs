@@ -1818,11 +1818,8 @@ mod tests {
                 )
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
 
-            let on_the_disk = if flushes && !read_only {
-                body.len() as u64
-            } else {
-                0
-            };
+            // By the handle that wrote it, so a read-only one too.
+            let on_the_disk = if flushes { body.len() as u64 } else { 0 };
             let placed = SharePath::parse(name, NamePolicy::Refuse).unwrap();
             assert_eq!(
                 share.memory().durable_bytes(&placed),
