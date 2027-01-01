@@ -247,13 +247,15 @@ mod tests {
 
     #[test]
     fn the_facts_are_stored_as_the_text_they_were_before() {
-        let mut facts = JobSupportFacts::default();
-        facts.demotion = Some(DemotionFact {
-            reason: StoredWord::Unknown("par2 \"damaged\"\n".into()),
-            stage: StoredWord::Unknown("d\u{e9}livr\u{e9}".into()),
-            at_epoch_secs: 100,
-            sets: 1,
-        });
+        let mut facts = JobSupportFacts {
+            demotion: Some(DemotionFact {
+                reason: StoredWord::Unknown("par2 \"damaged\"\n".into()),
+                stage: StoredWord::Unknown("d\u{e9}livr\u{e9}".into()),
+                at_epoch_secs: 100,
+                sets: 1,
+            }),
+            ..JobSupportFacts::default()
+        };
         for segment in 1..=40 {
             facts.note_gap(GapKind::Missing, GapPosition(2, segment));
         }

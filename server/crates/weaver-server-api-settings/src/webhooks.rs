@@ -871,7 +871,7 @@ async fn save(
     let saved = match blocking(ctx, move |service| service.save(prepared)).await? {
         Saved::NeedsFreshAdmin(prepared) => {
             require_fresh_admin(ctx).await?;
-            blocking(ctx, move |service| service.save(prepared)).await?
+            blocking(ctx, move |service| service.save(*prepared)).await?
         }
         saved @ Saved::Saved(_) => saved,
     };

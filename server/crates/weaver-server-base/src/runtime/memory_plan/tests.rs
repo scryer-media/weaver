@@ -53,10 +53,10 @@ fn machines() -> Vec<SystemProfile> {
     for storage in STORAGE {
         for cores in [2, 4, 8, 16] {
             for limit_mib in [512, 768, 1024, 1536, 1792, 2048, 3072, 4096, 6144, 8192] {
-                machines.push(host(cores, 8 * GIB, Some(limit_mib * MIB), storage.clone()));
+                machines.push(host(cores, 8 * GIB, Some(limit_mib * MIB), storage));
             }
             for memory_gib in [1, 2, 4, 8, 16, 32, 64, 128] {
-                machines.push(host(cores, memory_gib * GIB, None, storage.clone()));
+                machines.push(host(cores, memory_gib * GIB, None, storage));
             }
         }
     }

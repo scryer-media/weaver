@@ -67,7 +67,7 @@ pub(crate) fn settle_late_classification(
             let mut profile = profile
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            profile.disk.storage_class = storage_class.clone();
+            profile.disk.storage_class = storage_class;
             profile.disk.filesystem = filesystem.clone();
         }
         handle.update_storage_classification(storage_class, filesystem);

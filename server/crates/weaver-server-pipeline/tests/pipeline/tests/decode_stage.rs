@@ -330,7 +330,7 @@ fn backlog_sizing_matches_the_former_pool_sized_limits_on_every_host() {
                         guessed: false,
                     },
                     disk: DiskProfile {
-                        storage_class: storage_class.clone(),
+                        storage_class,
                         filesystem: FilesystemType::Ext4,
                         sequential_write_mbps: 500.0,
                         random_read_iops: 10_000.0,

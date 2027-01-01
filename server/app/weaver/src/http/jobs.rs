@@ -291,6 +291,10 @@ type Caller = (Option<Extension<ConnectInfo<SocketAddr>>>, HeaderMap);
 // bytes stream to disk instead of through a blob the tab has to hold. A GET
 // carries no CSRF header, which is why the form POST below still exists for
 // callers that already send one.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one thing the request is asked for"
+)]
 pub(super) async fn job_output_file_download_get_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
@@ -314,6 +318,10 @@ pub(super) async fn job_output_file_download_get_handler(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one thing the request is asked for"
+)]
 pub(super) async fn job_output_file_download_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,

@@ -1134,7 +1134,7 @@ async fn an_edit_is_judged_over_the_webhook_it_is_saved_on() {
     assert_eq!(kept.destination, before.destination);
 
     // With the check it asks for, it is saved.
-    assert!(matches!(rig.service.save(judged).unwrap(), Saved::Saved(saved) if saved == id));
+    assert!(matches!(rig.service.save(*judged).unwrap(), Saved::Saved(saved) if saved == id));
     let moved = rig.service.webhook(id).unwrap().unwrap();
     assert_ne!(moved.destination, before.destination);
 }

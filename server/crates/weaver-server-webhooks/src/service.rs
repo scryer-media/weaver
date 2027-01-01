@@ -94,7 +94,7 @@ pub enum Saved {
     Saved(WebhookId),
     // The webhook changed since the edit was prepared, and saved over what it
     // is now only who may change secrets may save it. Nothing was saved.
-    NeedsFreshAdmin(PreparedWebhook),
+    NeedsFreshAdmin(Box<PreparedWebhook>),
 }
 
 impl PreparedWebhook {
@@ -274,10 +274,10 @@ impl<D: PostprocDatabase> WebhookService<D> {
         let _changing = self.change();
         let (checked, directs_secret) = self.checked(prepared.id, prepared.edit.clone())?;
         if directs_secret && !prepared.directs_secret {
-            return Ok(Saved::NeedsFreshAdmin(PreparedWebhook {
+            return Ok(Saved::NeedsFreshAdmin(Box::new(PreparedWebhook {
                 directs_secret,
                 ..prepared
-            }));
+            })));
         }
         self.write(prepared.id, checked).map(Saved::Saved)
     }

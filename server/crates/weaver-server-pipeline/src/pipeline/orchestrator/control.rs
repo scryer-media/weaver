@@ -843,7 +843,7 @@ impl Pipeline {
         storage_class: weaver_server_base::runtime::system_profile::StorageKind,
         filesystem: weaver_server_base::runtime::system_profile::FilesystemType,
     ) {
-        self.applied_storage_classification = Some((storage_class.clone(), filesystem.clone()));
+        self.applied_storage_classification = Some((storage_class, filesystem.clone()));
         self.tuner.set_storage(storage_class, filesystem);
         let profile = self.tuner.system_profile();
         self.write_backlog_budget_bytes =
