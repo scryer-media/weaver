@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use crate::refusal_code::RefusalCode;
+use graphql_turbo::{Enum, Error, InputObject, SimpleObject};
 use std::collections::HashSet;
 use std::net::SocketAddr;
-
-use graphql_turbo::{Enum, Error, InputObject, SimpleObject};
-use weaver_server_core::auth::{ApiKeyRow, CallerScope};
+use weaver_server_api_core::refusal_code::RefusalCode;
+use weaver_server_core::auth::{ApiKeyRow, CallerScope, OauthScope};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
 pub enum ApiKeyScope {
@@ -21,6 +20,16 @@ impl From<ApiKeyScope> for CallerScope {
             ApiKeyScope::Read => Self::Read,
             ApiKeyScope::Control => Self::Control,
             ApiKeyScope::Admin => Self::Admin,
+        }
+    }
+}
+
+impl From<OauthScope> for ApiKeyScope {
+    fn from(scope: OauthScope) -> Self {
+        match scope {
+            OauthScope::Read => Self::Read,
+            OauthScope::Control => Self::Control,
+            OauthScope::Admin => Self::Admin,
         }
     }
 }
@@ -126,7 +135,7 @@ pub struct HttpBindAddressStatus {
 // address, and a stored spelling must not read as an eternal pending restart.
 // A cleared setting (stored `None`) pends a return to the default, which is a
 // restart-worthy difference when the process is currently bound wider.
-pub(crate) fn pending_bind_state(
+pub fn pending_bind_state(
     running: std::net::IpAddr,
     stored: Option<&str>,
     editable: bool,
@@ -147,7 +156,7 @@ pub(crate) fn pending_bind_state(
 //
 // Loopback is judged canonically, so an IPv4-mapped `::ffff:127.0.0.1` reads
 // as this machine rather than as an exposed binding.
-pub(crate) fn exposed_without_login(login_enabled: bool, pending: std::net::IpAddr) -> bool {
+pub fn exposed_without_login(login_enabled: bool, pending: std::net::IpAddr) -> bool {
     !login_enabled && !weaver_server_core::security::ip_is_loopback(pending)
 }
 
@@ -193,7 +202,7 @@ pub struct McpServerStatus {
 }
 
 impl McpServerStatus {
-    pub(crate) fn of(security: &weaver_server_core::security::RuntimeSecurityConfig) -> Self {
+    pub fn of(security: &weaver_server_core::security::RuntimeSecurityConfig) -> Self {
         Self {
             enabled: security.mcp_enabled(),
             stored_enabled: security.stored_mcp_enabled(),
@@ -284,7 +293,7 @@ pub struct NetworkAccessPreview {
     pub current_client_allowed: Option<bool>,
 }
 
-pub(crate) fn network_client_diagnostics(
+pub fn network_client_diagnostics(
     security: &weaver_server_core::security::RuntimeSecurityConfig,
     request: Option<&NetworkRequestSecurityContext>,
 ) -> NetworkClientDiagnostics {
@@ -310,7 +319,7 @@ pub(crate) fn network_client_diagnostics(
     }
 }
 
-pub(crate) fn preview_network_access(
+pub fn preview_network_access(
     input: &NetworkAccessInput,
     security: &weaver_server_core::security::RuntimeSecurityConfig,
     bind_status: &HttpBindAddressStatus,
@@ -448,8 +457,10 @@ fn normalize_bind_address(value: Option<&str>) -> Result<Option<String>, Error> 
 }
 
 fn network_access_error(code: RefusalCode, message: impl Into<String>) -> Error {
-    crate::auth::graphql_error(code, message)
+    weaver_server_api_core::auth::graphql_error(code, message)
 }
+
+pub use weaver_server_api_core::auth::CallerIdentity;
 
 #[cfg(test)]
 mod pending_bind_tests {
@@ -499,20 +510,4 @@ mod pending_bind_tests {
         assert_eq!(pending, ip("0.0.0.0"));
         assert!(!restart, "a stored value is inert under an environment pin");
     }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub enum CallerIdentity {
-    Local([u8; 32]),
-    Jwt([u8; 32]),
-    ApiKey([u8; 32]),
-    // A running script, named by its run. It is a caller only for as long as
-    // that run lasts.
-    ScriptRun(String),
-    // An app the operator linked, named by its link.
-    OauthGrant(i64),
-    // The Android app this server runs in, by the token drawn at this start.
-    Device,
-    // A device paired with that app, named by its row.
-    PairedDevice(i64),
 }

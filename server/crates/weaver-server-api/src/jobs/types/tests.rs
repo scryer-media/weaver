@@ -295,99 +295,6 @@ fn internal_metadata_is_not_projected_to_readers() {
 }
 
 #[test]
-fn submission_rejects_internal_attribute_keys() {
-    for key in [
-        "weaver.post_processing.script_override",
-        "WEAVER.submission.add_to_top",
-        CLIENT_REQUEST_ID_ATTRIBUTE_KEY,
-    ] {
-        assert!(
-            submit_metadata(
-                Some(vec![AttributeInput {
-                    key: key.into(),
-                    value: "disabled.sh".into(),
-                }]),
-                None,
-            )
-            .is_err()
-        );
-    }
-}
-
-#[test]
-fn submission_attributes_are_bounded_whole() {
-    use weaver_server_core::history::attributes::{
-        AttributeLimit, MAX_ATTRIBUTE_BYTES, MAX_ATTRIBUTE_KEY_BYTES, MAX_ATTRIBUTES,
-    };
-    let pairs = |count: usize, key_len: usize, value_len: usize| {
-        Some(
-            (0..count)
-                .map(|at| AttributeInput {
-                    key: format!("{at:0key_len$}"),
-                    value: "v".repeat(value_len),
-                })
-                .collect::<Vec<_>>(),
-        )
-    };
-    let refused = |attributes| match submit_metadata(attributes, Some("request".into())) {
-        Err(SubmitMetadataError::Limit(limit)) => Some(limit),
-        Err(other) => panic!("refused for another reason: {other}"),
-        Ok(_) => None,
-    };
-    // At each bound the list is taken whole, with the request id after it.
-    let at_bounds = submit_metadata(pairs(MAX_ATTRIBUTES, 8, 0), Some("request".into())).unwrap();
-    assert_eq!(at_bounds.len(), MAX_ATTRIBUTES + 1);
-    assert_eq!(refused(pairs(1, MAX_ATTRIBUTE_KEY_BYTES, 0)), None);
-    assert_eq!(refused(pairs(1, 8, MAX_ATTRIBUTE_BYTES - 8)), None);
-    // One past any bound refuses the whole list, naming the bound.
-    assert_eq!(
-        refused(pairs(MAX_ATTRIBUTES + 1, 8, 0)),
-        Some(AttributeLimit::Count)
-    );
-    assert_eq!(
-        refused(pairs(1, MAX_ATTRIBUTE_KEY_BYTES + 1, 0)),
-        Some(AttributeLimit::KeyBytes)
-    );
-    assert_eq!(
-        refused(pairs(1, 8, MAX_ATTRIBUTE_BYTES - 7)),
-        Some(AttributeLimit::TotalBytes)
-    );
-    // Scryer's own submission is far inside every bound.
-    assert_eq!(
-        refused(Some(
-            [
-                ("*scryer_title_id", "0190a9b2-4c4e-7a3c-9d0e-5f6a7b8c9d0e"),
-                ("*scryer_facet", "series"),
-                ("*scryer_import_purpose", "standard"),
-                (
-                    "*scryer_download_id",
-                    "0190a9b2-4c4e-7a3c-9d0e-5f6a7b8c9d0f"
-                ),
-                ("*scryer_imdb_id", "tt0000001"),
-            ]
-            .into_iter()
-            .map(|(key, value)| AttributeInput {
-                key: key.into(),
-                value: value.into(),
-            })
-            .collect()
-        )),
-        None
-    );
-    // The refusal carries the bound as `reason` beside `INVALID_INPUT`.
-    let error = submit_metadata_refusal(SubmitMetadataError::Limit(AttributeLimit::Count));
-    let extensions = error.extensions();
-    assert_eq!(
-        extensions.get("code"),
-        Some(&graphql_turbo::Value::from("INVALID_INPUT"))
-    );
-    assert_eq!(
-        extensions.get("reason"),
-        Some(&graphql_turbo::Value::from("ATTRIBUTE_COUNT"))
-    );
-}
-
-#[test]
 fn queue_item_maps_checking_to_verifying() {
     let item = queue_item_from_job(&base_job(JobStatus::Checking));
     assert_eq!(item.state, QueueItemState::Verifying);
@@ -622,14 +529,6 @@ fn inactive_download_projection_is_queued_in_queue_state_and_summary() {
 }
 
 #[test]
-fn job_status_gql_maps_checking_to_verifying() {
-    assert_eq!(
-        JobStatusGql::from(&JobStatus::Checking),
-        JobStatusGql::Verifying
-    );
-}
-
-#[test]
 fn queue_item_surfaces_unhealthy_attention() {
     let stops = [
         FeedStop::Health {
@@ -696,49 +595,6 @@ fn a_loss_past_recovery_raises_attention_with_no_stop() {
     let attention = queue_item_from_job(&job).attention.expect("attention");
     assert_eq!(attention.code, AttentionCode::UnhealthyArticles);
     assert_eq!(attention.lost_bytes, Some(151));
-}
-
-// The code is typed inside the server and answers with the released word.
-#[tokio::test]
-async fn attention_answers_its_released_codes() {
-    struct Query(QueueAttention);
-    #[graphql_turbo::Object]
-    impl Query {
-        async fn attention(&self) -> &QueueAttention {
-            &self.0
-        }
-    }
-    for (code, word) in [
-        (AttentionCode::JobFailed, "JOB_FAILED"),
-        (AttentionCode::Attention, "ATTENTION"),
-        (AttentionCode::Cancelled, "CANCELLED"),
-        (AttentionCode::WaitingForVolumes, "WAITING_FOR_VOLUMES"),
-        (AttentionCode::AwaitingRepair, "AWAITING_REPAIR"),
-        (AttentionCode::UnhealthyArticles, "UNHEALTHY_ARTICLES"),
-    ] {
-        let schema = graphql_turbo::Schema::new(
-            Query(QueueAttention {
-                code,
-                message: "words".to_string(),
-                lost_bytes: None,
-            }),
-            graphql_turbo::EmptyMutation,
-            graphql_turbo::EmptySubscription,
-        )
-        .unwrap();
-        let answer = schema
-            .execute("{ attention { code message lostBytes } }")
-            .await
-            .into_result()
-            .unwrap();
-        assert_eq!(
-            serde_json::to_value(&answer.data).unwrap(),
-            serde_json::json!({
-                "attention": { "code": word, "message": "words", "lostBytes": null }
-            })
-        );
-        assert_eq!(serde_json::to_value(code).unwrap(), word);
-    }
 }
 
 #[test]
@@ -1027,28 +883,4 @@ fn only_a_job_being_delivered_has_a_delivery_stage() {
     let item = queue_item_from_job(&paused);
     assert_eq!(item.state, QueueItemState::Paused);
     assert_eq!(item.delivery_stage, None);
-}
-
-#[test]
-fn an_output_files_cursor_is_the_text_it_was_before() {
-    let after = weaver_server_core::history::output_files::ListingKey {
-        name: "a \"b\" \u{e9}\n".to_string(),
-        rel_path: "one/two\\three".to_string(),
-        raw: vec![0, 255, 7],
-    };
-    let engine = base64::engine::general_purpose::URL_SAFE_NO_PAD;
-    let text = serde_json::to_string(&(
-        9usize,
-        &after.name,
-        &after.rel_path,
-        engine.encode(&after.raw),
-    ))
-    .unwrap();
-    assert_eq!(
-        encode_output_files_cursor(&OutputFilesCursor {
-            offset: 9,
-            after: Some(after),
-        }),
-        engine.encode(format!("fil:{text}"))
-    );
 }

@@ -10,12 +10,13 @@ use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::post_processing::test_run::PostProcessingTestRunQueries;
 
-use super::post_processing_query::{directory_view, read_scripts};
+use super::post_processing_query::directory_view;
 use super::*;
 use crate::auth::{AdminGuard, FreshAdminGuard, graphql_error, invalid_input, not_found};
 use crate::observability::{scheduler_error, spawn_blocking_with, state_code, state_error};
 use crate::refusal_code::RefusalCode;
 use crate::secret_text::SecretTextReason;
+use crate::shared::scripts::{read_scripts, refusal_error, require_scripts_offered};
 use graphql_turbo::ErrorExtensions;
 use weaver_server_core::post_processing::confinement::{
     ConfinementPathError, validate_operator_paths,
@@ -32,7 +33,6 @@ use weaver_server_core::post_processing::listing::resolve_script;
 use weaver_server_core::post_processing::model::{
     DirectoryKind, PipelineOutcome, PostProcessingSettings, ScriptName,
 };
-use weaver_server_core::post_processing::offer::{ExecutionRefusal, require_offered};
 use weaver_server_core::post_processing::preset::HeaderSetupError;
 use weaver_server_core::post_processing::runner::{CompatibilityFacts, JobExecutionContext};
 use weaver_server_core::post_processing::secrets::SecretError;
@@ -120,22 +120,6 @@ fn header_error(error: HeaderSetupError) -> graphql_turbo::Error {
             graphql_error(RefusalCode::ScriptHeaderInvalid, message)
         }
     }
-}
-
-// Scripts that are not offered here are told apart from scripts that a
-// setting holds back.
-fn refusal_error(refusal: ExecutionRefusal) -> graphql_turbo::Error {
-    let code = match refusal {
-        ExecutionRefusal::NotOfferedOnPlatform => RefusalCode::ScriptsNotOffered,
-        ExecutionRefusal::StrictSecurity | ExecutionRefusal::Disabled => RefusalCode::Conflict,
-    };
-    graphql_error(code, refusal.to_string())
-}
-
-// Asked before anything is added to or edited in the script settings, and
-// before a script is run by hand.
-pub(crate) fn require_scripts_offered(db: &Database) -> Result<()> {
-    require_offered(db).map_err(refusal_error)
 }
 
 // A test the settings refuse is a conflict, one that cannot run here or
@@ -537,7 +521,7 @@ impl PostProcessingMutation {
                 .and_then(SchedulerHandle::proxy_runtime)
         {
             let _guard = runtime.mutations.lock().await;
-            crate::proxies::refresh(ctx).await?;
+            crate::shared::routes::refresh(ctx).await?;
         }
         Ok(secret.into())
     }
@@ -830,6 +814,7 @@ impl PostProcessingMutation {
 mod code_tests {
     use super::*;
     use weaver_server_core::post_processing::manifest::ManifestError;
+    use weaver_server_core::post_processing::offer::ExecutionRefusal;
 
     fn code_of(error: &graphql_turbo::Error) -> Option<graphql_turbo::Value> {
         error.extensions().get("code").cloned()

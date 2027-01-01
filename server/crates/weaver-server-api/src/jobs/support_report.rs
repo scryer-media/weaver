@@ -16,11 +16,11 @@ use weaver_server_core::torrents::service::TorrentService;
 use weaver_server_core::{Database, SchedulerHandle};
 
 use crate::auth::graphql_error;
-use crate::jobs::staging::{
+use crate::refusal_code::RefusalCode;
+use crate::shared::uploads::{
     inline_nzb_base64_fits, is_upload_too_large, normalize_uploaded_nzb_reader,
     read_inline_nzb_bytes, upload_refusal,
 };
-use crate::refusal_code::RefusalCode;
 
 /// A report safe to paste in public: no names, paths, hosts or passwords.
 #[derive(Debug, Clone, SimpleObject)]

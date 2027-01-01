@@ -20,21 +20,18 @@ use weaver_server_core::secrets::{
 use crate::auth::{AdminGuard, graphql_error, invalid_input, not_found, require_fresh_admin};
 use crate::jobs::types::MetadataInput;
 use crate::observability::{spawn_blocking_with, state_error};
-use crate::post_processing::mutation::require_scripts_offered;
 use crate::refusal_code::RefusalCode;
 use crate::rss::RssService;
 use crate::rss::types::{
     RssFeed, RssFeedFaultGql, RssFeedInput, RssRule, RssRuleActionGql, RssRuleInput, RssSyncReport,
 };
 use crate::secret_text::{SecretTextReason, address_refusal};
-use crate::torrents::cross_seed_controls::{left_out, require_cross_seeding};
+use crate::shared::routes::{draft_route, refresh, runtime, selected_policy};
+use crate::shared::rss::require_rss_feeds;
+use crate::shared::scripts::require_scripts_offered;
+use crate::shared::torrents::left_out;
+use crate::torrents::cross_seed_controls::require_cross_seeding;
 use weaver_server_core::{Database, RssFeedRow, RssRuleRow};
-
-// Refuses, in a build without RSS feeds, what changes or asks one.
-pub(crate) fn require_rss_feeds(ctx: &Context<'_>) -> Result<()> {
-    let rss_feeds = ctx.data::<Database>()?.rss_feeds();
-    rss_feeds.required().map_err(left_out)
-}
 
 #[derive(Default)]
 pub(crate) struct RssMutation;
@@ -82,11 +79,11 @@ impl RssMutation {
             None => None,
         };
         let routing: Option<weaver_server_core::proxies::RoutingPolicy> =
-            crate::networking::selected_policy(input.routing.clone(), input.route.clone())?;
-        let _route = crate::proxies::draft_route(
+            selected_policy(input.routing.clone(), input.route.clone())?;
+        let _route = draft_route(
             ctx,
             weaver_server_core::proxies::Consumer::Rss(0),
-            crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
+            selected_policy(input.routing.clone(), input.route.clone())?,
         )?;
         check_feed_host(ctx, Consumer::Rss(0), routing.as_ref(), &feed_url)?;
 
@@ -120,7 +117,7 @@ impl RssMutation {
         )
         .await?;
 
-        crate::proxies::refresh(ctx).await?;
+        refresh(ctx).await?;
         Ok(feed)
     }
     /// Update an RSS feed.
@@ -141,11 +138,11 @@ impl RssMutation {
             None => None,
         };
         let routing: Option<weaver_server_core::proxies::RoutingPolicy> =
-            crate::networking::selected_policy(input.routing.clone(), input.route.clone())?;
-        let _route = crate::proxies::draft_route(
+            selected_policy(input.routing.clone(), input.route.clone())?;
+        let _route = draft_route(
             ctx,
             weaver_server_core::proxies::Consumer::Rss(id),
-            crate::networking::selected_policy(input.routing.clone(), input.route.clone())?,
+            selected_policy(input.routing.clone(), input.route.clone())?,
         )?;
         check_feed_host(ctx, Consumer::Rss(id), routing.as_ref(), &feed_url)?;
 
@@ -193,7 +190,7 @@ impl RssMutation {
         )
         .await?;
 
-        crate::proxies::refresh(ctx).await?;
+        refresh(ctx).await?;
         Ok(feed)
     }
     /// Delete an RSS feed.
@@ -209,7 +206,7 @@ impl RssMutation {
         };
         let db = ctx.data::<Database>()?.clone();
         let deleted = spawn_blocking_with(move || db.delete_rss_feed(id), state_error).await?;
-        crate::proxies::refresh(ctx).await?;
+        refresh(ctx).await?;
         Ok(deleted)
     }
     /// Add a new RSS rule. One that is enabled with the `MATCH` action is
@@ -479,7 +476,7 @@ fn check_feed_host(
     given: Option<&RoutingPolicy>,
     url: &reqwest::Url,
 ) -> Result<()> {
-    let runtime = crate::proxies::runtime(ctx)?;
+    let runtime = runtime(ctx)?;
     let on_i2p = match given {
         Some(policy) => runtime.network.policy_ends_in_i2p(policy),
         None => runtime

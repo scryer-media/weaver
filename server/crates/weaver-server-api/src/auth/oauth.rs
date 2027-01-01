@@ -6,7 +6,7 @@ use weaver_server_core::Database;
 use weaver_server_core::auth::oauth_server::{
     ClientRefusal, OauthServer, registered_client, uri_host,
 };
-use weaver_server_core::auth::{ConnectedApp, OauthQueries, OauthScope};
+use weaver_server_core::auth::{ConnectedApp, OauthQueries};
 
 use crate::auth::types::ApiKeyScope;
 use crate::auth::{graphql_error, internal_error};
@@ -36,16 +36,6 @@ pub struct OauthConnectedApp {
 pub struct OauthClient {
     /// The name the app registered.
     pub name: String,
-}
-
-impl From<OauthScope> for ApiKeyScope {
-    fn from(scope: OauthScope) -> Self {
-        match scope {
-            OauthScope::Read => Self::Read,
-            OauthScope::Control => Self::Control,
-            OauthScope::Admin => Self::Admin,
-        }
-    }
 }
 
 impl From<ConnectedApp> for OauthConnectedApp {

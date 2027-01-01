@@ -40,7 +40,7 @@ impl From<I2pAddressFault> for SecretTextReason {
 }
 
 impl SecretTextReason {
-    pub(crate) fn refusal(self) -> Error {
+    pub fn refusal(self) -> Error {
         let message = match self {
             Self::UrlInvalid => "the URL is none, whatever the secrets it links hold",
             Self::SecretMisplaced => {
@@ -60,7 +60,7 @@ impl SecretTextReason {
     }
 
     // The refusal, for the secret of `name`.
-    pub(crate) fn refusal_of(self, name: &str) -> Error {
+    pub fn refusal_of(self, name: &str) -> Error {
         self.refusal()
             .extend_with(|_, extensions| extensions.set("name", name))
     }
@@ -68,7 +68,7 @@ impl SecretTextReason {
 
 // The refusal of an address for its secrets, with the name of the one at
 // fault.
-pub(crate) fn address_refusal(fault: AddressFault) -> Error {
+pub fn address_refusal(fault: AddressFault) -> Error {
     match fault {
         AddressFault::Url => SecretTextReason::UrlInvalid.refusal(),
         AddressFault::Misplaced => SecretTextReason::SecretMisplaced.refusal(),
@@ -79,14 +79,14 @@ pub(crate) fn address_refusal(fault: AddressFault) -> Error {
 
 // `address`, which may link secrets in its path and query, checked with what
 // they hold now.
-pub(crate) fn linked_address(db: &Database, address: &str) -> Result<LinkedAddress> {
+pub fn linked_address(db: &Database, address: &str) -> Result<LinkedAddress> {
     LinkedAddress::read(db, address, Parts::PathAndQuery)
         .map_err(state_error)?
         .map_err(address_refusal)
 }
 
 // A stored IP filter address or path as the operator edits it.
-pub(crate) async fn shown_blocklist(ctx: &Context<'_>, blocklist: &str) -> Result<String> {
+pub async fn shown_blocklist(ctx: &Context<'_>, blocklist: &str) -> Result<String> {
     let secrets = BlocklistSource::secrets(blocklist);
     if secrets.is_empty() {
         return Ok(blocklist.to_owned());
@@ -99,7 +99,7 @@ pub(crate) async fn shown_blocklist(ctx: &Context<'_>, blocklist: &str) -> Resul
 // The IP filter address or path `asked` for over `saved`, as it is stored. An
 // address that links a secret `saved` did not, or that links one and is asked
 // elsewhere, needs the recent password check.
-pub(crate) async fn stored_blocklist(
+pub async fn stored_blocklist(
     ctx: &Context<'_>,
     saved: Option<&str>,
     asked: &str,

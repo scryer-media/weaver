@@ -36,7 +36,7 @@ struct ScriptRunOperation(OperationType);
 
 /// Gives the guards the [`ScriptRunOperation`] of a script run's request. Every
 /// other request is passed on as it came.
-pub(crate) struct ScriptRunOperations;
+pub struct ScriptRunOperations;
 
 impl ExtensionFactory for ScriptRunOperations {
     fn create(&self) -> Arc<dyn Extension> {
@@ -242,7 +242,7 @@ fn linked_app_refused() -> graphql_turbo::Error {
 
 // An administrator who typed the password lately. For a change that needs it
 // only for what it holds, its resolver asks this once it knows.
-pub(crate) async fn require_fresh_admin(ctx: &Context<'_>) -> Result<()> {
+pub async fn require_fresh_admin(ctx: &Context<'_>) -> Result<()> {
     AdminGuard.check(ctx).await?;
     let security = ctx
         .data::<weaver_server_core::security::RuntimeSecurityConfig>()

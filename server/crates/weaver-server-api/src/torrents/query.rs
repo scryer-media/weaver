@@ -6,14 +6,12 @@ use weaver_server_core::torrents::service::listing::{CategoryPick, Pick, page};
 
 use super::cross_seed::{self, CrossSeedSnatchPageGql};
 use super::types::{ScheduleSeedingGql, TorrentGql, TorrentPageGql, TorrentRouteGql, page_args};
-use super::{TorrentField, read_torrent, refuse_detail_only, service, shown_of};
+use super::{TorrentField, read_torrent, refuse_detail_only, shown_of};
 use crate::auth::ReadGuard;
 use crate::jobs::types::encode_offset_cursor;
+use crate::shared::torrents::service;
 
-/// The torrents a `torrents` page holds when `first` is not given.
-pub const DEFAULT_TORRENT_PAGE: usize = 100;
-/// The most torrents a `torrents` page holds: the most a queue page holds.
-pub const MAX_TORRENT_PAGE: usize = crate::jobs::paging::MAX_QUEUE_PAGE_SIZE;
+pub use weaver_server_api_types::resolve::paging::{DEFAULT_TORRENT_PAGE, MAX_TORRENT_PAGE};
 
 #[derive(Default)]
 pub struct TorrentsQuery;

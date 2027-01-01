@@ -13,17 +13,13 @@ pub mod dns;
 pub mod history;
 pub mod jobs;
 pub mod networking;
-mod observability;
 pub mod post_processing;
 pub mod posting;
 pub mod proxies;
-pub mod refusal_code;
 pub mod rss;
 pub mod rules;
-pub mod scalars;
 pub mod schema;
 pub mod script_runtimes;
-mod secret_text;
 mod selected_field;
 pub mod servers;
 pub mod settings;
@@ -31,11 +27,18 @@ pub mod smb_discovery;
 pub mod smb_shares;
 pub mod speed_test;
 pub mod system;
-pub mod tags;
 pub mod torrents;
 pub mod vpn_providers;
 pub mod webhooks;
-mod wire_word;
+
+pub use weaver_server_api_core::release_display::release_display_names;
+pub use weaver_server_api_core::scheduled_resume::{
+    ScheduledResumeCoordinator, ScheduledResumeError,
+};
+pub(crate) use weaver_server_api_core::{observability, secret_text, wire_word};
+pub use weaver_server_api_core::{refusal_code, scalars};
+pub(crate) use weaver_server_api_shared as shared;
+pub use weaver_server_api_shared::tags;
 
 // Allocation counter for the tests that assert a page push allocates by its
 // page, not by the queue. Test builds only; it counts per thread, so tests
@@ -93,8 +96,6 @@ pub use context::{
 };
 pub use graphql_turbo::SchemaError;
 pub use history::types::*;
-pub use jobs::release_display::release_display_names;
-pub use jobs::scheduled_resume::{ScheduledResumeCoordinator, ScheduledResumeError};
 pub use jobs::types::*;
 pub use observability::{TestDbTaskHookGuard, install_test_db_task_hook};
 pub use post_processing::types::*;

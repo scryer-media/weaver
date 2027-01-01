@@ -19,7 +19,8 @@ use weaver_server_core::shares::{
 use crate::auth::AdminGuard;
 use crate::observability::refusal_error;
 use crate::refusal_code::RefusalCode;
-use crate::smb_shares::{ShareRefusal, SmbShareTestOutcome, stored};
+use crate::shared::shares::{ShareRefusal, stored};
+use crate::smb_shares::SmbShareTestOutcome;
 
 /// Where the search for SMB servers stands.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
@@ -142,7 +143,7 @@ fn searches(ctx: &Context<'_>) -> Result<ServerSearches> {
     if let Some(searches) = ctx.data_opt::<ServerSearches>() {
         return Ok(searches.clone());
     }
-    let runtime = crate::proxies::runtime(ctx)?;
+    let runtime = crate::shared::routes::runtime(ctx)?;
     Ok(ctx
         .data::<SearchSlot>()?
         .0

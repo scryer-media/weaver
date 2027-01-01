@@ -4,8 +4,8 @@
 use super::post_processing_mutation::listing_error;
 use super::*;
 use crate::auth::invalid_input;
-use crate::observability::{request_read, spawn_blocking_with, state_error};
-use std::path::Path;
+use crate::observability::{spawn_blocking_with, state_error};
+use crate::shared::scripts::read_scripts;
 use weaver_server_core::post_processing::executor::strict_security_enabled;
 use weaver_server_core::post_processing::instances::PostProcessingInstancesQueries;
 use weaver_server_core::post_processing::listing::list_scripts;
@@ -14,19 +14,6 @@ use weaver_server_core::post_processing::output::ScriptRunFilter;
 use weaver_server_core::post_processing::secrets::PostProcessingSecretsQueries;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::post_processing::test_run::PostProcessingTestRunQueries;
-use weaver_server_disk::store::Location;
-
-// `read` of the scripts directory to answer a request, waited for as any
-// request's read is. One given up may still run to its end: it saves nothing.
-pub(crate) async fn read_scripts<R: Send + 'static>(
-    ctx: &Context<'_>,
-    read: impl FnOnce(&Path) -> R + Send + 'static,
-) -> Result<R> {
-    let db = ctx.data::<Database>()?.clone();
-    let directory =
-        spawn_blocking_with(move || db.post_processing_script_directory(), state_error).await?;
-    request_read(ctx, Location::local(&directory), move || read(&directory)).await
-}
 
 // The scripts directory as it is now. A directory that cannot be read, or
 // does not answer, is not an error here: it is the reason every script job

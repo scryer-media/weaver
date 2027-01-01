@@ -35,19 +35,19 @@ use super::types::{
     ImportSectionResult,
 };
 use crate::auth::FreshAdminGuard;
-use crate::networking::save_bandwidth;
 use crate::observability::{spawn_blocking_with, state_error, with_timed_config_read};
 use crate::schema::categories_mutation::{CategoryAddition, add_named_categories};
 use crate::schema::post_processing_mutation::{
     StoreInstanceError, save_script_directory, store_script_instance,
 };
-use crate::schema::servers_mutation::{ServerAddition, ServerIdentity, add_untested_servers};
 use crate::schema::settings_mutation::{add_schedules, save_general_settings};
 use crate::servers::types::ServerInput;
 use crate::settings::types::{
     GeneralSettingsInput, LeafInput, LeafStateGql, SeedingPolicyInput, TorrentSettingsInput,
     WatchFolderSettingsInput,
 };
+use crate::shared::bandwidth::save_bandwidth;
+use crate::shared::servers::{ServerAddition, ServerIdentity, add_untested_servers};
 
 pub(super) async fn apply(
     ctx: &Context<'_>,

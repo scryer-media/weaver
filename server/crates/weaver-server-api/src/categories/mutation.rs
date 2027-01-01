@@ -12,7 +12,7 @@ use crate::observability::{
     with_timed_config_write,
 };
 use crate::refusal_code::RefusalCode;
-use crate::smb_shares::{require_share, share_folder};
+use crate::shared::shares::{require_share, share_folder};
 use weaver_server_core::Database;
 use weaver_server_core::categories::{
     CategoryConfig, Made, ShareDestination, category_writes, make_category, remove_categories,
@@ -74,8 +74,8 @@ fn new_category(input: &CategoryInput) -> Result<CategoryConfig> {
 async fn after_categories_added(ctx: &Context<'_>) -> Result<()> {
     reconcile_watch_folder(ctx).await?;
     // A category is a torrent route's consumer.
-    crate::proxies::refresh(ctx).await?;
-    crate::torrents::reconcile(ctx).await
+    crate::shared::routes::refresh(ctx).await?;
+    crate::shared::torrents::reconcile(ctx).await
 }
 
 /// What adding one of several categories came to.
@@ -302,8 +302,8 @@ impl CategoriesMutation {
         info!(id, "category updated");
         reconcile_watch_folder(ctx).await?;
         // A category is a torrent route's consumer.
-        crate::proxies::refresh(ctx).await?;
-        crate::torrents::reconcile(ctx).await?;
+        crate::shared::routes::refresh(ctx).await?;
+        crate::shared::torrents::reconcile(ctx).await?;
         Ok(updated_category)
     }
     /// Remove a category by ID.
@@ -333,8 +333,8 @@ impl CategoriesMutation {
         info!(id, "category removed");
         reconcile_watch_folder(ctx).await?;
         // A category is a torrent route's consumer.
-        crate::proxies::refresh(ctx).await?;
-        crate::torrents::reconcile(ctx).await?;
+        crate::shared::routes::refresh(ctx).await?;
+        crate::shared::torrents::reconcile(ctx).await?;
         Ok(remaining)
     }
 }

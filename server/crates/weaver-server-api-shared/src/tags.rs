@@ -7,8 +7,8 @@
 //! decides anything by one. A tag is trimmed, and one that is empty or holds
 //! a comma is left out (qBittorrent's rules).
 
-use crate::observability::{spawn_blocking_with, state_error};
 use std::sync::Arc;
+use weaver_server_api_core::observability::{spawn_blocking_with, state_error};
 use weaver_server_core::tags::TagsQueries;
 
 use graphql_turbo::{Context, Object, Result, SimpleObject};
@@ -16,7 +16,9 @@ use weaver_server_core::Database;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::tags::TagSnapshot;
 
-use crate::auth::{ControlGuard, ReadGuard};
+use weaver_server_api_core::auth::{ControlGuard, ReadGuard};
+
+pub use weaver_server_api_types::resolve::tags::{tag_snapshot, tags_of};
 
 /// A tag, with how many jobs carry it, queued or in history.
 #[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
@@ -25,28 +27,12 @@ pub struct JobTag {
     pub count: u64,
 }
 
-// The tags as stored: from memory when nothing changed them since the last
-// read, else read off the async workers.
-pub(crate) async fn tag_snapshot(db: &Database) -> Result<Arc<TagSnapshot>> {
-    if let Some(snapshot) = db.cached_tag_snapshot() {
-        return Ok(snapshot);
-    }
-    let db = db.clone();
-    spawn_blocking_with(move || db.tag_snapshot(), state_error).await
-}
-
 // The tags a tag filter reads: read only when a filter names a tag.
-pub(crate) async fn tags_for(db: &Database, tag: Option<&str>) -> Result<Option<Arc<TagSnapshot>>> {
+pub async fn tags_for(db: &Database, tag: Option<&str>) -> Result<Option<Arc<TagSnapshot>>> {
     match tag {
         Some(_) => Ok(Some(tag_snapshot(db).await?)),
         None => Ok(None),
     }
-}
-
-// A job's tags, for a `tags` field.
-pub(crate) async fn tags_of(ctx: &Context<'_>, job_id: u64) -> Result<Vec<String>> {
-    let snapshot = tag_snapshot(ctx.data::<Database>()?).await?;
-    Ok(snapshot.of(JobId(job_id)).to_vec())
 }
 
 // Every tag with its count: from memory when nothing changed the tags since

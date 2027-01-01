@@ -120,7 +120,7 @@ impl JobsQuery {
     async fn queue_summary(&self, ctx: &Context<'_>) -> Result<QueueSummary> {
         let handle = ctx.data::<SchedulerHandle>()?;
         let state = ctx.data::<weaver_server_core::SharedPipelineState>()?;
-        Ok(crate::jobs::paging::summary(state, &handle.get_metrics()))
+        Ok(crate::shared::queue::summary(state, &handle.get_metrics()))
     }
     /// Atomic queue bootstrap snapshot for initial page load and reconnect polling.
     #[graphql(guard = "ReadGuard")]

@@ -9,7 +9,7 @@ use crate::{
     auth::{AdminGuard, require_fresh_admin},
     networking::{LookupError, RouteInput},
     observability::{refusal_error, spawn_blocking_db},
-    proxies::{refresh, runtime},
+    shared::routes::{refresh, runtime},
 };
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Object, Result, SimpleObject};
 use std::{

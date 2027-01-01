@@ -5,7 +5,7 @@
 //! give, and the address book.
 
 use super::*;
-use crate::torrents::cross_seed_controls::left_out;
+use crate::shared::torrents::left_out;
 use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
 use std::num::NonZeroU16;

@@ -7,6 +7,9 @@ license-file.workspace = true
 repository.workspace = true
 
 [dependencies]
+weaver-server-api-core = { path = "../weaver-server-api-core" }
+weaver-server-api-shared = { path = "../weaver-server-api-shared" }
+weaver-server-api-types = { path = "../weaver-server-api-types" }
 weaver-server-core = { path = "../weaver-server-core", default-features = false }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-disk = { path = "../weaver-server-disk" }
@@ -28,9 +31,6 @@ tracing = { workspace = true }
 graphql-turbo = { workspace = true }
 chrono = { workspace = true }
 zstd = { workspace = true }
-flate2 = { workspace = true }
-brotli = { workspace = true }
-sha2 = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }
 regex = { workspace = true }
@@ -48,6 +48,8 @@ graphql-turbo = { workspace = true, features = ["serde_json"] }
 [dev-dependencies]
 async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
+brotli = { workspace = true }
+flate2 = { workspace = true }
 weaver-server-oidc = { path = "../weaver-server-oidc" }
 axum = { workspace = true, features = ["ws"] }
 tokio = { workspace = true, features = ["test-util"] }
@@ -65,7 +67,4 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 weaver-server-core = { path = "../weaver-server-core", default-features = false, features = ["test-support"] }
 # A posting job's frozen plan, decoded from its stored state.
 weaver-posting = { path = "../../../engines/weaver-posting" }
-# An I2P failure as its leg raises it and its tracker records it, read back
-# through the tracker's API row.
-weaver-torrent = { workspace = true }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel" }

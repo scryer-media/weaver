@@ -12,7 +12,6 @@ use std::cmp::Ordering;
 use std::collections::{HashMap, HashSet};
 
 use weaver_server_core::pipeline::queue::QueueInner;
-use weaver_server_core::pipeline::queue::paging::JobView;
 use weaver_server_core::tags::TagSnapshot;
 use weaver_server_core::{JobId, JobInfo, SharedPipelineState};
 
@@ -22,8 +21,7 @@ use super::types::{
     QueueSortField, QueueStateCount, QueueStateFacts, QueueSummary, matches_info_filter_prepared,
     matches_view_filter_prepared, queue_item_state,
 };
-
-pub(crate) const MAX_QUEUE_PAGE_SIZE: usize = 500;
+use crate::shared::queue::{MAX_QUEUE_PAGE_SIZE, row_state};
 
 /// The release name a queue row shows: the original title, or the job name,
 /// with dots read as spaces and runs of space collapsed.
@@ -162,10 +160,6 @@ pub(crate) struct QueueWalk {
 #[derive(Clone, Copy, Default)]
 pub(crate) struct WalkNeeds {
     pub(crate) titles: bool,
-}
-
-fn row_state(view: &JobView<'_>) -> QueueItemState {
-    queue_item_state(QueueStateFacts::of_view(view))
 }
 
 fn job_progress(job: &JobInfo) -> f64 {
@@ -1048,30 +1042,6 @@ pub(crate) fn read_row(state: &SharedPipelineState, id: JobId) -> Option<JobInfo
             .row(id)
             .map(|row| row.info(&inner.globals))
             .or_else(|| inner.owned_job(id).cloned())
-    })
-}
-
-/// The queue's totals, counted under the lock without copying a row.
-pub(crate) fn summary(
-    state: &SharedPipelineState,
-    metrics: &weaver_server_core::operations::metrics::MetricsSnapshot,
-) -> QueueSummary {
-    state.read_queue(|inner| {
-        let mut summary = QueueSummary::empty(metrics);
-        for row in &inner.jobs {
-            let view = row.view(&inner.globals);
-            summary.total_items += 1;
-            summary.total_bytes += view.job().total_bytes;
-            summary.downloaded_bytes += view.job().downloaded_bytes;
-            summary.count_state(row_state(&view));
-        }
-        for (_, _, job) in inner.owned_rows() {
-            summary.total_items += 1;
-            summary.total_bytes += job.total_bytes;
-            summary.downloaded_bytes += job.downloaded_bytes;
-            summary.count_state(queue_item_state(QueueStateFacts::of_job(job)));
-        }
-        summary
     })
 }
 

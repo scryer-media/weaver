@@ -14,9 +14,7 @@ use super::paging::{QueueSelection, QueueWalk};
 use super::types::{QueueBatchRefusal, QueueBatchResult, QueueBatchTarget};
 use crate::auth::graphql_error;
 use crate::refusal_code::RefusalCode;
-
-/// The most ids one batch may name. A larger set is named by a selection.
-pub const MAX_QUEUE_BATCH_IDS: usize = 1_000;
+use crate::shared::queue::MAX_QUEUE_BATCH_IDS;
 
 /// What a batch does to each job it names.
 pub(crate) enum QueueBatchOp {

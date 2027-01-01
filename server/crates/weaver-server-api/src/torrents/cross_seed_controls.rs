@@ -12,10 +12,10 @@ use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::tags::clean_tags;
 use weaver_server_core::torrents::exclusions::{CrossSeedExclusions, ExclusionFault, Exclusions};
 
-use crate::auth::{AdminGuard, ControlGuard, ReadGuard, graphql_error, invalid_input};
+use crate::auth::{AdminGuard, ControlGuard, ReadGuard, invalid_input};
 use crate::observability::{spawn_blocking_with, state_error};
-use crate::refusal_code::RefusalCode;
 use crate::rss::RssService;
+use crate::shared::torrents::not_on;
 
 // Why exclusions are refused with `INVALID_INPUT`, given under `reason`.
 crate::wire_word::wire_words! {
@@ -37,19 +37,6 @@ pub(crate) async fn require_cross_seeding(ctx: &Context<'_>) -> Result<()> {
 pub(crate) async fn require_search_sources(ctx: &Context<'_>) -> Result<()> {
     let config = ctx.data::<SharedConfig>()?.read().await;
     config.torrent.may_search().map_err(not_on)
-}
-
-// What of a build is left out, worded as it stands.
-pub(crate) fn left_out(refused: impl std::error::Error) -> graphql_turbo::Error {
-    graphql_error(RefusalCode::NotInBuild, refused.to_string())
-}
-
-// Why nothing of cross-seeding, or of the search for them, is done: each cause
-// by its own code.
-pub(crate) fn not_on(
-    refused: impl std::error::Error + Copy + Into<RefusalCode>,
-) -> graphql_turbo::Error {
-    graphql_error(refused.into(), refused.to_string())
 }
 
 fn refusal(fault: ExclusionFault) -> graphql_turbo::Error {

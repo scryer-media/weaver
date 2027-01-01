@@ -220,7 +220,7 @@ impl SystemQuery {
         Ok(SystemStatus {
             version: env!("CARGO_PKG_VERSION").to_string(),
             global_state,
-            summary: crate::jobs::paging::summary(state, &metrics),
+            summary: crate::shared::queue::summary(state, &metrics),
         })
     }
     /// Whether torrents are on and whether there are torrents: the same

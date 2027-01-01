@@ -9,8 +9,9 @@ use weaver_server_core::torrents::service::updates::{Follow, FollowError, MAX_FO
 use super::types::{
     DEFAULT_FILE_PAGE, MAX_FILE_PAGE, TorrentChangesGql, TorrentFilePageGql, TorrentGql, page_args,
 };
-use super::{SharedTorrentField, refuse_off_row, service, shown_of};
+use super::{SharedTorrentField, refuse_off_row, shown_of};
 use crate::auth::{ReadGuard, invalid_input, not_found};
+use crate::shared::torrents::service;
 
 // What a push of torrents is read for.
 crate::selected_field::selected_fields! {

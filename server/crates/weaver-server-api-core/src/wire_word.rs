@@ -3,6 +3,7 @@
 
 // A closed set of words the API gives as text: an enum here, the word on the
 // wire. The schema keeps the field a `String`, as it was released.
+#[macro_export]
 macro_rules! wire_words {
     ($(#[$meta:meta])* $words:ident { $($(#[$each:meta])* $name:ident => $word:literal,)+ }) => {
         $(#[$meta])*
@@ -51,4 +52,4 @@ macro_rules! wire_words {
     };
 }
 
-pub(crate) use wire_words;
+pub use wire_words;

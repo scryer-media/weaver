@@ -297,7 +297,7 @@ test("a change that needs the password checked again says so", () => {
   const code = "REAUTH_REQUIRED";
   const guards = readFileSync(
     new URL(
-      "../../../server/crates/weaver-server-api/src/auth/guards.rs",
+      "../../../server/crates/weaver-server-api-core/src/auth/guards.rs",
       import.meta.url,
     ),
     "utf8",

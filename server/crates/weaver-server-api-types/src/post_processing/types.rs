@@ -679,16 +679,16 @@ impl TryFrom<ScriptInstanceScheduleGql>
 }
 
 // The scripts directory as it is now, for judging saved script jobs against.
-pub(crate) struct ScriptDirectoryView {
+pub struct ScriptDirectoryView {
     listing: Result<ScriptListing, String>,
 }
 
 impl ScriptDirectoryView {
-    pub(crate) fn new(listing: Result<ScriptListing, String>) -> Self {
+    pub fn new(listing: Result<ScriptListing, String>) -> Self {
         Self { listing }
     }
 
-    pub(crate) fn instance(&self, instance: ScriptInstance) -> ScriptInstanceGql {
+    pub fn instance(&self, instance: ScriptInstance) -> ScriptInstanceGql {
         let (script_problem, header_drift) = match &self.listing {
             Err(error) => (Some(error.clone()), false),
             Ok(listing) => match listing
@@ -811,7 +811,7 @@ pub struct ScriptInstanceInput {
 }
 
 impl ScriptInstanceInput {
-    pub(crate) fn into_draft(self) -> Result<ScriptInstanceDraft, String> {
+    pub fn into_draft(self) -> Result<ScriptInstanceDraft, String> {
         let trigger = match self.trigger {
             ScriptKindGql::PostProcessing => InstanceTrigger::PostProcessing,
             ScriptKindGql::Queue => InstanceTrigger::Queue(

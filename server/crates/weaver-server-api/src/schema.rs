@@ -3,9 +3,7 @@
 
 use std::time::Duration;
 
-use graphql_turbo::{
-    Context, MergedObject, MergedSubscription, Object, Result, SimpleObject, Subscription,
-};
+use graphql_turbo::{Context, MergedObject, MergedSubscription, Object, Result, Subscription};
 use tokio_stream::{Stream, StreamExt};
 
 use weaver_server_core::jobs::ids::JobId;
@@ -23,6 +21,7 @@ use crate::history::types::{
     HistoryProtocolCount, HistorySortDirection, HistorySortField, HistoryStatusFilter,
     JobDetailSnapshot, JobEvent, JobTimeline,
 };
+pub use crate::jobs::types::JobsSnapshot;
 use crate::jobs::types::{
     GlobalQueueState, Job, JobOutputFile, JobOutputResult, JobStatusGql, QueueEvent,
     QueueFilterInput, QueueItem, QueueItemState, QueuePage, QueuePageInput, QueueSnapshot,
@@ -41,14 +40,6 @@ use crate::system::types::{
     SystemMetricsSnapshot, SystemStatus, UpdateStatus,
 };
 use crate::system::types::{DownloadBlock, Metrics, PipelineEventGql};
-
-#[derive(Debug, Clone, SimpleObject)]
-pub struct JobsSnapshot {
-    pub jobs: Vec<Job>,
-    pub metrics: Metrics,
-    pub is_paused: bool,
-    pub download_block: DownloadBlock,
-}
 
 #[derive(Default, MergedObject)]
 pub struct QueryRoot(

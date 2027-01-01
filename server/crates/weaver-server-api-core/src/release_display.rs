@@ -4,7 +4,7 @@
 use weaver_server_core::ingest::{derive_release_name, original_release_title};
 
 #[derive(Clone)]
-pub(crate) struct ReleaseDisplayInfo {
+pub struct ReleaseDisplayInfo {
     pub original_title: String,
     pub display_title: String,
 }
@@ -12,10 +12,7 @@ pub(crate) struct ReleaseDisplayInfo {
 // A job's titles from its name and metadata: the original release title, and
 // the display title cut at the first release tag.
 // "Show.Name.S01E02.1080p.WEB-DL.H264-Group" shows as "Show Name — S01E02".
-pub(crate) fn release_display_info(
-    job_name: &str,
-    metadata: &[(String, String)],
-) -> ReleaseDisplayInfo {
+pub fn release_display_info(job_name: &str, metadata: &[(String, String)]) -> ReleaseDisplayInfo {
     let original_title = original_release_title(job_name, metadata);
     let display_title = derive_release_name(Some(&original_title), Some(job_name));
     ReleaseDisplayInfo {

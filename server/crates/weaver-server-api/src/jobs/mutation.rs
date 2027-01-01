@@ -18,9 +18,7 @@ use crate::history::types::{
     HistoryDeleteAcceptance, HistoryItem,
 };
 use crate::jobs::batch::{QueueBatchOp, batch_result};
-use crate::jobs::staging::{
-    StagedUploadManager, classify_upload, normalize_uploaded_nzb_reader, upload_refusal,
-};
+use crate::jobs::staging::StagedUploadManager;
 use crate::jobs::types::{
     CancelJobResult, DuplicateDecisionInfo, DuplicateModeGql, PRIORITY_ATTRIBUTE_KEY,
     PersistedQueueEvent, ProtocolGql, QueueBatchResult, QueueBatchTarget, QueueCommandResult,
@@ -30,7 +28,11 @@ use crate::jobs::types::{
     SubmitStagedNzbsInput, SubmitStagedNzbsResult, global_queue_state, queue_item_from_job,
     queue_item_from_submission, submit_metadata, submit_metadata_refusal,
 };
-use crate::{ScheduledResumeCoordinator, ScheduledResumeError};
+use crate::shared::refusals::add_refusal_error;
+use crate::shared::scheduled_resume::{ScheduledResumeCoordinator, ScheduledResumeError};
+use crate::shared::uploads::{
+    classify_upload, inline_nzb_base64_fits, normalize_uploaded_nzb_reader, upload_refusal,
+};
 use weaver_server_core::ingest::{
     ArchiveReadError, FetchedNzb, Kind, ORIGINAL_TITLE_METADATA_KEY, SubmissionDuplicateOutcome,
     SubmissionOptions, SubmitNzbError, SubmittedJob, classify, fetch_nzb_from_url,
@@ -39,7 +41,7 @@ use weaver_server_core::ingest::{
     submit_staged_prepared_nzb_with_options, submit_uploaded_nzb_reader_with_options,
 };
 use weaver_server_core::jobs::Protocol;
-use weaver_server_core::jobs::class::{AddRefusal, RefusalReason, Submission};
+use weaver_server_core::jobs::class::Submission;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::jobs::{
     CallerScopedIdempotency, DuplicateAction, DuplicateMode, SemanticDuplicate, SubmissionOrigin,
@@ -1427,7 +1429,7 @@ async fn scan_before_parse(ctx: &Context<'_>) -> Result<bool> {
     if refused.is_some() {
         return Ok(false);
     }
-    let listing = crate::post_processing::query::read_scripts(
+    let listing = crate::shared::scripts::read_scripts(
         ctx,
         weaver_server_core::post_processing::listing::list_scripts,
     )
@@ -1734,8 +1736,7 @@ async fn submit_from_facade_input(
         );
     let (nzb_bytes, upload, filename) = match (input.nzb_base64, input.url, input.nzb_upload) {
         (Some(b64), None, None) => {
-            crate::jobs::staging::inline_nzb_base64_fits(b64.len())
-                .map_err(crate::jobs::staging::upload_refusal)?;
+            inline_nzb_base64_fits(b64.len()).map_err(upload_refusal)?;
             let bytes = base64::engine::general_purpose::STANDARD
                 .decode(&b64)
                 .map_err(|e| {
@@ -1963,8 +1964,9 @@ async fn submit_nzb_source(ctx: &Context<'_>, nzb: NzbSubmission) -> Result<Subm
         Ok(submitted) => {
             Ok(submission_result_from_submitted(handle, client_request_id, &submitted).await)
         }
-        Err(error) => submission_result_from_error(client_request_id, error)
-            .map_err(crate::jobs::staging::upload_refusal),
+        Err(error) => {
+            submission_result_from_error(client_request_id, error).map_err(upload_refusal)
+        }
     }
 }
 
@@ -2007,8 +2009,8 @@ async fn fetch_i2p_torrent(
     url: &reqwest::Url,
     category: Option<&str>,
 ) -> Result<FetchedNzb> {
-    let torrents = crate::torrents::service(ctx)?;
-    let runtime = crate::proxies::runtime(ctx)?;
+    let torrents = crate::shared::torrents::service(ctx)?;
+    let runtime = crate::shared::routes::runtime(ctx)?;
     match torrents.fetch_url(&runtime, category, url, None).await {
         Ok(bytes) => Ok(FetchedNzb {
             bytes,
@@ -2082,25 +2084,6 @@ fn goes_to_class(ctx: &Context<'_>, kind: &Kind) -> Result<bool> {
         ctx.data::<SchedulerHandle>()?.state().classes().route(kind),
         Ok(Route::Pipeline)
     ))
-}
-
-/// The GraphQL error of an add a class refused: the one mapping of every
-/// refusal to its code.
-pub(crate) fn add_refusal_error(protocol: Protocol, refusal: AddRefusal) -> graphql_turbo::Error {
-    let code = match refusal.reason {
-        RefusalReason::Invalid => RefusalCode::InvalidInput,
-        RefusalReason::Refused
-        | RefusalReason::Removing
-        | RefusalReason::FilesLeaving
-        | RefusalReason::NoIntake => RefusalCode::Refused,
-        RefusalReason::Duplicate(_) => RefusalCode::Duplicate,
-        RefusalReason::NoNetwork => RefusalCode::NoNetwork,
-        RefusalReason::State => RefusalCode::Internal,
-        RefusalReason::Off | RefusalReason::Unavailable | RefusalReason::NotRunning => {
-            RefusalCode::Disabled(protocol.names().disabled_code)
-        }
-    };
-    graphql_error(code, refusal.text)
 }
 
 async fn raise_url_completed(db: &Database, url: &str, category: Option<&str>, status: UrlStatus) {

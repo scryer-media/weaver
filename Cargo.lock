@@ -7473,7 +7473,6 @@ dependencies = [
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -7485,6 +7484,9 @@ dependencies = [
  "weaver-nzb",
  "weaver-posting",
  "weaver-rules",
+ "weaver-server-api-core",
+ "weaver-server-api-shared",
+ "weaver-server-api-types",
  "weaver-server-core",
  "weaver-server-db",
  "weaver-server-disk",
@@ -7493,11 +7495,70 @@ dependencies = [
  "weaver-server-rules",
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",
- "weaver-torrent",
  "weaver-tunnel",
  "weaver-yenc",
  "zip",
  "zstd",
+]
+
+[[package]]
+name = "weaver-server-api-core"
+version = "0.18.3"
+dependencies = [
+ "graphql-turbo",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-json",
+ "weaver-server-core",
+ "weaver-server-db",
+ "weaver-server-disk",
+]
+
+[[package]]
+name = "weaver-server-api-shared"
+version = "0.18.3"
+dependencies = [
+ "base64 0.23.1",
+ "brotli",
+ "chrono",
+ "flate2",
+ "graphql-turbo",
+ "lzma-turbo",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-json",
+ "weaver-server-api-core",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-disk",
+ "zstd",
+]
+
+[[package]]
+name = "weaver-server-api-types"
+version = "0.18.3"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "chrono",
+ "graphql-turbo",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-i2p-router",
+ "weaver-json",
+ "weaver-nntp",
+ "weaver-server-api-core",
+ "weaver-server-core",
+ "weaver-torrent",
+ "weaver-tunnel",
 ]
 
 [[package]]

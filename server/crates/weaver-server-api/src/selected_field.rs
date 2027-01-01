@@ -1,55 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-// The fields of one GraphQL type a resolver reads for only when a request
-// selects them, each under its name in the schema.
-macro_rules! selected_fields {
-    ($(#[$meta:meta])* $fields:ident of $type:literal { $($name:ident => $field:literal,)+ }) => {
-        $(#[$meta])*
-        #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-        pub(crate) enum $fields {
-            $($name,)+
-        }
-
-        #[allow(dead_code)]
-        impl $fields {
-            #[cfg(test)]
-            pub(crate) const TYPE: &'static str = $type;
-            pub(crate) const ALL: &'static [Self] = &[$(Self::$name,)+];
-
-            pub(crate) const fn name(self) -> &'static str {
-                match self {
-                    $(Self::$name => $field,)+
-                }
-            }
-
-            // What `selection`, one of the type, asks of the field.
-            pub(crate) fn within<'a>(
-                self,
-                selection: &graphql_turbo::Lookahead<'a>,
-            ) -> graphql_turbo::Lookahead<'a> {
-                selection.field(self.name())
-            }
-
-            // Whether `selection`, one of the type, asks for the field.
-            pub(crate) fn asked(self, selection: &graphql_turbo::Lookahead<'_>) -> bool {
-                selection.field(self.name()).exists()
-            }
-
-            // Whether `selection` asks for any of the fields here.
-            pub(crate) fn any_asked(selection: &graphql_turbo::Lookahead<'_>) -> bool {
-                Self::ALL.iter().any(|field| field.asked(selection))
-            }
-
-            // The field a request names `name`. None for one not here.
-            pub(crate) fn named(name: &str) -> Option<Self> {
-                Self::ALL.iter().copied().find(|field| field.name() == name)
-            }
-        }
-    };
-}
-
-pub(crate) use selected_fields;
+pub(crate) use weaver_server_api_core::selected_field::selected_fields;
 
 #[cfg(test)]
 mod tests {
@@ -73,13 +25,13 @@ mod tests {
         ServerHealthField, SystemInfoField, TorrentHistoryField, TorrentHistorySpanField,
     };
     use crate::torrents::cross_seed::CrossSeedPageField;
-    use crate::torrents::mutation::SubmitTorrentField;
     use crate::torrents::query::TorrentPageField;
     use crate::torrents::search_sources::SearchSourceField;
     use crate::torrents::subscription::TorrentChangesField;
-    use crate::torrents::{SharedTorrentField, TorrentField, TorrentUnpackingField};
+    use crate::torrents::{SharedTorrentField, TorrentField};
     use crate::vpn_providers::VpnServerPageField;
     use crate::webhooks::{WebhookPageField, WebhookRowField};
+    use weaver_server_api_types::resolve::torrents::{SubmitTorrentField, TorrentUnpackingField};
 
     #[test]
     fn a_selected_field_is_named_as_the_schema_names_it() {

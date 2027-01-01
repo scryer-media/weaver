@@ -1,12 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use graphql_turbo::{InputObject, MaybeUndefined, SimpleObject};
-
-use crate::refusal_code::RefusalCode;
 use crate::settings::types::{
     LeafGql, LeafInput, SeedingPolicyInput, SeedingPolicySettings, TorrentContentLayoutGql,
 };
+use graphql_turbo::{InputObject, MaybeUndefined, SimpleObject};
+use weaver_server_api_core::refusal_code::RefusalCode;
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct Category {
@@ -106,7 +105,7 @@ pub struct CategoryInput {
 }
 
 /// The torrent settings a category input leaves on its category.
-pub(crate) struct CategoryTorrentFields {
+pub struct CategoryTorrentFields {
     pub seeding: Option<weaver_server_core::settings::SeedingPolicy>,
     pub torrent_route: bool,
     pub unpack: Option<bool>,
@@ -118,7 +117,7 @@ pub(crate) struct CategoryTorrentFields {
 impl CategoryInput {
     // The torrent settings this input leaves on the category `name` that
     // had `current`.
-    pub(crate) fn torrent_fields(
+    pub fn torrent_fields(
         &self,
         name: &str,
         current: Option<&weaver_server_core::categories::CategoryConfig>,
@@ -153,8 +152,8 @@ impl CategoryInput {
                 current.and_then(|category| category.incomplete.dir()),
             )
             .map_err(|refused| {
-                crate::auth::graphql_error(
-                    crate::refusal_code::RefusalCode::InvalidInput,
+                weaver_server_api_core::auth::graphql_error(
+                    weaver_server_api_core::refusal_code::RefusalCode::InvalidInput,
                     refused.to_string(),
                 )
             })?;
@@ -174,7 +173,10 @@ impl CategoryInput {
             incomplete_off,
         );
         incomplete.check(name).map_err(|error| {
-            crate::auth::graphql_error(RefusalCode::InvalidInput, error.to_string())
+            weaver_server_api_core::auth::graphql_error(
+                RefusalCode::InvalidInput,
+                error.to_string(),
+            )
         })?;
         Ok(CategoryTorrentFields {
             seeding,

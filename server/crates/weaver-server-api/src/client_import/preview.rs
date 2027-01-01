@@ -26,7 +26,7 @@ use super::types::{
 };
 use crate::observability::{state_error, with_timed_config_read};
 use crate::post_processing::types::ScriptKindGql;
-use crate::schema::servers_mutation::ServerIdentity;
+use crate::shared::servers::ServerIdentity;
 
 pub(super) async fn preview(
     ctx: &Context<'_>,

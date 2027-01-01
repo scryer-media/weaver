@@ -47,7 +47,7 @@ impl Drop for TestDbTaskHookGuard {
     }
 }
 
-pub(crate) async fn with_timed_config_read<T, F>(
+pub async fn with_timed_config_read<T, F>(
     config: &SharedConfig,
     operation: &'static str,
     read: F,
@@ -68,7 +68,7 @@ where
     read(&guard)
 }
 
-pub(crate) async fn with_timed_config_write<T, F>(
+pub async fn with_timed_config_write<T, F>(
     config: &SharedConfig,
     operation: &'static str,
     write: F,
@@ -102,7 +102,7 @@ where
 // A refused input as a GraphQL error: the plain sentence as the message, the
 // stable code under `extensions.code`, and under `extensions.params` any
 // values the sentence names.
-pub(crate) fn refusal_error(refusal: impl Into<Refusal>) -> Error {
+pub fn refusal_error(refusal: impl Into<Refusal>) -> Error {
     let refusal = refusal.into();
     Error::new(refusal.message).extend_with(|_, extensions| {
         extensions.set("code", refusal.code.as_str());
@@ -116,7 +116,7 @@ pub(crate) fn refusal_error(refusal: impl Into<Refusal>) -> Error {
 
 // What a blocking db task can fail with. A refusal of the caller's input is
 // reported as itself; anything else is a fault, under `code`.
-pub(crate) trait DbTaskError: Display {
+pub trait DbTaskError: Display {
     fn refusal(&self) -> Option<&Refusal> {
         None
     }
@@ -139,7 +139,7 @@ impl DbTaskError for StateError {
 // The one code of a state failure that is not a refusal: a write that lost
 // to another is a conflict, a disk with no room is full, and the rest are
 // faults inside Weaver.
-pub(crate) fn state_code(error: &StateError) -> RefusalCode {
+pub fn state_code(error: &StateError) -> RefusalCode {
     match error {
         StateError::Refused(refusal) => refusal.code,
         StateError::Conflict(_) => RefusalCode::Conflict,
@@ -167,7 +167,7 @@ pub(crate) fn state_code(error: &StateError) -> RefusalCode {
 }
 
 // A state error raised outside `spawn_blocking_db`, worded as it stands.
-pub(crate) fn state_error(error: StateError) -> Error {
+pub fn state_error(error: StateError) -> Error {
     match error {
         StateError::Refused(refusal) => refusal_error(refusal),
         error => graphql_error(state_code(&error), error.to_string()),
@@ -176,7 +176,7 @@ pub(crate) fn state_error(error: StateError) -> Error {
 
 // The watch folder failing to apply its settings or to scan, worded as it
 // stands: its state failure under the state code, and the rest faults.
-pub(crate) fn watch_folder_error(
+pub fn watch_folder_error(
     error: weaver_server_core::watch_folder::WatchFolderServiceError,
 ) -> Error {
     use weaver_server_core::watch_folder::WatchFolderServiceError;
@@ -191,7 +191,7 @@ pub(crate) fn watch_folder_error(
 
 // A pipeline refusal or failure worded as it stands, under the codes the job
 // mutations give it. A refusal of the caller's input is reported as itself.
-pub(crate) fn scheduler_error(error: weaver_server_core::SchedulerError) -> Error {
+pub fn scheduler_error(error: weaver_server_core::SchedulerError) -> Error {
     match error {
         weaver_server_core::SchedulerError::State(StateError::Refused(refusal)) => {
             reasoned_refusal_error(refusal)
@@ -203,7 +203,7 @@ pub(crate) fn scheduler_error(error: weaver_server_core::SchedulerError) -> Erro
 // A refusal as `refusal_error` gives it; one that names its reason, as an
 // attribute bound does, also gives it under `reason`, as a submission's
 // refusal does.
-pub(crate) fn reasoned_refusal_error(refusal: Refusal) -> Error {
+pub fn reasoned_refusal_error(refusal: Refusal) -> Error {
     let reason = refusal.reason;
     let error = refusal_error(refusal);
     match reason {
@@ -215,7 +215,7 @@ pub(crate) fn reasoned_refusal_error(refusal: Refusal) -> Error {
 }
 
 // The code a pipeline refusal or failure answers with.
-pub(crate) fn scheduler_code(error: &weaver_server_core::SchedulerError) -> RefusalCode {
+pub fn scheduler_code(error: &weaver_server_core::SchedulerError) -> RefusalCode {
     use weaver_server_core::SchedulerError;
     match error {
         SchedulerError::JobNotFound(_) => RefusalCode::NotFound,
@@ -233,14 +233,14 @@ pub(crate) fn scheduler_code(error: &weaver_server_core::SchedulerError) -> Refu
 }
 
 // A blocking task that failed to run to its end: a fault, worded as it stands.
-pub(crate) fn join_error(error: tokio::task::JoinError) -> Error {
+pub fn join_error(error: tokio::task::JoinError) -> Error {
     graphql_error(RefusalCode::Internal, error.to_string())
 }
 
 // `read` of the storage at `at`, off the runtime, waited for a bounded time:
 // storage that does not answer is an error of its own, never a missing file
 // or an empty folder.
-pub(crate) async fn request_read<R: Send + 'static>(
+pub async fn request_read<R: Send + 'static>(
     ctx: &Context<'_>,
     at: Location,
     read: impl FnOnce() -> R + Send + 'static,
@@ -253,11 +253,11 @@ pub(crate) async fn request_read<R: Send + 'static>(
         .map_err(unanswered_error)
 }
 
-pub(crate) fn unanswered_error(unanswered: Unanswered) -> Error {
+pub fn unanswered_error(unanswered: Unanswered) -> Error {
     graphql_error(RefusalCode::from(unanswered), unanswered.to_string())
 }
 
-pub(crate) async fn spawn_blocking_db<T, E, F>(operation: &'static str, task: F) -> Result<T, Error>
+pub async fn spawn_blocking_db<T, E, F>(operation: &'static str, task: F) -> Result<T, Error>
 where
     T: Send + 'static,
     E: DbTaskError + Send + 'static,
@@ -275,7 +275,7 @@ where
 // turns it into the answer (`state_error` for a state failure), and a task
 // that did not run to its end is a fault. Not timed as database work: some
 // of these tasks hash a password.
-pub(crate) async fn spawn_blocking_with<T, E, F, M>(task: F, error: M) -> Result<T, Error>
+pub async fn spawn_blocking_with<T, E, F, M>(task: F, error: M) -> Result<T, Error>
 where
     T: Send + 'static,
     E: Send + 'static,
@@ -314,7 +314,7 @@ where
     result.map_err(join_error)
 }
 
-pub(crate) async fn persist_then_update_config<T, P, F>(
+pub async fn persist_then_update_config<T, P, F>(
     config: &SharedConfig,
     operation: &'static str,
     persist: P,

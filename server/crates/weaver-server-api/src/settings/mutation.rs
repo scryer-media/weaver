@@ -522,12 +522,13 @@ pub(crate) async fn save_general_settings(
                 .await
                 .map_err(watch_folder_error)?;
         }
-        crate::torrents::reconcile(ctx).await?;
+        crate::shared::torrents::reconcile(ctx).await?;
         if cross_seeding_switch.is_some() {
-            ctx.data::<crate::rss::RssService>()?
+            ctx.data::<weaver_server_core::rss::RssService>()?
                 .cross_seeding_changed();
         } else if search_update {
-            ctx.data::<crate::rss::RssService>()?.search_changed();
+            ctx.data::<weaver_server_core::rss::RssService>()?
+                .search_changed();
         }
         Ok(())
     }
@@ -1075,7 +1076,7 @@ async fn tracker_rules_saved(
     let routes = if routed_rules(&rules) == routed {
         Ok(())
     } else {
-        crate::proxies::refresh(ctx).await
+        crate::shared::routes::refresh(ctx).await
     };
     let (saved, response) = spawn_blocking_with(
         move || {
@@ -1112,7 +1113,7 @@ fn torrent_refused(
         | TorrentSettingsFault::PartialMissingBytes => None,
     });
     match refused {
-        Some(refused) => crate::torrents::cross_seed_controls::not_on(refused),
+        Some(refused) => crate::shared::torrents::not_on(refused),
         None => invalid_input(joined(faults)),
     }
 }
@@ -1268,7 +1269,7 @@ async fn rebuild_posting_dialers(config: &SharedConfig, handle: &SchedulerHandle
             .await
             .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
     }
-    crate::system::runtime::rebuild_nntp_from_config(config, handle)
+    weaver_server_core::runtime::rebuild_nntp_from_config(config, handle)
         .await
         .map_err(|error| graphql_error(RefusalCode::Internal, error.to_string()))?;
     Ok(())

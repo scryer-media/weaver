@@ -24,7 +24,7 @@ use super::types::{
     InvalidReason,
 };
 use crate::observability::spawn_blocking_with;
-use crate::schema::servers_mutation::ServerIdentity;
+use crate::shared::servers::ServerIdentity;
 
 /// Most scripts folders of one config looked at.
 const MAX_SCRIPT_FOLDERS: usize = 32;

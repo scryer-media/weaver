@@ -27,7 +27,7 @@ use super::types::{
     ImportSectionResult,
 };
 use crate::schema::post_processing_mutation::store_script_instance;
-use crate::schema::servers_mutation::ServerIdentity;
+use crate::shared::servers::ServerIdentity;
 
 /// Most times one schedule has.
 const MAX_ENTRY_TIMES: usize = 24;

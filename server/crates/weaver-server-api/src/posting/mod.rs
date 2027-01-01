@@ -553,7 +553,7 @@ async fn i2p_reach(ctx: &Context<'_>, trackers: Option<&[Vec<String>]>) -> Resul
     use weaver_server_core::settings::repository::SettingsRepositoryQueries;
     use weaver_server_core::torrents::service::TorrentSettings;
 
-    let runtime = crate::proxies::runtime(ctx)?;
+    let runtime = crate::shared::routes::runtime(ctx)?;
     let settings = TorrentSettings::of(&*ctx.data::<SharedConfig>()?.read().await);
     let db = ctx.data::<weaver_server_core::Database>()?.clone();
     let rules = crate::observability::spawn_blocking_with(
