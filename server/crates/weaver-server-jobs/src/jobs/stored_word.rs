@@ -7,6 +7,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use weaver_server_base::operations::storage::StorageKind;
 use weaver_server_base::sql_engine::SqlEngine;
 
+use super::model::ActiveStatus;
+
 pub trait ClosedWord: Copy {
     fn word(self) -> &'static str;
     fn of_word(word: &str) -> Option<Self>;
@@ -67,6 +69,7 @@ macro_rules! closed_word {
 
 pub use closed_word;
 
+closed_word!(ActiveStatus);
 closed_word!(SqlEngine);
 closed_word!(StorageKind);
 

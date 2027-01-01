@@ -33,11 +33,13 @@ use crate::history::JobEvent;
 use crate::history::event_kind::{EventKind, StoredEventKind};
 use crate::ingest::decode_persisted_nzb_bytes;
 use crate::jobs::Protocol;
+use crate::jobs::give_up_reason::GiveUpReason;
 use crate::jobs::job_failure::JobFailureCode;
 use crate::jobs::model::{
     ActiveStatus, DownloadState, HistoryStatus, PostState, RunState, TerminalDiscardKind,
 };
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
+use crate::jobs::stored_word::StoredWord;
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::SqlEngine;
@@ -469,14 +471,14 @@ pub struct ProviderOutcome {
     pub wire_bytes: u64,
 }
 
-// The job's first direct-store demotion.
+// The first of the job's archives that was given up on.
 //
-// `reason` is the demotion's stable label. A stored label that is not made
+// `reason` is its stable label. A stored label that is not made
 // of lowercase letters, digits and underscores is read back as `unknown`, so
 // the row cannot carry text into the report.
 #[derive(Debug, Clone, Serialize)]
 pub struct DemotionOutcome {
-    pub reason: String,
+    pub reason: StoredWord<GiveUpReason>,
     pub stage: ReportedStatus,
     pub at_epoch_secs: u64,
     pub age_secs: u64,
@@ -527,7 +529,9 @@ impl DemotionOutcome {
         let demotion = facts.demotion.as_ref()?;
         Some(Self {
             reason: demotion.reason.clone(),
-            stage: ActiveStatus::parse(&demotion.stage)
+            stage: demotion
+                .stage
+                .known()
                 .filter(|stage| *stage != ActiveStatus::Cancelled)
                 .map_or(ReportedStatus::Other, ReportedStatus::Active),
             at_epoch_secs: demotion.at_epoch_secs,
@@ -1020,7 +1024,7 @@ impl JobSection {
                 "{}",
                 clip(&format!(
                     "  demoted {}  in {}  sets {}  {} ago",
-                    demotion.reason,
+                    demotion.reason.as_str(),
                     demotion.stage.as_str(),
                     demotion.sets,
                     human_age(demotion.age_secs)

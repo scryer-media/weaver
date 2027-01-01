@@ -130,11 +130,17 @@ async fn read_scope_can_read_a_job_support_report() {
 
 #[tokio::test]
 async fn a_job_support_report_carries_the_demotion_and_article_gaps() {
+    use weaver_server_core::jobs::give_up_reason::GiveUpReason;
+    use weaver_server_core::jobs::model::ActiveStatus;
     use weaver_server_core::jobs::support_facts::{GapKind, GapPosition, JobSupportFacts};
 
     let h = TestHarness::new().await;
     let mut facts = JobSupportFacts::default();
-    facts.note_demotion("par2_damaged", "downloading", 1_767_000_005);
+    facts.note_demotion(
+        GiveUpReason::Unrepairable,
+        ActiveStatus::Downloading,
+        1_767_000_005,
+    );
     facts.note_gap(GapKind::Missing, GapPosition(0, 1));
     facts.note_gap_servers([3]);
     seed_history_job_with_facts(&h, 42, facts.to_storage_json());
@@ -150,7 +156,7 @@ async fn a_job_support_report_carries_the_demotion_and_article_gaps() {
     assert_redacted(report);
     let text = report["text"].as_str().unwrap();
     assert!(
-        text.contains("  demoted par2_damaged  in downloading  sets 1"),
+        text.contains("  demoted unrepairable  in downloading  sets 1"),
         "{text}"
     );
     assert!(
@@ -159,7 +165,7 @@ async fn a_job_support_report_carries_the_demotion_and_article_gaps() {
     );
     assert!(text.contains("  gap at f01#2"), "{text}");
     let json: serde_json::Value = serde_json::from_str(report["json"].as_str().unwrap()).unwrap();
-    assert_eq!(json["job"]["demotion"]["reason"], "par2_damaged");
+    assert_eq!(json["job"]["demotion"]["reason"], "unrepairable");
     assert_eq!(json["job"]["gaps"]["missing"], 1);
     assert_eq!(json["job"]["gaps"]["sample"][0], "f01#2");
 }

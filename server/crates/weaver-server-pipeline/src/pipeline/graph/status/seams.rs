@@ -1380,11 +1380,13 @@ impl Pipeline {
                     });
                 }
                 Note::GivenBack(given_back) => {
+                    let reason = crate::pipeline::graph::checkpoint::give_up_reason(given_back.why);
+                    self.note_demotion_support_fact(job_id, reason);
                     self.emit_job_event(PipelineEvent::ArchiveDemoted {
                         job_id,
                         member: given_back.member,
                         container: given_back.container,
-                        reason: crate::pipeline::graph::checkpoint::give_up_reason(given_back.why),
+                        reason,
                     });
                 }
                 // The queue fetches it again as first dispatched.
