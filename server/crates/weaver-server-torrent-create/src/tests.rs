@@ -35,6 +35,11 @@ use super::service::*;
 use super::snapshot;
 use super::{TorrentCode, TorrentCreateEnv, TorrentCreateService, torrent_path};
 
+// Named with no link in its path, as the source of a saved job is.
+fn temp() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
+}
+
 struct Rig {
     db: Database,
     dir: tempfile::TempDir,
@@ -147,7 +152,7 @@ async fn rig_on(
     capacity: Option<Arc<StorageCapacity>>,
 ) -> Rig {
     let db = Database::open_in_memory().unwrap();
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp();
     let torrents = if torrents_on {
         let routes = Arc::new(FakeRoutes::default());
         let sessions = Sessions::new(
@@ -574,7 +579,7 @@ async fn with_torrents_off_jobs_wait_and_are_refused_a_start() {
 
 #[test]
 fn a_source_that_changed_since_the_job_was_made_is_refused() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp();
     let root = dir.path().join("src");
     std::fs::create_dir_all(&root).unwrap();
     std::fs::write(root.join("a.bin"), vec![1u8; 30_000]).unwrap();
@@ -600,6 +605,57 @@ fn a_source_that_changed_since_the_job_was_made_is_refused() {
     let texts = TorrentTexts::default();
     let error = make(&options, &texts, Some(kept), &live, None, 1, 0).unwrap_err();
     assert_eq!(error.code(), create::CreateErrorCode::SourceChanged);
+}
+
+// The source's folder replaced by a link to one whose files have the same
+// names, lengths and change times, before the run and between its listing and
+// its reads: nothing of that folder is hashed.
+#[cfg(unix)]
+#[test]
+fn a_source_replaced_by_a_link_is_not_hashed() {
+    let dir = temp();
+    let (root, other) = (dir.path().join("src"), dir.path().join("private"));
+    let changed = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_700_000_000);
+    for (folder, byte) in [(&root, 1u8), (&other, 2)] {
+        std::fs::create_dir_all(folder).unwrap();
+        std::fs::write(folder.join("a.bin"), vec![byte; 30_000]).unwrap();
+        let file = std::fs::File::options()
+            .write(true)
+            .open(folder.join("a.bin"))
+            .unwrap();
+        file.set_modified(changed).unwrap();
+    }
+    let kept = snapshot::of(&create::list_source(&root, false).unwrap());
+    let held = HeldSource::open(&root).unwrap();
+    std::fs::rename(&root, dir.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&other, &root).unwrap();
+    let file = create::ReadHints::open(&held, &root.join("a.bin")).unwrap();
+    assert_eq!(std::io::read_to_string(file).unwrap().as_bytes()[0], 1);
+
+    let options = TorrentOptions {
+        source_path: root.to_string_lossy().into_owned(),
+        format: job_format(TorrentFormat::Hybrid),
+        piece_length: 16384,
+        requested_piece_length: 0,
+        total_pieces: 2,
+        private: false,
+        ignore_dotfiles: false,
+        start_seeding: true,
+    };
+    let live = LiveJob::new(1, 16384);
+    let error = make(
+        &options,
+        &TorrentTexts::default(),
+        Some(kept),
+        &live,
+        None,
+        1,
+        0,
+    );
+    assert_eq!(
+        error.unwrap_err().code(),
+        create::CreateErrorCode::SourceChanged
+    );
 }
 
 #[tokio::test]
@@ -969,7 +1025,7 @@ async fn a_job_paused_while_hashing_waits_paused_with_nothing_made() {
 // A job whose hash waits for a read turn of its volume, every turn held
 // until what is given back with it is dropped.
 async fn waiting_for_a_turn() -> (Rig, UploadJobRow, tokio::sync::OwnedSemaphorePermit) {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp();
     let capacity = Arc::new(StorageCapacity::with_probe(
         [
             Location::local(dir.path().join("a")),
@@ -1203,7 +1259,7 @@ fn only_a_solid_state_volume_is_read_at_once() {
 // and differs when a file's name, length or change time does.
 #[test]
 fn a_saved_listing_is_fixed_size_and_tells_a_change() {
-    let dir = tempfile::tempdir().unwrap();
+    let dir = temp();
     let root = dir.path().join("Tree");
     std::fs::create_dir_all(root.join("sub")).unwrap();
     for index in 0..2000 {
