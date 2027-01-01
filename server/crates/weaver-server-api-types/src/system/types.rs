@@ -8,11 +8,13 @@ use graphql_turbo::{ComplexObject, Context, Enum, InputObject, SimpleObject};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::jobs::give_up_reason::GiveUpReason;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
+use weaver_server_core::operations::disk::StorageKind;
 use weaver_server_core::operations::{
     DirectoryBrowseEntry as CoreDirectoryBrowseEntry,
     DirectoryBrowseListing as CoreDirectoryBrowseListing,
 };
 use weaver_server_core::persistence::sql_runtime::SqlEngine;
+use weaver_server_core::runtime::system_profile::StorageClass;
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct DirectoryBrowseEntry {
@@ -1347,9 +1349,30 @@ pub struct SystemMemoryInfo {
     pub effective_limit_bytes: u64,
 }
 
+/// What kind of disk the daemon found under its data at start-up.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "StorageClass")]
+pub enum StorageClassGql {
+    Ssd,
+    Hdd,
+    Network,
+    Unknown,
+}
+
+impl From<&StorageClass> for StorageClassGql {
+    fn from(class: &StorageClass) -> Self {
+        match class {
+            StorageClass::Ssd => Self::Ssd,
+            StorageClass::Hdd => Self::Hdd,
+            StorageClass::Network => Self::Network,
+            StorageClass::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct SystemStorageProfile {
-    pub storage_class: String,
+    pub storage_class: StorageClassGql,
     pub filesystem: String,
     pub startup_random_read_iops: f64,
 }
@@ -1385,14 +1408,36 @@ pub enum StorageCapacityCaveat {
     DockerDesktopFileShare,
 }
 
+/// What kind of storage a volume is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "StorageKind")]
+pub enum StorageKindGql {
+    Ssd,
+    Platter,
+    /// A share over the network.
+    Network,
+    /// The operating system does not say.
+    Unknown,
+}
+
+impl From<StorageKind> for StorageKindGql {
+    fn from(kind: StorageKind) -> Self {
+        match kind {
+            StorageKind::Solid => Self::Ssd,
+            StorageKind::Rotational => Self::Platter,
+            StorageKind::Network => Self::Network,
+            StorageKind::Unknown => Self::Unknown,
+        }
+    }
+}
+
 /// One volume as the operating system presents it: what it takes and what
 /// is being written to it now.
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct StorageVolumeWriteRate {
     /// The mount path or drive root.
     pub label: String,
-    /// "ssd", "platter", "network" or "unknown".
-    pub storage_kind: String,
+    pub storage_kind: StorageKindGql,
     /// What the volume takes, in bytes per second; null until measured.
     pub write_rate_bytes_per_second: Option<u64>,
     /// What Weaver wrote to the volume over the last window, in bytes per
@@ -1439,7 +1484,7 @@ impl SystemInfo {
             .into_iter()
             .map(|volume| StorageVolumeWriteRate {
                 label: volume.label,
-                storage_kind: volume.kind.to_string(),
+                storage_kind: volume.kind.into(),
                 // Zero is "not measured" and "nothing written".
                 write_rate_bytes_per_second: (volume.write_rate > 0).then_some(volume.write_rate),
                 throughput_bytes_per_second: (volume.throughput > 0).then_some(volume.throughput),

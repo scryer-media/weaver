@@ -173,7 +173,7 @@ impl SystemQuery {
                 effective_limit_bytes,
             },
             primary_storage: SystemStorageProfile {
-                storage_class: storage_class_name(&profile.disk.storage_class).to_string(),
+                storage_class: (&profile.disk.storage_class).into(),
                 filesystem: profile.disk.filesystem.label().to_owned(),
                 startup_random_read_iops: profile.disk.random_read_iops,
             },
@@ -783,18 +783,6 @@ fn decoder_tier_gql(value: weaver_yenc::simd::SelectedDecoderTier) -> DecoderTie
         SelectedDecoderTier::Sse2 => DecoderTierGql::Sse2,
         SelectedDecoderTier::Neon => DecoderTierGql::Neon,
         SelectedDecoderTier::Scalar => DecoderTierGql::Scalar,
-    }
-}
-
-fn storage_class_name(
-    value: &weaver_server_core::runtime::system_profile::StorageClass,
-) -> &'static str {
-    use weaver_server_core::runtime::system_profile::StorageClass;
-    match value {
-        StorageClass::Ssd => "SSD",
-        StorageClass::Hdd => "HDD",
-        StorageClass::Network => "Network",
-        StorageClass::Unknown => "Unknown",
     }
 }
 

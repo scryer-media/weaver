@@ -51,10 +51,29 @@ interface ConfiguredStorage {
   capacityCaveat: StorageCapacityCaveat | null;
 }
 
+type StorageKind = "SSD" | "PLATTER" | "NETWORK" | "UNKNOWN";
+
+/** How a volume's kind reads, on the screen and in the report. */
+const STORAGE_KIND_LABEL: Record<StorageKind, string> = {
+  SSD: "ssd",
+  PLATTER: "platter",
+  NETWORK: "network",
+  UNKNOWN: "unknown",
+};
+
+type StorageClass = "SSD" | "HDD" | "NETWORK" | "UNKNOWN";
+
+const STORAGE_CLASS_LABEL: Record<StorageClass, string> = {
+  SSD: "SSD",
+  HDD: "HDD",
+  NETWORK: "Network",
+  UNKNOWN: "Unknown",
+};
+
 /** One volume as the operating system presents it, with its write rate when the page was fetched. */
 interface VolumeWriteRate {
   label: string;
-  storageKind: string;
+  storageKind: StorageKind;
   /** Bytes per second; null until the volume has been measured. */
   writeRateBytesPerSecond: number | null;
   throughputBytesPerSecond: number | null;
@@ -103,10 +122,10 @@ const KERNEL_LABEL: Record<KernelComponent, { key: string; report: string }> = {
 interface SystemInfo {
   version: string;
   uptimeSeconds: number;
-  deployment: string;
-  operatingSystem: string;
+  deployment: "NATIVE" | "DOCKER" | "CONTAINER";
+  operatingSystem: "LINUX" | "MACOS" | "WINDOWS" | "UNKNOWN";
   architecture: string;
-  databaseEngine: string;
+  databaseEngine: "SQLITE" | "POSTGRES";
   compute: {
     physicalCores: number;
     logicalCores: number;
@@ -122,7 +141,7 @@ interface SystemInfo {
     effectiveLimitBytes: number;
   };
   primaryStorage: {
-    storageClass: string;
+    storageClass: StorageClass;
     filesystem: string;
     startupRandomReadIops: number;
   };
@@ -162,11 +181,11 @@ function reportText(
     `Memory: ${formatSize(info.memory.totalBytes)} total · ${formatSize(info.memory.availableAtStartupBytes)} free at startup`,
     `Container memory limit: ${info.memory.cgroupLimitBytes == null ? "not limited" : formatSize(info.memory.cgroupLimitBytes)}`,
     `Article cache in use: ${cacheInUse}`,
-    `Primary storage: ${info.primaryStorage.filesystem} · ${info.primaryStorage.storageClass} · ${formatCount(info.primaryStorage.startupRandomReadIops)} IOPS`,
+    `Primary storage: ${info.primaryStorage.filesystem} · ${STORAGE_CLASS_LABEL[info.primaryStorage.storageClass]} · ${formatCount(info.primaryStorage.startupRandomReadIops)} IOPS`,
     // A volume's label is a path, so the report leaves it out.
     ...info.volumes.map(
       (volume, index) =>
-        `Volume ${index + 1}: ${volume.storageKind} · ${
+        `Volume ${index + 1}: ${STORAGE_KIND_LABEL[volume.storageKind]} · ${
           volume.writeRateBytesPerSecond == null
             ? "write rate not measured"
             : `takes ${formatRate(volume.writeRateBytesPerSecond)}`
@@ -466,7 +485,7 @@ export function SystemInfoPage() {
                 />
                 <KeyValueRow
                   label={t("next.system.storageClass")}
-                  value={info.primaryStorage.storageClass}
+                  value={STORAGE_CLASS_LABEL[info.primaryStorage.storageClass]}
                 />
                 <KeyValueRow
                   label={t("next.system.randomRead")}
@@ -492,7 +511,7 @@ export function SystemInfoPage() {
                         </span>
                       }
                       value={[
-                        volume.storageKind,
+                        STORAGE_KIND_LABEL[volume.storageKind],
                         volume.writeRateBytesPerSecond == null
                           ? t("next.system.volumeNotMeasured")
                           : t("next.system.volumeTakes", {

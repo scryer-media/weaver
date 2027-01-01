@@ -166,7 +166,7 @@ its own. Report it and stop.
    - Torrent `stateReason` `DISK_FULL` → a write found no room; it keeps
      seeding.
 3. Slow disk: `jq '.data.systemInfo.volumes[]' disk.json`. `storageKind`
-   `platter` or `network` with `bufferedBytes` near `bufferLimitBytes` → the
+   `PLATTER` or `NETWORK` with `bufferedBytes` near `bufferLimitBytes` → the
    disk limits speed. Report; no setting fixes the hardware.
 
 Never delete files to make room. Describe what could go; the operator
