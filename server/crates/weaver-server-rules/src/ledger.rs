@@ -71,6 +71,24 @@ impl Match {
         }
     }
 
+    /// The match as the database holds it.
+    pub(crate) fn candidate(
+        self,
+        (rule_id, revision): (RuleId, Revision),
+        job_id: JobId,
+        first_match_ms: i64,
+    ) -> Candidate {
+        let (state, due_ms) = self.stored();
+        Candidate {
+            rule_id,
+            job_id,
+            revision,
+            state,
+            first_match_ms,
+            due_ms,
+        }
+    }
+
     fn wait(self) -> Option<Wait> {
         match self {
             Self::Waiting(wait) => Some(wait),
@@ -746,15 +764,9 @@ impl Ledger {
         writes: &mut TurnWrites,
     ) {
         self.pairs.insert(rule, job, state);
-        let (state, due_ms) = state.stored();
-        writes.matches.push(Candidate {
-            rule_id: rule,
-            job_id: job,
-            revision,
-            state,
-            first_match_ms,
-            due_ms,
-        });
+        writes
+            .matches
+            .push(state.candidate((rule, revision), job, first_match_ms));
     }
 }
 

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use weaver_rules::job::RateLimit;
-use weaver_server_rules_store::{ActionKind, ActionResult, ActionValue, JobId, RuleId};
+use weaver_server_rules_store::{ActionKind, ActionResult, ActionValue, Candidate, JobId, RuleId};
 
 use crate::facts::{FactMask, JobFacts};
 
@@ -70,8 +70,14 @@ pub struct Changed {
 
 pub trait JobActions: Send + Sync + 'static {
     /// Applies each in order and answers for each. Never panics on a job that
-    /// is gone.
-    fn apply(&self, planned: Vec<Planned>) -> impl Future<Output = Vec<ActionResult>> + Send;
+    /// is gone. `acted` are the matches this acts on, as they stand once it is
+    /// done. What may be done once alone and goes on after the answer is stored
+    /// together with those of its job.
+    fn apply(
+        &self,
+        planned: Vec<Planned>,
+        acted: Vec<Candidate>,
+    ) -> impl Future<Output = Vec<ActionResult>> + Send;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

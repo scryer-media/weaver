@@ -15,7 +15,9 @@ use weaver_server_composition::post_processing::rule::{RuleRun, run_rule_instanc
 use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_pipeline::SharedPipelineState;
-use weaver_server_rules_store::{ActionResult, RuleId, RulesStore, RulesStoreError, ScriptRun};
+use weaver_server_rules_store::{
+    ActionResult, Candidate, JobId as RuleJobId, RuleId, RulesStore, RulesStoreError, ScriptRun,
+};
 use weaver_server_settings::settings::model::SharedConfig;
 use weaver_server_torrents::torrents::service::TorrentService;
 
@@ -30,6 +32,8 @@ use crate::{RuleScripts, Uploads, queue_id};
 ///
 /// An accepted run is stored before it is answered for, and until its script
 /// begins, so one still waiting when the server ends is made by the next one.
+/// The matches it comes of are recorded as acted on in the same write, so no
+/// rule asks for it again.
 #[derive(Clone)]
 pub struct Scripts(Arc<Inner>);
 
@@ -282,11 +286,15 @@ impl Inner {
         }
     }
 
-    // Stores `runs`, those of a rule that is gone left out. The rules there
-    // are.
-    async fn keep(&self, runs: Vec<ScriptRun>) -> Result<BTreeSet<RuleId>, StateError> {
+    // Stores `runs` and the matches `acted` in one write, those of a rule that
+    // is gone or was changed left out. The rules whose runs are stored.
+    async fn keep(
+        &self,
+        runs: Vec<ScriptRun>,
+        acted: Vec<Candidate>,
+    ) -> Result<BTreeSet<RuleId>, StateError> {
         let rules = self.rules.clone();
-        blocking(move || rules.add_script_runs(&runs).map_err(fault)).await
+        blocking(move || rules.take_script_runs(&runs, &acted).map_err(fault)).await
     }
 
     async fn forget(&self, runs: Vec<ScriptRun>) -> Result<(), StateError> {
@@ -376,7 +384,7 @@ async fn blocking<T: Send + 'static>(
 }
 
 impl RuleScripts for Scripts {
-    async fn run(&self, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
+    async fn run(&self, runs: Vec<ScriptRun>, mut acted: Vec<Candidate>) -> Vec<ActionResult> {
         let admissions = self.0.admit(&runs).await;
         let taken: Vec<ScriptRun> = runs
             .iter()
@@ -384,10 +392,18 @@ impl RuleScripts for Scripts {
             .filter(|(_, admission)| matches!(admission, Admission::Taken(_)))
             .map(|(run, _)| run.clone())
             .collect();
-        let stored = if taken.is_empty() {
+        // A run that waits already does for these matches too.
+        let held: BTreeSet<RuleJobId> = runs
+            .iter()
+            .zip(&admissions)
+            .filter(|(_, admission)| matches!(admission, Admission::Taken(_) | Admission::Waiting))
+            .map(|(run, _)| run.job)
+            .collect();
+        acted.retain(|row| held.contains(&row.job_id));
+        let stored = if held.is_empty() {
             Ok(BTreeSet::new())
         } else {
-            self.0.keep(taken).await
+            self.0.keep(taken, acted).await
         };
         if let Err(error) = &stored {
             tracing::warn!(%error, "the scripts of rules could not be stored");

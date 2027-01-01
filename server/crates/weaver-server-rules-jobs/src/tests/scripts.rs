@@ -21,7 +21,8 @@ use weaver_server_composition::post_processing::settings::PostProcessingSettings
 use weaver_server_pipeline::SharedPipelineState;
 use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
 use weaver_server_rules_store::{
-    ActionResult, JobId as RuleJobId, RuleFamily, RuleId, RulesStore, ScriptRun,
+    ActionResult, Candidate, CandidateState, JobId as RuleJobId, Revision, RuleFamily, RuleId,
+    RulesStore, ScriptRun,
 };
 use weaver_server_settings::settings::model::{Config, SharedConfig};
 
@@ -124,10 +125,40 @@ fn started(rig: &Rig, data: &Path, uploads: &Uploads, supervisor: &Path) -> Scri
     )
 }
 
+// The matches `runs` come of, acted on.
+fn acted(runs: &[ScriptRun]) -> Vec<Candidate> {
+    runs.iter()
+        .map(|run| Candidate {
+            rule_id: run.rule,
+            job_id: run.job,
+            revision: Revision(1),
+            state: CandidateState::Acted,
+            first_match_ms: 1,
+            due_ms: None,
+        })
+        .collect()
+}
+
+// What `runs` are answered.
+async fn asked(scripts: &Scripts, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
+    let acted = acted(&runs);
+    scripts.run(runs, acted).await
+}
+
 impl Bench {
     // The scripts of a server started after this one.
     fn restarted(&self) -> Scripts {
         started(&self.rig, self.data.path(), &self.uploads, &self.supervisor)
+    }
+
+    // How the jobs the rule matches stand.
+    fn matches(&self) -> Vec<(RuleJobId, CandidateState)> {
+        RulesStore::new(self.rig.db.clone())
+            .candidates_page(self.rule, None, 200)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.job_id, row.state))
+            .collect()
     }
 
     // The runs stored, in order.
@@ -188,7 +219,7 @@ impl Bench {
 
     // What one run alone is answered.
     async fn run(&self, job: RuleJobId, instance_id: &Arc<str>) -> ActionResult {
-        let answers = self.scripts.run(vec![self.ask(job, instance_id)]).await;
+        let answers = asked(&self.scripts, vec![self.ask(job, instance_id)]).await;
         assert_eq!(answers.len(), 1);
         answers[0]
     }
@@ -363,17 +394,18 @@ async fn the_uploads_of_one_call_are_read_together() {
     // Refused, so none is under way to read anything.
     bench.scripts.stop().await;
     let before = store.reads();
-    let answers = bench
-        .scripts
-        .run(vec![
+    let answers = asked(
+        &bench.scripts,
+        vec![
             bench.ask(posts[0], &on),
             bench.ask(RuleJobId(NOBODY), &on),
             bench.ask(posts[1], &off),
             bench.ask(RuleJobId(JOB), &off),
             bench.ask(posts[2], &on),
             bench.ask(posts[0], &off),
-        ])
-        .await;
+        ],
+    )
+    .await;
     assert_eq!(
         answers,
         [
@@ -413,8 +445,8 @@ async fn a_run_that_waits_outlasts_a_restart() {
         harness.display()
     ));
 
-    let asked = running.iter().map(|job| bench.ask(*job, &id)).collect();
-    assert_eq!(bench.scripts.run(asked).await, [Applied; MAX_RUNNING]);
+    let runs = running.iter().map(|job| bench.ask(*job, &id)).collect();
+    assert_eq!(asked(&bench.scripts, runs).await, [Applied; MAX_RUNNING]);
     for job in &running {
         assert_eq!(told(&ready(*job)).await, "Tidy up");
     }
@@ -422,6 +454,16 @@ async fn a_run_that_waits_outlasts_a_restart() {
         assert_eq!(bench.run(waiting, &id).await, Applied);
     }
     assert_eq!(bench.stored(), [bench.ask(waiting, &id)]);
+    // What was accepted is acted on, whenever the server ends.
+    let mut matches: Vec<_> = running.iter().chain([&waiting]).copied().collect();
+    matches.sort_unstable();
+    assert_eq!(
+        bench.matches(),
+        matches
+            .into_iter()
+            .map(|job| (job, CandidateState::Acted))
+            .collect::<Vec<_>>()
+    );
 
     bench.scripts.stop().await;
     assert_eq!(bench.stored(), [bench.ask(waiting, &id)]);
@@ -441,12 +483,13 @@ async fn a_run_that_cannot_be_made_after_a_restart_is_dropped() {
     let bench = bench().await;
     let on = bench.instance(InstanceTrigger::Rule, true);
     let off = bench.instance(InstanceTrigger::Rule, false);
+    let runs = [
+        bench.ask(RuleJobId(NOBODY), &on),
+        bench.ask(RuleJobId(JOB), &off),
+        bench.ask(RuleJobId(JOB), &"nope".into()),
+    ];
     RulesStore::new(bench.rig.db.clone())
-        .add_script_runs(&[
-            bench.ask(RuleJobId(NOBODY), &on),
-            bench.ask(RuleJobId(JOB), &off),
-            bench.ask(RuleJobId(JOB), &"nope".into()),
-        ])
+        .take_script_runs(&runs, &acted(&runs))
         .unwrap();
     bench.restarted().recover().await;
     assert!(bench.stored().is_empty());
@@ -462,7 +505,8 @@ async fn a_rule_that_is_gone_runs_nothing() {
         rule: RuleId(bench.rule.0 + 1),
         ..bench.ask(RuleJobId(JOB), &id)
     };
-    assert_eq!(bench.scripts.run(vec![run]).await, [NotApplicable]);
+    assert_eq!(asked(&bench.scripts, vec![run]).await, [NotApplicable]);
     bench.scripts.stop().await;
     assert!(bench.runs().is_empty());
+    assert!(bench.matches().is_empty());
 }

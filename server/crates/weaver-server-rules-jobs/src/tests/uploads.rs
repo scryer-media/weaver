@@ -15,7 +15,7 @@ use weaver_server_posting_store::{UploadKind, UploadStatus};
 use weaver_server_rules::{
     Action, FactMask, JobActions, JobFacts, JobSource, NewSource, Planned, RuleLimits, RulesService,
 };
-use weaver_server_rules_store::{ActionResult, RulesStore};
+use weaver_server_rules_store::{ActionResult, Candidate, RulesStore};
 use weaver_server_settings::tags::{TagStore, TagsQueries};
 
 use super::news::{ARTICLES, Posting};
@@ -329,7 +329,7 @@ async fn there_is_no_upload_while_posting_is_off() {
 struct Told(mpsc::UnboundedSender<Planned>);
 
 impl JobActions for Told {
-    async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
+    async fn apply(&self, planned: Vec<Planned>, _acted: Vec<Candidate>) -> Vec<ActionResult> {
         planned
             .into_iter()
             .map(|planned| {

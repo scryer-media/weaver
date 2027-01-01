@@ -19,7 +19,7 @@ use weaver_server_posting::{
 };
 use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId, ScriptRun};
+use weaver_server_rules_store::{ActionResult, Candidate, JobId as RuleJobId, RuleId, ScriptRun};
 use weaver_server_settings::settings::model::CrossSeeding;
 use weaver_server_settings::tags::TagsQueries;
 use weaver_server_torrent_create::{
@@ -42,7 +42,7 @@ const RULE: RuleId = RuleId(9);
 struct Notes(Arc<Mutex<Vec<Vec<ScriptRun>>>>);
 
 impl RuleScripts for Notes {
-    async fn run(&self, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
+    async fn run(&self, runs: Vec<ScriptRun>, _acted: Vec<Candidate>) -> Vec<ActionResult> {
         let answers = runs
             .iter()
             .map(|run| match &*run.instance_id {
@@ -52,6 +52,13 @@ impl RuleScripts for Notes {
             .collect();
         self.0.lock().unwrap().push(runs);
         answers
+    }
+}
+
+impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
+    // What comes of `planned`, whose matches are of no matter here.
+    async fn applied(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
+        self.apply(planned, Vec::new()).await
     }
 }
 
@@ -149,7 +156,7 @@ async fn each_action_is_answered_in_the_order_given() {
     let torrent = whole.torrent.0;
     let results = whole
         .actions
-        .apply(vec![
+        .applied(vec![
             plan(torrent, Action::RunScript("notify".into())),
             plan(NOBODY, Action::AddTag("seen".into())),
             plan(JOB, Action::SetUploadLimit(rate(5))),
@@ -195,7 +202,7 @@ async fn each_action_is_answered_in_the_order_given() {
 
     // No limit is a limit taken off.
     let lifted = plan(torrent, Action::SetUploadLimit(RateLimit::None));
-    assert_eq!(whole.actions.apply(vec![lifted]).await, [Applied]);
+    assert_eq!(whole.actions.applied(vec![lifted]).await, [Applied]);
     assert_eq!(limits(torrents, whole.torrent), (None, Some(6)));
 }
 
@@ -212,7 +219,7 @@ async fn a_pause_and_a_resume_reach_both_kinds_of_job() {
     for (action, stops) in [(Action::Pause, true), (Action::Resume, false)] {
         let results = whole
             .actions
-            .apply(vec![
+            .applied(vec![
                 plan(NOBODY, action.clone()),
                 plan(whole.torrent.0, action.clone()),
                 plan(JOB, action),
@@ -230,7 +237,7 @@ async fn taking_a_tag_off_leaves_the_others() {
     whole.rig.db.add_job_tags(&jobs, ["kept", "old"]).unwrap();
     let results = whole
         .actions
-        .apply(vec![
+        .applied(vec![
             plan(JOB, Action::RemoveTag("old".into())),
             // Nothing is left of these once they are cleaned.
             plan(JOB, Action::RemoveTag(" ".into())),
@@ -253,7 +260,7 @@ async fn a_limit_refused_keeps_no_other_from_being_set() {
     let limit = |id, bytes| plan(id, Action::SetDownloadLimit(rate(bytes)));
     let results = whole
         .actions
-        .apply(vec![
+        .applied(vec![
             limit(1, 1),
             limit(whole.torrent.0, 2),
             limit(NOBODY, 3),
@@ -272,7 +279,7 @@ async fn a_search_is_asked_for_the_torrents_and_queue_jobs_of_a_call_at_once() {
     let torrent = whole.torrent;
     let results = whole
         .actions
-        .apply(vec![
+        .applied(vec![
             plan(torrent.0, Action::SearchCrossSeeds),
             plan(NOBODY, Action::SearchCrossSeeds),
             plan(JOB, Action::SearchCrossSeeds),
@@ -297,7 +304,7 @@ async fn the_scripts_of_a_call_are_asked_for_at_once() {
     let run = |job, name: &str| plan(job, Action::RunScript(name.into()));
     let results = whole
         .actions
-        .apply(vec![
+        .applied(vec![
             run(torrent, "notify"),
             run(JOB, "refused"),
             plan(JOB, Action::AddTag("seen".into())),
@@ -337,7 +344,7 @@ async fn a_search_applies_to_no_upload_and_nowhere_without_searches() {
         Notes::default(),
         Some(asks.clone()),
     );
-    assert_eq!(actions.apply(plans()).await, [NotApplicable, Applied]);
+    assert_eq!(actions.applied(plans()).await, [NotApplicable, Applied]);
     assert_eq!(
         *asks.0.lock().unwrap(),
         [vec![(CrossSeedSourceKind::Usenet, JobId(JOB))]]
@@ -350,7 +357,10 @@ async fn a_search_applies_to_no_upload_and_nowhere_without_searches() {
         Notes::default(),
         None::<Asks>,
     );
-    assert_eq!(actions.apply(plans()).await, [NotApplicable, NotApplicable]);
+    assert_eq!(
+        actions.applied(plans()).await,
+        [NotApplicable, NotApplicable]
+    );
 }
 
 // A rule's search with cross-seeding off, or in a build without it, is told
@@ -381,7 +391,7 @@ async fn does_not_apply(cross_seeding: CrossSeeding, said: SearchNow) {
     );
     assert_eq!(
         actions
-            .apply(vec![plan(JOB, Action::SearchCrossSeeds)])
+            .applied(vec![plan(JOB, Action::SearchCrossSeeds)])
             .await,
         [NotApplicable]
     );
@@ -400,7 +410,7 @@ async fn with_torrents_off_a_torrents_action_finds_no_job() {
         None::<Asks>,
     );
     let results = actions
-        .apply(vec![
+        .applied(vec![
             plan(NOBODY, Action::StopSeeding),
             plan(NOBODY, Action::SetUploadLimit(RateLimit::None)),
             plan(JOB, Action::StopSeeding),
@@ -409,7 +419,7 @@ async fn with_torrents_off_a_torrents_action_finds_no_job() {
         ])
         .await;
     assert_eq!(results, [JobGone, JobGone, NotApplicable, JobGone, Applied]);
-    assert!(actions.apply(Vec::new()).await.is_empty());
+    assert!(actions.applied(Vec::new()).await.is_empty());
 }
 
 #[tokio::test]
@@ -433,7 +443,7 @@ async fn an_upload_takes_what_an_upload_can() {
     );
 
     let results = actions
-        .apply(vec![
+        .applied(vec![
             plan(post.0, Action::AddTag("seen".into())),
             plan(make.0, Action::AddTag("seen".into())),
             plan(JOB, Action::AddTag("seen".into())),
@@ -479,14 +489,14 @@ async fn an_upload_takes_what_an_upload_can() {
     // Paused twice is refused by its status; with no torrent client nothing
     // is made, so a torrent job is not resumed.
     let results = actions
-        .apply(vec![
+        .applied(vec![
             plan(post.0, Action::Pause),
             plan(make.0, Action::Pause),
         ])
         .await;
     assert_eq!(results, [NotApplicable, NotApplicable]);
     let results = actions
-        .apply(vec![
+        .applied(vec![
             plan(post.0, Action::Resume),
             plan(make.0, Action::Resume),
             plan(post.0, Action::RemoveTag("seen".into())),
@@ -512,7 +522,7 @@ async fn an_upload_takes_what_an_upload_can() {
         .unwrap();
     assert!(store.remove(make.0).unwrap().is_some());
     let results = actions
-        .apply(vec![
+        .applied(vec![
             plan(make.0, Action::AddTag("seen".into())),
             plan(make.0, Action::Resume),
             plan(make.0, Action::StopSeeding),
@@ -559,7 +569,7 @@ async fn the_uploads_of_one_decision_are_paused_together() {
 
     let pause = |id: JobId| plan(id.0, Action::Pause);
     let results = actions
-        .apply(vec![
+        .applied(vec![
             pause(posts[0]),
             pause(made[0]),
             pause(JobId(JOB)),
@@ -613,7 +623,9 @@ async fn an_upload_takes_no_more_tags_than_it_may_carry() {
     );
     let tag = |tag: &str| plan(post.0, Action::AddTag(tag.into()));
     // Room for one, whichever is written first; one it has takes none.
-    let results = actions.apply(vec![tag("a"), tag("b"), tag("tag 1")]).await;
+    let results = actions
+        .applied(vec![tag("a"), tag("b"), tag("tag 1")])
+        .await;
     assert_eq!(results, [Applied, NotApplicable, Applied]);
     assert_eq!(db.tag_snapshot().unwrap().of(post).len(), MAX_JOB_TAGS);
 }
@@ -638,7 +650,7 @@ async fn a_full_upload_changes_one_tag_for_another() {
         None::<Asks>,
     );
     let results = actions
-        .apply(vec![
+        .applied(vec![
             plan(post.0, Action::AddTag("new".into())),
             plan(post.0, Action::RemoveTag("tag 0".into())),
         ])
@@ -691,7 +703,7 @@ async fn the_tags_of_one_decision_are_written_together() {
     };
 
     let before = db.tag_revision();
-    let results = actions.apply(planned(Action::AddTag)).await;
+    let results = actions.applied(planned(Action::AddTag)).await;
     let expected = [Applied, NotApplicable, Applied, Applied, Applied, JobGone];
     assert_eq!(results, expected);
     assert_eq!(db.tag_revision(), before + 1);
@@ -702,7 +714,7 @@ async fn the_tags_of_one_decision_are_written_together() {
     }
     assert_eq!(tags.of(full).len(), MAX_JOB_TAGS);
 
-    let results = actions.apply(planned(Action::RemoveTag)).await;
+    let results = actions.applied(planned(Action::RemoveTag)).await;
     let expected = [Applied, Applied, Applied, Applied, Applied, JobGone];
     assert_eq!(results, expected);
     assert_eq!(db.tag_revision(), before + 2);
@@ -728,7 +740,7 @@ async fn with_posting_off_a_post_is_paused_and_not_resumed() {
         None::<Asks>,
     );
     for (action, result) in [(Action::Pause, Applied), (Action::Resume, NotApplicable)] {
-        assert_eq!(actions.apply(vec![plan(post.0, action)]).await, [result]);
+        assert_eq!(actions.applied(vec![plan(post.0, action)]).await, [result]);
     }
 }
 

@@ -111,6 +111,10 @@ fn matched(rule: RuleId, job: u64) -> Candidate {
     candidate(rule, job, CandidateState::Matched, None)
 }
 
+fn acted(rule: RuleId, job: u64) -> Candidate {
+    candidate(rule, job, CandidateState::Acted, None)
+}
+
 fn waiting(rule: RuleId, job: u64, due_ms: i64) -> Candidate {
     candidate(rule, job, CandidateState::Waiting, Some(due_ms))
 }
@@ -625,7 +629,9 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
     for &id in &ids {
         store.put_candidates(&[matched(id, 1)]).unwrap();
         store.record_actions(&[paused(id, 1, 1)]).unwrap();
-        store.add_script_runs(&[script(id, 1, "a")]).unwrap();
+        store
+            .take_script_runs(&[script(id, 1, "a")], &[acted(id, 1)])
+            .unwrap();
     }
     let mut left = ids.clone();
     // The middle, the last, then the first.
@@ -660,26 +666,19 @@ fn script_runs_are_held_in_order_until_they_begin() {
     let store = store();
     let (one, two) = (add(&store, "one").id, add(&store, "two").id);
     let gone = RuleId(99);
+    let take = |runs: &[ScriptRun]| {
+        let acted: Vec<Candidate> = runs.iter().map(|run| acted(run.rule, run.job.0)).collect();
+        store.take_script_runs(runs, &acted).unwrap()
+    };
     let first = [script(two, 9, "b"), script(one, 7, "a")];
-    assert_eq!(
-        store.add_script_runs(&first).unwrap(),
-        BTreeSet::from([one, two])
-    );
+    assert_eq!(take(&first), BTreeSet::from([one, two]));
     let again = [
         script(one, 7, "b"),
         script(two, 9, "b"),
         script(gone, 7, "a"),
     ];
-    assert_eq!(
-        store.add_script_runs(&again).unwrap(),
-        BTreeSet::from([one, two])
-    );
-    assert!(
-        store
-            .add_script_runs(&[script(gone, 7, "a")])
-            .unwrap()
-            .is_empty()
-    );
+    assert_eq!(take(&again), BTreeSet::from([one, two]));
+    assert!(take(&[script(gone, 7, "a")]).is_empty());
     let held = [first[0].clone(), first[1].clone(), again[0].clone()];
     assert_eq!(store.script_runs(10).unwrap(), held);
     assert_eq!(store.script_runs(1).unwrap(), held[..1]);
@@ -688,9 +687,42 @@ fn script_runs_are_held_in_order_until_they_begin() {
         .unwrap();
     assert_eq!(store.script_runs(10).unwrap(), held[1..2]);
     let writes = store.writes();
-    store.add_script_runs(&[]).unwrap();
+    assert!(take(&[]).is_empty());
     store.remove_script_runs(&[]).unwrap();
     assert_eq!(store.writes(), writes);
+}
+
+// A run and the match it comes of are there together or not at all.
+#[test]
+fn a_script_run_is_held_with_the_match_it_comes_of() {
+    let store = store();
+    let (one, two) = (add(&store, "one").id, add(&store, "two").id);
+    store.put_candidates(&[waiting(one, 7, 5)]).unwrap();
+    let run = [script(one, 7, "a")];
+    let matches = [acted(one, 7), acted(two, 7)];
+
+    execute(&store, "ALTER TABLE rule_script_runs RENAME TO away");
+    assert!(store.take_script_runs(&run, &matches).is_err());
+    execute(&store, "ALTER TABLE away RENAME TO rule_script_runs");
+    let rows = |rule| store.candidates_page(rule, None, 9).unwrap();
+    assert_eq!(rows(one), [waiting(one, 7, 5)]);
+    assert_eq!(rows(two), []);
+
+    // Decided by a revision that is no longer in force.
+    let old = Candidate {
+        revision: Revision(9),
+        ..acted(one, 7)
+    };
+    assert!(store.take_script_runs(&run, &[old]).unwrap().is_empty());
+    assert_eq!(rows(one), [waiting(one, 7, 5)]);
+    assert_eq!(store.script_runs(9).unwrap(), []);
+
+    // The match of every rule that decided on the job goes with it.
+    let held = store.take_script_runs(&run, &matches).unwrap();
+    assert_eq!(held, BTreeSet::from([one]));
+    assert_eq!(rows(one), [acted(one, 7)]);
+    assert_eq!(rows(two), [acted(two, 7)]);
+    assert_eq!(store.script_runs(9).unwrap(), run);
 }
 
 #[test]
