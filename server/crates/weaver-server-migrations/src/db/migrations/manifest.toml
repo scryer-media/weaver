@@ -3431,3 +3431,20 @@ kind = "sql"
 file = "migrations/0215_rule_script_runs/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 216
+description = "One seek for an earlier copy of a job's key and value"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0216_history_attribute_pair_seek/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0216_history_attribute_pair_seek/postgres.sql"
+engine = "postgres"
+scope = "all"

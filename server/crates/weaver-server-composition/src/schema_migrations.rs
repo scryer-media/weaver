@@ -1998,7 +1998,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 215);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 216);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3565,6 +3565,7 @@ mod tests {
             names,
             [
                 "idx_job_history_attributes_job_key_position",
+                "idx_job_history_attributes_job_key_value_position",
                 "idx_job_history_attributes_key_completed_job",
                 "idx_job_history_attributes_key_value_completed_job",
                 "idx_job_history_attributes_validated_archive_password",
@@ -3693,11 +3694,20 @@ mod tests {
                     ),
                     "{statement}: {plan:?}"
                 );
-                // A job's earlier copy of the pair is one seek, not a walk
-                // of its rows.
-                let duplicate = "SEARCH d USING COVERING INDEX \
-                     idx_job_history_attributes_job_key_position \
-                     (job_id=? AND key=? AND position<?)";
+                // A job's earlier copy of the key, or of the pair, is one
+                // seek, not a walk of its rows.
+                let duplicate = match filter.0 {
+                    Some(_) => {
+                        "SEARCH d USING COVERING INDEX \
+                         idx_job_history_attributes_job_key_value_position \
+                         (job_id=? AND key=? AND value=? AND position<?)"
+                    }
+                    None => {
+                        "SEARCH d USING COVERING INDEX \
+                         idx_job_history_attributes_job_key_position \
+                         (job_id=? AND key=? AND position<?)"
+                    }
+                };
                 assert!(
                     plan.iter().any(|step| step == duplicate),
                     "{statement}: {plan:?}"
