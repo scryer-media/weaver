@@ -127,9 +127,13 @@ export function stateLabel(t: Translate, state: FlowState): string {
     case "UNREACHED":
       return t("next.networking.state.unreached");
     case "OPENING":
+      return t("next.networking.state.opening");
     case "HOLDOFF":
+      return t("next.networking.state.holdoff");
     case "LEADER":
+      return t("next.networking.state.leader");
     case "HEALTHY":
+      return t("next.networking.state.healthy");
     case "HOLD":
       return unknownLabel(t, state);
   }
