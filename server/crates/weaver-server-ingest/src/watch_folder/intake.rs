@@ -790,9 +790,72 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             .map_err(|error| IntakeError::Permanent(PermanentFault::RarVolume(Box::new(error))))?;
     }
 
-    let expanded = Expanded::of(archive_bytes)?;
+    take_rar_nzbs(&mut archive, limit, &Expanded::of(archive_bytes)?)
+}
+
+// What the members of a RAR decode to. One of a solid run is reached by
+// decoding each before it that no read has decoded yet, which the crate does
+// inside the read that asks for it: that is charged here, by the sizes the
+// headers state, before it is done.
+struct RarCost<'a> {
+    members: &'a [unrar_rs::MemberInfo],
+    solid: bool,
+    // The most one member decodes to.
+    limit: u64,
+    // The first member of the solid run not decoded yet.
+    next: usize,
+}
+
+impl RarCost<'_> {
+    // What decoding `member` may write: nothing for one stored, one the
+    // crate refuses by its size, or one that needs a password.
+    fn of(&self, member: &unrar_rs::MemberInfo) -> u64 {
+        if member.compression.method == unrar_rs::CompressionMethod::Store || member.is_encrypted {
+            return 0;
+        }
+        match member.unpacked_size {
+            Some(size) if size > self.limit => 0,
+            Some(size) => size,
+            None => self.limit,
+        }
+    }
+
+    // Charge the members passed over to read the one at `index`, as far as
+    // the first the crate refuses, where it stops. `false` when that is
+    // before `index`.
+    fn reach(&mut self, index: usize, expanded: &Expanded) -> bool {
+        while let Some(member) = self.members.get(self.next)
+            && self.next < index
+        {
+            if member.unpacked_size.is_some_and(|size| size > self.limit) {
+                return false;
+            }
+            expanded.charge(self.of(member));
+            self.next += 1;
+        }
+        true
+    }
+
+    // Whether the member at `index` is read through the solid run.
+    fn in_run(&self, member: &unrar_rs::MemberInfo) -> bool {
+        (self.solid || member.compression.solid)
+            && member.compression.method != unrar_rs::CompressionMethod::Store
+    }
+}
+
+fn take_rar_nzbs(
+    archive: &mut unrar_rs::RarArchive,
+    limit: u64,
+    expanded: &Expanded,
+) -> Result<IntakeOutput, IntakeError> {
     let mut output = IntakeOutput::default();
     let metadata = archive.metadata();
+    let mut cost = RarCost {
+        members: &metadata.members,
+        solid: archive.is_solid(),
+        limit,
+        next: 0,
+    };
     for (idx, member) in metadata.members.iter().enumerate() {
         if member.is_directory {
             continue;
@@ -807,6 +870,13 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
                 continue;
             }
         };
+        let in_run = cost.in_run(member);
+        let run_at = cost.next;
+        let reached = !in_run || cost.reach(idx, expanded);
+        if let Some(rejected) = expanded.passed() {
+            output.stop(rejected.into());
+            break;
+        }
         // The entry decodes the member into the crate's spool — memory below
         // a threshold, a temporary file above it — and this pulls at most one
         // byte past the per-member cap out of that spool. A member over the
@@ -823,7 +893,23 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
                     .read_to_end(&mut bytes)
                     .map_err(RarMemberFault::from)
             });
-        expanded.charge(bytes.len() as u64);
+        match &read {
+            Ok(_) => {
+                expanded.charge(bytes.len() as u64);
+                if in_run {
+                    cost.next = idx + 1;
+                }
+            }
+            // It may have been decoded before it was refused, and a run is
+            // taken up again at the member it failed at, which is not said:
+            // from where it was, unless that is known.
+            Err(_) => {
+                expanded.charge(cost.of(member));
+                if reached {
+                    cost.next = run_at;
+                }
+            }
+        }
         if let Some(rejected) = expanded.passed() {
             output.stop(rejected.into());
             break;
@@ -858,7 +944,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         let bytes = if codec == NzbMemberCodec::Plain {
             bytes
         } else {
-            match read_nzb_member(codec, bytes.as_slice(), limit, &expanded) {
+            match read_nzb_member(codec, bytes.as_slice(), limit, expanded) {
                 Ok(bytes) => bytes,
                 Err(error) => {
                     if let Some(rejected) = expanded.passed() {
@@ -1852,6 +1938,64 @@ mod tests {
             "{:?}",
             output.permanent_errors
         );
+    }
+
+    // A solid RAR of three members that decode to 8193 bytes each, the last
+    // named as an NZB: its header is sealed again under the new name by the
+    // CRC a RAR4 header carries, of all of it past its first two bytes.
+    fn solid_rar_with_its_last_an_nzb() -> unrar_rs::RarArchive {
+        const FIXTURE: &[u8] = include_bytes!(
+            "../../../weaver-server-core/tests/fixtures/extraction_profiles/rar4_solid_ppmd_plain.rar"
+        );
+        let crc32 = |bytes: &[u8]| {
+            !bytes.iter().fold(u32::MAX, |crc, byte| {
+                (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                    (crc >> 1) ^ (0xedb8_8320 * (crc & 1))
+                })
+            })
+        };
+        let mut rar = FIXTURE.to_vec();
+        let name = b"part2.mkv";
+        let at = rar
+            .windows(name.len())
+            .position(|window| window == name)
+            .unwrap();
+        rar[at + 6..at + 9].copy_from_slice(b"nzb");
+        let header = at - 32..at + name.len();
+        let crc = crc32(&rar[header.start + 2..header.end]).to_le_bytes();
+        rar[header.start..header.start + 2].copy_from_slice(&crc[..2]);
+        unrar_rs::RarArchive::open(io::Cursor::new(rar)).unwrap()
+    }
+
+    // The members of a solid RAR decoded to reach an NZB behind them count
+    // toward what the archive expands to, before they are decoded.
+    #[test]
+    fn what_a_solid_rar_decodes_to_reach_an_nzb_is_held_to_one_limit() {
+        const MEMBER: u64 = 8193;
+        let read = |limit| {
+            let expanded = Expanded::new(limit);
+            let mut archive = solid_rar_with_its_last_an_nzb();
+            let output = take_rar_nzbs(&mut archive, 1 << 20, &expanded).unwrap();
+            (output, expanded.bytes.get())
+        };
+        let (output, charged) = read(3 * MEMBER);
+        assert!(
+            output.permanent_errors.is_empty(),
+            "{:?}",
+            output.permanent_errors
+        );
+        assert_eq!(output.nzbs.len(), 1);
+        assert_eq!(output.nzbs[0].bytes.len() as u64, MEMBER);
+        assert_eq!(charged, 3 * MEMBER);
+
+        let (output, charged) = read(2 * MEMBER - 1);
+        assert!(output.nzbs.is_empty());
+        assert!(
+            refused_as_expanding(&output, 2 * MEMBER - 1),
+            "{:?}",
+            output.permanent_errors
+        );
+        assert_eq!(charged, 2 * MEMBER, "the NZB itself was not read");
     }
 
     #[test]
