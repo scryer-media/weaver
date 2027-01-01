@@ -533,6 +533,13 @@ impl Rung {
             Self::Pool { .. } => false,
         }
     }
+
+    fn names_pool(&self, pools: &HashSet<u32>) -> bool {
+        match self {
+            Self::Pool { id } => pools.contains(id),
+            Self::Proxy { .. } | Self::Chain { .. } => false,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -621,21 +628,13 @@ impl ProxyPool {
 }
 
 impl Route {
-    // Whether a rung or a chain names proxy `id`. A pool's members are the
-    // pool's own.
-    pub fn names_proxy(&self, id: u32) -> bool {
-        self.legs.iter().any(|leg| match &leg.path {
-            LegPath::Direct => false,
-            LegPath::Ladder { rungs, .. } => rungs.iter().any(|rung| rung.names_proxy(id)),
-        })
-    }
-
-    pub fn names_pool(&self, id: u32) -> bool {
+    // Whether a rung or a chain names proxy `id`, or a rung one of `pools`.
+    pub fn names_any(&self, id: u32, pools: &HashSet<u32>) -> bool {
         self.legs.iter().any(|leg| match &leg.path {
             LegPath::Direct => false,
             LegPath::Ladder { rungs, .. } => rungs
                 .iter()
-                .any(|rung| matches!(rung, Rung::Pool { id: pool } if *pool == id)),
+                .any(|rung| rung.names_proxy(id) || rung.names_pool(pools)),
         })
     }
 

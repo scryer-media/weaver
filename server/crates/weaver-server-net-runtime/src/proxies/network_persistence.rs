@@ -184,11 +184,10 @@ pub(super) async fn release_proxy(
         .filter(|pool| pool.member_ids.contains(&id))
         .map(|pool| pool.id)
         .collect();
+    let changed: HashSet<u32> = in_pools.iter().copied().collect();
     // Those that reach it through a pool as well: the removal rewrites them,
     // since a route's row lists its pools' members.
-    routes.retain(|(_, route)| {
-        route.names_proxy(id) || in_pools.iter().any(|&pool| route.names_pool(pool))
-    });
+    routes.retain(|(_, route)| route.names_any(id, &changed));
     let in_routes: Vec<Consumer> = routes.iter().map(|(holder, _)| *holder).collect();
     let with = match removal {
         _ if in_pools.is_empty() && in_routes.is_empty() => return Ok(HashSet::new()),
@@ -212,8 +211,8 @@ pub(super) async fn release_proxy(
     }
 
     let mut emptied = HashSet::new();
-    let mut pool_rows = Vec::with_capacity(in_pools.len());
-    for pool in pools.iter_mut().filter(|pool| in_pools.contains(&pool.id)) {
+    let mut pool_rows = Vec::with_capacity(changed.len());
+    for pool in pools.iter_mut().filter(|pool| changed.contains(&pool.id)) {
         pool.swap_proxy(id, with);
         pool.validate(&profiles)?;
         if pool.member_ids.is_empty() {
@@ -233,7 +232,7 @@ pub(super) async fn release_proxy(
             }
             None => route.take_out_proxy(id),
         };
-        if !kept || emptied.iter().any(|&pool| route.names_pool(pool)) {
+        if !kept || route.names_any(id, &emptied) {
             bare.push(*holder);
         }
     }
