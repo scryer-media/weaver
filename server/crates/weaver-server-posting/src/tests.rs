@@ -334,8 +334,9 @@ fn article(reader: &mut BufReader<TcpStream>) -> Option<(String, Vec<u8>)> {
     }
 }
 
-fn temp() -> tempfile::TempDir {
-    tempfile::tempdir().unwrap()
+// Named with no link in its path, as the folder of a saved job is.
+pub(crate) fn temp() -> tempfile::TempDir {
+    tempfile::tempdir_in(std::env::temp_dir().canonicalize().unwrap()).unwrap()
 }
 
 fn bytes(len: usize, seed: u32) -> Vec<u8> {
@@ -3524,6 +3525,43 @@ async fn the_posting_runner_leaves_torrent_jobs_alone() {
     let interrupted = row(&service, interrupted).await.unwrap();
     assert_eq!(interrupted.status, UploadStatus::Preparing);
     service.shutdown().await;
+}
+
+// A job's folder, or one below it, that a link has replaced since the job was
+// saved is not listed or read.
+#[cfg(unix)]
+#[test]
+fn a_job_folder_a_link_has_replaced_is_not_read() {
+    use weaver_posting::SourceFiles as _;
+
+    let root = temp();
+    let (job, away) = (root.path().join("job"), root.path().join("away"));
+    for (folder, bytes) in [(&job, "ours"), (&away, "them")] {
+        std::fs::create_dir_all(folder.join("sub")).unwrap();
+        std::fs::write(folder.join("sub/a.bin"), bytes).unwrap();
+    }
+    let folder = crate::sources::JobFolder::new(&job);
+    let name = Path::new("sub/a.bin");
+    let mut read = [0; 4];
+    folder
+        .open(name)
+        .unwrap()
+        .read_exact_at(0, &mut read)
+        .unwrap();
+    assert_eq!(&read, b"ours");
+
+    let refused = |folder: &crate::sources::JobFolder| {
+        assert!(folder.open(name).is_err());
+        assert!(folder.opened(name).is_err());
+        assert!(folder.look(name).is_err());
+        assert!(folder.list(Path::new("sub")).is_err());
+    };
+    std::fs::rename(job.join("sub"), job.join("old")).unwrap();
+    std::os::unix::fs::symlink(away.join("sub"), job.join("sub")).unwrap();
+    refused(&folder);
+    std::fs::rename(&job, root.path().join("moved")).unwrap();
+    std::os::unix::fs::symlink(&away, &job).unwrap();
+    refused(&folder);
 }
 
 // A job saved with a plan of format 3, before plans saved read paths, is

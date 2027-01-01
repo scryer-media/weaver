@@ -292,7 +292,7 @@ mod tests {
     // is given: the recovery percentage of its article-sized blocks.
     #[test]
     fn a_par3_plan_states_the_recovery_count_it_creates() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::tests::temp();
         let sizes = [900_000_u64, 3 * MIN_ARTICLE_BYTES + 17, 70_000];
         let mut plan = plan(root.path(), &sizes, &[1]);
         plan.settings.recovery = Recovery::Par3;
@@ -330,8 +330,8 @@ mod tests {
             (&[400_000, 5, 90_000, 17][..], &[1, 2, 4, 8][..]),
             (&[900_000][..], &[1, 2, 4, 8, 16, 3][..]),
         ] {
-            let root = tempfile::tempdir().unwrap();
-            let staging = tempfile::tempdir().unwrap();
+            let root = crate::tests::temp();
+            let staging = crate::tests::temp();
             let plan = plan(root.path(), sizes, volumes);
             let (estimate, _) = recovery_sizes(&plan, &posted(&plan));
             let shape = plan.par2.clone().unwrap();
@@ -371,7 +371,7 @@ mod tests {
     // cut by size alone in the fixed one.
     #[test]
     fn the_par2_article_count_follows_the_plans_cut() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::tests::temp();
         let mut plan = plan(root.path(), &[200_000, 70_000], &[1, 2, 4]);
         assert_eq!(plan.settings.par2_cut, CutStyle::Par2PacketAligned);
         assert_eq!(PlanSize::of(&plan).recovery_articles, 1 + 1 + 2 + 4);
@@ -384,10 +384,10 @@ mod tests {
     // one whose files are gone needs all of it.
     #[test]
     fn staging_left_counts_what_the_job_holds() {
-        let root = tempfile::tempdir().unwrap();
+        let root = crate::tests::temp();
         let plan = plan(root.path(), &[200_000, 70_000], &[1, 2, 4]);
         let whole = PlanSize::of(&plan).staging_bytes();
-        let staging = tempfile::tempdir().unwrap();
+        let staging = crate::tests::temp();
         let dir = staging.path();
         assert_eq!(staging_left(&plan, None, dir), whole);
 

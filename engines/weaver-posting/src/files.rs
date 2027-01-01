@@ -94,8 +94,8 @@ pub trait SourceFiles: Send + Sync {
     // Open `name` to read.
     fn open(&self, name: &Path) -> io::Result<Box<dyn SourceFile>>;
 
-    // What `name` opened would say of itself, a link followed; without the
-    // open where the folder can tell.
+    // What `name` opened would say of itself; without the open where the
+    // folder can tell.
     fn opened(&self, name: &Path) -> io::Result<Entry> {
         self.open(name)?.entry()
     }
