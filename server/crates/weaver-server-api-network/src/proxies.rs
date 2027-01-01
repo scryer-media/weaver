@@ -218,7 +218,7 @@ pub use i2p::site_pass::{
     SITE_HELD_FOR, SITE_PASS_IDLE, SiteTab,
 };
 
-use weaver_server_api_types::proxies::{I2pMode, ProxyKind, ProxyProfileGql};
+use weaver_server_api_types::proxies::{I2pMode, PathTestCode, ProxyKind, ProxyProfileGql};
 
 #[derive(Default, graphql_turbo::MergedObject)]
 pub struct ProxiesQuery(ProfilesQuery, i2p::I2pQuery);
@@ -243,7 +243,7 @@ impl ProfilesQuery {
 #[derive(SimpleObject)]
 pub struct ProxyTestResult {
     pub success: bool,
-    pub code: String,
+    pub code: PathTestCode,
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.

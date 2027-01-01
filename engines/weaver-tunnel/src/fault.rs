@@ -34,6 +34,184 @@ pub enum Param {
     Number(u64),
 }
 
+// The protocol a proxy was expected to answer in.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProxyProtocol {
+    Socks5,
+    Http,
+    Http3,
+}
+
+impl ProxyProtocol {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Socks5 => "SOCKS5",
+            Self::Http => "HTTP",
+            Self::Http3 => "HTTP/3",
+        }
+    }
+}
+
+impl fmt::Display for ProxyProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+// Which fault a [`ProxyFault`] is, without its values.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum ProxyFaultCode {
+    NameNotResolved,
+    ConnectionRefused,
+    HostUnreachable,
+    NetworkUnreachable,
+    NoRouteVia,
+    ConnectionClosed,
+    TimedOut,
+    UdpTimedOut,
+    EgressUnusable,
+    NotAProxy,
+    AuthRequired,
+    AuthUnsupported,
+    CredentialsRejected,
+    CredentialsInvalid,
+    ClosedDuringSignIn,
+    ConnectRefused,
+    DestinationRefused,
+    DestinationUnreachable,
+    DestinationTimedOut,
+    DestinationForbidden,
+    SshKeyMissing,
+    SshKeyPassphrase,
+    SshKeyNotEd25519,
+    SshKeyUnreadable,
+    SshHostKeyChanged,
+    SshKeyRejected,
+    SshHandshakeFailed,
+    SshForwardingRefused,
+    WireGuardKeyInvalid,
+    WireGuardPeerIsSelf,
+    WireGuardNoDns,
+    WireGuardNoHandshake,
+    WireGuardFailed,
+    Http3Tls,
+    Http3HandshakeFailed,
+    Http3Failed,
+    I2pBridgeUnreachable,
+    I2pSessionCreating,
+    I2pSessionFailed,
+    I2pBuiltinUnavailable,
+    ProxyUnavailable,
+    StreamFailed,
+    TestNeedsDns,
+    Other,
+}
+
+impl ProxyFaultCode {
+    pub const ALL: [Self; 44] = [
+        Self::NameNotResolved,
+        Self::ConnectionRefused,
+        Self::HostUnreachable,
+        Self::NetworkUnreachable,
+        Self::NoRouteVia,
+        Self::ConnectionClosed,
+        Self::TimedOut,
+        Self::UdpTimedOut,
+        Self::EgressUnusable,
+        Self::NotAProxy,
+        Self::AuthRequired,
+        Self::AuthUnsupported,
+        Self::CredentialsRejected,
+        Self::CredentialsInvalid,
+        Self::ClosedDuringSignIn,
+        Self::ConnectRefused,
+        Self::DestinationRefused,
+        Self::DestinationUnreachable,
+        Self::DestinationTimedOut,
+        Self::DestinationForbidden,
+        Self::SshKeyMissing,
+        Self::SshKeyPassphrase,
+        Self::SshKeyNotEd25519,
+        Self::SshKeyUnreadable,
+        Self::SshHostKeyChanged,
+        Self::SshKeyRejected,
+        Self::SshHandshakeFailed,
+        Self::SshForwardingRefused,
+        Self::WireGuardKeyInvalid,
+        Self::WireGuardPeerIsSelf,
+        Self::WireGuardNoDns,
+        Self::WireGuardNoHandshake,
+        Self::WireGuardFailed,
+        Self::Http3Tls,
+        Self::Http3HandshakeFailed,
+        Self::Http3Failed,
+        Self::I2pBridgeUnreachable,
+        Self::I2pSessionCreating,
+        Self::I2pSessionFailed,
+        Self::I2pBuiltinUnavailable,
+        Self::ProxyUnavailable,
+        Self::StreamFailed,
+        Self::TestNeedsDns,
+        Self::Other,
+    ];
+
+    // The code as it is released: in the API, the web's sentences and logs.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NameNotResolved => "NAME_NOT_RESOLVED",
+            Self::ConnectionRefused => "CONNECTION_REFUSED",
+            Self::HostUnreachable => "HOST_UNREACHABLE",
+            Self::NetworkUnreachable => "NETWORK_UNREACHABLE",
+            Self::NoRouteVia => "NO_ROUTE_VIA",
+            Self::ConnectionClosed => "CONNECTION_CLOSED",
+            Self::TimedOut => "TIMED_OUT",
+            Self::UdpTimedOut => "UDP_TIMED_OUT",
+            Self::EgressUnusable => "EGRESS_UNUSABLE",
+            Self::NotAProxy => "NOT_A_PROXY",
+            Self::AuthRequired => "AUTH_REQUIRED",
+            Self::AuthUnsupported => "AUTH_UNSUPPORTED",
+            Self::CredentialsRejected => "CREDENTIALS_REJECTED",
+            Self::CredentialsInvalid => "CREDENTIALS_INVALID",
+            Self::ClosedDuringSignIn => "CLOSED_DURING_SIGN_IN",
+            Self::ConnectRefused => "CONNECT_REFUSED",
+            Self::DestinationRefused => "DESTINATION_REFUSED",
+            Self::DestinationUnreachable => "DESTINATION_UNREACHABLE",
+            Self::DestinationTimedOut => "DESTINATION_TIMED_OUT",
+            Self::DestinationForbidden => "DESTINATION_FORBIDDEN",
+            Self::SshKeyMissing => "SSH_KEY_MISSING",
+            Self::SshKeyPassphrase => "SSH_KEY_PASSPHRASE",
+            Self::SshKeyNotEd25519 => "SSH_KEY_NOT_ED25519",
+            Self::SshKeyUnreadable => "SSH_KEY_UNREADABLE",
+            Self::SshHostKeyChanged => "SSH_HOST_KEY_CHANGED",
+            Self::SshKeyRejected => "SSH_KEY_REJECTED",
+            Self::SshHandshakeFailed => "SSH_HANDSHAKE_FAILED",
+            Self::SshForwardingRefused => "SSH_FORWARDING_REFUSED",
+            Self::WireGuardKeyInvalid => "WIREGUARD_KEY_INVALID",
+            Self::WireGuardPeerIsSelf => "WIREGUARD_PEER_IS_SELF",
+            Self::WireGuardNoDns => "WIREGUARD_NO_DNS",
+            Self::WireGuardNoHandshake => "WIREGUARD_NO_HANDSHAKE",
+            Self::WireGuardFailed => "WIREGUARD_FAILED",
+            Self::Http3Tls => "HTTP3_TLS",
+            Self::Http3HandshakeFailed => "HTTP3_HANDSHAKE_FAILED",
+            Self::Http3Failed => "HTTP3_FAILED",
+            Self::I2pBridgeUnreachable => "I2P_BRIDGE_UNREACHABLE",
+            Self::I2pSessionCreating => "I2P_SESSION_CREATING",
+            Self::I2pSessionFailed => "I2P_SESSION_FAILED",
+            Self::I2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
+            Self::ProxyUnavailable => "PROXY_UNAVAILABLE",
+            Self::StreamFailed => "STREAM_FAILED",
+            Self::TestNeedsDns => "TEST_NEEDS_DNS",
+            Self::Other => "OTHER",
+        }
+    }
+}
+
+impl fmt::Display for ProxyFaultCode {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ProxyFault {
     // The endpoint, and the network on the way to it.
@@ -48,7 +226,7 @@ pub enum ProxyFault {
     EgressUnusable { detail: String },
 
     // What a proxy answered.
-    NotAProxy { protocol: &'static str },
+    NotAProxy { protocol: ProxyProtocol },
     AuthRequired,
     AuthUnsupported,
     CredentialsRejected,
@@ -106,52 +284,52 @@ impl ProxyFault {
     pub fn is_egress_own(&self) -> bool {
         matches!(self, Self::NoRouteVia { .. } | Self::EgressUnusable { .. })
     }
-    pub fn code(&self) -> &'static str {
+    pub fn code(&self) -> ProxyFaultCode {
         match self {
-            Self::NameNotResolved => "NAME_NOT_RESOLVED",
-            Self::ConnectionRefused => "CONNECTION_REFUSED",
-            Self::HostUnreachable => "HOST_UNREACHABLE",
-            Self::NetworkUnreachable => "NETWORK_UNREACHABLE",
-            Self::NoRouteVia { .. } => "NO_ROUTE_VIA",
-            Self::ConnectionClosed => "CONNECTION_CLOSED",
-            Self::TimedOut { .. } => "TIMED_OUT",
-            Self::UdpTimedOut { .. } => "UDP_TIMED_OUT",
-            Self::EgressUnusable { .. } => "EGRESS_UNUSABLE",
-            Self::NotAProxy { .. } => "NOT_A_PROXY",
-            Self::AuthRequired => "AUTH_REQUIRED",
-            Self::AuthUnsupported => "AUTH_UNSUPPORTED",
-            Self::CredentialsRejected => "CREDENTIALS_REJECTED",
-            Self::CredentialsInvalid => "CREDENTIALS_INVALID",
-            Self::ClosedDuringSignIn => "CLOSED_DURING_SIGN_IN",
-            Self::ConnectRefused { .. } => "CONNECT_REFUSED",
-            Self::DestinationRefused { .. } => "DESTINATION_REFUSED",
-            Self::DestinationUnreachable { .. } => "DESTINATION_UNREACHABLE",
-            Self::DestinationTimedOut { .. } => "DESTINATION_TIMED_OUT",
-            Self::DestinationForbidden { .. } => "DESTINATION_FORBIDDEN",
-            Self::SshKeyMissing => "SSH_KEY_MISSING",
-            Self::SshKeyPassphrase => "SSH_KEY_PASSPHRASE",
-            Self::SshKeyNotEd25519 { .. } => "SSH_KEY_NOT_ED25519",
-            Self::SshKeyUnreadable { .. } => "SSH_KEY_UNREADABLE",
-            Self::SshHostKeyChanged { .. } => "SSH_HOST_KEY_CHANGED",
-            Self::SshKeyRejected { .. } => "SSH_KEY_REJECTED",
-            Self::SshHandshakeFailed { .. } => "SSH_HANDSHAKE_FAILED",
-            Self::SshForwardingRefused { .. } => "SSH_FORWARDING_REFUSED",
-            Self::WireGuardKeyInvalid => "WIREGUARD_KEY_INVALID",
-            Self::WireGuardPeerIsSelf => "WIREGUARD_PEER_IS_SELF",
-            Self::WireGuardNoDns => "WIREGUARD_NO_DNS",
-            Self::WireGuardNoHandshake { .. } => "WIREGUARD_NO_HANDSHAKE",
-            Self::WireGuardFailed { .. } => "WIREGUARD_FAILED",
-            Self::Http3Tls => "HTTP3_TLS",
-            Self::Http3HandshakeFailed => "HTTP3_HANDSHAKE_FAILED",
-            Self::Http3Failed { .. } => "HTTP3_FAILED",
-            Self::I2pBridgeUnreachable => "I2P_BRIDGE_UNREACHABLE",
-            Self::I2pSessionCreating => "I2P_SESSION_CREATING",
-            Self::I2pSessionFailed => "I2P_SESSION_FAILED",
-            Self::I2pBuiltinUnavailable => "I2P_BUILTIN_UNAVAILABLE",
-            Self::ProxyUnavailable => "PROXY_UNAVAILABLE",
-            Self::StreamFailed => "STREAM_FAILED",
-            Self::TestNeedsDns => "TEST_NEEDS_DNS",
-            Self::Other { .. } => "OTHER",
+            Self::NameNotResolved => ProxyFaultCode::NameNotResolved,
+            Self::ConnectionRefused => ProxyFaultCode::ConnectionRefused,
+            Self::HostUnreachable => ProxyFaultCode::HostUnreachable,
+            Self::NetworkUnreachable => ProxyFaultCode::NetworkUnreachable,
+            Self::NoRouteVia { .. } => ProxyFaultCode::NoRouteVia,
+            Self::ConnectionClosed => ProxyFaultCode::ConnectionClosed,
+            Self::TimedOut { .. } => ProxyFaultCode::TimedOut,
+            Self::UdpTimedOut { .. } => ProxyFaultCode::UdpTimedOut,
+            Self::EgressUnusable { .. } => ProxyFaultCode::EgressUnusable,
+            Self::NotAProxy { .. } => ProxyFaultCode::NotAProxy,
+            Self::AuthRequired => ProxyFaultCode::AuthRequired,
+            Self::AuthUnsupported => ProxyFaultCode::AuthUnsupported,
+            Self::CredentialsRejected => ProxyFaultCode::CredentialsRejected,
+            Self::CredentialsInvalid => ProxyFaultCode::CredentialsInvalid,
+            Self::ClosedDuringSignIn => ProxyFaultCode::ClosedDuringSignIn,
+            Self::ConnectRefused { .. } => ProxyFaultCode::ConnectRefused,
+            Self::DestinationRefused { .. } => ProxyFaultCode::DestinationRefused,
+            Self::DestinationUnreachable { .. } => ProxyFaultCode::DestinationUnreachable,
+            Self::DestinationTimedOut { .. } => ProxyFaultCode::DestinationTimedOut,
+            Self::DestinationForbidden { .. } => ProxyFaultCode::DestinationForbidden,
+            Self::SshKeyMissing => ProxyFaultCode::SshKeyMissing,
+            Self::SshKeyPassphrase => ProxyFaultCode::SshKeyPassphrase,
+            Self::SshKeyNotEd25519 { .. } => ProxyFaultCode::SshKeyNotEd25519,
+            Self::SshKeyUnreadable { .. } => ProxyFaultCode::SshKeyUnreadable,
+            Self::SshHostKeyChanged { .. } => ProxyFaultCode::SshHostKeyChanged,
+            Self::SshKeyRejected { .. } => ProxyFaultCode::SshKeyRejected,
+            Self::SshHandshakeFailed { .. } => ProxyFaultCode::SshHandshakeFailed,
+            Self::SshForwardingRefused { .. } => ProxyFaultCode::SshForwardingRefused,
+            Self::WireGuardKeyInvalid => ProxyFaultCode::WireGuardKeyInvalid,
+            Self::WireGuardPeerIsSelf => ProxyFaultCode::WireGuardPeerIsSelf,
+            Self::WireGuardNoDns => ProxyFaultCode::WireGuardNoDns,
+            Self::WireGuardNoHandshake { .. } => ProxyFaultCode::WireGuardNoHandshake,
+            Self::WireGuardFailed { .. } => ProxyFaultCode::WireGuardFailed,
+            Self::Http3Tls => ProxyFaultCode::Http3Tls,
+            Self::Http3HandshakeFailed => ProxyFaultCode::Http3HandshakeFailed,
+            Self::Http3Failed { .. } => ProxyFaultCode::Http3Failed,
+            Self::I2pBridgeUnreachable => ProxyFaultCode::I2pBridgeUnreachable,
+            Self::I2pSessionCreating => ProxyFaultCode::I2pSessionCreating,
+            Self::I2pSessionFailed => ProxyFaultCode::I2pSessionFailed,
+            Self::I2pBuiltinUnavailable => ProxyFaultCode::I2pBuiltinUnavailable,
+            Self::ProxyUnavailable => ProxyFaultCode::ProxyUnavailable,
+            Self::StreamFailed => ProxyFaultCode::StreamFailed,
+            Self::TestNeedsDns => ProxyFaultCode::TestNeedsDns,
+            Self::Other { .. } => ProxyFaultCode::Other,
         }
     }
 
@@ -170,7 +348,7 @@ impl ProxyFault {
             | Self::WireGuardFailed { detail }
             | Self::Http3Failed { detail }
             | Self::Other { detail } => vec![("detail", text(detail))],
-            Self::NotAProxy { protocol } => vec![("protocol", text(protocol))],
+            Self::NotAProxy { protocol } => vec![("protocol", text(protocol.as_str()))],
             Self::ConnectRefused { status } => vec![("status", Param::Number(u64::from(*status)))],
             Self::DestinationRefused { target }
             | Self::DestinationTimedOut { target }
@@ -496,12 +674,12 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
             Said::SocksClosed | Said::SocksConnectClosed | Said::HttpConnectClosed => {
                 ProxyFault::ConnectionClosed
             }
-            Said::NotSocks | Said::SocksReplyInvalid => {
-                ProxyFault::NotAProxy { protocol: "SOCKS5" }
-            }
-            Said::HttpHeadersTooLarge | Said::HttpResponseInvalid => {
-                ProxyFault::NotAProxy { protocol: "HTTP" }
-            }
+            Said::NotSocks | Said::SocksReplyInvalid => ProxyFault::NotAProxy {
+                protocol: ProxyProtocol::Socks5,
+            },
+            Said::HttpHeadersTooLarge | Said::HttpResponseInvalid => ProxyFault::NotAProxy {
+                protocol: ProxyProtocol::Http,
+            },
             Said::SocksAuthRequired | Said::HttpAuthRequired => ProxyFault::AuthRequired,
             Said::SocksMethodRejected => ProxyFault::AuthUnsupported,
             Said::SocksCredentialLength => ProxyFault::CredentialsInvalid,
@@ -800,7 +978,9 @@ fn http3(cause: Http3Cause, wait: Duration) -> ProxyFault {
             seconds: seconds(wait),
         },
         Http3Cause::Handshake | Http3Cause::Initialization => ProxyFault::Http3HandshakeFailed,
-        Http3Cause::Response => ProxyFault::NotAProxy { protocol: "HTTP/3" },
+        Http3Cause::Response => ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Http3,
+        },
         Http3Cause::NoResolver
         | Http3Cause::Bind
         | Http3Cause::Endpoint

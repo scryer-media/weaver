@@ -549,7 +549,7 @@ pub struct NetworkFailingHop {
     pub proxy_id: u32,
     // The failure in English, for a client with no sentence for its code.
     pub reason: String,
-    pub code: &'static str,
+    pub code: crate::proxies::ProxyFaultCodeGql,
     // The values the client's sentence for the code may name.
     pub params: graphql_turbo::Json<weaver_json::Map>,
 }

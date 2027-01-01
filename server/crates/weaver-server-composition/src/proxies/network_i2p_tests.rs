@@ -1668,7 +1668,7 @@ async fn a_built_in_i2p_proxy_without_sources_never_uses_sam() {
     assert_eq!(tests[0].outcome, Err(ProxyFault::I2pBuiltinUnavailable));
     assert_eq!(tests[0].failing_proxy, Some(I2P));
     assert_eq!(
-        ProxyFault::I2pBuiltinUnavailable.code(),
+        ProxyFault::I2pBuiltinUnavailable.code().as_str(),
         NetworkRefusal::ProxyI2pBuiltinUnavailable.code().as_str()
     );
 

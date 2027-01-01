@@ -8,7 +8,7 @@ import {
   type NetworkRoute,
   type ProxyPool,
 } from "./networking.ts";
-import { proxyTestSentence } from "./proxy-fault.ts";
+import { proxyTestSentence, type PathTestCode } from "./proxy-fault.ts";
 import {
   dnsWireKey,
   lookupTrustKey,
@@ -38,7 +38,7 @@ export type PathTestResult = {
   /** The pool under test, when it carried the destination. */
   poolId: number | null;
   success: boolean;
-  code: string;
+  code: PathTestCode;
   /** The daemon's English, for a code this build has no sentence for. */
   message: string;
   params: unknown;

@@ -10,7 +10,7 @@ use weaver_server_api_core::observability::{refusal_error, spawn_blocking_db};
 use weaver_server_api_core::refusal_code::RefusalCode;
 use weaver_server_api_shared::bandwidth::save_bandwidth;
 use weaver_server_api_shared::routes::selected_policy;
-use weaver_server_api_types::proxies::ProxyKind;
+use weaver_server_api_types::proxies::{PathTestCode, ProxyKind};
 use weaver_server_api_types::resolve::network::egress_gql;
 use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
@@ -318,7 +318,7 @@ pub struct PathTestResult {
     // The pool under test, when it carried the target.
     pub pool_id: Option<u32>,
     pub success: bool,
-    pub code: &'static str,
+    pub code: PathTestCode,
     // The outcome in English, for a client with no sentence for its code.
     pub message: String,
     // The values the client's sentence for the code may name.
@@ -506,10 +506,15 @@ impl From<core::HostResolution> for HostResolution {
 impl From<core::PathTest> for PathTestResult {
     fn from(test: core::PathTest) -> Self {
         let (success, code, message, params) = match &test.outcome {
-            Ok(pass) => (true, pass.code(), pass.to_string(), weaver_json::Map::new()),
+            Ok(pass) => (
+                true,
+                PathTestCode::from(*pass),
+                pass.to_string(),
+                weaver_json::Map::new(),
+            ),
             Err(fault) => (
                 false,
-                fault.code(),
+                fault.code().into(),
                 fault.to_string(),
                 core::fault_params(fault),
             ),

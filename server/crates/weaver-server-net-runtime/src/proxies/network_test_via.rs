@@ -291,7 +291,7 @@ impl NetworkRuntime {
                     carriers = ?test.carriers,
                     proxy_id = ?test.proxy_id,
                     failing_proxy = ?test.failing_proxy,
-                    code = fault.code(),
+                    code = fault.code().as_str(),
                     error = %fault,
                     "test through a drafted route failed"
                 );

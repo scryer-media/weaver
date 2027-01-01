@@ -34,7 +34,7 @@ pub mod routed_http;
 pub mod runtime;
 pub mod socket_ledger;
 pub use dns::*;
-pub use fault::{ProxyFault, ProxyTestPass, fault_params};
+pub use fault::{ProxyFault, ProxyFaultCode, ProxyTestPass, fault_params};
 pub use interfaces::*;
 pub use model::*;
 pub use network::*;

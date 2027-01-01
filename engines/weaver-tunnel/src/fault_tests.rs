@@ -98,11 +98,15 @@ async fn a_socks_proxy_that_hangs_up_during_sign_in_says_so() {
 async fn a_server_that_is_not_a_socks_proxy_is_named() {
     assert_eq!(
         answered(&socks(), b"HTTP/1.1 400 Bad Request\r\n\r\n").await,
-        ProxyFault::NotAProxy { protocol: "SOCKS5" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Socks5
+        }
     );
     assert_eq!(
         answered(&socks(), &[5, 0, 9, 9, 9, 9]).await,
-        ProxyFault::NotAProxy { protocol: "SOCKS5" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Socks5
+        }
     );
 }
 
@@ -201,7 +205,9 @@ async fn an_http_status_names_what_the_proxy_did() {
 async fn a_server_that_is_not_an_http_proxy_is_named() {
     assert_eq!(
         answered(&http(), b"SSH-2.0-OpenSSH_9.9\r\n\r\n").await,
-        ProxyFault::NotAProxy { protocol: "HTTP" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Http
+        }
     );
 }
 
@@ -573,7 +579,9 @@ fn http3_failures_are_named() {
     );
     assert_eq!(
         classify(&connect(Http3Cause::Response), WAIT),
-        ProxyFault::NotAProxy { protocol: "HTTP/3" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Http3
+        }
     );
     assert_eq!(
         classify(&connect(Http3Cause::NoStream), WAIT),
@@ -658,7 +666,7 @@ fn params_carry_the_names_the_sentences_use() {
         seconds: 12,
         public_key: "KEY".into(),
     };
-    assert_eq!(fault.code(), "WIREGUARD_NO_HANDSHAKE");
+    assert_eq!(fault.code(), ProxyFaultCode::WireGuardNoHandshake);
     assert_eq!(
         fault.params(),
         vec![
@@ -728,6 +736,6 @@ fn an_i2p_legs_bridge_and_session_are_told_apart() {
         ProxyFault::I2pSessionFailed,
     ] {
         assert!(fault.params().is_empty());
-        assert!(fault.code().starts_with("I2P_"));
+        assert!(fault.code().as_str().starts_with("I2P_"));
     }
 }

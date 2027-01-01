@@ -85,12 +85,127 @@ pub enum RoutingState {
     Blocked,
 }
 
+// The two enums that name a proxy's failure, from one list of them: what every
+// reported failure is, and what a tested path came to, whose passes stand
+// beside the same failures.
+macro_rules! proxy_fault_codes {
+    ($($(#[$meta:meta])* $variant:ident,)*) => {
+        /// Which failure a proxy came to.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+        #[graphql(name = "ProxyFaultCode")]
+        pub enum ProxyFaultCodeGql {
+            $($(#[$meta])* $variant,)*
+        }
+
+        impl From<proxies::ProxyFaultCode> for ProxyFaultCodeGql {
+            fn from(code: proxies::ProxyFaultCode) -> Self {
+                match code {
+                    $(proxies::ProxyFaultCode::$variant => Self::$variant,)*
+                }
+            }
+        }
+
+        /// What testing one path came to: how far one that passed got, or which
+        /// failure stopped it.
+        #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
+        pub enum PathTestCode {
+            /// Passed: the tunnel came up.
+            Connected,
+            /// Passed: the proxy carried a connection to a DNS server it
+            /// resolves with.
+            Forwarded,
+            /// Passed: the proxy's endpoint answered; nothing was asked of it.
+            Reachable,
+            $($(#[$meta])* $variant,)*
+        }
+
+        impl From<proxies::ProxyFaultCode> for PathTestCode {
+            fn from(code: proxies::ProxyFaultCode) -> Self {
+                match code {
+                    $(proxies::ProxyFaultCode::$variant => Self::$variant,)*
+                }
+            }
+        }
+    };
+}
+
+proxy_fault_codes! {
+    NameNotResolved,
+    ConnectionRefused,
+    HostUnreachable,
+    NetworkUnreachable,
+    NoRouteVia,
+    ConnectionClosed,
+    TimedOut,
+    UdpTimedOut,
+    EgressUnusable,
+    #[graphql(name = "NOT_A_PROXY")]
+    NotAProxy,
+    AuthRequired,
+    AuthUnsupported,
+    CredentialsRejected,
+    CredentialsInvalid,
+    ClosedDuringSignIn,
+    ConnectRefused,
+    DestinationRefused,
+    DestinationUnreachable,
+    DestinationTimedOut,
+    DestinationForbidden,
+    SshKeyMissing,
+    SshKeyPassphrase,
+    #[graphql(name = "SSH_KEY_NOT_ED25519")]
+    SshKeyNotEd25519,
+    SshKeyUnreadable,
+    SshHostKeyChanged,
+    SshKeyRejected,
+    SshHandshakeFailed,
+    SshForwardingRefused,
+    #[graphql(name = "WIREGUARD_KEY_INVALID")]
+    WireGuardKeyInvalid,
+    #[graphql(name = "WIREGUARD_PEER_IS_SELF")]
+    WireGuardPeerIsSelf,
+    #[graphql(name = "WIREGUARD_NO_DNS")]
+    WireGuardNoDns,
+    #[graphql(name = "WIREGUARD_NO_HANDSHAKE")]
+    WireGuardNoHandshake,
+    #[graphql(name = "WIREGUARD_FAILED")]
+    WireGuardFailed,
+    #[graphql(name = "HTTP3_TLS")]
+    Http3Tls,
+    #[graphql(name = "HTTP3_HANDSHAKE_FAILED")]
+    Http3HandshakeFailed,
+    #[graphql(name = "HTTP3_FAILED")]
+    Http3Failed,
+    #[graphql(name = "I2P_BRIDGE_UNREACHABLE")]
+    I2pBridgeUnreachable,
+    #[graphql(name = "I2P_SESSION_CREATING")]
+    I2pSessionCreating,
+    #[graphql(name = "I2P_SESSION_FAILED")]
+    I2pSessionFailed,
+    #[graphql(name = "I2P_BUILTIN_UNAVAILABLE")]
+    I2pBuiltinUnavailable,
+    ProxyUnavailable,
+    StreamFailed,
+    TestNeedsDns,
+    Other,
+}
+
+impl From<proxies::ProxyTestPass> for PathTestCode {
+    fn from(pass: proxies::ProxyTestPass) -> Self {
+        match pass {
+            proxies::ProxyTestPass::Connected => Self::Connected,
+            proxies::ProxyTestPass::Forwarded => Self::Forwarded,
+            proxies::ProxyTestPass::Reachable => Self::Reachable,
+        }
+    }
+}
+
 #[derive(SimpleObject)]
 pub struct RoutingFailure {
     pub proxy_id: u32,
     // The failure in English, for a client with no sentence for its code.
     pub message: String,
-    pub code: String,
+    pub code: ProxyFaultCodeGql,
     // The values the client's sentence for the code may name.
     pub params: graphql_turbo::Json<weaver_json::Map>,
 }
@@ -239,6 +354,21 @@ impl From<ProxyProfile> for ProxyProfileGql {
             has_passphrase: p.secrets.passphrase.is_some(),
             has_preshared_key: p.secrets.preshared_key.is_some(),
             dns_profile_id: p.dns_profile_id,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use graphql_turbo::resolver_utils::EnumType;
+
+    // A client reads the same word for a failure wherever it is named.
+    #[test]
+    fn every_proxy_fault_keeps_its_code_in_the_schema() {
+        for code in proxies::ProxyFaultCode::ALL {
+            assert_eq!(ProxyFaultCodeGql::from(code).name(), code.as_str());
+            assert_eq!(PathTestCode::from(code).name(), code.as_str());
         }
     }
 }

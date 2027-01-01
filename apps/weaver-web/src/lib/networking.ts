@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { ProxyKind } from "./proxies";
+import type { ProxyFaultCode } from "./proxy-fault.ts";
 
 export type Rung = {
   kind: "PROXY" | "POOL" | "CHAIN";
@@ -127,7 +128,7 @@ export type FailingHop = {
   rung: number;
   proxyId: number;
   reason: string;
-  code: string;
+  code: ProxyFaultCode;
   params?: unknown;
 };
 export type PoolMemberFlow = {
