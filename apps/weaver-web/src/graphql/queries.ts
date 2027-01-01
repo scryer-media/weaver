@@ -13,7 +13,10 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     status: state
     deliveryStage
     waitReason
+    downloadWait
     downloadWaitReason
+    downloadWaitServers
+    downloadWaitDetail
     downloadRetryAtEpochMs
     progressPercent
     totalBytes
@@ -59,7 +62,10 @@ const QUEUE_TABLE_ITEM_FIELDS = `
       file
     }
     waitReason
+    downloadWait
     downloadWaitReason
+    downloadWaitServers
+    downloadWaitDetail
     downloadRetryAtEpochMs
     diskNeedBytes
     diskFreeBytes

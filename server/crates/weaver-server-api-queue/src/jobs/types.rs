@@ -14,9 +14,9 @@ use weaver_server_core::operations::metrics::MetricsSnapshot;
 use weaver_server_api_types::jobs::types::{
     AttentionCode, Attribute, DuplicateDecisionInfo, GlobalQueueState, Job, JobOutcome,
     JobOutputSource, PreparedQueueFilter, ProtocolGql, QueueAttention, QueueCategoryCount,
-    QueueDeliveryStage, QueueDiskWrite, QueueDownloadState, QueueEtaBytes, QueueEventKind,
-    QueueFilterInput, QueueItem, QueueItemState, QueuePhaseProgress, QueuePostState,
-    QueueProtocolCount, QueueStateCount, QueueSummary, QueueWaitReason,
+    QueueDeliveryStage, QueueDiskWrite, QueueDownloadState, QueueDownloadWait, QueueEtaBytes,
+    QueueEventKind, QueueFilterInput, QueueItem, QueueItemState, QueuePhaseProgress,
+    QueuePostState, QueueProtocolCount, QueueStateCount, QueueSummary, QueueWaitReason,
     SemanticDuplicateAdmissionInfo, SubmissionStatus, encode_event_cursor,
     matches_attribute_filter_prepared, matches_item_filter_prepared, ms_to_datetime,
     queue_item_state_from_job_info, split_attributes,
@@ -189,6 +189,16 @@ fn queue_item_from_display(
         delivery_stage: QueueDeliveryStage::of(info, state),
         wait_reason: wait_reason_for(info),
         download_wait_reason: info.download_wait_reason.as_ref().map(ToString::to_string),
+        download_wait: info.download_wait_reason.as_ref().map(Into::into),
+        download_wait_servers: info
+            .download_wait_reason
+            .as_ref()
+            .map(QueueDownloadWait::refusing_servers)
+            .unwrap_or_default(),
+        download_wait_detail: info
+            .download_wait_reason
+            .as_ref()
+            .and_then(QueueDownloadWait::detail),
         download_retry_at_epoch_ms: info.download_retry_at_epoch_ms,
         disk_need_bytes: info.disk_need_bytes,
         disk_free_bytes: info.disk_free_bytes,
@@ -253,6 +263,9 @@ pub fn queue_item_from_submission(
         delivery_stage: None,
         wait_reason: None,
         download_wait_reason: None,
+        download_wait: None,
+        download_wait_servers: Vec::new(),
+        download_wait_detail: None,
         download_retry_at_epoch_ms: None,
         disk_need_bytes: None,
         disk_free_bytes: None,

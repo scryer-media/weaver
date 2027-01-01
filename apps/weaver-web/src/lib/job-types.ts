@@ -45,6 +45,52 @@ export type DeliveryStage = "MOVING" | "SENDING";
 /** How a job's content is fetched. */
 export type JobProtocol = "NZB" | "TORRENT";
 
+/** What a stage after the download waits for. */
+export type StageWaitReason =
+  | "REPAIR_CAPACITY"
+  | "EXTRACTION_CAPACITY"
+  | "POST_PROCESSING_CAPACITY"
+  | "DISK_SPACE"
+  | "DISK_TOO_SMALL"
+  | "SHARE_UNREACHABLE"
+  | "SHARE_FULL"
+  | "SHARE_BUSY";
+
+/** What a download waits for. */
+export type DownloadWait =
+  | "RESTORING"
+  | "PROPAGATION_DELAY"
+  | "NZB_SLOT"
+  | "DISK_SPACE"
+  | "DISK_TOO_SMALL"
+  | "BYTE_PRESSURE"
+  | "NO_SERVER"
+  | "CHECKPOINT"
+  | "CONNECTIONS_POSTING"
+  | "CONNECTION_CAPACITY"
+  | "SERVER_QUOTA"
+  | "NO_ELIGIBLE_SERVER"
+  | "ROUTE_FULL"
+  | "LANE_REPLACED"
+  | "CONNECTING"
+  | "TRANSPORT"
+  | "LOGIN_BLOCKED"
+  | "DISK_FULL"
+  | "GOAL_MET"
+  | "PAUSED"
+  | "SCHEDULED"
+  | "SPEED_TEST"
+  | "WIFI"
+  | "FETCH_TRACKERS"
+  | "FETCH_DISCOVERY"
+  | "FETCH_WAITING"
+  | "LISTERS_UNKNOWN"
+  | "COPY_FAILED"
+  | "LINKED_FILES"
+  | "LISTED_FILES"
+  | "LOGIN_REFUSED"
+  | "TORRENT_DETAIL";
+
 export interface JobData {
   id: number;
   name: string;
@@ -56,12 +102,18 @@ export interface JobData {
   /** Moved to the complete folder or sent to a share; queue rows only, null outside a delivery. */
   deliveryStage?: DeliveryStage | null;
   /** What a stage after the download waits for; queue rows only. */
-  waitReason?: string | null;
+  waitReason?: StageWaitReason | null;
+  downloadWait?: DownloadWait | null;
+  /** The wait in the daemon's own words, shown where this app has none. */
   downloadWaitReason?: string | null;
+  /** With `LOGIN_REFUSED`, the servers refusing the login, as `host:port`. */
+  downloadWaitServers?: string[];
+  /** With `TORRENT_DETAIL`, what the torrent says it waits for. */
+  downloadWaitDetail?: string | null;
   downloadRetryAtEpochMs?: number | null;
   /** While the job waits to start for its disk: the bytes it still has to fetch; queue rows only. */
   diskNeedBytes?: number | null;
-  /** The room its disk leaves for them, or for `disk_too_small` the most the disk holds; queue rows only. */
+  /** The room its disk leaves for them, or for `DISK_TOO_SMALL` the most the disk holds; queue rows only. */
   diskFreeBytes?: number | null;
   /** The slow volume holding the download back, while one does; queue rows only. */
   /**
@@ -172,7 +224,7 @@ export function normalizeJobData<T extends GraphqlJobData>(
   return {
     ...job,
     status:
-      job.downloadWaitReason === "propagation_delay" &&
+      job.downloadWait === "PROPAGATION_DELAY" &&
       (job.status === "QUEUED" || job.status === "DOWNLOADING")
         ? "PROPAGATING"
         : normalizeFacadeJobStatus(job.status, job.deliveryStage),
