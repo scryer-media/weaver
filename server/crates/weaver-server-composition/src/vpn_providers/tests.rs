@@ -433,7 +433,7 @@ fn registered_dns(db: Database) {
         "garbage".to_owned(),
         "10.0.0.243,".to_owned(),
         "10.0.0.243,resolver.invalid".to_owned(),
-        vec!["10.0.0.243"; crate::proxies::MAX_DNS_SERVERS + 1].join(","),
+        ["10.0.0.243"; crate::proxies::MAX_DNS_SERVERS + 1].join(","),
     ] {
         write(unreadable.clone());
         assert_eq!(stored(&db), None, "{unreadable}");
