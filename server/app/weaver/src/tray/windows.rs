@@ -100,7 +100,7 @@ use application_updater::windows_process::{
     StopPolicy, find_product_processes, stop_product_processes,
 };
 
-use super::error::{DiskStep, OsStep, TrayError};
+use super::error::{ClipboardFault, DiskStep, OsStep, TrayError};
 use super::shared::{
     self, DEFAULT_PORT, PopoverContent, PortGate, PortUse, QueueRow, SERVER_EXECUTABLE,
     SMOKE_SUCCESS_LINE, SMOKE_TIMEOUT, ServerSupervisor, WRAPPER_EXECUTABLE,
@@ -3285,18 +3285,20 @@ fn show_setup_code(code: &str) {
     if choice != IDOK {
         return;
     }
-    let copied = (|| -> std::io::Result<()> {
-        let root = std::env::var_os("SystemRoot")
-            .ok_or_else(|| std::io::Error::other("SystemRoot is unavailable"))?;
+    let copied = (|| -> Result<(), TrayError> {
+        let root = std::env::var_os("SystemRoot").ok_or(ClipboardFault::SystemRootUnset)?;
         let mut child = Command::new(Path::new(&root).join("System32").join("clip.exe"))
             .creation_flags(0x08000000)
             .stdin(Stdio::piped())
-            .spawn()?;
+            .spawn()
+            .map_err(ClipboardFault::Tool)?;
         if let Some(mut stdin) = child.stdin.take() {
-            stdin.write_all(code.as_bytes())?;
+            stdin
+                .write_all(code.as_bytes())
+                .map_err(ClipboardFault::Tool)?;
         }
-        if !child.wait()?.success() {
-            return Err(std::io::Error::other("clipboard copy failed"));
+        if !child.wait().map_err(ClipboardFault::Tool)?.success() {
+            return Err(ClipboardFault::NotCopied.into());
         }
         Ok(())
     })();

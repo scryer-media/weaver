@@ -54,7 +54,7 @@ use objc2_web_kit::{
 
 use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
-use super::error::{DiskStep, OsStep, TrayError};
+use super::error::{ClipboardFault, DiskStep, OsStep, TrayError};
 use super::open_files::{
     self, OpenTarget, OpenedItem, PageMessage, PendingOpens, open_message_json, parse_page_message,
 };
@@ -82,15 +82,18 @@ const READY_POLL_INTERVAL: f64 = 0.25;
 // that and costs a `waitpid` poll.
 const SUPERVISION_POLL_INTERVAL: f64 = 1.0;
 
-fn copy_setup_code_to_clipboard(code: &str) -> std::io::Result<()> {
+fn copy_setup_code_to_clipboard(code: &str) -> Result<(), TrayError> {
     let mut child = Command::new("/usr/bin/pbcopy")
         .stdin(Stdio::piped())
-        .spawn()?;
+        .spawn()
+        .map_err(ClipboardFault::Tool)?;
     if let Some(stdin) = child.stdin.as_mut() {
-        stdin.write_all(code.as_bytes())?;
+        stdin
+            .write_all(code.as_bytes())
+            .map_err(ClipboardFault::Tool)?;
     }
-    if !child.wait()?.success() {
-        return Err(std::io::Error::other("clipboard copy failed"));
+    if !child.wait().map_err(ClipboardFault::Tool)?.success() {
+        return Err(ClipboardFault::NotCopied.into());
     }
     Ok(())
 }

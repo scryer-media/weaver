@@ -152,6 +152,27 @@ impl fmt::Display for StartFailure {
     }
 }
 
+// Why the setup code was not put on the clipboard.
+#[derive(Debug)]
+pub(crate) enum ClipboardFault {
+    // The variable the system's copy tool is found through.
+    SystemRootUnset,
+    // The copy tool could not be run or written to.
+    Tool(io::Error),
+    // The copy tool ran and failed.
+    NotCopied,
+}
+
+impl fmt::Display for ClipboardFault {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::SystemRootUnset => f.write_str("SystemRoot is unavailable"),
+            Self::Tool(error) => write!(f, "{error}"),
+            Self::NotCopied => f.write_str("clipboard copy failed"),
+        }
+    }
+}
+
 #[derive(Debug)]
 pub(crate) enum TrayError {
     Os {
@@ -167,6 +188,7 @@ pub(crate) enum TrayError {
     UserNameUnset,
     LogPolicy(LogPolicyFault),
     Proof(ProofFault),
+    Clipboard(ClipboardFault),
     // The bundle was replaced and the app is about to be opened again.
     RelaunchPending,
     UpdatedAppNotOpened {
@@ -247,6 +269,12 @@ impl From<ProofFault> for TrayError {
     }
 }
 
+impl From<ClipboardFault> for TrayError {
+    fn from(fault: ClipboardFault) -> Self {
+        Self::Clipboard(fault)
+    }
+}
+
 #[cfg(windows)]
 impl From<crate::windows_startup::StartupFault> for TrayError {
     fn from(fault: crate::windows_startup::StartupFault) -> Self {
@@ -268,6 +296,7 @@ impl fmt::Display for TrayError {
             }
             Self::LogPolicy(fault) => write!(f, "{fault}"),
             Self::Proof(fault) => write!(f, "{fault}"),
+            Self::Clipboard(fault) => write!(f, "{fault}"),
             Self::RelaunchPending => f.write_str("Weaver was updated and is reopening to finish."),
             Self::UpdatedAppNotOpened { error, bundle } => write!(
                 f,
@@ -363,7 +392,7 @@ impl std::error::Error for TrayError {}
 mod tests {
     use std::path::PathBuf;
 
-    use super::{OsStep, StartFailure, TrayError};
+    use super::{ClipboardFault, OsStep, StartFailure, TrayError};
 
     #[test]
     fn the_text_names_the_step_and_what_the_system_answered() {
@@ -391,6 +420,18 @@ mod tests {
             error.to_string(),
             r"Windows could not open C:\Users\example\Weaver\logs; ShellExecute error 2"
         );
+    }
+
+    #[test]
+    fn a_clipboard_fault_says_what_failed() {
+        let not_found = std::io::Error::from(std::io::ErrorKind::NotFound);
+        for (fault, text) in [
+            (ClipboardFault::SystemRootUnset, "SystemRoot is unavailable"),
+            (ClipboardFault::Tool(not_found), "entity not found"),
+            (ClipboardFault::NotCopied, "clipboard copy failed"),
+        ] {
+            assert_eq!(TrayError::from(fault).to_string(), text);
+        }
     }
 
     #[test]
