@@ -21,6 +21,13 @@ pub enum StoredWord<T> {
 }
 
 impl<T: ClosedWord> StoredWord<T> {
+    pub fn read(word: String) -> Self {
+        match T::of_word(&word) {
+            Some(known) => Self::Known(known),
+            None => Self::Unknown(word),
+        }
+    }
+
     pub fn as_str(&self) -> &str {
         match self {
             Self::Known(known) => known.word(),
@@ -76,10 +83,6 @@ impl<T: ClosedWord> Serialize for StoredWord<T> {
 
 impl<'de, T: ClosedWord> Deserialize<'de> for StoredWord<T> {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let word = String::deserialize(deserializer)?;
-        Ok(match T::of_word(&word) {
-            Some(known) => Self::Known(known),
-            None => Self::Unknown(word),
-        })
+        String::deserialize(deserializer).map(Self::read)
     }
 }
