@@ -243,6 +243,34 @@ pub enum EgressBinding {
     SourceAddress { address: IpAddr },
 }
 
+// How an egress binding is stored, beside the value it binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressBindingKind {
+    System,
+    Interface,
+    SourceAddress,
+}
+
+impl EgressBindingKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Interface => "interface",
+            Self::SourceAddress => "sourceAddress",
+        }
+    }
+
+    // None for a stored word that names no kind.
+    pub fn parse(stored: &str) -> Option<Self> {
+        match stored {
+            "system" => Some(Self::System),
+            "interface" => Some(Self::Interface),
+            "sourceAddress" => Some(Self::SourceAddress),
+            _ => None,
+        }
+    }
+}
+
 // The largest byte count or rate the database can hold.
 pub const MAX_STORED_BANDWIDTH: u64 = i64::MAX as u64;
 

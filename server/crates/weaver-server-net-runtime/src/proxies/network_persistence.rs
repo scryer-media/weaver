@@ -15,6 +15,7 @@ use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::BandwidthSplit;
+use weaver_server_net::proxies::network::EgressBindingKind;
 
 // A storage fault: a row that cannot be read back, or an id that cannot be
 // allocated. Input the operator can correct is a `NetworkRefusal` instead.
@@ -40,18 +41,19 @@ macro_rules! select_egresses {
 
 fn egress_row(row: SqlRow) -> Result<EgressInterface, StateError> {
     let value = row.opt_text("binding_value")?;
-    let binding = match row.text("binding_kind")?.as_str() {
-        "system" => EgressBinding::System,
-        "interface" => EgressBinding::Interface {
+    let kind = EgressBindingKind::parse(&row.text("binding_kind")?)
+        .ok_or_else(|| error(RoutingStoreFault::UnknownBinding))?;
+    let binding = match kind {
+        EgressBindingKind::System => EgressBinding::System,
+        EgressBindingKind::Interface => EgressBinding::Interface {
             name: value.ok_or_else(|| error(RoutingStoreFault::InterfaceMissing))?,
         },
-        "sourceAddress" => EgressBinding::SourceAddress {
+        EgressBindingKind::SourceAddress => EgressBinding::SourceAddress {
             address: value
                 .ok_or_else(|| error(RoutingStoreFault::SourceAddressMissing))?
                 .parse()
                 .map_err(error)?,
         },
-        _ => return Err(error(RoutingStoreFault::UnknownBinding)),
     };
     let egress = EgressInterface {
         id: u32::try_from(row.i64("id")?).map_err(error)?,
@@ -538,14 +540,14 @@ impl ProxiesNetworkPersistenceLocalQueries for SqlDatabase {
                     }
                     egress.validate()?;
                     let (kind, value) = match &egress.binding {
-                        EgressBinding::System => ("system", None),
-                        EgressBinding::Interface { name } => ("interface", Some(name.clone())),
-                        EgressBinding::SourceAddress { address } => ("sourceAddress", Some(address.to_string())),
+                        EgressBinding::System => (EgressBindingKind::System, None),
+                        EgressBinding::Interface { name } => (EgressBindingKind::Interface, Some(name.clone())),
+                        EgressBinding::SourceAddress { address } => (EgressBindingKind::SourceAddress, Some(address.to_string())),
                     };
                     let now = chrono::Utc::now().timestamp();
                     let quota = &egress.quota;
                     tx.execute("INSERT INTO egress_interfaces (id, name, binding_kind, binding_value, enabled, download_bps, upload_bps, quota_download_bytes, quota_download_enabled, quota_upload_soft_bytes, quota_upload_trickle_bps, quota_upload_hard_bytes, quota_period, quota_reset_time_minutes_local, quota_weekly_reset_weekday, quota_monthly_reset_day, created_at, updated_at) VALUES ({}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}, {}) ON CONFLICT(id) DO UPDATE SET name = excluded.name, binding_kind = excluded.binding_kind, binding_value = excluded.binding_value, enabled = excluded.enabled, download_bps = excluded.download_bps, upload_bps = excluded.upload_bps, quota_download_bytes = COALESCE(excluded.quota_download_bytes, egress_interfaces.quota_download_bytes), quota_download_enabled = excluded.quota_download_enabled, quota_upload_soft_bytes = excluded.quota_upload_soft_bytes, quota_upload_trickle_bps = excluded.quota_upload_trickle_bps, quota_upload_hard_bytes = excluded.quota_upload_hard_bytes, quota_period = excluded.quota_period, quota_reset_time_minutes_local = excluded.quota_reset_time_minutes_local, quota_weekly_reset_weekday = excluded.quota_weekly_reset_weekday, quota_monthly_reset_day = excluded.quota_monthly_reset_day, updated_at = excluded.updated_at", &[
-                        SqlArg::I64(i64::from(egress.id)), SqlArg::Text(egress.name.clone()), SqlArg::Text(kind.into()), SqlArg::OptText(value),
+                        SqlArg::I64(i64::from(egress.id)), SqlArg::Text(egress.name.clone()), SqlArg::Text(kind.as_str().into()), SqlArg::OptText(value),
                         SqlArg::Bool(egress.enabled), opt_arg(egress.download_bps), opt_arg(egress.upload_bps),
                         opt_arg(quota.download_bytes), SqlArg::Bool(quota.download_bytes.is_some()), opt_arg(quota.upload_soft_bytes), SqlArg::I64(quota.upload_trickle_bps as i64), opt_arg(quota.upload_hard_bytes),
                         SqlArg::Text(quota.period.as_str().into()),
