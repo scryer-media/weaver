@@ -48,7 +48,7 @@ memchr = { workspace = true }
 percent-encoding = { workspace = true }
 mime_guess = { workspace = true }
 network-interface = { workspace = true }
-nix = { workspace = true, features = ["uio"] }
+nix = { workspace = true, features = ["fs", "uio"] }
 parking_lot = { workspace = true }
 quick-xml = { workspace = true, features = ["serialize"] }
 rand = { workspace = true }

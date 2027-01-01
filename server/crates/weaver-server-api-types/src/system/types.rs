@@ -999,6 +999,7 @@ pub fn archive_demoted_message(member: &str, container: &str, reason: GiveUpReas
         GiveUpReason::TooLarge => "decoding it needs more memory than is allowed",
         GiveUpReason::OverMachine => "decoding it needs more memory than the machine has",
         GiveUpReason::Packed => "it is a file of the release, not a layer of it",
+        GiveUpReason::TooMany => "it lists more entries than are allowed",
     };
     let name = if member.is_empty() {
         "a member"

@@ -40,7 +40,7 @@ pub use passkeys::{PasskeyError, PasskeyRefusal, Passkeys, StoredPasskey};
 pub use password::{
     MIN_PASSWORD_CHARS, PasswordError, check_password_length, hash_password, verify_password,
 };
-pub use repository::{AuthCredentials, BrowserSession, SignInMethod};
+pub use repository::{AuthCredentials, BrowserSession, SignInMethod, SignInProof};
 pub use service::{
     Claims, JWT_TTL_SECS, JwtError, SETUP_CODE_ALPHABET, SETUP_CODE_LENGTH, SETUP_CODE_MARKER,
     create_jwt, derive_browser_csrf_token, find_setup_code, generate_api_key,

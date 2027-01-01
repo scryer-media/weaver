@@ -256,6 +256,7 @@ export const nextHu: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Húzza ide az NZB-fájlokat, vagy kattintson a kiválasztáshoz",
   "next.addNzb.unsupportedFile": "Nem támogatott fájlkiterjesztés.",
+  "next.addNzb.tooManyWaiting": "Már túl sok fájl vár hozzáadásra.",
   "next.addNzb.status.queued": "sorban áll",
   "next.addNzb.status.staging": "előkészítés",
   "next.addNzb.status.staged": "előkészítve",
@@ -458,6 +459,7 @@ export const nextHu: LocaleDictionary = {
   "next.download.reason.unfound": "Hiányzó kötet",
   "next.download.reason.scattered": "Kötetek különböző mappákban",
   "next.download.reason.packed": "Archívumként kézbesítve",
+  "next.download.reason.too_many": "Túl sok fájlt tartalmaz",
   "next.completed.outcome": "Eredmény",
   "next.completed.done": "Kész",
   "next.completed.freeOn": "{{size}} szabad · {{volume}}",

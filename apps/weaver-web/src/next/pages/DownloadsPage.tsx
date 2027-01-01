@@ -15,6 +15,7 @@ import {
 } from "react";
 import {
   androidOpenPending,
+  androidOpenRefused,
   subscribeAndroidOpen,
   takeAndroidOpen,
 } from "@/lib/android-bridge";
@@ -549,6 +550,18 @@ export function DownloadsPage() {
   const [report, setReport, reportId] = useReport(
     signInReason === null ? null : oidcReasonText(t, signInReason),
   );
+  // What was handed over past what may wait for the Add dialog is refused.
+  const handOversRefused = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenRefused,
+    () => 0,
+  );
+  const refusalsReported = useRef(handOversRefused);
+  useEffect(() => {
+    if (refusalsReported.current === handOversRefused) return;
+    refusalsReported.current = handOversRefused;
+    setReport(t("next.addNzb.tooManyWaiting"));
+  }, [handOversRefused, setReport, t]);
 
   const client = useClient();
 

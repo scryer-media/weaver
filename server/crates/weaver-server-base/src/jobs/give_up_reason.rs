@@ -23,6 +23,7 @@ crate::closed_words::closed_words! {
         TooLarge => "too_large",
         OverMachine => "over_machine",
         Packed => "packed",
+        TooMany => "too_many",
     }
 }
 

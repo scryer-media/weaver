@@ -22,7 +22,10 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 
 pub use crate::store::Look;
-use crate::store::{Cause, Disk, DiskError, DiskFile, Folder, Handle, Location, OpenMode, Walk};
+use crate::store::{
+    Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, Folder, Handle, Location, OpenMode,
+    Walk,
+};
 
 // How a file is opened.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -92,6 +95,18 @@ pub fn open_file(root: &Location, name: &Path, access: Access) -> Result<DiskFil
     Ok(file.into())
 }
 
+// `open_file` from `dir`, `root` held open earlier: the links it follows are
+// those that stay inside the folder held, whatever `root` leads to since.
+pub fn open_file_in(
+    dir: &DiskFolder,
+    root: &Location,
+    name: &Path,
+    access: Access,
+) -> Result<DiskFile, BeneathError> {
+    let file = beneath(root, name, |name| open_in(dir.raw(), name, access))?;
+    Ok(file.into())
+}
+
 // `open_file`, for a file named by its whole path, which must lie under `root`.
 pub fn open_path(root: &Location, at: &Location, access: Access) -> Result<DiskFile, BeneathError> {
     open_file(root, &name_under(root, at)?, access)
@@ -154,6 +169,65 @@ pub fn resolves_inside(root: &Location, at: &Location) -> io::Result<bool> {
         return Ok(true);
     }
     Ok(resolved(root, &name)?.is_some())
+}
+
+// The folder `at`, which lies under `root`, held open: `root` is opened where
+// it leads, as the operator named it, and each folder from there on with no
+// link followed. What is then read or removed through the handle is in the
+// folder that was opened, whatever its path leads to since.
+pub fn folder_under(root: &Location, at: &Location) -> Result<DiskFolder, BeneathError> {
+    descend(
+        root,
+        Disk::local().folder_blocking(root)?,
+        &name_under(root, at)?,
+    )
+}
+
+// `folder_under` the innermost of `roots` that `at` lies in, for a folder
+// Weaver recorded: one that lies in none of them is held to the folder it is
+// directly in.
+pub fn recorded_folder(roots: &[Location], at: &Location) -> Result<DiskFolder, BeneathError> {
+    let root = roots
+        .iter()
+        .filter(|root| *root != at && at.lies_in(root))
+        .max_by_key(|root| root.depth());
+    match (root, at.parent()) {
+        (Some(root), _) => folder_under(root, at),
+        (None, Some(above)) => folder_under(&above, at),
+        (None, None) => Ok(Disk::local().folder_blocking(at)?),
+    }
+}
+
+// The folder `at`, a whole path that had no link in it when it was recorded,
+// held open: a link in any part of it is there since, and is refused.
+pub fn resolved_folder(at: &Location) -> Result<DiskFolder, BeneathError> {
+    // A share follows no link on the way.
+    let Some(path) = at.local_path() else {
+        return Ok(Disk::local().folder_blocking(at)?);
+    };
+    let top = Location::local(
+        path.components()
+            .take_while(|part| matches!(part, Component::Prefix(_) | Component::RootDir))
+            .collect::<PathBuf>(),
+    );
+    folder_under(&top, at)
+}
+
+fn descend(root: &Location, top: DiskFolder, name: &Path) -> Result<DiskFolder, BeneathError> {
+    let mut dir = top;
+    for part in name.components() {
+        let Component::Normal(part) = part else {
+            return Err(BeneathError::outside(root, name));
+        };
+        dir = match dir.folder(part) {
+            Ok(next) => next,
+            Err(_) if dir.kind_of(part).is_ok_and(|kind| kind == EntryKind::Link) => {
+                return Err(BeneathError::outside(root, name));
+            }
+            Err(error) => return Err(error.into()),
+        };
+    }
+    Ok(dir)
 }
 
 // The folder, made first for a write when it is not there.
@@ -382,6 +456,92 @@ mod tests {
             io::Error::from(look(&Location::local(&save), Path::new("none")).unwrap_err());
         assert_eq!(missing.kind(), io::ErrorKind::NotFound);
         assert!(BeneathError::carried(&missing).is_none());
+    }
+
+    // A recorded folder replaced by a link, or reached through one put in its
+    // path since, is refused; the operator's own link at the root is not.
+    #[test]
+    fn a_recorded_folder_is_held_without_a_link_under_its_root() {
+        let (top, save, away) = places();
+        std::fs::create_dir_all(save.join("tv/job")).unwrap();
+        std::fs::write(save.join("tv/job/a.bin"), b"ours").unwrap();
+        std::fs::create_dir_all(away.join("job")).unwrap();
+        let linked_root = top.path().join("by-link");
+        symlink(&save, &linked_root).unwrap();
+        let root = Location::local(&linked_root);
+        let job = root.join("tv/job");
+
+        let held = recorded_folder(std::slice::from_ref(&root), &job).unwrap();
+        assert_eq!(held.open("a.bin").unwrap().read_up_to(16).unwrap(), b"ours");
+        // Held, it is the same folder whatever takes its place.
+        std::fs::rename(save.join("tv"), save.join("old")).unwrap();
+        symlink(&away, save.join("tv")).unwrap();
+        assert!(held.open("a.bin").is_ok());
+        assert!(refused_outside(
+            &recorded_folder(&[root], &job).unwrap_err()
+        ));
+        // In no root, its own entry is what is judged.
+        std::fs::write(away.join("job/secret"), b"theirs").unwrap();
+        symlink(away.join("job"), save.join("job")).unwrap();
+        assert!(refused_outside(
+            &recorded_folder(&[], &Location::local(save.join("job"))).unwrap_err()
+        ));
+    }
+
+    // Opened under a folder held since before a link took its place: the
+    // folder's own links are followed, and the other folder is not read.
+    #[test]
+    fn a_file_is_opened_under_the_folder_held() {
+        let (_top, save, away) = places();
+        std::fs::create_dir_all(save.join("sub")).unwrap();
+        std::fs::write(save.join("sub/a.bin"), b"ours").unwrap();
+        symlink("sub", save.join("inner")).unwrap();
+        symlink(&away, save.join("outer")).unwrap();
+        std::fs::write(away.join("a.bin"), b"theirs").unwrap();
+        let root = Location::local(&save);
+        let held = Disk::local().folder_blocking(&root).unwrap();
+        let read = |name: &str| {
+            open_file_in(&held, &root, Path::new(name), Access::Read)
+                .map(|file| file.read_up_to(16).unwrap())
+        };
+        assert_eq!(read("inner/a.bin").unwrap(), b"ours");
+        assert!(refused_outside(&read("outer/a.bin").unwrap_err()));
+        std::fs::rename(&save, save.with_extension("old")).unwrap();
+        symlink(&away, &save).unwrap();
+        assert!(read("a.bin").is_err());
+        assert_eq!(read("sub/a.bin").unwrap(), b"ours");
+    }
+
+    // A path recorded with no link in it: a link put in any part since is
+    // refused.
+    #[test]
+    fn a_resolved_folder_is_refused_once_a_part_of_it_is_a_link() {
+        let (_top, save, away) = places();
+        std::fs::create_dir_all(save.join("a/b")).unwrap();
+        std::fs::create_dir_all(away.join("b")).unwrap();
+        let at = Location::local(save.canonicalize().unwrap().join("a/b"));
+        assert!(resolved_folder(&at).is_ok());
+        std::fs::rename(save.join("a"), save.join("old")).unwrap();
+        symlink(&away, save.join("a")).unwrap();
+        assert!(refused_outside(&resolved_folder(&at).unwrap_err()));
+    }
+
+    // A file of a held folder is opened by folders and a file alone.
+    #[test]
+    fn a_file_of_a_held_folder_is_opened_through_no_link() {
+        let (_top, save, away) = places();
+        std::fs::create_dir_all(save.join("sub")).unwrap();
+        std::fs::write(save.join("sub/a.bin"), b"ours").unwrap();
+        std::fs::write(away.join("a.bin"), b"theirs").unwrap();
+        symlink(&away, save.join("dir")).unwrap();
+        symlink(away.join("a.bin"), save.join("leaf")).unwrap();
+        let held = Disk::local()
+            .folder_blocking(&Location::local(&save))
+            .unwrap();
+        assert!(held.open_under("sub/a.bin").is_ok());
+        assert!(held.open_under("dir/a.bin").is_err());
+        assert!(held.open_under("leaf").is_err());
+        assert!(held.open_under("sub/../leaf").is_err());
     }
 
     // What a move asks: a path that resolves inside, through a link or not,

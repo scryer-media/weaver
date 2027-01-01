@@ -49,11 +49,17 @@ impl Zip {
         let Some(total) = self.total() else {
             return;
         };
+        if self.located && self.walk_short() {
+            return;
+        }
         let tail = ByteRange::new(total.saturating_sub(TAIL), total);
-        let Some(bytes) = self.need(tail) else {
+        self.bid(tail);
+        #[cfg(test)]
+        super::looked::searched();
+        let Some(found) = self.kept.read(tail).map(records::find_end) else {
             return;
         };
-        let Some(found) = records::find_end(&bytes) else {
+        let Some(found) = found else {
             return self.say_damaged(tail, out);
         };
         let at = tail.start + found.at;
@@ -107,11 +113,17 @@ impl Zip {
         let Some(start) = start else {
             return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
         };
+        // One that lists more entries than allowed is refused before any of
+        // it is asked for.
+        if let Some(why) = self.budget.over_entries(end.listed()) {
+            return self.give_up(Emit::Refuse(why), out);
+        }
         // The directory is held as its bytes arrive, and its entries are
         // read from where it is held, once all of it is in.
         let range = ByteRange::at(start, end.size);
         self.bid(range);
         if self.walk_short() {
+            self.located = true;
             return;
         }
         let Some(centrals) = self
@@ -370,6 +382,9 @@ impl Zip {
             };
             entry.data = Some(data);
             let (member, length) = (entry.member, entry.length);
+            if entry.cipher.is_some() {
+                map.to_open.insert(index);
+            }
             self.kept.want(ByteRange::new(data + length, stretch_end));
             if let Some(member) = member {
                 self.emit_kept(member, out);

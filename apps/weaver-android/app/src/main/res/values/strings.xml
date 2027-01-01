@@ -91,6 +91,7 @@
     <string name="link_body">This device has no browser. Open this address on a phone or computer.</string>
     <string name="incoming_unsupported">Weaver takes NZB files, torrent files and magnet links.</string>
     <string name="incoming_unreadable">Weaver could not read that file. Share it from the app that holds it.</string>
+    <string name="incoming_full">Too many files are already waiting to be added.</string>
     <string name="incoming_too_large">Those files are larger than 64 MB together.</string>
     <string name="download_started">Saving to Downloads</string>
     <string name="download_saved">Saved %1$s to Downloads</string>

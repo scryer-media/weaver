@@ -253,6 +253,8 @@ export const nextDa: LocaleDictionary = {
     "Slip NZB- eller torrentfiler her, eller klik for at vælge",
   "next.addNzb.dropZoneNzb": "Slip NZB-filer her, eller klik for at vælge",
   "next.addNzb.unsupportedFile": "Filtypen understøttes ikke.",
+  "next.addNzb.tooManyWaiting":
+    "Der venter allerede for mange filer på at blive tilføjet.",
   "next.addNzb.status.queued": "i kø",
   "next.addNzb.status.staging": "klargøres",
   "next.addNzb.status.staged": "klargjort",
@@ -449,6 +451,7 @@ export const nextDa: LocaleDictionary = {
   "next.download.reason.unfound": "Arkivdel mangler",
   "next.download.reason.scattered": "Arkivdele i forskellige mapper",
   "next.download.reason.packed": "Leveret som arkiv",
+  "next.download.reason.too_many": "Indeholder for mange filer",
   "next.completed.outcome": "Resultat",
   "next.completed.done": "Færdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",

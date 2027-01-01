@@ -256,6 +256,8 @@ export const nextFr: LocaleDictionary = {
   "next.addNzb.submitOne": "Ajouter le téléchargement",
   "next.addNzb.submitMany": "Ajouter {{count}} téléchargements",
   "next.addNzb.unsupportedFile": "Extension de fichier non prise en charge.",
+  "next.addNzb.tooManyWaiting":
+    "Trop de fichiers attendent déjà d’être ajoutés.",
   "next.addNzb.dropZone":
     "Déposez des fichiers NZB ou torrent ici ou cliquez pour choisir",
   "next.addNzb.dropZoneNzb":
@@ -457,6 +459,7 @@ export const nextFr: LocaleDictionary = {
   "next.download.reason.unfound": "Volume manquant",
   "next.download.reason.scattered": "Volumes dans des dossiers différents",
   "next.download.reason.packed": "Livré sous forme d’archive",
+  "next.download.reason.too_many": "Contient trop de fichiers",
   "next.completed.outcome": "Résultat",
   "next.completed.done": "Fini",
   "next.completed.freeOn": "{{size}} libres sur {{volume}}",

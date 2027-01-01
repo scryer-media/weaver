@@ -5,7 +5,7 @@
 // whom each event goes to never falls behind the rows.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -82,11 +82,19 @@ impl Secrets for Named {
     }
 }
 
-// An edit that may be saved.
+// An edit that could be saved as the webhooks stood when it was prepared.
 pub struct PreparedWebhook {
     id: Option<WebhookId>,
-    checked: CheckedEdit,
+    edit: WebhookEdit,
     directs_secret: bool,
+}
+
+// What came of saving a prepared edit.
+pub enum Saved {
+    Saved(WebhookId),
+    // The webhook changed since the edit was prepared, and saved over what it
+    // is now only who may change secrets may save it. Nothing was saved.
+    NeedsFreshAdmin(PreparedWebhook),
 }
 
 impl PreparedWebhook {
@@ -109,7 +117,7 @@ pub struct TestResult {
 // Webhooks, sent for as long as this is held.
 pub struct WebhookService<D: PostprocDatabase> {
     handler: Arc<WebhookHandler<D>>,
-    // Held from a change's write to the read that follows it.
+    // Held from what a change is judged on to the read that follows its write.
     changing: Mutex<()>,
     _installed: HandlerInstallation,
 }
@@ -213,6 +221,21 @@ impl<D: PostprocDatabase> WebhookService<D> {
         id: Option<WebhookId>,
         edit: WebhookEdit,
     ) -> Result<PreparedWebhook, StateError> {
+        let (_, directs_secret) = self.checked(id, edit.clone())?;
+        Ok(PreparedWebhook {
+            id,
+            edit,
+            directs_secret,
+        })
+    }
+
+    // `edit` checked against the webhooks as they stand, and whether it
+    // directs a secret: see `PreparedWebhook::needs_fresh_admin`.
+    fn checked(
+        &self,
+        id: Option<WebhookId>,
+        edit: WebhookEdit,
+    ) -> Result<(CheckedEdit, bool), StateError> {
         let stored = match id {
             Some(id) => Some(store::webhook(self.db(), id)?.ok_or(WebhookRefusal::NotFound)?),
             None => None,
@@ -242,38 +265,56 @@ impl<D: PostprocDatabase> WebhookService<D> {
             .is_none_or(|stored| moved(&stored.destination, &checked.destination));
         let after = links_after(&checked, stored.as_ref());
         let directs_secret = directs_secret(&before, &after, elsewhere);
-        Ok(PreparedWebhook {
-            id,
-            checked,
-            directs_secret,
-        })
+        Ok((checked, directs_secret))
     }
 
-    pub fn save(&self, prepared: PreparedWebhook) -> Result<WebhookId, StateError> {
-        let PreparedWebhook { id, checked, .. } = prepared;
+    // The edit is judged again over the webhook as it is now, with no other
+    // change let in before it is written.
+    pub fn save(&self, prepared: PreparedWebhook) -> Result<Saved, StateError> {
+        let _changing = self.change();
+        let (checked, directs_secret) = self.checked(prepared.id, prepared.edit.clone())?;
+        if directs_secret && !prepared.directs_secret {
+            return Ok(Saved::NeedsFreshAdmin(PreparedWebhook {
+                directs_secret,
+                ..prepared
+            }));
+        }
+        self.write(prepared.id, checked).map(Saved::Saved)
+    }
+
+    // Under `change`.
+    fn write(&self, id: Option<WebhookId>, checked: CheckedEdit) -> Result<WebhookId, StateError> {
         let now_ms = queue_now_ms(self.db());
-        self.changing(|| match id {
+        let id = match id {
             Some(id) => store::update(self.db(), id, checked, now_ms).map(|()| id),
             None => store::add(self.db(), checked, now_ms),
-        })
+        }?;
+        self.handler.refresh()?;
+        Ok(id)
+    }
+
+    fn change(&self) -> MutexGuard<'_, ()> {
+        self.changing
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
     }
 
     fn changing<T>(&self, change: impl FnOnce() -> Result<T, StateError>) -> Result<T, StateError> {
-        let _changing = self
-            .changing
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
+        let _changing = self.change();
         let changed = change()?;
         self.handler.refresh()?;
         Ok(changed)
     }
 
     pub fn add(&self, edit: WebhookEdit) -> Result<WebhookId, StateError> {
-        self.save(self.prepare(None, edit)?)
+        let _changing = self.change();
+        self.write(None, self.checked(None, edit)?.0)
     }
 
     pub fn update(&self, id: WebhookId, edit: WebhookEdit) -> Result<(), StateError> {
-        self.save(self.prepare(Some(id), edit)?).map(drop)
+        let _changing = self.change();
+        self.write(Some(id), self.checked(Some(id), edit)?.0)
+            .map(drop)
     }
 
     pub fn set_enabled(&self, id: WebhookId, enabled: bool) -> Result<(), StateError> {

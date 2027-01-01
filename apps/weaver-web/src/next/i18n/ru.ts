@@ -258,6 +258,7 @@ export const nextRu: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Перетащите сюда файлы NZB или нажмите, чтобы выбрать",
   "next.addNzb.unsupportedFile": "Неподдерживаемое расширение файла.",
+  "next.addNzb.tooManyWaiting": "Слишком много файлов уже ожидает добавления.",
   "next.addNzb.status.queued": "в очереди",
   "next.addNzb.status.staging": "подготовка",
   "next.addNzb.status.staged": "подготовлено",
@@ -476,6 +477,7 @@ export const nextRu: LocaleDictionary = {
   "next.download.reason.unfound": "Отсутствует том",
   "next.download.reason.scattered": "Тома в разных папках",
   "next.download.reason.packed": "Доставлено как архив",
+  "next.download.reason.too_many": "Содержит слишком много файлов",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Завершено",
   "next.completed.freeOn": "свободно {{size}} на {{volume}}",

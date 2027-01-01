@@ -65,9 +65,8 @@ impl PeerHandler {
                 }
                 let pieces = g.pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
                 // A piece we have is no longer the peer's to offer (libtorrent
-                // `peer_connection::received_piece`, `announce_piece`).
-                live.allowed_fast_from_peer
-                    .retain(|p| !pieces.chunks().is_piece_have(*p));
+                // `peer_connection::received_piece`, `announce_piece`). Those
+                // it lets us fetch left as they passed.
                 live.suggested
                     .retain(|p| !pieces.chunks().is_piece_have(*p));
                 // A queued piece whose every missing block is asked of the
@@ -115,7 +114,7 @@ impl PeerHandler {
                             peer_has_piece: |p| {
                                 bf.get(p.get() as usize).map(|v| *v) == Some(true)
                                     && self.state.metadata.can_verify(p)
-                                    && (!choked || allowed_fast.contains(&p))
+                                    && (!choked || allowed_fast.contains(p))
                                     && !asked_whole.contains(&p)
                                     && (!live.refuses(p) || retried == Some(p))
                             },
@@ -737,7 +736,7 @@ impl PeerHandler {
             let request_window = self.lock_flow_control("wait_to_request").request_window;
             let slot = self.live(|live| {
                 (
-                    !live.choked_by_peer || live.allowed_fast_from_peer.contains(&piece),
+                    !live.choked_by_peer || live.allowed_fast_from_peer.contains(piece),
                     live.can_hold_another_request(request_window),
                 )
             });
@@ -767,11 +766,11 @@ impl PeerHandler {
     /// chokes us, the pieces it lets us fetch while it does, whether a
     /// request to it is outstanding, which keeps the end game from it, and
     /// the pieces it refuses.
-    fn request_side(&self) -> Option<(bool, usize, bool, (usize, bool))> {
+    fn request_side(&self) -> Option<(bool, u64, bool, (usize, bool))> {
         self.live(|live| {
             (
                 live.choked_by_peer,
-                live.allowed_fast_from_peer.len(),
+                live.allowed_fast_from_peer.changes(),
                 live.requested_inflight_count() == 0,
                 live.refusals(),
             )

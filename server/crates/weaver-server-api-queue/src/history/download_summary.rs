@@ -122,6 +122,7 @@ pub enum ArchiveGiveUpReason {
     TooLarge,
     OverMachine,
     Packed,
+    TooMany,
     /// A reason a later version stored.
     Unknown,
 }
@@ -147,6 +148,7 @@ impl From<&StoredWord<GiveUpReason>> for ArchiveGiveUpReason {
             StoredWord::Known(GiveUpReason::TooLarge) => Self::TooLarge,
             StoredWord::Known(GiveUpReason::OverMachine) => Self::OverMachine,
             StoredWord::Known(GiveUpReason::Packed) => Self::Packed,
+            StoredWord::Known(GiveUpReason::TooMany) => Self::TooMany,
             StoredWord::Unknown(_) => Self::Unknown,
         }
     }

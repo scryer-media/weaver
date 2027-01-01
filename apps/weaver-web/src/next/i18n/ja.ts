@@ -257,6 +257,7 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.submitOne": "ダウンロードを追加",
   "next.addNzb.submitMany": "{{count}} 件のダウンロードを追加",
   "next.addNzb.unsupportedFile": "対応していないファイル拡張子です。",
+  "next.addNzb.tooManyWaiting": "追加待ちのファイルが多すぎます。",
   "next.addNzb.dropZone":
     "NZB または Torrent ファイルをここにドロップするか、クリックして選択",
   "next.addNzb.dropZoneNzb":
@@ -456,6 +457,7 @@ export const nextJa: LocaleDictionary = {
   "next.download.reason.unfound": "ボリュームが不足",
   "next.download.reason.scattered": "ボリュームが別々のフォルダーにある",
   "next.download.reason.packed": "アーカイブのまま配置",
+  "next.download.reason.too_many": "ファイル数が多すぎる",
   "next.completed.outcome": "結果",
   "next.completed.done": "完了時刻",
   "next.completed.freeOn": "{{volume}} の空き {{size}}",

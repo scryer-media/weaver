@@ -257,6 +257,7 @@ export const nextTr: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "NZB dosyalarını buraya bırakın ya da seçmek için tıklayın",
   "next.addNzb.unsupportedFile": "Desteklenmeyen dosya uzantısı.",
+  "next.addNzb.tooManyWaiting": "Eklenmeyi bekleyen çok fazla dosya var.",
   "next.addNzb.status.queued": "kuyrukta",
   "next.addNzb.status.staging": "hazırlanıyor",
   "next.addNzb.status.staged": "hazır",
@@ -455,6 +456,7 @@ export const nextTr: LocaleDictionary = {
   "next.download.reason.unfound": "Birim eksik",
   "next.download.reason.scattered": "Birimler farklı klasörlerde",
   "next.download.reason.packed": "Arşiv olarak teslim edildi",
+  "next.download.reason.too_many": "Çok fazla dosya içeriyor",
   "next.completed.outcome": "Sonuç",
   "next.completed.done": "Bitiş",
   "next.completed.freeOn": "{{volume}} üzerinde {{size}} boş",

@@ -80,6 +80,10 @@ enum WhyMirror {
         memory: u64,
     },
     Packed,
+    TooMany {
+        entries: u64,
+        limit: u64,
+    },
 }
 through!(Why, WhyMirror);
 

@@ -48,7 +48,7 @@ use super::smart_ban::{SentBlock, SmartBan};
 use crate::session_stats::incoming::{Already, Held};
 
 use super::peer::{
-    ConnectionNo, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx,
+    ConnectionNo, Counted, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx,
     listen_address, stats::atomic::PeerCountersAtomic,
 };
 
@@ -2737,7 +2737,7 @@ impl PeerStates {
                 self.i2p_listed.lock().insert(addr);
             }
             self.pex_changed();
-            self.availability.add(&live.bitfield);
+            self.availability.add(&live.bitfield, live.counted);
             self.went_live.notify_one();
             #[cfg(test)]
             self.live_changed.notify_waiters();
@@ -2764,7 +2764,7 @@ impl PeerStates {
             self.live.lock().swap_remove(&addr);
             self.i2p_listed.lock().swap_remove(&addr);
             self.pex_changed();
-            self.availability.remove(&live.bitfield);
+            self.availability.remove(&live.bitfield, live.counted);
             let mut ids = self.peer_ids.lock();
             if ids.get(&live.peer_id()) == Some(&addr) {
                 ids.remove(&live.peer_id());
@@ -2813,11 +2813,30 @@ impl PeerStates {
     /// pieces leave the availability before the new ones join it.
     pub fn update_bitfield(&self, handle: PeerHandle, bitfield: BF) -> Option<()> {
         self.with_live_mut(handle, "update_bitfield", |live| {
-            self.availability.remove(&live.bitfield);
-            self.availability.add(&bitfield);
+            self.availability.remove(&live.bitfield, live.counted);
+            live.held = bitfield.count_ones();
             live.bitfield = bitfield;
+            live.counted = match live.has_full_torrent(self.total_pieces as usize) {
+                true => Counted::Whole,
+                false => Counted::Pieces,
+            };
+            self.availability.add(&live.bitfield, live.counted);
             live.forget_refusals();
             self.update_seeder_flag(live);
+        })
+    }
+
+    /// Whether a peer that says it has every piece, or none, already stands
+    /// so: only what it refused is forgotten then, as with any bitfield.
+    pub(crate) fn says_again(&self, handle: PeerHandle, all: bool) -> Option<bool> {
+        let total = self.total_pieces as usize;
+        self.with_live_mut(handle, "says_again", |live| {
+            let again =
+                live.bitfield.len() >= total && live.held == if all { total } else { 0 };
+            if again {
+                live.forget_refusals();
+            }
+            again
         })
     }
 
@@ -2834,10 +2853,16 @@ impl PeerStates {
                     Have::Known
                 };
             }
+            live.held += 1;
             let seeder = live.seeder;
             self.update_seeder_flag(live);
+            // Once whole, a peer that had lost a piece stays counted by them.
+            let whole = live.seeder && live.counted == Counted::Pieces;
+            if whole {
+                live.counted = Counted::Whole;
+            }
             self.availability
-                .peer_has(piece.get_usize(), live.seeder.then_some(&*live.bitfield));
+                .peer_has(piece.get_usize(), whole.then_some(&*live.bitfield));
             if live.seeder != seeder {
                 Have::Completed
             } else {
@@ -2855,10 +2880,14 @@ impl PeerStates {
             if !live.bitfield.replace(piece.get_usize(), false) {
                 return;
             }
-            let seeder = live.seeder;
+            live.held = live.held.saturating_sub(1);
             self.update_seeder_flag(live);
+            let was_whole = live.counted == Counted::Whole;
+            if was_whole {
+                live.counted = Counted::Broken;
+            }
             self.availability
-                .peer_lost(piece.get_usize(), seeder.then_some(&*live.bitfield));
+                .peer_lost(piece.get_usize(), was_whole.then_some(&*live.bitfield));
         })
     }
 

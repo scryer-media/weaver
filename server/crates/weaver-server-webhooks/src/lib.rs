@@ -26,7 +26,7 @@ pub use refusal::{
     WebhookRefusal, WebhookRefusalCode,
 };
 pub use service::{
-    PreparedWebhook, Preview, RouteChoice, TestResult, WebhookService, new_signing_secret,
+    PreparedWebhook, Preview, RouteChoice, Saved, TestResult, WebhookService, new_signing_secret,
 };
 pub use store::webhook_identities;
 pub use weaver_server_postproc::post_processing::deliveries::{

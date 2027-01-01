@@ -403,6 +403,7 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
         Budget {
             memory_bytes: Some(balanced_repair),
             window_bytes: None,
+            entries: None,
             window_reserved: false,
             threads: 6,
             pool: None,
@@ -422,6 +423,7 @@ async fn the_efficient_profile_holds_a_repair_to_its_cap() {
         Budget {
             memory_bytes: Some(128 * 1024 * 1024),
             window_bytes: None,
+            entries: None,
             window_reserved: false,
             threads: 4,
             pool: None,

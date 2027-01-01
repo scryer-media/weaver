@@ -260,6 +260,7 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Přetáhněte sem soubory NZB, nebo klikněte a vyberte",
   "next.addNzb.unsupportedFile": "Nepodporovaná přípona souboru.",
+  "next.addNzb.tooManyWaiting": "Na přidání už čeká příliš mnoho souborů.",
   "next.addNzb.status.queued": "ve frontě",
   "next.addNzb.status.staging": "připravuje se",
   "next.addNzb.status.staged": "připraveno",
@@ -469,6 +470,7 @@ export const nextCs: LocaleDictionary = {
   "next.download.reason.unfound": "Chybí svazek",
   "next.download.reason.scattered": "Svazky v různých složkách",
   "next.download.reason.packed": "Doručeno jako archiv",
+  "next.download.reason.too_many": "Obsahuje příliš mnoho souborů",
   "next.completed.outcome": "Výsledek",
   "next.completed.done": "Hotovo",
   "next.completed.freeOn": "{{size}} volno na {{volume}}",

@@ -21,10 +21,13 @@ use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
 use weaver_server_core::ingest::{decode_persisted_nzb_bytes, original_release_title};
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::jobs::model::Protocol;
+use weaver_server_core::pipeline::queue::destination_roots;
 use weaver_server_core::security::RuntimeSecurityConfig;
+use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::torrents::file_paths::path_hash;
 use weaver_server_core::torrents::persistence::TorrentsPersistenceTorrentHistoryListsInternalQueries;
 use weaver_server_core::torrents::service::{ActionError, TorrentService};
+use weaver_server_disk::operations::disk::beneath::{self, BeneathError};
 use weaver_server_disk::operations::disk::{StorageCapacity, Unanswered};
 use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode};
 
@@ -292,6 +295,7 @@ pub(super) async fn job_output_file_download_get_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
     state: Option<Extension<SharedPipelineState>>,
+    config: Option<Extension<SharedConfig>>,
     Extension(JobTorrents(torrents)): Extension<JobTorrents>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     caller: Caller,
@@ -301,6 +305,7 @@ pub(super) async fn job_output_file_download_get_handler(
         job_id,
         handle,
         state,
+        config,
         torrents,
         request_auth,
         caller,
@@ -313,6 +318,7 @@ pub(super) async fn job_output_file_download_handler(
     Path(job_id): Path<u64>,
     Extension(handle): Extension<SchedulerHandle>,
     state: Option<Extension<SharedPipelineState>>,
+    config: Option<Extension<SharedConfig>>,
     Extension(JobTorrents(torrents)): Extension<JobTorrents>,
     Extension(request_auth): Extension<super::RequestAuthContext>,
     caller: Caller,
@@ -322,6 +328,7 @@ pub(super) async fn job_output_file_download_handler(
         job_id,
         handle,
         state,
+        config,
         torrents,
         request_auth,
         caller,
@@ -330,10 +337,15 @@ pub(super) async fn job_output_file_download_handler(
     .await
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "what the two handlers extract, handed on"
+)]
 async fn job_output_file_download(
     job_id: u64,
     handle: SchedulerHandle,
     state: Option<Extension<SharedPipelineState>>,
+    config: Option<Extension<SharedConfig>>,
     torrents: Option<TorrentService>,
     request_auth: super::RequestAuthContext,
     caller: Caller,
@@ -367,7 +379,17 @@ async fn job_output_file_download(
         )
         .await?
         .ok_or(StatusCode::NOT_FOUND)?;
-        send_output_file(storage.as_deref(), output, requested).await
+        let roots = match &config {
+            Some(Extension(config)) => {
+                let config = config.read().await;
+                destination_roots(
+                    &Location::from_text(&config.complete_dir()),
+                    &config.categories,
+                )
+            }
+            None => Vec::new(),
+        };
+        send_output_file(storage.as_deref(), output, roots, requested).await
     };
     sent.await.unwrap_or_else(IntoResponse::into_response)
 }
@@ -527,9 +549,15 @@ impl IntoResponse for Unsent {
 
 // The output file a request names, found in its job's folder and opened, and
 // its length. A torrent's file is held to its folder as any output file is.
+//
+// The bytes come from the job's own folder, held open with no link followed
+// from the one of `roots` it is in, and the file is opened from there the
+// same way: a folder or a file replaced by a link since, or between the
+// checks here and the open, is not read through.
 fn open_output_file(
     disk: &Disk,
     output: &JobOutput,
+    roots: &[Location],
     requested_path: &str,
 ) -> Result<(Location, DiskFile, u64), StatusCode> {
     let (output_dir, requested_path) = match output {
@@ -576,13 +604,30 @@ fn open_output_file(
         return Err(StatusCode::NOT_FOUND);
     }
 
-    let stat = disk.stat_blocking(&canonical_candidate).map_err(status)?;
-    if !stat.is_plain_file() {
+    let Some(name) = canonical_candidate.strip_prefix(&canonical_output_dir) else {
+        return Err(StatusCode::NOT_FOUND);
+    };
+    let held = match output {
+        JobOutput::Folder(dir) => beneath::recorded_folder(roots, dir),
+        // The folder the torrent's store reads the file under.
+        JobOutput::TorrentFile { root, .. } => disk.folder_blocking(root).map_err(Into::into),
+    }
+    .map_err(|refused| match refused {
+        BeneathError::Outside { .. } | BeneathError::NotUnder { .. } => StatusCode::NOT_FOUND,
+        BeneathError::Io(error) => io_status(error),
+    })?;
+    let file = held.open_under(&name).map_err(|error| {
+        // A link put there since is refused, and is no file of the job's.
+        match disk.stat_entry_blocking(&canonical_candidate) {
+            Ok(found) if found.is_plain_file() => status(error),
+            Ok(_) | Err(_) => StatusCode::NOT_FOUND,
+        }
+    })?;
+    let found = file.stat().map_err(status)?;
+    if !found.is_plain_file() {
         return Err(StatusCode::NOT_FOUND);
     }
-
-    let (file, length) = open_sized(disk, &canonical_candidate).map_err(status)?;
-    Ok((canonical_candidate, file, length))
+    Ok((canonical_candidate, file, found.len))
 }
 
 // The file at `at`, open to be read, and its length.
@@ -595,6 +640,7 @@ fn open_sized(disk: &Disk, at: &Location) -> store::Result<(DiskFile, u64)> {
 async fn send_output_file(
     storage: Option<&StorageCapacity>,
     output: JobOutput,
+    roots: Vec<Location>,
     requested_path: &str,
 ) -> Result<Response, Unsent> {
     let requested_path = requested_path.trim().to_string();
@@ -605,7 +651,7 @@ async fn send_output_file(
         JobOutput::Folder(dir) | JobOutput::TorrentFile { root: dir, .. } => dir.clone(),
     };
     let (at, file, length) = StorageCapacity::request_read(storage, folder, move || {
-        open_output_file(Disk::local(), &output, &requested_path)
+        open_output_file(Disk::local(), &output, &roots, &requested_path)
     })
     .await
     .map_err(Unsent::Unanswered)??;

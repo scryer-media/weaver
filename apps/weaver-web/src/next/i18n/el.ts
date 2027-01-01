@@ -258,6 +258,8 @@ export const nextEl: LocaleDictionary = {
     "Αφήστε εδώ αρχεία NZB ή torrent ή κάντε κλικ για επιλογή",
   "next.addNzb.dropZoneNzb": "Αφήστε εδώ αρχεία NZB ή κάντε κλικ για επιλογή",
   "next.addNzb.unsupportedFile": "Μη υποστηριζόμενη επέκταση αρχείου.",
+  "next.addNzb.tooManyWaiting":
+    "Πάρα πολλά αρχεία περιμένουν ήδη να προστεθούν.",
   "next.addNzb.status.queued": "σε ουρά",
   "next.addNzb.status.staging": "προετοιμασία",
   "next.addNzb.status.staged": "έτοιμο",
@@ -461,6 +463,7 @@ export const nextEl: LocaleDictionary = {
   "next.download.reason.unfound": "Λείπει τόμος",
   "next.download.reason.scattered": "Τόμοι σε διαφορετικούς φακέλους",
   "next.download.reason.packed": "Παραδόθηκε ως αρχείο συμπίεσης",
+  "next.download.reason.too_many": "Περιέχει πάρα πολλά αρχεία",
   "next.completed.outcome": "Αποτέλεσμα",
   "next.completed.done": "Ολοκλήρωση",
   "next.completed.freeOn": "{{volume}}: {{size}} ελεύθερα",

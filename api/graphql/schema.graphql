@@ -362,6 +362,7 @@ enum ArchiveGiveUpReason {
 	TOO_LARGE
 	OVER_MACHINE
 	PACKED
+	TOO_MANY
 	"""
 	A reason a later version stored.
 	"""

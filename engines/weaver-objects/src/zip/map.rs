@@ -78,13 +78,20 @@ pub(super) struct Map {
     // walked and then found in it.
     pub(super) checked: bool,
     pub(super) descriptor: Option<super::walk::Descriptor>,
-    // The positions, in order, of the first `filed` entries that were made
-    // with a cipher. Entries are only pushed, and an entry is never given
-    // a cipher later: a cipher is taken out only within a call that puts
-    // it back, or moved onto an entry that holds one. So no entry outside
-    // this list has keys to open. Built again after a restore.
+    // The positions of the entries whose keys are to be looked at, of the
+    // first `filed` entries: each one made with a cipher, and again
+    // whenever something its keys rest on moves: where its data starts,
+    // its cipher's header as it is kept, what its member has said, or the
+    // keys themselves. Entries are only pushed, and an entry is never given
+    // a cipher later: a cipher is taken out only within a call that puts it
+    // back, or moved onto an entry that holds one. Built again after a
+    // restore.
     #[serde(skip)]
-    pub(super) sealed: Vec<usize>,
+    pub(super) to_open: std::collections::BTreeSet<usize>,
+    // The ones looked at that no candidate opens: another candidate has
+    // them looked at again.
+    #[serde(skip)]
+    pub(super) locked: std::collections::BTreeSet<usize>,
     #[serde(skip)]
     pub(super) filed: usize,
     // The positions of entries still waiting for their local header, of
@@ -99,15 +106,39 @@ pub(super) struct Map {
 }
 
 impl Map {
-    // File the entries pushed since the last call, so `sealed` lists every
-    // entry made with a cipher.
-    pub(super) fn file_sealed(&mut self) {
+    // The entries whose keys are to be looked at now, in order: those
+    // pushed with a cipher since the last call, and those asked for again.
+    pub(super) fn take_to_open(&mut self) -> std::collections::BTreeSet<usize> {
         for (index, entry) in self.entries.iter().enumerate().skip(self.filed) {
             if entry.cipher.is_some() {
-                self.sealed.push(index);
+                self.to_open.insert(index);
             }
         }
         self.filed = self.entries.len();
+        std::mem::take(&mut self.to_open)
+    }
+
+    // What is kept changed inside `range`: the keys of each entry whose
+    // cipher's header it meets are looked at again. That header lies in the
+    // entry's own stretch, so only entries whose stretch meets the range
+    // are passed over.
+    pub(super) fn reopen(&mut self, range: ByteRange) {
+        let first = self
+            .entries
+            .partition_point(|entry| entry.header <= range.start)
+            .saturating_sub(1);
+        for (index, entry) in self.entries.iter().enumerate().skip(first) {
+            if entry.header >= range.end {
+                break;
+            }
+            let met = entry.data.is_some_and(|data| {
+                let header = ByteRange::new(data.saturating_sub(super::crypto::HEADER), data);
+                header.intersect(range).is_some()
+            });
+            if met && entry.cipher.is_some() {
+                self.to_open.insert(index);
+            }
+        }
     }
 
     // File the entries pushed since the last call that wait for their

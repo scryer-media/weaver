@@ -5581,7 +5581,7 @@ impl Tree {
         for emit in emits.drain(..) {
             placed |= matches!(emit, Emit::Member { .. } | Emit::Bytes { .. });
             match emit {
-                Emit::Pending => {}
+                Emit::Pending | Emit::Passed { .. } => {}
                 Emit::Member {
                     member,
                     name,

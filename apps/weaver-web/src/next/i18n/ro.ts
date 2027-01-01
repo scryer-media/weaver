@@ -265,6 +265,8 @@ export const nextRo: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Plasați aici fișiere NZB sau faceți clic pentru a alege",
   "next.addNzb.unsupportedFile": "Extensie de fișier neacceptată.",
+  "next.addNzb.tooManyWaiting":
+    "Prea multe fișiere așteaptă deja să fie adăugate.",
   "next.addNzb.status.queued": "în coadă",
   "next.addNzb.status.staging": "pregătire",
   "next.addNzb.status.staged": "pregătit",
@@ -481,6 +483,7 @@ export const nextRo: LocaleDictionary = {
   "next.download.reason.unfound": "Volum lipsă",
   "next.download.reason.scattered": "Volume în dosare diferite",
   "next.download.reason.packed": "Livrat ca arhivă",
+  "next.download.reason.too_many": "Conține prea multe fișiere",
   "next.completed.outcome": "Rezultat",
   "next.completed.done": "Gata",
   "next.completed.freeOn": "{{size}} liber pe {{volume}}",

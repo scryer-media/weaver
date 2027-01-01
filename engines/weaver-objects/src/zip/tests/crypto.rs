@@ -2436,3 +2436,138 @@ fn no_trouble_but_retract(owner: &Owner) {
         );
     }
 }
+
+// Every file a stored ZipCrypto entry whose local header says its sizes.
+fn encrypted_entries(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut archive = Vec::new();
+    let mut directory = Vec::new();
+    for (name, plain) in files {
+        let at = archive.len() as u32;
+        // From the version needed to the lengths of the name and the extra
+        // field, which both records say alike.
+        let mut shared = Vec::new();
+        for value in [20u16, 1, 0, 0, 0x21] {
+            shared.extend(value.to_le_bytes());
+        }
+        let length = plain.len() as u32;
+        for value in [crate::grid::crc32(plain), length + 12, length] {
+            shared.extend(value.to_le_bytes());
+        }
+        shared.extend((name.len() as u16).to_le_bytes());
+        shared.extend(0u16.to_le_bytes());
+        archive.extend(0x0403_4b50u32.to_le_bytes());
+        archive.extend(&shared);
+        archive.extend(name.as_bytes());
+        archive.extend(super::super::crypto::encrypt_fixture(PASSWORD, plain));
+        directory.extend(0x0201_4b50u32.to_le_bytes());
+        directory.extend(20u16.to_le_bytes());
+        directory.extend(&shared);
+        directory.extend([0; 10]);
+        directory.extend(at.to_le_bytes());
+        directory.extend(name.as_bytes());
+    }
+    let start = archive.len() as u32;
+    archive.extend(&directory);
+    archive.extend(0x0605_4b50u32.to_le_bytes());
+    archive.extend([0; 4]);
+    for _ in 0..2 {
+        archive.extend((files.len() as u16).to_le_bytes());
+    }
+    archive.extend((directory.len() as u32).to_le_bytes());
+    archive.extend(start.to_le_bytes());
+    archive.extend(0u16.to_le_bytes());
+    // The independent library reader checks the fixture.
+    let mut reader = ::zip::ZipArchive::new(Cursor::new(&archive)).unwrap();
+    let last = files.len() - 1;
+    let mut decoded = Vec::new();
+    std::io::Read::read_to_end(
+        &mut reader.by_index_decrypt(last, PASSWORD.as_bytes()).unwrap(),
+        &mut decoded,
+    )
+    .unwrap();
+    assert!(decoded == files[last].1);
+    drop(reader);
+    archive
+}
+
+// The walk an encrypted front starts, with its keys at hand and without: a
+// round looks at the keys of the entries it brings something for, and holds
+// against what is kept only what the round before it wanted.
+#[test]
+fn walked_encrypted_entries_in_one_delivery_cost_their_own_bytes() {
+    // Enough that the directory starts ahead of the window the end record
+    // is looked for in at both sizes, and is wanted on its own.
+    const SMALL: usize = 2_000;
+    for password in [true, false] {
+        let walked = |count: usize| {
+            let files = small_files(count);
+            let archive = encrypted_entries(&files);
+            let length = archive.len() as u64;
+            let mut owner = Owner::alone(Zip::new(), archive);
+            owner.pull = Pull::Moved(0);
+            if password {
+                offer(&mut owner, PASSWORD);
+            }
+            let before = super::super::looked::counts();
+            let compared = crate::kept::compared::count();
+            owner.arrive(0, ByteRange::new(0, length));
+            let compared = crate::kept::compared::count() - compared;
+            let looked = super::super::looked::counts().since(before);
+            assert!(owner.object.walking);
+            assert_eq!(owner.members.len(), count);
+            assert_eq!(owner.said.contains(&Emit::NeedsPassword), !password);
+            assert!(looked.spanned < 8 * length, "{looked:?} of {length}");
+            assert!(compared < 8 * length, "{compared} of {length}");
+            assert!(looked.rechecked <= 4 * count as u64, "{looked:?}");
+            assert!(looked.opened <= 4 * count as u64, "{looked:?}");
+            assert!(looked.searched < 8, "{looked:?}");
+            if password {
+                owner.close(0);
+                no_handoff(&owner);
+                assert!(owner.members.values().all(|got| got.closed));
+            }
+            (looked, compared)
+        };
+        let (small, large) = (walked(SMALL), walked(2 * SMALL));
+        no_faster_than_members(small.0.spanned, large.0.spanned);
+        no_faster_than_members(small.0.opened, large.0.opened);
+        no_faster_than_members(small.1, large.1);
+    }
+}
+
+// Walked from the front in one delivery and in many, read from its
+// directory, and given its password before its bytes or after them: the
+// same members, in the same order, of the same bytes.
+#[test]
+fn an_encrypted_zip_walked_or_read_from_its_directory_is_the_same() {
+    let files = small_files(60);
+    let archive = encrypted_entries(&files);
+    let wanted: Vec<Ended> = files
+        .iter()
+        .map(|(name, bytes)| (name.clone(), Some(bytes.len() as u64), bytes.clone(), true))
+        .collect();
+    for late in [false, true] {
+        let read = |mut owner: Owner, pull: Pull, frame: usize| {
+            owner.pull = pull;
+            if !late {
+                offer(&mut owner, PASSWORD);
+            }
+            owner.whole(frame);
+            if late {
+                assert!(owner.said.contains(&Emit::NeedsPassword));
+                offer(&mut owner, PASSWORD);
+            }
+            no_handoff(&owner);
+            ended(&owner, &archive)
+        };
+        let single = || Owner::single(Zip::new(), archive.clone());
+        assert!(read(single(), Pull::Moved(1), 4096) == wanted, "{late}");
+        for frame in [archive.len(), 4096, 101, 37] {
+            let alone = Owner::alone(Zip::new(), archive.clone());
+            assert!(
+                read(alone, Pull::Moved(0), frame) == wanted,
+                "{late} {frame}"
+            );
+        }
+    }
+}

@@ -270,6 +270,54 @@ fn a_seed_counts_once_and_a_dont_have_breaks_it_into_pieces() {
     assert_eq!(ranked(&peers), [1, 1, 2, 0, 1, 1, 1, 1]);
 }
 
+// A peer that names one piece as lost and had in turn: its pieces are counted
+// one by one once, when it stops being a seed, and every count stays right
+// through each turn and when it leaves.
+#[test]
+fn a_piece_lost_and_had_in_turn_counts_the_others_once() {
+    let peers = make_peer_states();
+    let total = u32::try_from(TOTAL_PIECES).unwrap();
+    let counted = || {
+        peers
+            .availability
+            .counted_whole
+            .load(std::sync::atomic::Ordering::Relaxed)
+    };
+    let (a, _rx_a) = add_live_peer(&peers, "127.0.0.1:1234");
+    let (b, _rx_b) = add_live_peer(&peers, "127.0.0.2:1235");
+    peers.update_bitfield(a.into(), full_bitfield()).unwrap();
+    peers.update_bitfield(b.into(), full_bitfield()).unwrap();
+    let before = counted();
+    for _ in 0..50 {
+        peers.peer_lost(a.into(), piece(total, 3)).unwrap();
+        assert_eq!(availability(&peers), [2, 2, 2, 1, 2, 2, 2, 2]);
+        assert_eq!(
+            peers.peer_has(a.into(), piece(total, 3)),
+            Some(Have::Completed)
+        );
+        assert_eq!(availability(&peers), [2; TOTAL_PIECES]);
+    }
+    assert_eq!(counted() - before, 1);
+    peers.drop_peer(a.into()).unwrap();
+    assert_eq!(availability(&peers), [1; TOTAL_PIECES]);
+}
+
+// A peer that says again that it has every piece, or none, changes nothing
+// and has nothing built for it.
+#[test]
+fn a_whole_claim_said_again_is_known() {
+    let peers = make_peer_states();
+    let (a, _rx_a) = add_live_peer(&peers, "127.0.0.1:1234");
+    assert_eq!(peers.says_again(a.into(), false), Some(false));
+    peers.update_bitfield(a.into(), empty_bitfield()).unwrap();
+    assert_eq!(peers.says_again(a.into(), false), Some(true));
+    assert_eq!(peers.says_again(a.into(), true), Some(false));
+    peers.update_bitfield(a.into(), full_bitfield()).unwrap();
+    assert_eq!(peers.says_again(a.into(), true), Some(true));
+    assert_eq!(peers.says_again(a.into(), false), Some(false));
+    assert_eq!(availability(&peers), [1; TOTAL_PIECES]);
+}
+
 #[test]
 fn a_second_bitfield_replaces_the_first() {
     let peers = make_peer_states();

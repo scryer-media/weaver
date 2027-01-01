@@ -256,6 +256,7 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Pudota NZB-tiedostot tähän tai valitse napsauttamalla",
   "next.addNzb.unsupportedFile": "Tiedostopäätettä ei tueta.",
+  "next.addNzb.tooManyWaiting": "Liian monta tiedostoa odottaa jo lisäämistä.",
   "next.addNzb.status.queued": "jonossa",
   "next.addNzb.status.staging": "valmistellaan",
   "next.addNzb.status.staged": "valmisteltu",
@@ -452,6 +453,7 @@ export const nextFi: LocaleDictionary = {
   "next.download.reason.unfound": "Arkiston osa puuttuu",
   "next.download.reason.scattered": "Arkiston osat eri kansioissa",
   "next.download.reason.packed": "Toimitettu arkistona",
+  "next.download.reason.too_many": "Sisältää liian monta tiedostoa",
   "next.completed.outcome": "Lopputulos",
   "next.completed.done": "Valmis",
   "next.completed.freeOn": "{{size}} vapaana (taltio {{volume}})",

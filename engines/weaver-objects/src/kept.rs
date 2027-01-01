@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
-use weaver_graph::{ByteRange, Coverage, Provenance};
+use weaver_graph::{ByteRange, Coverage, Provenance, Spans};
 
 // Bytes that arrived side by side, whatever order they came in. Room is left
 // before them once bytes come in front, as a `Vec` leaves it after.
@@ -84,7 +84,7 @@ impl Stretch {
 // touching: only what came is held, wherever in the range it landed.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Stretches {
-    by_start: BTreeMap<u64, Stretch>,
+    by_start: Spans<Stretch>,
 }
 
 impl Stretches {
@@ -92,7 +92,7 @@ impl Stretches {
     fn iter(&self) -> impl Iterator<Item = (u64, &[u8])> {
         self.by_start
             .iter()
-            .map(|(start, stretch)| (*start, stretch.bytes()))
+            .map(|(start, stretch)| (start, stretch.bytes()))
     }
 
     // The bytes in hand inside a range, each run of them by its start.
@@ -119,7 +119,7 @@ impl Stretches {
     // The bytes of a range that arrived side by side; `None` when some of it
     // is not in hand.
     pub(crate) fn slice(&self, range: ByteRange) -> Option<&[u8]> {
-        let (start, stretch) = self.by_start.range(..=range.start).next_back()?;
+        let (start, stretch) = self.by_start.last_to(range.start)?;
         let at = usize::try_from(range.start - start).ok()?;
         stretch
             .bytes()
@@ -130,12 +130,10 @@ impl Stretches {
     fn meeting(&self, range: ByteRange) -> impl Iterator<Item = (u64, &Stretch)> {
         let first = self
             .by_start
-            .range(..=range.start)
-            .next_back()
-            .map_or(range.start, |(start, _)| *start);
+            .last_to(range.start)
+            .map_or(range.start, |(start, _)| start);
         self.by_start
             .range(first..=range.end)
-            .map(|(start, stretch)| (*start, stretch))
             .filter(move |(start, stretch)| start + stretch.len() as u64 >= range.start)
     }
 
@@ -148,9 +146,9 @@ impl Stretches {
         }
         let range = ByteRange::at(at, bytes.len() as u64);
         // Bytes that carry the stretch before them on, and reach no other.
-        let next = self.by_start.range(at + 1..).next().map(|(at, _)| *at);
+        let next = self.by_start.range(at + 1..).next().map(|(at, _)| at);
         if next.is_none_or(|next| next > range.end)
-            && let Some((start, stretch)) = self.by_start.range_mut(..=at).next_back()
+            && let Some((start, stretch)) = self.by_start.last_to_mut(at)
             && start + stretch.len() as u64 == at
         {
             stretch.append(bytes);
@@ -160,7 +158,7 @@ impl Stretches {
         let mut meeting = meeting.into_iter();
         let first = meeting
             .next()
-            .and_then(|start| Some((start, self.by_start.remove(&start)?)));
+            .and_then(|start| Some((start, self.by_start.remove(start)?)));
         let Some((mut start, mut stretch)) = first else {
             self.by_start.insert(at, Stretch::of(bytes));
             return;
@@ -181,7 +179,7 @@ impl Stretches {
         stretch.bytes[from..from + over.len()].copy_from_slice(over);
         stretch.append(after);
         for next in meeting {
-            let Some(mut beyond) = self.by_start.remove(&next) else {
+            let Some(mut beyond) = self.by_start.remove(next) else {
                 continue;
             };
             let end = start + stretch.len() as u64;
@@ -191,6 +189,28 @@ impl Stretches {
         self.by_start.insert(start, stretch);
     }
 
+    // The bytes in hand from `at` on, side by side, and none of what lies
+    // before them any more: a reader that reached `at` has no more use for it.
+    // `None` when the byte at `at` is not in hand.
+    pub(crate) fn take_from(&mut self, at: u64) -> Option<Vec<u8>> {
+        loop {
+            let first = self.by_start.range(..=at).next().map(|(start, _)| start);
+            let Some((start, stretch)) =
+                first.and_then(|start| Some((start, self.by_start.remove(start)?)))
+            else {
+                break;
+            };
+            let reached = usize::try_from(at - start)
+                .ok()
+                .and_then(|from| stretch.bytes().get(from..))
+                .filter(|bytes| !bytes.is_empty());
+            if let Some(bytes) = reached {
+                return Some(bytes.to_vec());
+            }
+        }
+        None
+    }
+
     // Everything other stretches, apart from these, hold.
     fn take_in(&mut self, other: Self) {
         for (start, stretch) in other.by_start {
@@ -198,11 +218,11 @@ impl Stretches {
                 .by_start
                 .range(..start)
                 .next_back()
-                .filter(|(at, before)| *at + before.len() as u64 == start)
-                .map(|(at, _)| *at);
+                .filter(|(at, before)| at + before.len() as u64 == start)
+                .map(|(at, _)| at);
             let mut joined = (start, stretch);
             if let Some(at) = before
-                && let Some(before) = self.by_start.remove(&at)
+                && let Some(before) = self.by_start.remove(at)
             {
                 joined = (at, before.join(joined.1));
             }
@@ -220,7 +240,7 @@ struct Piece {
     coverage: Coverage,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize)]
+#[derive(Clone, Debug, Default, Deserialize)]
 #[serde(from = "Stored")]
 pub(crate) struct Kept {
     // Disjoint, keyed by start.
@@ -228,9 +248,23 @@ pub(crate) struct Kept {
     // Bumped whenever a range is wanted, so a delivery absorbed before its
     // range was wanted is absorbed again.
     generation: u64,
+    // Every part wanted since the last absorb, and whatever lies between
+    // them: what of a delivery already absorbed is worth absorbing again.
+    fresh: Option<ByteRange>,
     // Restored from pieces no `Kept` writes.
     torn: bool,
 }
+
+// What is kept, and not what a delivery in hand has still to be held to.
+impl PartialEq for Kept {
+    fn eq(&self, other: &Self) -> bool {
+        self.pieces == other.pieces
+            && self.generation == other.generation
+            && self.torn == other.torn
+    }
+}
+
+impl Eq for Kept {}
 
 // A piece as facts carry it: its range, its bytes from the range's start,
 // and how they arrived. One whose bytes have a hole is written as several
@@ -276,6 +310,7 @@ impl From<Stored> for Kept {
         let mut kept = Self {
             pieces: BTreeMap::new(),
             generation: stored.generation,
+            fresh: None,
             torn: false,
         };
         let mut last: Option<Piece> = None;
@@ -337,6 +372,24 @@ pub(crate) mod collected {
     }
 }
 
+// How many kept bytes this thread held deliveries against, for a test.
+#[cfg(test)]
+pub(crate) mod compared {
+    use std::cell::Cell;
+
+    thread_local! {
+        static COMPARED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn add(bytes: u64) {
+        COMPARED.with(|count| count.set(count.get() + bytes));
+    }
+
+    pub(crate) fn count() -> u64 {
+        COMPARED.with(Cell::get)
+    }
+}
+
 impl Piece {
     fn new(range: ByteRange) -> Self {
         Self {
@@ -383,7 +436,7 @@ impl Piece {
                 let bytes = self
                     .stretches
                     .by_start
-                    .get(&start)
+                    .get(start)
                     .map_or(&[][..], Stretch::bytes);
                 let written = Written {
                     range,
@@ -472,6 +525,15 @@ impl Kept {
             .fold((0, 0), |all, piece| (all.0 + piece.0, all.1 + piece.1))
     }
 
+    // How many pieces hold their bytes or how they arrived in a map.
+    #[cfg(test)]
+    pub(crate) fn mapped(&self) -> usize {
+        self.pieces
+            .values()
+            .filter(|piece| piece.stretches.by_start.mapped() || piece.coverage.mapped())
+            .count()
+    }
+
     pub(crate) fn want(&mut self, range: ByteRange) {
         if range.is_empty() {
             return;
@@ -488,8 +550,16 @@ impl Kept {
             .collect();
         touching.reverse();
         if let [start] = touching.as_slice()
-            && self.pieces[start].range.covers(range)
+            && let Some(piece) = self.pieces.get_mut(start)
+            && piece.range.start <= range.start
         {
+            let end = piece.range.end;
+            if range.end <= end {
+                return;
+            }
+            // One piece that only reaches further keeps what it holds.
+            piece.range.end = range.end;
+            self.wanted(ByteRange::new(end, range.end));
             return;
         }
         let mut merged = range;
@@ -507,7 +577,19 @@ impl Kept {
             }
         }
         self.pieces.insert(merged.start, grown);
+        self.wanted(range);
+    }
+
+    fn wanted(&mut self, range: ByteRange) {
+        self.fresh = Some(self.fresh.map_or(range, |fresh| {
+            ByteRange::new(fresh.start.min(range.start), fresh.end.max(range.end))
+        }));
         self.generation += 1;
+    }
+
+    // What was wanted since the last absorb, as far as it lies in `range`.
+    pub(crate) fn wanted_in(&self, range: ByteRange) -> Option<ByteRange> {
+        self.fresh?.intersect(range)
     }
 
     // The wanted ranges inside `range`, clipped to it, in order.
@@ -566,6 +648,7 @@ impl Kept {
         bytes: &[u8],
         provenance: Provenance,
     ) -> Option<u64> {
+        self.fresh = None;
         let mut changed: Option<u64> = None;
         // The pieces meeting the range: those starting before its end, back
         // to the first that ends at or before its start.
@@ -580,6 +663,8 @@ impl Kept {
             };
             let from = &bytes
                 [(overlap.start - range.start) as usize..(overlap.end - range.start) as usize];
+            #[cfg(test)]
+            compared::add(overlap.len());
             // Bytes not in hand yet are not trusted either, so the first of
             // them is never missed.
             let trusted = first_untrusted(&piece.coverage, overlap, provenance);

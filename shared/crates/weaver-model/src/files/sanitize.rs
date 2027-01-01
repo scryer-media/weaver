@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 pub const DOWNLOAD_FILENAME_MAX_BYTES: usize = 240;
 
@@ -59,40 +59,58 @@ pub fn unique_download_filenames<'a, I>(names: I) -> Vec<String>
 where
     I: IntoIterator<Item = &'a str>,
 {
-    let mut occupied = HashSet::new();
+    let mut names_given = GivenNames::default();
     names
         .into_iter()
-        .map(|name| allocate_unique_download_filename(name, &mut occupied))
+        .map(|name| names_given.give(name))
         .collect()
 }
 
-pub fn allocate_unique_download_filename(
-    name: &str,
-    occupied_keys: &mut HashSet<String>,
-) -> String {
-    let sanitized = sanitize_download_filename(name);
-    let key = download_filename_collision_key(&sanitized);
-    if occupied_keys.insert(key) {
-        return sanitized;
-    }
+// The names given to the files before, and for each name given more than once
+// the number its next duplicate takes: no name is ever given back, so a
+// number found taken is never tried again.
+#[derive(Default)]
+struct GivenNames {
+    keys: HashSet<String>,
+    // By the first name of each run of numbers with as many digits, since
+    // only the digits decide how far a long name is cut to make room.
+    next: HashMap<String, usize>,
+    #[cfg(test)]
+    tried: usize,
+}
 
-    let mut duplicate = 1usize;
-    loop {
-        let candidate = duplicate_filename_candidate(&sanitized, duplicate);
-        let key = download_filename_collision_key(&candidate);
-        if occupied_keys.insert(key) {
-            return candidate;
+impl GivenNames {
+    fn give(&mut self, name: &str) -> String {
+        let sanitized = sanitize_download_filename(name);
+        if self
+            .keys
+            .insert(download_filename_collision_key(&sanitized))
+        {
+            return sanitized;
         }
-        duplicate += 1;
+        let mut first = 1usize;
+        loop {
+            let past = first.saturating_mul(10);
+            let run =
+                download_filename_collision_key(&duplicate_filename_candidate(&sanitized, first));
+            let next = self.next.entry(run).or_insert(first);
+            while *next < past {
+                #[cfg(test)]
+                {
+                    self.tried += 1;
+                }
+                let candidate = duplicate_filename_candidate(&sanitized, *next);
+                *next += 1;
+                if self
+                    .keys
+                    .insert(download_filename_collision_key(&candidate))
+                {
+                    return candidate;
+                }
+            }
+            first = past;
+        }
     }
-}
-
-pub fn reserve_download_filename(name: &str, occupied_keys: &mut HashSet<String>) {
-    occupied_keys.insert(download_filename_collision_key(name));
-}
-
-pub fn forget_reserved_download_filename(name: &str, occupied_keys: &mut HashSet<String>) {
-    occupied_keys.remove(&download_filename_collision_key(name));
 }
 
 pub fn download_filename_collision_key(name: &str) -> String {
@@ -239,4 +257,58 @@ fn sanitize_suffix_fragment(suffix: &str) -> String {
             }
         })
         .collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Every file of an NZB under one name, and every file under a long name
+    // that is cut to the same one as all the others: each duplicate takes the
+    // next number, and no number is tried again for the files after it.
+    #[test]
+    fn a_duplicate_tries_no_number_known_to_be_taken() {
+        const FILES: usize = 20_000;
+        for name in [(|_| "Show.rar".to_string()) as fn(usize) -> String, |at| {
+            let long = "a".repeat(DOWNLOAD_FILENAME_MAX_BYTES - 9);
+            format!("{long}{:05}.rar", at / 2)
+        }] {
+            let mut given = GivenNames::default();
+            let names: Vec<String> = (0..FILES).map(|at| given.give(&name(at))).collect();
+            let keys: HashSet<&String> = names.iter().collect();
+            assert_eq!(keys.len(), FILES);
+            assert!(given.tried <= 2 * FILES, "{} tried", given.tried);
+        }
+    }
+
+    // Names that already carry a duplicate's number, in any case, are stepped
+    // over, as are the numbers other files took.
+    #[test]
+    fn a_duplicate_steps_over_names_already_given() {
+        let mut given = GivenNames::default();
+        let names: Vec<String> = [
+            "show.Duplicate1.rar",
+            "Show.rar",
+            "show.rar",
+            "Show.duplicate3.rar",
+            "SHOW.rar",
+            "Show.rar",
+            "Show.duplicate1.rar",
+        ]
+        .into_iter()
+        .map(|name| given.give(name))
+        .collect();
+        assert_eq!(
+            names,
+            [
+                "show.Duplicate1.rar",
+                "Show.rar",
+                "show.duplicate2.rar",
+                "Show.duplicate3.rar",
+                "SHOW.duplicate4.rar",
+                "Show.duplicate5.rar",
+                "Show.duplicate1.duplicate1.rar",
+            ]
+        );
+    }
 }

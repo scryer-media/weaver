@@ -208,6 +208,7 @@ export type GiveUpReason =
   | "TOO_LARGE"
   | "OVER_MACHINE"
   | "PACKED"
+  | "TOO_MANY"
   | "UNKNOWN";
 
 const KIND_LABELS: Record<Exclude<DownloadKind, "UNKNOWN">, string> = {
@@ -260,6 +261,7 @@ const REASON_LABELS: Record<Exclude<GiveUpReason, "UNKNOWN">, string> = {
   UNFOUND: "next.download.reason.unfound",
   SCATTERED: "next.download.reason.scattered",
   PACKED: "next.download.reason.packed",
+  TOO_MANY: "next.download.reason.too_many",
 };
 
 export const downloadKindLabel = (t: Translate, kind: DownloadKind) =>

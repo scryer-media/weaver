@@ -151,7 +151,7 @@ impl ScanFault {
             Self::Transient(fault) => match fault {
                 TransientFault::NotFirstVolume => ScanReason::AwaitsFirstVolume,
                 TransientFault::Io(_)
-                | TransientFault::NoTempDir(_)
+                | TransientFault::Limits(_)
                 | TransientFault::NoParent
                 | TransientFault::SevenZip(_)
                 | TransientFault::Rar(_) => ScanReason::NotReadable,
@@ -176,13 +176,15 @@ impl ScanFault {
 fn permanent_reason(fault: &PermanentFault) -> ScanReason {
     match fault {
         PermanentFault::Rejected(MemberRejected::TooMany) => ScanReason::TooManyNzbs,
-        PermanentFault::Rejected(MemberRejected::TooLarge { .. })
+        PermanentFault::Rejected(
+            MemberRejected::TooLarge { .. } | MemberRejected::Expands { .. },
+        )
         | PermanentFault::RarMemberTooLarge { .. } => ScanReason::TooLarge,
         PermanentFault::UnsupportedInput(_)
         | PermanentFault::UnsupportedArchive(_)
         | PermanentFault::NoArchiveSet(_) => ScanReason::Unsupported,
         PermanentFault::NoNzbs => ScanReason::NoNzbs,
-        PermanentFault::AllRefused(_) => ScanReason::AllRefused,
+        PermanentFault::AllRefused(_) | PermanentFault::MoreRefused(_) => ScanReason::AllRefused,
         PermanentFault::Xz(_)
         | PermanentFault::Zstd(_)
         | PermanentFault::Decompress { .. }

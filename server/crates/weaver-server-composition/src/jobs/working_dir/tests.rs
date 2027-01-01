@@ -452,6 +452,35 @@ fn output_ownership_marker_is_bound_to_its_directory() {
     assert!(!is_weaver_owned_output_dir(&Location::local(&copied)));
 }
 
+// What is removed is the folder the marker was read in: another folder, or a
+// link to one, put at its path after the proof keeps everything it holds.
+#[cfg(unix)]
+#[test]
+fn a_folder_put_in_place_of_a_proven_output_folder_is_not_removed() {
+    for by_link in [false, true] {
+        let temp = tempfile::tempdir().unwrap();
+        let (owned, moved) = (temp.path().join("owned"), temp.path().join("moved"));
+        let foreign = temp.path().join("foreign");
+        std::fs::create_dir_all(owned.join("sub")).unwrap();
+        std::fs::write(owned.join("sub/a.bin"), b"ours").unwrap();
+        std::fs::create_dir(&foreign).unwrap();
+        std::fs::write(foreign.join("kept"), b"theirs").unwrap();
+        mark_weaver_owned_output_dir(&Location::local(&owned), JobId(7)).unwrap();
+        let held = HeldOutputDir::open(&Location::local(&owned)).unwrap();
+
+        std::fs::rename(&owned, &moved).unwrap();
+        if by_link {
+            std::os::unix::fs::symlink(&foreign, &owned).unwrap();
+        } else {
+            std::fs::rename(&foreign, &owned).unwrap();
+        }
+        assert!(held.remove().is_err());
+        assert_eq!(std::fs::read(owned.join("kept")).unwrap(), b"theirs");
+        assert_eq!(std::fs::read_dir(&moved).unwrap().count(), 0);
+        assert!(HeldOutputDir::open(&Location::local(&owned)).is_none());
+    }
+}
+
 #[test]
 fn a_marker_names_its_job_and_a_legacy_one_names_none() {
     let temp = tempfile::tempdir().unwrap();

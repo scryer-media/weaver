@@ -423,8 +423,8 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             toast(R.string.incoming_unsupported)
             return
         }
-        background.execute {
-            val outcome = Incoming.read(this, sources)
+        val reading = app.inboundReads.submit {
+            val outcome = Incoming.read(app, sources)
             main.post {
                 when {
                     outcome.tooLarge -> toast(R.string.incoming_too_large)
@@ -432,11 +432,15 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
                     outcome.refused > 0 -> toast(R.string.incoming_unsupported)
                 }
                 if (outcome.items.isEmpty()) return@post
-                model.queueOpen(outcome.items)
+                if (!model.queueOpen(outcome.items)) {
+                    toast(R.string.incoming_full)
+                    return@post
+                }
                 if (!model.state.running) start()
                 flushPending()
             }
         }
+        if (!reading) toast(R.string.incoming_full)
     }
 
     private fun flushPending() {

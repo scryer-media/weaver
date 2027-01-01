@@ -1554,6 +1554,7 @@ impl Par3 {
                     weaver_graph::Budget {
                         memory_bytes,
                         window_bytes: budget.window_bytes,
+                        entries: budget.entries,
                         window_reserved: budget.window_reserved,
                         threads: budget.threads,
                         pool: budget.pool.clone(),

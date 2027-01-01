@@ -112,6 +112,7 @@ async fn origin() -> (SocketAddr, Requests, tokio::task::JoinHandle<()>) {
             match uri.path() {
                 "/to-second" => found("http://second.test/final"),
                 "/to-private" => found("http://127.0.0.1/private"),
+                "/to-local" => found("http://router.lan/private"),
                 "/cdn-cgi/trace" => "fl=1\nh=lookup.test\nip=198.51.100.7\nts=1\n".into_response(),
                 _ => "fetched".into_response(),
             }
@@ -250,6 +251,36 @@ async fn a_redirect_to_a_private_address_is_refused_before_it_is_dialed() {
         .unwrap();
     assert_eq!(read_body(response, 1024).await.unwrap(), b"fetched");
     assert_eq!(path.dials().last().unwrap().0, "127.0.0.1");
+    task.abort();
+}
+
+// A name the exit resolves has no address to check here, so a plainly local
+// one is refused by its name, asked for or redirected to.
+#[tokio::test]
+async fn a_local_name_the_exit_would_resolve_is_refused() {
+    let (addr, log, task) = origin().await;
+    let path = Mapped::new(addr, None);
+    for url in [
+        "http://localhost/start",
+        "http://nas/start",
+        "http://router.lan./start",
+        "http://first.test/to-local",
+    ] {
+        let error = fetch(&path, url, false).await.unwrap_err();
+        assert!(
+            matches!(&error, AttemptError::Destination(failure) if failure.kind == FetchFailureKind::AddressRefused),
+            "{url}: {error:?}"
+        );
+    }
+    assert_eq!(path.dials(), [("first.test".to_owned(), Vec::new())]);
+    assert_eq!(requests(&log), [pair("/to-local", "first.test")]);
+
+    // Allowed, a local name is the exit's to find.
+    let response = fetch(&path, "http://first.test/to-local", true)
+        .await
+        .unwrap();
+    assert_eq!(read_body(response, 1024).await.unwrap(), b"fetched");
+    assert_eq!(path.dials().last().unwrap().0, "router.lan");
     task.abort();
 }
 
