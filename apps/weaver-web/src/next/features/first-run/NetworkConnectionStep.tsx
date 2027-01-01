@@ -179,6 +179,7 @@ export function NetworkConnectionStep({
           <ProxyEditor
             id="new"
             profile={null}
+            profiles={[]}
             onSaved={onSaved}
             onClose={() => setOpen(null)}
             onChanged={() => reread({ requestPolicy: "network-only" })}

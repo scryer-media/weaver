@@ -85,17 +85,6 @@ export const DELETE_PROXY_MUTATION = gql`
     deleteProxyProfile(id: $id, replaceWith: $replaceWith, takeOut: $takeOut)
   }
 `;
-/** What a proxy that is still in use may be replaced with. */
-export const PROXY_CHOICES_QUERY = gql`
-  query ProxyChoices {
-    proxyProfiles {
-      id
-      name
-      kind
-      enabled
-    }
-  }
-`;
 export const RESET_PROXY_TRUST_MUTATION = gql`
   mutation ResetProxyHostKey($id: Int!) {
     resetProxyHostKey(id: $id) {

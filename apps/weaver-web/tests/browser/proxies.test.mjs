@@ -622,28 +622,6 @@ test("a proxy a route uses says so from its editor too, and goes once the route 
   }
 });
 
-test("what a proxy may be replaced with is read again when it could not be", async () => {
-  const page = await open("?choicesfail");
-  try {
-    await action(line(page, "Amsterdam"), "Remove").click();
-    const confirm = page.getByRole("dialog", {
-      name: "Remove proxy",
-      exact: true,
-    });
-    await action(confirm, "Remove proxy").click();
-    await confirm
-      .getByRole("alert")
-      .getByText("DATABASE_UNAVAILABLE", { exact: true })
-      .waitFor();
-    assert.equal(await action(confirm, "Use instead").count(), 0);
-    assert.equal(await action(confirm, "Remove proxy").isDisabled(), true);
-    await action(confirm, "Retry").click();
-    await action(confirm, "Use instead").waitFor();
-  } finally {
-    await page.close();
-  }
-});
-
 test("a route opens from anywhere on its line and from its Edit button", async () => {
   const page = await open("?routes", "news.fixture.invalid");
   try {

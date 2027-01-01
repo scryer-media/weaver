@@ -2,16 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import { useState } from "react";
-import { useMutation, useQuery } from "urql";
-import { DELETE_PROXY_MUTATION, PROXY_CHOICES_QUERY } from "@/graphql/proxies";
+import { useMutation } from "urql";
+import { DELETE_PROXY_MUTATION } from "@/graphql/proxies";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { ProxyProfile } from "@/lib/proxies";
-import { refusalCodeOf, refusalMessage } from "@/lib/refusal";
+import { refusalCodeOf } from "@/lib/refusal";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
-import { SecondaryButton, Select } from "../../../components/controls";
-
-type Choice = Pick<ProxyProfile, "id" | "name" | "kind" | "enabled">;
+import { Select } from "../../../components/controls";
 
 /** The choice that puts no proxy in the removed one's place. */
 const TAKE_OUT = "takeOut";
@@ -25,10 +23,13 @@ const TAKE_OUT = "takeOut";
  */
 export function RemoveProxyDialog({
   profile,
+  profiles,
   onClose,
   onRemoved,
 }: {
   profile: ProxyProfile;
+  /** Every saved proxy, the one being removed among them. */
+  profiles: ProxyProfile[];
   onClose: () => void;
   onRemoved: () => void;
 }) {
@@ -39,19 +40,13 @@ export function RemoveProxyDialog({
   const [refused, setRefused] = useState<string | null>(null);
   const [inUse, setInUse] = useState<{ pooled: boolean } | null>(null);
   const [instead, setInstead] = useState("");
-  const [{ data, error, fetching }, readChoices] = useQuery<{
-    proxyProfiles: Choice[];
-  }>({
-    query: PROXY_CHOICES_QUERY,
-    pause: inUse === null,
-  });
 
   // A pool holds one kind of proxy, and a route holds I2P proxies or none.
-  const fits = (choice: Choice) =>
+  const fits = (choice: ProxyProfile) =>
     inUse?.pooled || profile.kind === "I2P"
       ? choice.kind === profile.kind
       : choice.kind !== "I2P";
-  const others = (data?.proxyProfiles ?? []).filter(
+  const others = profiles.filter(
     (choice) => choice.id !== profile.id && choice.enabled && fits(choice),
   );
   const options = [
@@ -102,37 +97,17 @@ export function RemoveProxyDialog({
           {inUse === null ? null : (
             <div className="mt-4 flex flex-col gap-2">
               <span className="text-wv-fg">{t("next.proxies.useInstead")}</span>
-              {error ? (
-                <>
-                  <span role="alert" className="text-wv-error-text">
-                    {refusalMessage(t, error)}
-                  </span>
-                  <SecondaryButton
-                    onClick={() =>
-                      readChoices({ requestPolicy: "network-only" })
-                    }
-                    disabled={fetching}
-                  >
-                    {t("next.errorPage.retry")}
-                  </SecondaryButton>
-                </>
-              ) : data === undefined ? (
-                <span role="status">{t("next.common.loading")}</span>
-              ) : (
-                <>
-                  {others.length === 0 ? (
-                    <span role="status">{t("next.proxies.noOther")}</span>
-                  ) : null}
-                  <Select
-                    label={t("next.proxies.useInstead")}
-                    value={instead}
-                    placeholder={t("next.proxies.chooseInstead")}
-                    options={options}
-                    onChange={setInstead}
-                    className="w-full"
-                  />
-                </>
-              )}
+              {others.length === 0 ? (
+                <span role="status">{t("next.proxies.noOther")}</span>
+              ) : null}
+              <Select
+                label={t("next.proxies.useInstead")}
+                value={instead}
+                placeholder={t("next.proxies.chooseInstead")}
+                options={options}
+                onChange={setInstead}
+                className="w-full"
+              />
             </div>
           )}
         </>

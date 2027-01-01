@@ -425,6 +425,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
           key={editingId}
           id={editingId}
           profile={editing}
+          profiles={profiles}
           origin={
             typeof editingId === "number" ? origins.get(editingId) : undefined
           }
@@ -460,6 +461,7 @@ export function ProxiesPanel({ onChanged }: { onChanged?: () => void }) {
         <RemoveProxyDialog
           key={removing.id}
           profile={removing}
+          profiles={profiles}
           onClose={() => setRemoving(null)}
           onRemoved={() => {
             setRemoving(null);
@@ -495,6 +497,7 @@ export function ProxyEditorFor({
     <ProxyEditor
       id={id}
       profile={profile}
+      profiles={data?.proxyProfiles ?? []}
       origin={origins.get(id)}
       onClose={onClose}
       onBuiltIn={() => {
@@ -516,6 +519,7 @@ export function ProxyEditorFor({
 export function ProxyEditor({
   id: editingId,
   profile: editing,
+  profiles,
   origin,
   onClose,
   onChanged,
@@ -526,6 +530,8 @@ export function ProxyEditor({
   id: number | "new";
   /** The stored profile, or null for a proxy that has not been saved yet. */
   profile: ProxyProfile | null;
+  /** Every saved proxy, which a removed one may be replaced from. */
+  profiles: ProxyProfile[];
   /** The linked account and server the proxy was made from, if it was. */
   origin?: ProxyOrigin;
   onClose: () => void;
@@ -1389,6 +1395,7 @@ export function ProxyEditor({
       {confirmRemove === null ? null : (
         <RemoveProxyDialog
           profile={confirmRemove}
+          profiles={profiles}
           onClose={() => setConfirmRemove(null)}
           onRemoved={() => {
             setConfirmRemove(null);
