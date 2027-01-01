@@ -10,7 +10,7 @@ use crate::torrents::status::{Stated, StopCause};
 use crate::torrents::store::TorrentStore;
 use std::os::unix::fs::symlink;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_torrent_store::torrents::service::folder_changed;
+use weaver_server_torrent_store::torrents::service::{folder_changed, history_leads_elsewhere};
 
 const WHOLE: [u8; 3000] = [1; 3000];
 
@@ -933,4 +933,103 @@ async fn a_torrent_removed_before_its_folder_is_recorded_leaves_it_in_history() 
         assert_eq!(found(at, name), None, "{name}");
     }
     rig.service.stop().await;
+}
+
+// What history removes of a torrent is under the folder its files were written
+// in: exchanged, nothing there goes, by a delete or an archive, and it is said
+// once with no path. Led back, the archive takes them as it ever did.
+#[tokio::test]
+async fn history_removes_nothing_from_an_exchanged_folder() {
+    use crate::history::delete_files::{archive_history, delete_history_rows};
+    use crate::jobs::control::ArchiveHistoryOutcome;
+
+    const LINE: &str = "a removed torrent's save folder leads elsewhere than when its files were written; they stay";
+    let (lines, _guard) = crate::pipeline::graph::lines::Lines::capture_at(
+        "weaver_server_torrent_store",
+        tracing::Level::WARN,
+    );
+    let said = || {
+        let said = lines.of(LINE);
+        assert!(
+            said.iter().all(|line| !line.contains("complete")),
+            "{said:?}"
+        );
+        said.len()
+    };
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let (deleted, _) = with_every_piece_of(&rig, "one", 1).await;
+    let (archived, _) = with_every_piece_of(&rig, "two", 2).await;
+    for job_id in [deleted, archived] {
+        recorded(&rig.service, &rig.db, job_id).await;
+        rig.service.remove(job_id, false).await.unwrap();
+    }
+    let files: [(&str, &[u8]); 2] = [("one/one/a.bin", &WHOLE), ("two/two/a.bin", &[2; 3000])];
+    let (first, second) = exchange(&rig.service, rig.dir.path(), &files).await;
+
+    let work = Location::local(rig.dir.path().join("work"));
+    let roots = [rig.service.settings().complete_root()];
+    let of = |job_id| std::collections::BTreeSet::from([job_id]);
+    let forget = weaver_server_composition::DuplicateIdentityOnDelete::Forget;
+    let (gone, outcome) =
+        delete_history_rows(&rig.db, &work, &roots, of(deleted), true, forget).await;
+    outcome.unwrap();
+    assert_eq!(gone, of(deleted));
+    assert_eq!(said(), 1);
+    let archive = || archive_history(&rig.db, &work, &roots, of(archived), 5, 50);
+    let outcome = archive().await.unwrap();
+    assert_eq!(
+        outcome[&archived].outcome,
+        ArchiveHistoryOutcome::NotManaged
+    );
+    assert_eq!(said(), 2);
+    for dir in [&first, &second] {
+        for (file, bytes) in files {
+            assert_eq!(std::fs::read(dir.join(file)).unwrap(), bytes, "{file}");
+        }
+    }
+
+    let complete = rig.dir.path().join("complete");
+    std::fs::remove_file(&complete).unwrap();
+    std::fs::rename(&first, &complete).unwrap();
+    let outcome = archive().await.unwrap();
+    assert_eq!(outcome[&archived].outcome, ArchiveHistoryOutcome::Archived);
+    assert!(!complete.join("two/two/a.bin").exists());
+    assert!(second.join("two/two/a.bin").exists());
+    assert_eq!(said(), 2);
+    rig.service.stop().await;
+}
+
+// A row that names no folder of its files is asked of the folder they are in,
+// which for one that shared a folder is not the one it records.
+#[test]
+fn a_history_row_is_asked_of_the_folder_its_files_are_in() {
+    let dir = tempfile::tempdir().unwrap();
+    let complete = dir.path().join("complete");
+    for folder in ["complete/own", "complete/flat/sub", "second/flat/sub"] {
+        std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+    }
+    let own = Location::local(complete.join("own"));
+    let flat = Location::local(complete.join("flat"));
+    let work = Location::local(dir.path().join("work"));
+    let files = [crate::torrents::persistence::HistoryFile {
+        path: flat.join("sub/a.bin").into_text(),
+        whole: false,
+    }];
+    let led = std::fs::canonicalize(complete.join("flat")).unwrap();
+    let led = led.to_str();
+    let elsewhere =
+        |root: Option<&Location>, led| history_leads_elsewhere(&own, root, &files, &work, led);
+    assert!(!elsewhere(None, led));
+    assert!(!elsewhere(Some(&flat), led));
+
+    std::fs::rename(&complete, dir.path().join("first")).unwrap();
+    // Not there is not elsewhere.
+    assert!(!elsewhere(None, led));
+    symlink(dir.path().join("second"), &complete).unwrap();
+    assert!(elsewhere(None, led));
+    assert!(elsewhere(Some(&flat), led));
+    // A row from before where a folder led was kept is taken as it is.
+    assert!(!elsewhere(None, None));
+    assert!(!elsewhere(Some(&flat), None));
 }

@@ -672,11 +672,13 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
 }
 
 // What a torrent job's history row lists: its files, and the folder it says
-// they were in as it ended, kept only of one that ended complete.
+// they were in as it ended, kept only of one that ended complete, and where
+// that folder `led` then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryList {
     pub files: Vec<HistoryFile>,
     pub root: Option<Location>,
+    pub led: Option<String>,
 }
 
 // The folder a finished torrent's files are in, and where it led.
@@ -719,7 +721,13 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         let mut lists: std::collections::BTreeMap<JobId, HistoryList> = self
             .job_history_files(job_ids)?
             .into_iter()
-            .map(|(job_id, files)| (job_id, HistoryList { files, root: None }))
+            .map(|(job_id, files)| {
+                let list = HistoryList {
+                    files,
+                    ..HistoryList::default()
+                };
+                (job_id, list)
+            })
             .collect();
         if job_ids.is_empty() {
             return Ok(lists);
@@ -743,7 +751,8 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "SELECT job_id, completed_files_root FROM job_history \
+                        "SELECT job_id, completed_files_root, completed_files_resolved \
+                           FROM job_history \
                           WHERE protocol = {{}} AND job_id IN ({placeholders})"
                     ),
                     &args,
@@ -754,13 +763,16 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                     torrents.push((
                         JobId(count(&row, TorrentColumn::JobId)?),
                         root.as_deref().map(Location::from_text),
+                        row.opt_text("completed_files_resolved")?,
                     ));
                 }
             }
             Ok(torrents)
         })?;
-        for (job_id, root) in torrents {
-            lists.entry(job_id).or_default().root = root;
+        for (job_id, root, led) in torrents {
+            let list = lists.entry(job_id).or_default();
+            list.root = root;
+            list.led = led;
         }
         Ok(lists)
     }

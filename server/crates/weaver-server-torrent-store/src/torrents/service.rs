@@ -518,11 +518,14 @@ impl LiveHeld {
 
 // What an archive from history, or a delete with files, did with what a
 // torrent's job listed: how many paths were there and went, and the folders
-// it left because nothing proves Weaver may remove from them.
+// it left because nothing proves Weaver may remove from them. `elsewhere` is
+// of a folder that leads elsewhere than when the files were written, which
+// nothing was removed from.
 #[derive(Debug, Default)]
 pub struct ListedRemoval {
     pub removed: usize,
     pub not_managed: Vec<Location>,
+    pub elsewhere: bool,
 }
 
 // Whether `at` names a place from a root: every place on a share does.
@@ -574,7 +577,7 @@ pub fn history_base(
         .iter()
         .map(|file| Named::from_text(&file.path))
         .collect();
-    let mut folders = named
+    let folders = named
         .iter()
         .map(Named::view)
         .filter(|path| is_plain(*path) && !path.lies_in(intermediate))
@@ -587,14 +590,54 @@ pub fn history_base(
     {
         return root.clone();
     }
-    let first = folders.next().unwrap_or_else(|| dir.view());
-    folders
-        .fold(first, |over, folder| {
-            over.ancestors()
-                .find(|over| folder.lies_in(*over))
-                .unwrap_or(over)
-        })
+    deepest_over(folders)
+        .unwrap_or_else(|| dir.view())
         .to_location()
+}
+
+// The deepest folder over all of `folders`; None of none.
+fn deepest_over<'a>(folders: impl Iterator<Item = LocationRef<'a>>) -> Option<LocationRef<'a>> {
+    folders.reduce(|over, folder| {
+        over.ancestors()
+            .find(|over| folder.lies_in(*over))
+            .unwrap_or(over)
+    })
+}
+
+// Whether the folder the files a history row lists are in leads elsewhere
+// than `led`, where it led as they were written: not when the row has no such
+// place, nor when the folder is not there. Without a `root` the row does not
+// say which folder that was, only files under it: those beside `dir` when
+// there are any, as they are in the folder of others' the torrent shared.
+pub fn history_leads_elsewhere(
+    dir: &Location,
+    root: Option<&Location>,
+    files: &[HistoryFile],
+    intermediate: &Location,
+    led: Option<&str>,
+) -> bool {
+    let Some(led) = led else {
+        return false;
+    };
+    if let Some(root) = root {
+        return folder_changed(root, Some(led));
+    }
+    let named: Vec<Named<'_>> = files
+        .iter()
+        .map(|file| Named::from_text(&file.path))
+        .collect();
+    let folders = || {
+        named
+            .iter()
+            .map(Named::view)
+            .filter(|path| is_plain(*path) && !path.lies_in(intermediate))
+            .filter_map(LocationRef::parent)
+    };
+    let beside = deepest_over(folders().filter(|folder| !folder.lies_in(dir)));
+    beside
+        .or_else(|| deepest_over(folders()))
+        .and_then(canonical)
+        .is_some_and(|leads| !leads.lies_in(&Location::from_text(led)))
 }
 
 // Whether `path` names a place from a root and climbs nowhere.
