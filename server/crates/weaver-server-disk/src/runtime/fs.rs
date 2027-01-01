@@ -10,11 +10,13 @@ use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use crate::operations::disk::beneath::{self, Between, Holding, Under};
 use crate::runtime::file_cache;
+#[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+use crate::store::OpenMode;
 #[cfg(unix)]
 use crate::store::Owner;
 use crate::store::{
     Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, EntryLook, FileId, LinkTo, Location,
-    LocationRef, OpenMode, Synced,
+    LocationRef, Synced,
 };
 
 // The bytes of a whole `copy` are on the disk before it takes the name of
@@ -1864,11 +1866,9 @@ mod tests {
     }
 
     use super::*;
+    use crate::store::OpenMode;
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    use crate::store::{
-        OpenMode,
-        recording::{self, Op, Script},
-    };
+    use crate::store::recording::{self, Op, Script};
 
     // How a mount answers the exclusive rename: with an error, or as the
     // filesystem that holds the test does.
