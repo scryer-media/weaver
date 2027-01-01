@@ -573,6 +573,88 @@ impl ExportTableWriter {
     }
 }
 
+// How a stored SQLite value is read.
+#[derive(Clone, Copy)]
+enum SqliteKind {
+    Integer,
+    Real,
+    Blob,
+    // Text, and any type the driver names otherwise.
+    Text,
+}
+
+impl SqliteKind {
+    fn of(name: &str) -> Self {
+        match name {
+            "INTEGER" => Self::Integer,
+            "REAL" => Self::Real,
+            "BLOB" => Self::Blob,
+            _ => Self::Text,
+        }
+    }
+}
+
+// A PostgreSQL column type, as far as a bundle tells them apart.
+#[derive(Clone, Copy)]
+enum PostgresKind {
+    Bool,
+    Int2,
+    Int4,
+    Int8,
+    Float4,
+    Float8,
+    Numeric,
+    Timestamp,
+    TimestampTz,
+    Date,
+    Json,
+    Jsonb,
+    Bytea,
+    // Text, and any type not named here: read and written as text.
+    Text,
+}
+
+impl PostgresKind {
+    // The type a driver or the catalog names, in either one's spelling.
+    fn of(name: &str) -> Self {
+        match name.to_ascii_lowercase().as_str() {
+            "bool" | "boolean" => Self::Bool,
+            "int2" | "smallint" => Self::Int2,
+            "int4" | "integer" => Self::Int4,
+            "int8" | "bigint" => Self::Int8,
+            "float4" | "real" => Self::Float4,
+            "float8" | "double precision" => Self::Float8,
+            "numeric" => Self::Numeric,
+            "timestamp" => Self::Timestamp,
+            "timestamptz" => Self::TimestampTz,
+            "date" => Self::Date,
+            "json" => Self::Json,
+            "jsonb" => Self::Jsonb,
+            "bytea" => Self::Bytea,
+            _ => Self::Text,
+        }
+    }
+
+    // What a value bound as text is cast with.
+    const fn cast(self) -> &'static str {
+        match self {
+            Self::Bool => "::boolean",
+            Self::Int2 => "::smallint",
+            Self::Int4 => "::integer",
+            Self::Int8 => "::bigint",
+            Self::Float4 => "::real",
+            Self::Float8 => "::double precision",
+            Self::Numeric => "::numeric",
+            Self::Timestamp => "::timestamp",
+            Self::TimestampTz => "::timestamptz",
+            Self::Date => "::date",
+            Self::Json => "::json",
+            Self::Jsonb => "::jsonb",
+            Self::Bytea | Self::Text => "",
+        }
+    }
+}
+
 fn encode_sqlite_row(row: &SqliteRow) -> Result<JsonValue, StateError> {
     let mut object = JsonMap::new();
     for (index, column) in row.columns().iter().enumerate() {
@@ -580,11 +662,15 @@ fn encode_sqlite_row(row: &SqliteRow) -> Result<JsonValue, StateError> {
         let value = if raw.is_null() {
             JsonValue::Null
         } else {
-            match raw.type_info().name() {
-                "INTEGER" => JsonValue::from(row.try_get::<i64, _>(index).map_err(db_err)?),
-                "REAL" => JsonValue::from(row.try_get::<f64, _>(index).map_err(db_err)?),
-                "BLOB" => encode_blob(&row.try_get::<Vec<u8>, _>(index).map_err(db_err)?),
-                _ => JsonValue::String(row.try_get::<String, _>(index).map_err(db_err)?),
+            match SqliteKind::of(raw.type_info().name()) {
+                SqliteKind::Integer => {
+                    JsonValue::from(row.try_get::<i64, _>(index).map_err(db_err)?)
+                }
+                SqliteKind::Real => JsonValue::from(row.try_get::<f64, _>(index).map_err(db_err)?),
+                SqliteKind::Blob => encode_blob(&row.try_get::<Vec<u8>, _>(index).map_err(db_err)?),
+                SqliteKind::Text => {
+                    JsonValue::String(row.try_get::<String, _>(index).map_err(db_err)?)
+                }
             }
         };
         object.insert(column.name().to_string(), value);
@@ -599,26 +685,36 @@ fn encode_postgres_row(row: &PgRow) -> Result<JsonValue, StateError> {
         let value = if raw.is_null() {
             JsonValue::Null
         } else {
-            encode_postgres_value(row, index, raw.type_info().name())?
+            encode_postgres_value(row, index, PostgresKind::of(raw.type_info().name()))?
         };
         object.insert(column.name().to_string(), value);
     }
     Ok(JsonValue::Object(object))
 }
 
-fn encode_postgres_value(row: &PgRow, index: usize, kind: &str) -> Result<JsonValue, StateError> {
-    Ok(match kind.to_ascii_uppercase().as_str() {
-        "BOOL" | "BOOLEAN" => JsonValue::Bool(row.try_get(index).map_err(db_err)?),
-        "INT2" | "SMALLINT" => JsonValue::from(row.try_get::<i16, _>(index).map_err(db_err)?),
-        "INT4" | "INTEGER" => JsonValue::from(row.try_get::<i32, _>(index).map_err(db_err)?),
-        "INT8" | "BIGINT" => JsonValue::from(row.try_get::<i64, _>(index).map_err(db_err)?),
-        "FLOAT4" | "REAL" => JsonValue::from(row.try_get::<f32, _>(index).map_err(db_err)? as f64),
-        "FLOAT8" | "DOUBLE PRECISION" => {
-            JsonValue::from(row.try_get::<f64, _>(index).map_err(db_err)?)
+fn encode_postgres_value(
+    row: &PgRow,
+    index: usize,
+    kind: PostgresKind,
+) -> Result<JsonValue, StateError> {
+    Ok(match kind {
+        PostgresKind::Bool => JsonValue::Bool(row.try_get(index).map_err(db_err)?),
+        PostgresKind::Int2 => JsonValue::from(row.try_get::<i16, _>(index).map_err(db_err)?),
+        PostgresKind::Int4 => JsonValue::from(row.try_get::<i32, _>(index).map_err(db_err)?),
+        PostgresKind::Int8 => JsonValue::from(row.try_get::<i64, _>(index).map_err(db_err)?),
+        PostgresKind::Float4 => {
+            JsonValue::from(row.try_get::<f32, _>(index).map_err(db_err)? as f64)
         }
-        "BYTEA" => encode_blob(&row.try_get::<Vec<u8>, _>(index).map_err(db_err)?),
-        "JSON" | "JSONB" => row.try_get::<JsonValue, _>(index).map_err(db_err)?,
-        _ => JsonValue::String(row.try_get::<String, _>(index).map_err(db_err)?),
+        PostgresKind::Float8 => JsonValue::from(row.try_get::<f64, _>(index).map_err(db_err)?),
+        PostgresKind::Bytea => encode_blob(&row.try_get::<Vec<u8>, _>(index).map_err(db_err)?),
+        PostgresKind::Json | PostgresKind::Jsonb => {
+            row.try_get::<JsonValue, _>(index).map_err(db_err)?
+        }
+        PostgresKind::Numeric
+        | PostgresKind::Timestamp
+        | PostgresKind::TimestampTz
+        | PostgresKind::Date
+        | PostgresKind::Text => JsonValue::String(row.try_get::<String, _>(index).map_err(db_err)?),
     })
 }
 
@@ -1746,7 +1842,7 @@ async fn import_postgres_table(
             columns
                 .iter()
                 .enumerate()
-                .map(|(index, column)| format!("${}{}", index + 1, postgres_cast(&column.kind)))
+                .map(|(index, column)| format!("${}{}", index + 1, column.kind.cast()))
                 .collect::<Vec<_>>()
                 .join(", ")
         );
@@ -1755,7 +1851,7 @@ async fn import_postgres_table(
         for column in columns {
             query = bind_postgres_value(
                 query,
-                &column.kind,
+                column.kind,
                 object.get(&column.name).unwrap_or(&JsonValue::Null),
             )?;
         }
@@ -1781,10 +1877,10 @@ async fn import_postgres_table(
                 sqlx::query("INSERT INTO job_nzbs (job_id, nzb_zstd) VALUES ($1::bigint, $2)");
             let query = bind_postgres_value(
                 query,
-                "int8",
+                PostgresKind::Int8,
                 object.get("job_id").unwrap_or(&JsonValue::Null),
             )?;
-            bind_postgres_value(query, "bytea", nzb)?
+            bind_postgres_value(query, PostgresKind::Bytea, nzb)?
                 .execute(&mut **tx)
                 .await
                 .map_err(|error| {
@@ -1871,27 +1967,38 @@ fn bind_sqlite_value<'q>(
 
 fn bind_postgres_value<'q>(
     query: Query<'q, Postgres, PgArguments>,
-    kind: &str,
+    kind: PostgresKind,
     value: &'q JsonValue,
 ) -> Result<Query<'q, Postgres, PgArguments>, StateError> {
-    if kind == "bytea" {
-        return Ok(match value {
-            JsonValue::Null => query.bind(None::<Vec<u8>>),
-            _ => query.bind(blob_bytes(value)?),
-        });
-    }
-    if matches!(kind, "json" | "jsonb") {
-        return Ok(match value {
-            JsonValue::Null => query.bind(None::<sqlx::types::Json<JsonValue>>),
-            value => query.bind(sqlx::types::Json(value.clone())),
-        });
-    }
-    Ok(match value {
-        JsonValue::Null => query.bind(None::<String>),
-        JsonValue::Bool(value) => query.bind(value.to_string()),
-        JsonValue::Number(value) => query.bind(value.to_string()),
-        JsonValue::String(value) => query.bind(value),
-        JsonValue::Array(_) | JsonValue::Object(_) => query.bind(value.to_string()),
+    Ok(match (kind, value) {
+        (PostgresKind::Bytea, JsonValue::Null) => query.bind(None::<Vec<u8>>),
+        (PostgresKind::Bytea, value) => query.bind(blob_bytes(value)?),
+        (PostgresKind::Json | PostgresKind::Jsonb, JsonValue::Null) => {
+            query.bind(None::<sqlx::types::Json<JsonValue>>)
+        }
+        (PostgresKind::Json | PostgresKind::Jsonb, value) => {
+            query.bind(sqlx::types::Json(value.clone()))
+        }
+        (
+            PostgresKind::Bool
+            | PostgresKind::Int2
+            | PostgresKind::Int4
+            | PostgresKind::Int8
+            | PostgresKind::Float4
+            | PostgresKind::Float8
+            | PostgresKind::Numeric
+            | PostgresKind::Timestamp
+            | PostgresKind::TimestampTz
+            | PostgresKind::Date
+            | PostgresKind::Text,
+            value,
+        ) => match value {
+            JsonValue::Null => query.bind(None::<String>),
+            JsonValue::Bool(value) => query.bind(value.to_string()),
+            JsonValue::Number(value) => query.bind(value.to_string()),
+            JsonValue::String(value) => query.bind(value),
+            JsonValue::Array(_) | JsonValue::Object(_) => query.bind(value.to_string()),
+        },
     })
 }
 
@@ -1915,7 +2022,7 @@ fn blob_bytes(value: &JsonValue) -> Result<Vec<u8>, StateError> {
 #[derive(Clone)]
 struct PostgresColumn {
     name: String,
-    kind: String,
+    kind: PostgresKind,
     nullable: bool,
     has_default: bool,
 }
@@ -1940,30 +2047,12 @@ async fn postgres_column_info(
     .map(|row| {
         Ok(PostgresColumn {
             name: row.try_get("column_name").map_err(db_err)?,
-            kind: row.try_get("udt_name").map_err(db_err)?,
+            kind: PostgresKind::of(&row.try_get::<String, _>("udt_name").map_err(db_err)?),
             nullable: row.try_get("nullable").map_err(db_err)?,
             has_default: row.try_get("has_default").map_err(db_err)?,
         })
     })
     .collect()
-}
-
-fn postgres_cast(kind: &str) -> &'static str {
-    match kind {
-        "bool" => "::boolean",
-        "int2" => "::smallint",
-        "int4" => "::integer",
-        "int8" => "::bigint",
-        "float4" => "::real",
-        "float8" => "::double precision",
-        "numeric" => "::numeric",
-        "timestamp" => "::timestamp",
-        "timestamptz" => "::timestamptz",
-        "date" => "::date",
-        "json" => "::json",
-        "jsonb" => "::jsonb",
-        _ => "",
-    }
 }
 
 #[expect(
