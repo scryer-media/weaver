@@ -23,6 +23,10 @@ use fault::{NzbTooLarge, RarMemberFault};
 const PLAIN_SUFFIXES: [&str; 3] = [".nzb", ".torrent", ".magnet"];
 const MAX_NZB_MEMBERS_PER_INPUT: usize = 256;
 const MAX_TOTAL_NZB_BYTES_PER_INPUT: u64 = 512 * 1024 * 1024;
+// The refused members an input names one by one, and the text they may read
+// as together. Those past either are counted.
+const MAX_HELD_FAULTS: usize = MAX_NZB_MEMBERS_PER_INPUT;
+const MAX_HELD_FAULT_TEXT: usize = 64 * 1024;
 // Largest end header a 7z input dropped into a watch folder may declare.
 // The header is buffered whole before it can be parsed, and an input that
 // carries NZBs describes at most a few hundred members.
@@ -44,8 +48,13 @@ pub struct ExtractedNzb {
 #[derive(Debug, Default)]
 pub struct IntakeOutput {
     pub nzbs: Vec<ExtractedNzb>,
+    /// Why members were not taken. The first are named and the others
+    /// counted, in a last one: an archive may hold any number of them.
     pub permanent_errors: Vec<PermanentFault>,
     total_nzb_bytes: u64,
+    // The text the faults held read as, and the members refused past them.
+    held_fault_text: usize,
+    more_refused: u64,
 }
 
 impl IntakeOutput {
@@ -53,9 +62,27 @@ impl IntakeOutput {
         let total_nzb_bytes = nzb.bytes.len() as u64;
         Self {
             nzbs: vec![nzb],
-            permanent_errors: Vec::new(),
             total_nzb_bytes,
+            ..Self::default()
         }
+    }
+
+    // A member is not taken.
+    fn refuse(&mut self, fault: PermanentFault) {
+        if self.more_refused == 0 && self.permanent_errors.len() < MAX_HELD_FAULTS {
+            let text = self.held_fault_text.saturating_add(fault.to_string().len());
+            if text <= MAX_HELD_FAULT_TEXT {
+                self.held_fault_text = text;
+                self.permanent_errors.push(fault);
+                return;
+            }
+        }
+        self.more_refused = self.more_refused.saturating_add(1);
+    }
+
+    // No member after this is read, which is told whatever else is.
+    fn stop(&mut self, fault: PermanentFault) {
+        self.permanent_errors.push(fault);
     }
 
     fn one_checked(nzb: ExtractedNzb, per_member_limit: u64) -> Result<Self, IntakeError> {
@@ -287,7 +314,11 @@ pub fn read_nzbs_from_archive<R: Read + Seek + Send + 'static>(
     .and_then(require_nzb_entries)
 }
 
-fn require_nzb_entries(output: IntakeOutput) -> Result<IntakeOutput, IntakeError> {
+fn require_nzb_entries(mut output: IntakeOutput) -> Result<IntakeOutput, IntakeError> {
+    if output.more_refused > 0 {
+        let more = PermanentFault::MoreRefused(output.more_refused);
+        output.permanent_errors.push(more);
+    }
     if output.nzbs.is_empty() {
         if output.permanent_errors.is_empty() {
             Err(IntakeError::Permanent(PermanentFault::NoNzbs))
@@ -373,9 +404,7 @@ fn extract_zip_nzbs_from<R: Read + Seek>(
         let mut entry = match archive.by_index(i) {
             Ok(entry) => entry,
             Err(error) => {
-                output
-                    .permanent_errors
-                    .push(PermanentFault::ZipEntry { entry: i, error });
+                output.refuse(PermanentFault::ZipEntry { entry: i, error });
                 continue;
             }
         };
@@ -385,16 +414,14 @@ fn extract_zip_nzbs_from<R: Read + Seek>(
         let entry_name = match entry.name() {
             Ok(name) => name.into_owned(),
             Err(error) => {
-                output
-                    .permanent_errors
-                    .push(PermanentFault::ZipEntryName { entry: i, error });
+                output.refuse(PermanentFault::ZipEntryName { entry: i, error });
                 continue;
             }
         };
         let safe_path = match validate_archive_entry_path(&entry_name, ArchiveKind::Zip) {
             Ok(path) => path,
             Err(error) => {
-                output.permanent_errors.push(error.into());
+                output.refuse(error.into());
                 continue;
             }
         };
@@ -410,11 +437,11 @@ fn extract_zip_nzbs_from<R: Read + Seek>(
                     },
                     limit,
                 ) {
-                    output.permanent_errors.push(error.into());
+                    output.stop(error.into());
                     break;
                 }
             }
-            Err(error) => output.permanent_errors.push(PermanentFault::Member {
+            Err(error) => output.refuse(PermanentFault::Member {
                 archive: ArchiveKind::Zip,
                 name: entry_name,
                 error,
@@ -436,9 +463,7 @@ fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, Inta
         let mut entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                output
-                    .permanent_errors
-                    .push(PermanentFault::TarEntry(error));
+                output.stop(PermanentFault::TarEntry(error));
                 break;
             }
         };
@@ -448,26 +473,22 @@ fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, Inta
         let raw_path = match entry.path() {
             Ok(path) => path,
             Err(error) => {
-                output
-                    .permanent_errors
-                    .push(PermanentFault::TarEntryPath(error));
+                output.refuse(PermanentFault::TarEntryPath(error));
                 continue;
             }
         };
         let raw_name = raw_path.to_string_lossy().to_string();
         if raw_name.contains('\\') {
-            output
-                .permanent_errors
-                .push(PermanentFault::Backslash(UnsafePath {
-                    archive: ArchiveKind::Tar,
-                    name: raw_name,
-                }));
+            output.refuse(PermanentFault::Backslash(UnsafePath {
+                archive: ArchiveKind::Tar,
+                name: raw_name,
+            }));
             continue;
         }
         let safe_path = match validate_archive_entry_path(&raw_name, ArchiveKind::Tar) {
             Ok(path) => path,
             Err(error) => {
-                output.permanent_errors.push(error.into());
+                output.refuse(error.into());
                 continue;
             }
         };
@@ -483,11 +504,11 @@ fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, Inta
                     },
                     limit,
                 ) {
-                    output.permanent_errors.push(error.into());
+                    output.stop(error.into());
                     break;
                 }
             }
-            Err(error) => output.permanent_errors.push(PermanentFault::Member {
+            Err(error) => output.refuse(PermanentFault::Member {
                 archive: ArchiveKind::Tar,
                 name: raw_name,
                 error,
@@ -529,6 +550,11 @@ fn extract_7z_nzbs_from(
                           reader: &mut dyn Read,
                           _dest: &PathBuf|
      -> Result<bool, sevenz_turbo::Error> {
+        // No member is taken any more: the rest of this folder is not
+        // decoded, nor is any after it.
+        if cap_reached {
+            return Ok(false);
+        }
         // An anti-item is a deletion marker with no data; read as a member it
         // would be an empty NZB.
         if entry.is_directory() || entry.is_anti_item() {
@@ -537,18 +563,15 @@ fn extract_7z_nzbs_from(
         let safe_path = match validate_archive_entry_path(entry.name(), ArchiveKind::SevenZip) {
             Ok(path) => path,
             Err(error) => {
-                output.permanent_errors.push(error.into());
+                output.refuse(error.into());
                 return Ok(true);
             }
         };
         if let Some(codec) = nzb_member_codec(&safe_path) {
-            if cap_reached {
-                return Ok(true);
-            }
             if output.nzbs.len() >= MAX_NZB_MEMBERS_PER_INPUT {
-                output.permanent_errors.push(MemberRejected::TooMany.into());
+                output.stop(MemberRejected::TooMany.into());
                 cap_reached = true;
-                return Ok(true);
+                return Ok(false);
             }
             match read_nzb_member(codec, reader, limit) {
                 Ok(bytes) => {
@@ -559,11 +582,12 @@ fn extract_7z_nzbs_from(
                         },
                         limit,
                     ) {
-                        output.permanent_errors.push(error.into());
+                        output.stop(error.into());
                         cap_reached = true;
+                        return Ok(false);
                     }
                 }
-                Err(error) => output.permanent_errors.push(PermanentFault::Member {
+                Err(error) => output.refuse(PermanentFault::Member {
                     archive: ArchiveKind::SevenZip,
                     name: entry.name().to_string(),
                     error,
@@ -590,9 +614,7 @@ fn extract_7z_nzbs_from(
         if output.nzbs.is_empty() {
             return Err(fault::seven_zip(error));
         }
-        output
-            .permanent_errors
-            .push(PermanentFault::SevenZip(Box::new(error)));
+        output.stop(PermanentFault::SevenZip(Box::new(error)));
     }
     Ok(output)
 }
@@ -631,7 +653,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         let safe_path = match validate_archive_entry_path(&member.name, ArchiveKind::Rar) {
             Ok(path) => path,
             Err(error) => {
-                output.permanent_errors.push(error.into());
+                output.refuse(error.into());
                 continue;
             }
         };
@@ -655,7 +677,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             Ok(_) => {}
             Err(RarMemberFault::Transient(fault)) => return Err(IntakeError::Transient(fault)),
             Err(RarMemberFault::Permanent(error)) => {
-                output.permanent_errors.push(PermanentFault::RarMember {
+                output.refuse(PermanentFault::RarMember {
                     name: member.name.clone(),
                     error,
                 });
@@ -666,16 +688,14 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         // same stop-processing behaviour as `push_nzb` below, because it is
         // the same arithmetic.
         if let Some(rejection) = output.rejection_for(bytes.len() as u64, limit) {
-            output.permanent_errors.push(rejection.into());
+            output.stop(rejection.into());
             break;
         }
         if bytes.len() as u64 > limit {
-            output
-                .permanent_errors
-                .push(PermanentFault::RarMemberTooLarge {
-                    name: member.name.clone(),
-                    limit,
-                });
+            output.refuse(PermanentFault::RarMemberTooLarge {
+                name: member.name.clone(),
+                limit,
+            });
             continue;
         }
         // A compressed member was read whole above, under the same cap; what
@@ -686,12 +706,10 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             match read_nzb_member(codec, bytes.as_slice(), limit) {
                 Ok(bytes) => bytes,
                 Err(error) => {
-                    output
-                        .permanent_errors
-                        .push(PermanentFault::RarMemberDecompress {
-                            name: member.name.clone(),
-                            error,
-                        });
+                    output.refuse(PermanentFault::RarMemberDecompress {
+                        name: member.name.clone(),
+                        error,
+                    });
                     continue;
                 }
             }
@@ -703,7 +721,7 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             },
             limit,
         ) {
-            output.permanent_errors.push(error.into());
+            output.stop(error.into());
             break;
         }
     }
@@ -1339,6 +1357,50 @@ mod tests {
                 .to_string()
                 .contains("unsafe zip entry path")
         );
+    }
+
+    // A tar names any number of members that are refused, in few compressed
+    // bytes: the first are named, the rest counted, and the NZB after them is
+    // still taken.
+    #[test]
+    fn refused_members_past_a_bound_are_counted_not_held() {
+        let tar_of = |name: &str, refused: usize| {
+            let mut tar = tar::Builder::new(Vec::new());
+            for _ in 0..refused {
+                let mut header = tar::Header::new_gnu();
+                header.set_size(0);
+                header.set_mode(0o644);
+                tar.append_data(&mut header, name, std::io::empty())
+                    .unwrap();
+            }
+            let nzb = minimal_nzb("kept");
+            let mut header = tar::Header::new_gnu();
+            header.set_size(nzb.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, "kept.nzb", nzb.as_slice())
+                .unwrap();
+            tar.into_inner().unwrap()
+        };
+        let long = format!("a\\{}.nzb", "b".repeat(4000));
+        for (name, refused) in [("a\\b.nzb", 5000), (long.as_str(), 100)] {
+            let output =
+                read_nzbs_from_archive("in.tar", io::Cursor::new(tar_of(name, refused))).unwrap();
+            assert_eq!(output.nzbs.len(), 1);
+            let (last, held) = output.permanent_errors.split_last().unwrap();
+            assert!(held.len() <= MAX_HELD_FAULTS);
+            let text: usize = held.iter().map(|fault| fault.to_string().len()).sum();
+            assert!(text <= MAX_HELD_FAULT_TEXT);
+            assert!(
+                matches!(last, PermanentFault::MoreRefused(more)
+                    if *more == (refused - held.len()) as u64),
+                "{last}"
+            );
+        }
+
+        // Few enough are all named, as they come.
+        let output =
+            read_nzbs_from_archive("in.tar", io::Cursor::new(tar_of("a\\b.nzb", 3))).unwrap();
+        assert_eq!(output.permanent_errors.len(), 3);
     }
 
     #[test]

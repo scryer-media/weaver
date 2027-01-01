@@ -119,6 +119,9 @@ pub enum PermanentFault {
     /// A tar entry whose path holds a backslash.
     #[error("{0}")]
     Backslash(UnsafePath),
+    /// The members refused past those an input names.
+    #[error("{0} more members were refused")]
+    MoreRefused(u64),
 }
 
 fn joined(refused: &[PermanentFault]) -> String {
