@@ -14,13 +14,8 @@ use weaver_server_torrent_store::torrents::service::folder_changed;
 const WHOLE: [u8; 3000] = [1; 3000];
 
 // The folder torrents are saved in is exchanged for a link to another, which
-// holds `files`, with nothing of theirs left open. Where it led, and where it
-// leads.
-async fn exchange(
-    service: &TorrentService,
-    dir: &Path,
-    files: &[(&str, &[u8])],
-) -> (PathBuf, PathBuf) {
+// holds `files`. Where it led, and where it leads.
+fn exchanged(dir: &Path, files: &[(&str, &[u8])]) -> (PathBuf, PathBuf) {
     let complete = dir.join("complete");
     let [first, second] = ["first", "second"].map(|name| dir.join(name));
     for (name, bytes) in files {
@@ -35,12 +30,22 @@ async fn exchange(
         std::fs::rename(&complete, &first).unwrap();
     }
     symlink(&second, &complete).unwrap();
+    (first, second)
+}
+
+// `exchanged`, with nothing of theirs left open.
+async fn exchange(
+    service: &TorrentService,
+    dir: &Path,
+    files: &[(&str, &[u8])],
+) -> (PathBuf, PathBuf) {
+    let places = exchanged(dir, files);
     for torrent in service.inner.live.lock().await.values() {
         if let Some(store) = &torrent.store {
             store.files().release();
         }
     }
-    (first, second)
+    places
 }
 
 async fn store_of(service: &TorrentService, job_id: JobId) -> Arc<TorrentStore> {
@@ -548,4 +553,96 @@ async fn a_removal_finished_at_a_start_leaves_an_exchanged_folder_alone() {
     for dir in [&first, &second] {
         assert_eq!(std::fs::read(dir.join("set/set/a.bin")).unwrap(), WHOLE);
     }
+}
+
+// What a torrent unpacked waits while its folder leads elsewhere: it is placed
+// in neither folder, and the recheck places it in the one there is now.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn unpacked_files_wait_for_the_recheck_of_an_exchanged_folder() {
+    let archive = include_bytes!(concat!(
+        std::env!("CARGO_MANIFEST_DIR"),
+        "/../weaver-server-core/tests/fixtures/rar5/rar5_store.rar"
+    ));
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(metainfo(
+            "set",
+            &[("set.rar", archive)],
+            128,
+            false,
+        ))))
+        .await
+        .unwrap();
+    let mut places = None;
+    fetch_pieces(&rig.service, job_id, archive, None, |torrent| {
+        places = Some(exchanged(rig.dir.path(), &[("set/set.rar", archive)]));
+        torrent.store.as_ref().unwrap().files().release();
+    })
+    .await;
+    let (first, second) = places.unwrap();
+    held(&rig.service, job_id).await;
+    for dir in [&first, &second] {
+        assert_eq!(names_in(&dir.join("set")), ["set.rar"]);
+    }
+    assert!(rig.db.torrent_outputs(job_id).unwrap().is_empty());
+
+    rig.service.recheck(job_id).await.unwrap();
+    assert_eq!(checked(&rig.service, job_id).await, archive.len() as u64);
+    super::unpacking::stored_complete(&rig.service, &rig.db, job_id).await;
+    assert_eq!(
+        std::fs::read(second.join("set/small.txt")).unwrap(),
+        super::unpacking::SMALL_TXT
+    );
+    assert!(!first.join("set/small.txt").exists());
+    rig.service.stop().await;
+}
+
+// A torrent complete in an incomplete folder that leads elsewhere by then is
+// not moved to its save folder; the recheck that lets go of it moves it there.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_landing_from_an_exchanged_folder_waits_for_the_recheck() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let done = rig.dir.path().join("done");
+    let incomplete = rig.dir.path().join("complete");
+    let mut settings = rig.service.settings();
+    settings.complete_dir = done.clone();
+    settings.torrent.incomplete_dir = Some(incomplete.clone());
+    rig.service.set_settings(settings).await;
+    let job_id = rig
+        .service
+        .add_opened(request(AddSource::Metainfo(plain("set", 1))))
+        .await
+        .unwrap();
+    let mut places = None;
+    fetch_pieces(&rig.service, job_id, &WHOLE, None, |torrent| {
+        let store = torrent.store.as_ref().unwrap();
+        assert!(store.files().dir().lies_in(&Location::local(&incomplete)));
+        places = Some(exchanged(rig.dir.path(), &[("set/set/a.bin", &WHOLE)]));
+        store.files().release();
+    })
+    .await;
+    let (first, second) = places.unwrap();
+    held(&rig.service, job_id).await;
+    for dir in [&first, &second] {
+        assert_eq!(std::fs::read(dir.join("set/set/a.bin")).unwrap(), WHOLE);
+    }
+    assert!(!done.join("set").exists());
+
+    rig.service.recheck(job_id).await.unwrap();
+    view_once(&rig.service, job_id, |view| {
+        view.completed_at_ms.is_some()
+            && view
+                .storage_dir
+                .as_ref()
+                .is_some_and(|dir| Path::new(dir).starts_with(&done))
+    })
+    .await;
+    assert_eq!(std::fs::read(done.join("set/set/a.bin")).unwrap(), WHOLE);
+    assert!(!second.join("set/set/a.bin").exists());
+    assert!(first.join("set/set/a.bin").exists());
+    assert!(!says_changed(&rig.service.torrent(job_id).await.unwrap()));
+    rig.service.stop().await;
 }

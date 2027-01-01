@@ -150,7 +150,7 @@ fn small_txt_beside(dir: &Path) {
     std::fs::remove_file(dir.join("small.txt")).unwrap();
 }
 
-const SMALL_TXT: &[u8] = include_bytes!(concat!(
+pub(super) const SMALL_TXT: &[u8] = include_bytes!(concat!(
     std::env!("CARGO_MANIFEST_DIR"),
     "/../weaver-server-core/tests/fixtures/originals/small.txt"
 ));
