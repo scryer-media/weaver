@@ -68,7 +68,7 @@ pub fn classify(bytes: &[u8]) -> Kind {
         return Kind::Magnet(format!("magnet:?xt=urn:{topic}"));
     }
     match url::Url::parse(text) {
-        Ok(url) if matches!(url.scheme(), "http" | "https") => Kind::Url(url),
+        Ok(url) if weaver_model::UrlScheme::of(url.scheme()).is_http() => Kind::Url(url),
         _ => Kind::Nzb,
     }
 }

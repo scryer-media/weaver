@@ -27,7 +27,7 @@ use weaver_server_core::auth::{
 };
 use weaver_server_core::persistence::ApiKeyStoreFault;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
-use weaver_server_core::{Database, StateError};
+use weaver_server_core::{Database, StateError, UrlScheme};
 
 use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
@@ -230,7 +230,7 @@ pub(super) fn canonical_browser_origin(headers: &HeaderMap) -> Result<String, St
         return Err(StatusCode::FORBIDDEN);
     }
     let url = reqwest::Url::parse(value).map_err(|_| StatusCode::FORBIDDEN)?;
-    if !matches!(url.scheme(), "http" | "https")
+    if !UrlScheme::of(url.scheme()).is_http()
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -285,7 +285,7 @@ fn browser_origin_matches(headers: &HeaderMap, matches: impl Fn(&str) -> bool) -
     else {
         return false;
     };
-    matches!(url.scheme(), "http" | "https")
+    UrlScheme::of(url.scheme()).is_http()
         && url.host_str().is_some()
         && url.username().is_empty()
         && url.password().is_none()

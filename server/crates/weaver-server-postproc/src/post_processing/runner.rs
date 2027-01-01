@@ -1631,7 +1631,7 @@ fn append_source_url_secrets(secrets: &mut Vec<Vec<u8>>, source_url: &str) {
     let Ok(url) = url::Url::parse(source_url) else {
         return;
     };
-    if !matches!(url.scheme(), "http" | "https") {
+    if !weaver_server_base::UrlScheme::of(url.scheme()).is_http() {
         return;
     }
     let mut components = Vec::new();

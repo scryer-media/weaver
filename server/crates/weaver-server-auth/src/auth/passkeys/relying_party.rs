@@ -5,6 +5,7 @@
 
 use scryer_media_auth::passkey::{Webauthn, WebauthnBuilder, WebauthnError};
 use url::{Host, Url};
+use weaver_server_base::UrlScheme;
 
 const NAME: &str = "Weaver";
 const LOCALHOST: &str = "localhost";
@@ -24,7 +25,17 @@ impl RelyingParty {
             Host::Domain(name) => name.to_string(),
             Host::Ipv4(_) | Host::Ipv6(_) => return None,
         };
-        let secure = origin.scheme() == "https" || (origin.scheme() == "http" && id == LOCALHOST);
+        let secure = match UrlScheme::of(origin.scheme()) {
+            UrlScheme::Https => true,
+            UrlScheme::Http => id == LOCALHOST,
+            UrlScheme::Ftp
+            | UrlScheme::File
+            | UrlScheme::Magnet
+            | UrlScheme::Udp
+            | UrlScheme::Ws
+            | UrlScheme::Wss
+            | UrlScheme::Other => false,
+        };
         secure.then_some(Self { id, origin })
     }
 

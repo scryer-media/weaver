@@ -740,7 +740,7 @@ fn usable_uri(uri: &str) -> bool {
     uri.len() <= MAX_URI_BYTES
         && uri.bytes().all(|byte| byte.is_ascii_graphic())
         && Url::parse(uri).is_ok_and(|url| {
-            matches!(url.scheme(), "http" | "https")
+            crate::UrlScheme::of(url.scheme()).is_http()
                 && url.host_str().is_some_and(|host| !host.is_empty())
                 && url.fragment().is_none()
                 && url.username().is_empty()

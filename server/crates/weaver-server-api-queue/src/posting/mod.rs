@@ -13,6 +13,7 @@ use std::borrow::Cow;
 use std::path::{Component, Path, PathBuf};
 
 use graphql_turbo::{Context, ErrorExtensions, Result};
+use weaver_server_core::UrlScheme;
 use weaver_server_core::categories::model::CategoryConfig;
 use weaver_server_core::posting::{CreateRequest, MAX_JOB_FILES, PostingError, PostingService};
 use weaver_server_core::posting::{PostingRefusalCode, store::PostingCode};
@@ -677,11 +678,16 @@ fn i2p_only(trackers: &[Vec<String>], web_seeds: &[String]) -> Result<I2pNeeds, 
         } else if weaver_i2p_router::names::normalize(host).is_err() {
             return Err(Trackers);
         }
-        match url.scheme() {
-            "http" => {}
-            "udp" => needs.datagrams = true,
-            "https" => return Err(Https),
-            _ => return Err(Trackers),
+        match UrlScheme::of(url.scheme()) {
+            UrlScheme::Http => {}
+            UrlScheme::Udp => needs.datagrams = true,
+            UrlScheme::Https => return Err(Https),
+            UrlScheme::Ftp
+            | UrlScheme::File
+            | UrlScheme::Magnet
+            | UrlScheme::Ws
+            | UrlScheme::Wss
+            | UrlScheme::Other => return Err(Trackers),
         }
     }
     match count {

@@ -402,7 +402,7 @@ fn named_origin(headers: &HeaderMap) -> Option<String> {
 
 fn canonical(address: &str) -> Option<String> {
     let url = reqwest::Url::parse(address).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+    (weaver_server_core::UrlScheme::of(url.scheme()).is_http() && url.host_str().is_some())
         .then(|| url.origin().ascii_serialization())
 }
 

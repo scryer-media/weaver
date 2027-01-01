@@ -11,6 +11,7 @@ use http::HeaderMap;
 use http::uri::Authority;
 use ipnet::IpNet;
 use url::Url;
+use weaver_model::UrlScheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerScope {
@@ -1319,10 +1320,16 @@ struct PageOrigin {
 impl PageOrigin {
     fn parse(origin: &str) -> Option<Self> {
         let url = Url::parse(origin).ok()?;
-        let default_port = match url.scheme() {
-            "http" => 80,
-            "https" => 443,
-            _ => return None,
+        let default_port = match UrlScheme::of(url.scheme()) {
+            UrlScheme::Http => 80,
+            UrlScheme::Https => 443,
+            UrlScheme::Ftp
+            | UrlScheme::File
+            | UrlScheme::Magnet
+            | UrlScheme::Udp
+            | UrlScheme::Ws
+            | UrlScheme::Wss
+            | UrlScheme::Other => return None,
         };
         if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
             return None;
@@ -1610,7 +1617,7 @@ fn validate_exact_origin(origin: &str) -> Result<String, SecurityConfigError> {
             "{ENV_CORS_ALLOWED_ORIGINS} contains invalid origin {origin:?}"
         ))
     })?;
-    if !matches!(url.scheme(), "http" | "https")
+    if !UrlScheme::of(url.scheme()).is_http()
         || url.host_str().is_none()
         || url.path() != "/"
         || url.query().is_some()
