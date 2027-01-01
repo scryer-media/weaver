@@ -5,7 +5,8 @@ use super::*;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
-use crate::proxies::ProxiesPersistenceQueries;
+use crate::proxies::{ProxiesPersistenceQueries, ProxyRemoval};
+use crate::servers::persistence::ServersPersistenceQueries;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_tunnel::{TunnelProvider, pipe::Purpose};
 
@@ -2568,6 +2569,147 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
     runtime.reserve_webrtc_ports(false);
     assert_eq!(warning(&runtime, torrent).as_deref(), Some(over));
     runtime.shutdown().await;
+}
+
+// A SOCKS5 proxy on loopback that grants each request and then is the next
+// proxy on the connection, so a chain through it is granted hop by hop.
+async fn granting_socks_proxy() -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn serve(mut stream: tokio::net::TcpStream) -> std::io::Result<()> {
+        loop {
+            stream.read_u8().await?;
+            let methods = stream.read_u8().await?;
+            stream
+                .read_exact(&mut vec![0; usize::from(methods)])
+                .await?;
+            stream.write_all(&[5, 0]).await?;
+            let mut request = [0; 4];
+            stream.read_exact(&mut request).await?;
+            let host = match request[3] {
+                1 => 4,
+                3 => usize::from(stream.read_u8().await?),
+                _ => 16,
+            };
+            stream.read_exact(&mut vec![0; host + 2]).await?;
+            stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut served = tokio::task::JoinSet::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            served.spawn(serve(stream));
+        }
+    });
+    (port, task)
+}
+
+// The reload after a proxy is deleted ends the usenet connections that went
+// through it, with no new pool generation: at once where the route names the
+// proxy itself or a chain through it, and where it is a pool's member by
+// recalling each, which closes an idle one and a busy one after its article.
+// A dialer a server already holds then dials the route as saved.
+#[tokio::test]
+async fn a_deleted_proxys_usenet_connections_end_with_the_reload() {
+    use tokio::io::AsyncReadExt;
+    let db = Database::open_in_memory().unwrap();
+    let (port, proxies) = granting_socks_proxy().await;
+    for id in 1..=3 {
+        db.save_proxy_profile(&ProxyProfile {
+            id,
+            name: format!("proxy {id}"),
+            host: "127.0.0.1".into(),
+            port,
+            timeout_seconds: 30,
+            ..proxy()
+        })
+        .unwrap();
+        db.insert_server(&crate::servers::ServerConfig {
+            id,
+            host: "provider.invalid".into(),
+            port: 119,
+            tls: false,
+            username: None,
+            password: None,
+            connections: 1,
+            active: true,
+            supports_pipelining: true,
+            pipelining_depth: None,
+            tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
+            priority: 0,
+            backfill: false,
+            retention_days: 0,
+            max_download_speed: 0,
+            download_quota: Default::default(),
+            tls_ca_cert: None,
+        })
+        .unwrap();
+    }
+    let pool = db
+        .create_proxy_pool(&ProxyPool {
+            id: 0,
+            name: "pool".into(),
+            kind: ProxyKind::Socks5,
+            member_ids: vec![1],
+            enabled: true,
+        })
+        .unwrap();
+    let rungs = [
+        Rung::Proxy { id: 1 },
+        Rung::Chain { ids: vec![3, 1] },
+        Rung::Pool { id: pool.id },
+    ];
+    for (server, rung) in (1..).zip(rungs) {
+        let mut policy = pool_policy();
+        policy.legs[0].path = LegPath::Ladder {
+            rungs: vec![rung],
+            direct_fallback: false,
+        };
+        db.save_proxy_routing_policy(Consumer::Server(server), &policy)
+            .unwrap();
+    }
+    let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let timeout = Duration::from_secs(30);
+    let dialers = [1, 2, 3].map(|server| runtime.nntp_dialer(server, 1, timeout).unwrap());
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: 119,
+        purpose: Purpose::Probe,
+        addresses: Vec::new(),
+    };
+    let mut connections = Vec::new();
+    for dialer in &dialers {
+        connections.push(dialer.inner.dial(&target).await.unwrap());
+    }
+    let pooled = connections.pop().unwrap();
+    let recalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pooled.outcome.on_retire({
+        let recalled = recalled.clone();
+        move || recalled.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
+    let stages = [1, 2]
+        .map(|server| first_stage(&runtime.route(Consumer::Server(server), 1, timeout).unwrap()));
+    assert!(stages.iter().all(|stage| !stage.is_revoked()));
+
+    db.remove_proxy_profile(1, ProxyRemoval::Replaced(2))
+        .unwrap();
+    runtime.reload().await.unwrap();
+
+    assert!(stages.iter().all(|stage| stage.is_revoked()));
+    for connection in connections {
+        let read = connection.into_observed_stream().read_u8().await;
+        assert!(read.is_err());
+    }
+    assert!(recalled.load(std::sync::atomic::Ordering::SeqCst));
+    // The recalled connection holds its server's one place until it closes.
+    drop(pooled);
+    for dialer in &dialers {
+        drop(dialer.inner.dial(&target).await.unwrap());
+    }
+    runtime.shutdown().await;
+    proxies.abort();
 }
 
 // Each reload that takes the saved configuration rings.

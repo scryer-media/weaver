@@ -388,7 +388,9 @@ impl ProfilesMutation {
             db.remove_proxy_profile(id, removal)
         })
         .await?;
-        refresh_profile(ctx, id).await?;
+        // The reload ends each usenet connection that went through the proxy,
+        // and its server dials its route as it is now.
+        refresh(ctx).await?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]
