@@ -6,7 +6,7 @@ use graphql_turbo::SimpleObject;
 use weaver_server_api_types::resolve::servers::certificate_fingerprint;
 
 use weaver_server_api_types::servers::types::{
-    AdoptableTlsNameMismatchCertificate, LegConnectionTest,
+    AdoptableTlsNameMismatchCertificate, LatencyBandGql, LegConnectionTest,
 };
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -19,9 +19,9 @@ pub struct TestConnectionResult {
     /// the whole connect (TCP, TLS, authentication); this is the distance the
     /// download lanes have to work against.
     pub first_byte_latency_ms: Option<u64>,
-    /// "good", "moderate" or "slow" for `firstByteLatencyMs`. Descriptive: the
-    /// download depth is chosen automatically and needs no operator input.
-    pub first_byte_latency_band: Option<String>,
+    /// How far away `firstByteLatencyMs` is. Descriptive: the download depth is
+    /// chosen automatically and needs no operator input.
+    pub first_byte_latency_band: Option<LatencyBandGql>,
     pub supports_pipelining: bool,
     pub adoptable_tls_name_mismatch_certificate: Option<AdoptableTlsNameMismatchCertificate>,
     /// IANA name of the negotiated TLS suite with weaver's CPU-preferred family offered first.
@@ -38,9 +38,7 @@ impl From<weaver_server_core::servers::ServerConnectivityResult> for TestConnect
             message: result.message(),
             latency_ms: result.latency_ms,
             first_byte_latency_ms: result.first_byte_latency_ms,
-            first_byte_latency_band: result
-                .first_byte_latency_band
-                .map(|band| band.label().to_owned()),
+            first_byte_latency_band: result.first_byte_latency_band.map(Into::into),
             supports_pipelining: result.supports_pipelining,
             adoptable_tls_name_mismatch_certificate: result
                 .adoptable_tls_name_mismatch_certificate_der

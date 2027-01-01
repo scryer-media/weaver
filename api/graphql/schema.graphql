@@ -4535,6 +4535,16 @@ type KernelSelectionInfo {
 }
 
 """
+How far away a server answers, in words. Descriptive: the download depth is
+chosen automatically and needs no operator input.
+"""
+enum LatencyBand {
+	GOOD
+	MODERATE
+	SLOW
+}
+
+"""
 How a level holds one setting.
 """
 enum LeafState {
@@ -12908,10 +12918,10 @@ type TestConnectionResult {
 	"""
 	firstByteLatencyMs: Int
 	"""
-	"good", "moderate" or "slow" for `firstByteLatencyMs`. Descriptive: the
-	download depth is chosen automatically and needs no operator input.
+	How far away `firstByteLatencyMs` is. Descriptive: the download depth is
+	chosen automatically and needs no operator input.
 	"""
-	firstByteLatencyBand: String
+	firstByteLatencyBand: LatencyBand
 	supportsPipelining: Boolean!
 	adoptableTlsNameMismatchCertificate: AdoptableTlsNameMismatchCertificate
 	"""

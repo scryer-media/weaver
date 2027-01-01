@@ -15,7 +15,7 @@ use weaver_server_core::bandwidth::QuotaWeekday;
 use weaver_server_core::proxies::{Consumer, ProxiesPersistenceQueries};
 use weaver_server_core::servers::{
     DownloadLimitsFault, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
-    transfer_policy::ServerDownloadQuotaSnapshot,
+    latency_band::LatencyBand, transfer_policy::ServerDownloadQuotaSnapshot,
 };
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Enum)]
@@ -504,4 +504,24 @@ pub struct ServerInput {
     /// Whether the operator allows posting to this server. Omitted, an
     /// update keeps the stored value and an add is false.
     pub posting_allowed: Option<bool>,
+}
+
+/// How far away a server answers, in words. Descriptive: the download depth is
+/// chosen automatically and needs no operator input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "LatencyBand")]
+pub enum LatencyBandGql {
+    Good,
+    Moderate,
+    Slow,
+}
+
+impl From<LatencyBand> for LatencyBandGql {
+    fn from(band: LatencyBand) -> Self {
+        match band {
+            LatencyBand::Good => Self::Good,
+            LatencyBand::Moderate => Self::Moderate,
+            LatencyBand::Slow => Self::Slow,
+        }
+    }
 }
