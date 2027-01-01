@@ -19,7 +19,7 @@ use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::TorrentEvent;
-use crate::torrents::model::{UnpackCause, UnpackEnd};
+use crate::torrents::model::{UnpackCause, UnpackEnd, UnpackResult};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::relocate::MoveError;
@@ -350,7 +350,7 @@ impl TorrentService {
         self.unclaim_outputs(job_id).await;
         // Its folder stays while anything in it is short: a file that did
         // not move is there.
-        if end.why.is_none() {
+        if end.result == UnpackResult::Whole {
             let (root, work) = (self.inner.env.work.clone(), work);
             let removed = tokio::task::spawn_blocking(move || {
                 crate::jobs::working_dir::remove_job_working_dir(&root, &work, job_id)
