@@ -25,8 +25,12 @@ export interface UsageDay extends UsageTotals {
   day: string;
 }
 
+/** What a row of usage belongs to, as the server names it. */
+export type UsageConsumerKind =
+  "SERVER" | "CATEGORY" | "JOB" | "STAGE" | "TORRENT" | "TRACKER";
+
 export interface UsageConsumer {
-  kind: string;
+  kind: UsageConsumerKind;
   id: string;
   today: UsageTotals;
   week: UsageTotals;
@@ -122,9 +126,19 @@ export interface RecoveryTotals {
   fetchedBytes: number;
 }
 
+/** What a failed job failed at, as the server names it. */
+export type FailureGroup =
+  | "REPAIR"
+  | "PASSWORD"
+  | "DISK_FULL"
+  | "UNPACK"
+  | "MOVE"
+  | "HEALTH"
+  | "DUPLICATE";
+
 export interface FailureCount {
-  /** The server's failure kind; empty when the job kept none. */
-  cause: string;
+  /** What these jobs failed at; null when they kept none. */
+  cause: FailureGroup | null;
   count: number;
 }
 
@@ -374,7 +388,7 @@ export function providerRows(
   providers: readonly ProviderHealth[],
   consumers: readonly UsageConsumer[],
 ): ProviderRow[] {
-  const servers = consumers.filter((consumer) => consumer.kind === "server");
+  const servers = consumers.filter((consumer) => consumer.kind === "SERVER");
   const byId = new Map(servers.map((consumer) => [consumer.id, consumer]));
   const seen = new Set<string>();
   const rows: ProviderRow[] = providers.map((provider) => {

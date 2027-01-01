@@ -385,7 +385,7 @@ mod tests {
         let rows = recorder.take(today).rows;
         let find = |kind: UsageConsumerKind, id: &str| {
             rows.iter()
-                .find(|row| row.kind == kind.as_str() && row.consumer_id == id)
+                .find(|row| row.kind == kind && row.consumer_id == id)
                 .map_or_default(|row| row.counts)
         };
         assert_eq!(find(UsageConsumerKind::Job, JOBS_FINISHED).events, 2);
