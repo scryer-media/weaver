@@ -458,7 +458,7 @@ async fn cancellation_keeps_redacted_directives_emitted_before_the_kill() {
             run_id: "cancel-test".into(),
             instance_id: "instance".into(),
             instance_name: "stream".into(),
-            trigger: DOWNLOADED.to_string(),
+            trigger: Some(DOWNLOADED),
             api_url: None,
             token: None,
             output: Default::default(),
