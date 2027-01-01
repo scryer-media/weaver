@@ -4,7 +4,8 @@
 // A folder held open, and what is directly in it.
 
 use std::ffi::OsString;
-use std::path::Path;
+use std::io;
+use std::path::{Component, Path};
 
 use super::backend::{EntryKind, FileId, Folder};
 use super::error::Result;
@@ -28,6 +29,10 @@ impl super::Disk {
 }
 
 impl DiskFolder {
+    pub(crate) fn raw(&self) -> &dyn Folder {
+        &*self.0
+    }
+
     // Which folder it is; none where the storage does not say.
     pub fn identity(&self) -> Result<Option<FileId>> {
         self.0.identity()
@@ -48,6 +53,23 @@ impl DiskFolder {
     // To read. A pipe in its place never holds the caller up.
     pub fn open(&self, name: impl AsRef<Path>) -> Result<DiskFile> {
         self.0.open_entry(name.as_ref()).map(DiskFile::from)
+    }
+
+    // `open`, for a file any number of folders down: each of them, and the
+    // file, is opened from the one before, so no link is followed.
+    pub fn open_under(&self, name: impl AsRef<Path>) -> Result<DiskFile> {
+        let mut parts = name.as_ref().components();
+        let Some(Component::Normal(last)) = parts.next_back() else {
+            return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+        };
+        let mut held: Option<DiskFolder> = None;
+        for part in parts {
+            let Component::Normal(part) = part else {
+                return Err(io::Error::from(io::ErrorKind::InvalidInput).into());
+            };
+            held = Some(held.as_ref().unwrap_or(self).folder(part)?);
+        }
+        held.as_ref().unwrap_or(self).open(last)
     }
 
     // To write, made here: an entry already there refuses it.
