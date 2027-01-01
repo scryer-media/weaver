@@ -119,7 +119,10 @@ const SIGN_IN_RESULT = `
   }
   verificationUrl
   verificationToken
-  verificationMethods
+  verificationOptions {
+    method
+    kind
+  }
 `;
 
 export const LINK_VPN_ACCOUNT_MUTATION = gql`

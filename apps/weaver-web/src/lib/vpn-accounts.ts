@@ -111,37 +111,21 @@ export type VpnProxyLink = {
 export type VpnSignInStatus =
   "DONE" | "TOTP_REQUIRED" | "VERIFICATION_REQUIRED";
 
-/** A check that a person is signing in, as the provider offers it. */
-export type VpnVerificationKind =
-  "CAPTCHA" | "EMAIL" | "SMS" | "OWNERSHIP_EMAIL" | "OWNERSHIP_SMS" | "UNKNOWN";
+/** What a check that a person is signing in asks for. */
+export type VpnVerificationKind = "CAPTCHA" | "EMAIL" | "OTHER";
 
-/** A check the daemon can answer, and the provider's own word for it. */
-export const VPN_VERIFICATION_WORDS: Record<
-  Exclude<VpnVerificationKind, "UNKNOWN">,
-  string
-> = {
-  CAPTCHA: "captcha",
-  EMAIL: "email",
-  SMS: "sms",
-  OWNERSHIP_EMAIL: "ownership-email",
-  OWNERSHIP_SMS: "ownership-sms",
+/** A check the provider offers: its own word, sent back as it came and never compared, and what it asks for. */
+export type VpnVerificationOption = {
+  method: string;
+  kind: VpnVerificationKind;
 };
-
-export type VpnVerificationAnswerKind = keyof typeof VPN_VERIFICATION_WORDS;
-
-/** The checks of `methods` the daemon can answer, in the provider's order. */
-export function answerableVerifications(
-  methods: readonly VpnVerificationKind[],
-): VpnVerificationAnswerKind[] {
-  return methods.filter((method) => method !== "UNKNOWN");
-}
 
 export type VpnSignInResult = {
   status: VpnSignInStatus;
   account: { id: number } | null;
   verificationUrl: string | null;
   verificationToken: string | null;
-  verificationMethods: VpnVerificationKind[];
+  verificationOptions: VpnVerificationOption[];
 };
 
 /** The daemon turns at most this many servers into proxies at once. */

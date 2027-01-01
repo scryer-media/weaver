@@ -73,30 +73,45 @@ impl std::fmt::Debug for SignInRequest {
     }
 }
 
-// A check that a person is signing in.
+// A check the provider offers, in the provider's own word. Opaque: Weaver
+// hands it back as it came and never decides by it. What Weaver decides by is
+// the `VerificationKind` the provider's module reads it as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationMethodId(String);
+
+impl VerificationMethodId {
+    pub fn new(word: String) -> Self {
+        Self(word)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+// What a check asks of the operator, as far as Weaver tells checks apart.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum VerificationKind {
     Captcha,
     Email,
-    Sms,
-    // A code sent to the address or number already on the account.
-    OwnershipEmail,
-    OwnershipSms,
+    // A check Weaver does not know. It is offered and answered as any other.
+    Other,
 }
 
-// A check the provider offers: one Weaver can answer, or one it cannot name.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum VerificationMethod {
-    Known(VerificationKind),
-    Unknown,
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationMethod {
+    pub id: VerificationMethodId,
+    pub kind: VerificationKind,
 }
 
 // The answer to a verification the provider asked for: the token the page
-// the operator opened produced, and the kind of check it was.
+// the operator opened produced, and the check it answers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct VerificationAnswer {
     pub token: String,
-    pub kind: VerificationKind,
+    pub method: VerificationMethodId,
 }
 
 // How far a sign-in got.

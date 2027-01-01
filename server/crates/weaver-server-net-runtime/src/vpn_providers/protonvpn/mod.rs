@@ -13,8 +13,9 @@ mod srp;
 use super::{
     BuiltinProvider, ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest,
     ProviderResponse, ProviderServer, ServerFilterKind, SessionBlob, SignInKind, SignInOutcome,
-    SignInRequest, VerificationKind, VerificationMethod, VpnProvider, VpnProviderRefusal,
-    WireGuardDefaults, base_server, bounded, country_name, finish_list, parse_off_runtime,
+    SignInRequest, VerificationKind, VerificationMethod, VerificationMethodId, VpnProvider,
+    VpnProviderRefusal, WireGuardDefaults, base_server, bounded, country_name, finish_list,
+    parse_off_runtime,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -111,37 +112,17 @@ struct Verification {
     #[serde(rename = "HumanVerificationToken", default)]
     token: String,
     #[serde(rename = "HumanVerificationMethods", default)]
-    methods: Vec<VerificationWord>,
+    methods: Vec<String>,
     #[serde(rename = "WebUrl", default)]
     url: String,
 }
 
-// One verification method as Proton names it.
-#[derive(Deserialize)]
-#[serde(from = "String")]
-struct VerificationWord(VerificationMethod);
-
-impl From<String> for VerificationWord {
-    fn from(word: String) -> Self {
-        Self(match word.as_str() {
-            "captcha" => VerificationMethod::Known(VerificationKind::Captcha),
-            "email" => VerificationMethod::Known(VerificationKind::Email),
-            "sms" => VerificationMethod::Known(VerificationKind::Sms),
-            "ownership-email" => VerificationMethod::Known(VerificationKind::OwnershipEmail),
-            "ownership-sms" => VerificationMethod::Known(VerificationKind::OwnershipSms),
-            _ => VerificationMethod::Unknown,
-        })
-    }
-}
-
-// The word Proton takes back for the kind of check that was answered.
-fn verification_word(kind: VerificationKind) -> &'static str {
-    match kind {
-        VerificationKind::Captcha => "captcha",
-        VerificationKind::Email => "email",
-        VerificationKind::Sms => "sms",
-        VerificationKind::OwnershipEmail => "ownership-email",
-        VerificationKind::OwnershipSms => "ownership-sms",
+// What the check Proton names asks for. The one place its words are read.
+fn verification_kind(method: &VerificationMethodId) -> VerificationKind {
+    match method.as_str() {
+        "captcha" => VerificationKind::Captcha,
+        "email" => VerificationKind::Email,
+        _ => VerificationKind::Other,
     }
 }
 
@@ -160,7 +141,17 @@ fn verification(response: &ProviderResponse) -> Option<SignInOutcome> {
         SignInOutcome::VerificationRequired {
             url: details.url,
             token: details.token,
-            methods: details.methods.into_iter().map(|word| word.0).collect(),
+            methods: details
+                .methods
+                .into_iter()
+                .map(|word| {
+                    let id = VerificationMethodId::new(word);
+                    VerificationMethod {
+                        kind: verification_kind(&id),
+                        id,
+                    }
+                })
+                .collect(),
         },
     )
 }
@@ -241,7 +232,7 @@ impl ProtonVpn {
             headers.push(("x-pm-human-verification-token", answer.token.clone()));
             headers.push((
                 "x-pm-human-verification-token-type",
-                verification_word(answer.kind).to_owned(),
+                answer.method.as_str().to_owned(),
             ));
         }
         ProviderRequest {

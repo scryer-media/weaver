@@ -16155,7 +16155,7 @@ input VpnSignInInput {
 	check it was, when the provider asked for a verification.
 	"""
 	verificationToken: String
-	verificationKind: VpnVerificationKind
+	verificationKind: String
 }
 
 enum VpnSignInKind {
@@ -16168,7 +16168,11 @@ type VpnSignInResult {
 	account: VpnProviderAccount
 	verificationUrl: String
 	verificationToken: String
-	verificationMethods: [VpnVerificationKind!]!
+	verificationMethods: [String!]!
+	"""
+	The checks of `verificationMethods`, each with what it asks for.
+	"""
+	verificationOptions: [VpnVerificationOption!]!
 }
 
 enum VpnSignInStatus {
@@ -16193,22 +16197,27 @@ input VpnTunnelInput {
 	natpmp: Boolean! = false
 }
 
+"""
+What a check that a person is signing in asks for.
+"""
 enum VpnVerificationKind {
 	CAPTCHA
 	EMAIL
-	SMS
 	"""
-	A code sent to the email address already on the account.
+	A check Weaver does not know. It is answered as any other.
 	"""
-	OWNERSHIP_EMAIL
+	OTHER
+}
+
+"""
+A check the provider offers.
+"""
+type VpnVerificationOption {
 	"""
-	A code sent to the phone number already on the account.
+	The provider's own word for it, which `verificationKind` takes.
 	"""
-	OWNERSHIP_SMS
-	"""
-	A check this build cannot answer. Refused in an answer.
-	"""
-	UNKNOWN
+	method: String!
+	kind: VpnVerificationKind!
 }
 
 type WatchFolderMarkerRename {

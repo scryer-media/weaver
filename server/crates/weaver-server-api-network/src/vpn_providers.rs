@@ -16,8 +16,8 @@ use weaver_server_core::proxies::NetworkRefusal;
 use weaver_server_core::vpn_accounts::{
     self as vpn, AccountTunnel, BuiltinProvider, ProviderDescriptor, ProviderServer, ServerFilter,
     ServerFilterKind, SignInKind, SignInRequest, SignInStep, VerificationAnswer, VerificationKind,
-    VerificationMethod, VpnAccount, VpnAccountState, VpnAccountsService, VpnProviderRefusal,
-    VpnProvidersPersistenceQueries, persistence::ServerAttribute,
+    VerificationMethod, VerificationMethodId, VpnAccount, VpnAccountState, VpnAccountsService,
+    VpnProviderRefusal, VpnProvidersPersistenceQueries, persistence::ServerAttribute,
 };
 
 // The providers Weaver ships, by their stable ids.
@@ -69,40 +69,36 @@ impl From<BuiltinProvider> for VpnProviderId {
     }
 }
 
-// A check that a person is signing in, as the provider offers it.
+/// What a check that a person is signing in asks for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
 pub enum VpnVerificationKind {
     Captcha,
     Email,
-    Sms,
-    /// A code sent to the email address already on the account.
-    OwnershipEmail,
-    /// A code sent to the phone number already on the account.
-    OwnershipSms,
-    /// A check this build cannot answer. Refused in an answer.
-    Unknown,
+    /// A check Weaver does not know. It is answered as any other.
+    Other,
 }
-impl From<VerificationMethod> for VpnVerificationKind {
-    fn from(v: VerificationMethod) -> Self {
+impl From<VerificationKind> for VpnVerificationKind {
+    fn from(v: VerificationKind) -> Self {
         match v {
-            VerificationMethod::Known(VerificationKind::Captcha) => Self::Captcha,
-            VerificationMethod::Known(VerificationKind::Email) => Self::Email,
-            VerificationMethod::Known(VerificationKind::Sms) => Self::Sms,
-            VerificationMethod::Known(VerificationKind::OwnershipEmail) => Self::OwnershipEmail,
-            VerificationMethod::Known(VerificationKind::OwnershipSms) => Self::OwnershipSms,
-            VerificationMethod::Unknown => Self::Unknown,
+            VerificationKind::Captcha => Self::Captcha,
+            VerificationKind::Email => Self::Email,
+            VerificationKind::Other => Self::Other,
         }
     }
 }
-impl From<VpnVerificationKind> for VerificationMethod {
-    fn from(v: VpnVerificationKind) -> Self {
-        match v {
-            VpnVerificationKind::Captcha => Self::Known(VerificationKind::Captcha),
-            VpnVerificationKind::Email => Self::Known(VerificationKind::Email),
-            VpnVerificationKind::Sms => Self::Known(VerificationKind::Sms),
-            VpnVerificationKind::OwnershipEmail => Self::Known(VerificationKind::OwnershipEmail),
-            VpnVerificationKind::OwnershipSms => Self::Known(VerificationKind::OwnershipSms),
-            VpnVerificationKind::Unknown => Self::Unknown,
+
+/// A check the provider offers.
+#[derive(SimpleObject)]
+pub struct VpnVerificationOption {
+    /// The provider's own word for it, which `verificationKind` takes.
+    pub method: String,
+    pub kind: VpnVerificationKind,
+}
+impl From<VerificationMethod> for VpnVerificationOption {
+    fn from(v: VerificationMethod) -> Self {
+        Self {
+            method: v.id.into_string(),
+            kind: v.kind.into(),
         }
     }
 }
@@ -431,7 +427,7 @@ pub struct VpnSignInInput {
     /// The token the provider's verification page produced, and the kind of
     /// check it was, when the provider asked for a verification.
     pub verification_token: Option<String>,
-    pub verification_kind: Option<VpnVerificationKind>,
+    pub verification_kind: Option<String>,
 }
 impl VpnSignInInput {
     fn request(self) -> Result<SignInRequest> {
@@ -440,10 +436,12 @@ impl VpnSignInInput {
         if email.is_empty() || password.is_empty() {
             return Err(refusal_error(VpnProviderRefusal::CredentialsMissing));
         }
-        let kind = self.verification_kind.map(VerificationMethod::from);
-        let verification = match (self.verification_token, kind) {
-            (Some(token), Some(VerificationMethod::Known(kind))) if !token.is_empty() => {
-                Some(VerificationAnswer { token, kind })
+        let verification = match (self.verification_token, self.verification_kind) {
+            (Some(token), Some(word)) if !token.is_empty() && !word.is_empty() => {
+                Some(VerificationAnswer {
+                    token,
+                    method: VerificationMethodId::new(word),
+                })
             }
             (None, None) => None,
             _ => return Err(refusal_error(VpnProviderRefusal::VerificationInvalid)),
@@ -486,7 +484,9 @@ pub struct VpnSignInResult {
     pub account: Option<VpnProviderAccountGql>,
     pub verification_url: Option<String>,
     pub verification_token: Option<String>,
-    pub verification_methods: Vec<VpnVerificationKind>,
+    pub verification_methods: Vec<String>,
+    /// The checks of `verificationMethods`, each with what it asks for.
+    pub verification_options: Vec<VpnVerificationOption>,
 }
 fn sign_in_result(step: SignInStep) -> VpnSignInResult {
     let empty = |status| VpnSignInResult {
@@ -495,6 +495,7 @@ fn sign_in_result(step: SignInStep) -> VpnSignInResult {
         verification_url: None,
         verification_token: None,
         verification_methods: Vec::new(),
+        verification_options: Vec::new(),
     };
     match step {
         SignInStep::Done(account) => VpnSignInResult {
@@ -509,7 +510,11 @@ fn sign_in_result(step: SignInStep) -> VpnSignInResult {
         } => VpnSignInResult {
             verification_url: Some(url),
             verification_token: Some(token),
-            verification_methods: methods.into_iter().map(Into::into).collect(),
+            verification_methods: methods
+                .iter()
+                .map(|method| method.id.as_str().to_owned())
+                .collect(),
+            verification_options: methods.into_iter().map(Into::into).collect(),
             ..empty(VpnSignInStatus::VerificationRequired)
         },
     }
@@ -801,5 +806,42 @@ impl VpnProvidersMutation {
             .into_iter()
             .map(Into::into)
             .collect())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // A check Weaver does not know is offered in the provider's word, and
+    // that word in an answer is the one the provider is sent.
+    #[test]
+    fn an_unlisted_check_is_offered_and_answered_in_the_providers_word() {
+        let offered = sign_in_result(SignInStep::VerificationRequired {
+            url: "https://verify.example.invalid/".into(),
+            token: "asked".into(),
+            methods: vec![VerificationMethod {
+                id: VerificationMethodId::new("Palm Reading".into()),
+                kind: VerificationKind::Other,
+            }],
+        });
+        assert_eq!(offered.verification_methods, ["Palm Reading"]);
+        let [option] = offered.verification_options.as_slice() else {
+            panic!("one check is offered");
+        };
+        assert_eq!(option.method, "Palm Reading");
+        assert_eq!(option.kind, VpnVerificationKind::Other);
+        let request = VpnSignInInput {
+            email: Some("a@example.invalid".into()),
+            password: Some("p".into()),
+            totp: None,
+            verification_token: Some("answer".into()),
+            verification_kind: Some(option.method.clone()),
+        }
+        .request()
+        .unwrap_or_else(|_| panic!("the answer is taken"));
+        let answer = request.verification.expect("an answer");
+        assert_eq!(answer.token, "answer");
+        assert_eq!(answer.method.as_str(), "Palm Reading");
     }
 }
