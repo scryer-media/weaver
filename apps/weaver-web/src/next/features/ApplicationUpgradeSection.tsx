@@ -5,11 +5,15 @@ import {
   useApplicationUpgrade,
   RunProgress,
 } from "@/next/features/updates/use-application-upgrade";
-import { upgradeFailureKey } from "@/next/features/updates/application-upgrade";
+import {
+  UPGRADE_ELIGIBILITY_LABELS,
+  upgradeFailureKey,
+} from "@/next/features/updates/application-upgrade";
 import { androidApp } from "@/lib/android-bridge";
 import { useTranslate } from "@/lib/context/translate-context";
 import { SectionGroup } from "../components/section-group";
 import { PrimaryButton } from "../components/controls";
+import { knownLabel } from "../i18n/labels";
 
 /** The in-application upgrade on the System Info page, drawn in the page's rows. */
 export function ApplicationUpgradeSection() {
@@ -51,7 +55,11 @@ export function ApplicationUpgradeSection() {
       {status.updateAvailable && !status.eligible ? (
         <div className={`${row} text-wv-muted`}>
           {t("applicationUpgrade.notEligible", {
-            reason: status.eligibilityReason.toLowerCase(),
+            reason: knownLabel(
+              t,
+              UPGRADE_ELIGIBILITY_LABELS,
+              status.eligibilityReason,
+            ),
           })}
         </div>
       ) : null}

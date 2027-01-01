@@ -21,6 +21,24 @@ const cs: LocaleDictionary = {
   "applicationUpgrade.install": "Nainstalovat v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver nemůže tuto instalaci aktualizovat v aplikaci ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "aktualizace v aplikaci jsou vypnuté",
+  "applicationUpgrade.eligibility.managed_by_docker": "běží v Dockeru",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "spravuje ji Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "spravuje ji dohledový program systému Windows",
+  "applicationUpgrade.eligibility.managed_by_winget": "spravuje ji WinGet",
+  "applicationUpgrade.eligibility.eligible": "lze ji aktualizovat",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "rozložení její složky není podporováno",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "do její složky nelze zapisovat",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS spouští aplikaci z dočasné kopie",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "aplikace je na svazku jen pro čtení",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "aplikace nebyla spuštěna ze své ikony v řádku nabídek",
   "applicationUpgrade.failed": "Aktualizace na v{{version}} selhala: {{error}}",
   "applicationUpgrade.githubUnavailable":
     "GitHub je dočasně nedostupný. Zkuste aktualizaci znovu později.",

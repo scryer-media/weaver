@@ -21,6 +21,21 @@ const zh: LocaleDictionary = {
   "applicationUpgrade.install": "安装 v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver 无法在应用内更新此安装（{{reason}}）。",
+  "applicationUpgrade.eligibility.disabled_by_operator": "应用内更新已关闭",
+  "applicationUpgrade.eligibility.managed_by_docker": "它在 Docker 中运行",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "由 Homebrew 管理",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "由 Windows 监管程序管理",
+  "applicationUpgrade.eligibility.managed_by_winget": "由 WinGet 管理",
+  "applicationUpgrade.eligibility.eligible": "可以更新",
+  "applicationUpgrade.eligibility.unsupported_layout": "不支持其文件夹布局",
+  "applicationUpgrade.eligibility.install_dir_not_writable": "其文件夹不可写",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS 正在从临时副本运行该应用",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "应用位于只读卷上",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "应用不是从菜单栏图标启动的",
   "applicationUpgrade.failed": "更新到 v{{version}} 失败：{{error}}",
   "applicationUpgrade.githubUnavailable": "GitHub 暂时不可用。请稍后重试更新。",
   "applicationUpgrade.completed": "已更新到 v{{version}}。",

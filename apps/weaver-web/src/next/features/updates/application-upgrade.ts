@@ -44,6 +44,36 @@ export type ApplicationUpgradeEligibility =
   | "APP_BUNDLE_READ_ONLY_VOLUME"
   | "APP_BUNDLE_NOT_TRAY_SUPERVISED";
 
+/** What each refusal to upgrade in the app is called on screen. */
+export const UPGRADE_ELIGIBILITY_LABELS: Record<
+  ApplicationUpgradeEligibility,
+  string
+> = {
+  DISABLED_BY_OPERATOR: "applicationUpgrade.eligibility.disabled_by_operator",
+  MANAGED_BY_DOCKER: "applicationUpgrade.eligibility.managed_by_docker",
+  MANAGED_BY_HOMEBREW: "applicationUpgrade.eligibility.managed_by_homebrew",
+  WINDOWS_SUPERVISED: "applicationUpgrade.eligibility.windows_supervised",
+  MANAGED_BY_WINGET: "applicationUpgrade.eligibility.managed_by_winget",
+  ELIGIBLE: "applicationUpgrade.eligibility.eligible",
+  UNSUPPORTED_LAYOUT: "applicationUpgrade.eligibility.unsupported_layout",
+  INSTALL_DIR_NOT_WRITABLE:
+    "applicationUpgrade.eligibility.install_dir_not_writable",
+  APP_BUNDLE_TRANSLOCATED:
+    "applicationUpgrade.eligibility.app_bundle_translocated",
+  APP_BUNDLE_READ_ONLY_VOLUME:
+    "applicationUpgrade.eligibility.app_bundle_read_only_volume",
+  APP_BUNDLE_NOT_TRAY_SUPERVISED:
+    "applicationUpgrade.eligibility.app_bundle_not_tray_supervised",
+};
+
+/** Why an attempt failed; `error` words an `OTHER`. */
+export type ApplicationUpgradeFailure =
+  | "RELEASE_HOST_UNAVAILABLE"
+  | "UNEXPECTED_BOOT"
+  | "REBOOT_DID_NOT_INSTALL"
+  | "REBOOT_WAIT_EXPIRED"
+  | "OTHER";
+
 export interface ApplicationUpgradeRun {
   runId: string;
   status: ApplicationUpgradeRunStatus;

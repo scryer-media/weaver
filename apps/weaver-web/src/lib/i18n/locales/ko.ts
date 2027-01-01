@@ -21,6 +21,24 @@ const ko: LocaleDictionary = {
   "applicationUpgrade.install": "v{{version}} 설치",
   "applicationUpgrade.notEligible":
     "Weaver 앱에서 이 설치를 업데이트할 수 없습니다 ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "앱 내 업데이트가 꺼져 있음",
+  "applicationUpgrade.eligibility.managed_by_docker": "Docker에서 실행 중",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "Homebrew가 관리함",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "Windows 감독 프로그램이 관리함",
+  "applicationUpgrade.eligibility.managed_by_winget": "WinGet이 관리함",
+  "applicationUpgrade.eligibility.eligible": "업데이트할 수 있음",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "폴더 구조가 지원되지 않음",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "폴더에 쓸 수 없음",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS가 임시 사본에서 앱을 실행 중",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "앱이 읽기 전용 볼륨에 있음",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "메뉴 막대 아이콘에서 시작되지 않음",
   "applicationUpgrade.failed":
     "v{{version}} 업데이트가 실패했습니다: {{error}}",
   "applicationUpgrade.githubUnavailable":
