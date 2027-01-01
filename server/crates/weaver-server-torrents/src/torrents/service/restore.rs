@@ -43,7 +43,7 @@ use crate::torrents::naming::TorrentNames;
 use crate::torrents::queries::RestoredTorrent;
 use crate::torrents::saved_peers::PeersSaved;
 use crate::torrents::sessions::{OPENING, RouteKey, RoutePlan, TrackerAddress};
-use crate::torrents::status::{Engine, Held};
+use crate::torrents::status::{Engine, FilesHeld, Held};
 use crate::torrents::storage::{PieceStorageFactory, Pieces};
 use crate::torrents::store::{Kept, Replayed, TorrentStore};
 use crate::torrents::tee::{Parts, Plan, Reading, Tee, UnpackRefusal, Unrestored};
@@ -2282,12 +2282,15 @@ impl TorrentService {
         true
     }
 
-    // Every torrent held for its files that its own intent would run looks
-    // at them again, RESTORES_AT_ONCE at a time, as a start of every torrent
-    // asks (qBittorrent `torrents/start` with `all` calls `TorrentImpl::start`
-    // on each). One its own pause stops stays as it is, as the start leaves
-    // it. Those let go join their sessions once every look is done, without
-    // the start waiting on their routes, as a start of one does not.
+    // Every torrent that its own intent would run is looked at again,
+    // RESTORES_AT_ONCE at a time, as a start of every torrent asks
+    // (qBittorrent `torrents/start` with `all` calls `TorrentImpl::start` on
+    // each): one held for its files looks for them, and one whose folder
+    // leads elsewhere by now is held for that. One held for its folder
+    // already stays so, and one its own pause stops stays as it is, as the
+    // start leaves it. Those let go join their sessions once every look is
+    // done, without the start waiting on their routes, as a start of one does
+    // not.
     pub(super) async fn look_again_held(&self) {
         let held: Vec<JobId> = self
             .inner
@@ -2295,7 +2298,11 @@ impl TorrentService {
             .lock()
             .await
             .values()
-            .filter(|torrent| torrent.files_missing && torrent.resumed())
+            .filter(|torrent| {
+                torrent.resumed()
+                    && torrent.store.is_some()
+                    && torrent.files_held() != Some(FilesHeld::FolderChanged)
+            })
             .map(|torrent| torrent.record.job_id)
             .collect();
         let found = self.look_again_each(held).await;

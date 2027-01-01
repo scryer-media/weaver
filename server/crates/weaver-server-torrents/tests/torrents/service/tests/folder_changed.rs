@@ -646,3 +646,27 @@ async fn a_landing_from_an_exchanged_folder_waits_for_the_recheck() {
     assert!(!says_changed(&rig.service.torrent(job_id).await.unwrap()));
     rig.service.stop().await;
 }
+
+// A start of every torrent looks at the folder of each, as a start of one
+// does: an exchange nothing met is met there, and the start lets go of none
+// held for it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_start_of_every_torrent_meets_an_exchanged_folder() {
+    let rig = rig(set_clock());
+    let queue = queue();
+    rig.service.publish_to(queue.clone());
+    rig.service.open().await.unwrap();
+    let (one, _) = with_every_piece_of(&rig, "one", 1).await;
+    let (two, _) = with_every_piece_of(&rig, "two", 2).await;
+    let files: [(&str, &[u8]); 2] = [("one/one/a.bin", &WHOLE), ("two/two/a.bin", &[2; 3000])];
+    exchange(&rig.service, rig.dir.path(), &files).await;
+    assert!(read_first(&rig.service, one).await.is_err());
+    held(&rig.service, one).await;
+    assert!(!says_changed(&rig.service.torrent(two).await.unwrap()));
+
+    queue.pause_class(crate::torrents::CLASS).await.unwrap();
+    queue.resume_class(crate::torrents::CLASS).await.unwrap();
+    held(&rig.service, two).await;
+    held(&rig.service, one).await;
+    rig.service.stop().await;
+}
