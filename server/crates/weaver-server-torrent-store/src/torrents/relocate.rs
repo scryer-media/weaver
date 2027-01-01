@@ -1328,7 +1328,7 @@ mod tests {
     #[cfg(unix)]
     fn leads_outside(error: &MoveError) -> bool {
         error.source.kind() == io::ErrorKind::InvalidInput
-            && error.source.to_string().contains("leads outside")
+            && LeadsOutside::of(&error.source).is_some()
     }
 
     // A move of files through a link that leads out of either folder moves

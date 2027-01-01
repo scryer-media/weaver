@@ -6,6 +6,8 @@ use std::sync::{Arc, mpsc};
 
 use bytes::Bytes;
 use tokio::sync::Notify;
+#[cfg(unix)]
+use weaver_server_disk::operations::disk::beneath::BeneathError;
 use weaver_server_disk::store::Location;
 
 use super::{Done, Paid, Place, TorrentDisk, VolumeRoom, Writes};
@@ -256,10 +258,19 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
     symlink(&away, save.join("dir")).unwrap();
     symlink(&away, save.join("mid/link")).unwrap();
     let writes = TorrentDisk::alone().writes(1, &Location::local(&save));
+    let outside = |error: &std::io::Error| {
+        matches!(
+            BeneathError::carried(error),
+            Some(BeneathError::Outside { .. })
+        )
+    };
     for name in ["file.bin", "dir/payload.bin", "mid/link/deep/payload.bin"] {
         let refused = write_under(&writes, &save, name).unwrap_err();
         assert!(
-            format!("{refused:#}").contains("leads outside"),
+            refused
+                .downcast_ref::<std::io::Error>()
+                .and_then(|shared| shared.get_ref()?.downcast_ref::<Arc<std::io::Error>>())
+                .is_some_and(|error| outside(error)),
             "{name}: {refused:#}"
         );
         let grown = writes
@@ -271,10 +282,7 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
                 4,
             )
             .unwrap_err();
-        assert!(
-            grown.to_string().contains("leads outside"),
-            "{name}: {grown}"
-        );
+        assert!(outside(&grown), "{name}: {grown}");
     }
     assert_eq!(std::fs::read(away.join("secret")).unwrap(), b"theirs");
     assert!(!away.join("payload.bin").exists());
