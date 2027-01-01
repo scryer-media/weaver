@@ -15,6 +15,7 @@ use super::stored::{
     validate_storage_dir, write_metadata,
 };
 use crate::persistence::database_target::DatabaseTarget;
+use crate::persistence::sql_runtime::SqlEngine;
 use weaver_server_disk::store::{Disk, Location};
 
 // Settings key holding the version that last started against this database.
@@ -270,9 +271,9 @@ pub(super) async fn prepare_upgrade_backup_for_target(
     .map_err(BackupServiceError::Seal)?;
     let source_version = previous.map(String::as_str).unwrap_or("unknown");
     let engine = if matches!(target, DatabaseTarget::PostgresUrl(_)) {
-        "postgres"
+        SqlEngine::Postgres
     } else {
-        "sqlite"
+        SqlEngine::Sqlite
     };
     let info = new_backup_info(BackupTrigger::Auto, engine, source_version)?;
     write_metadata(&dir, &info)?;

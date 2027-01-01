@@ -1480,7 +1480,7 @@ fn sample_pipeline_histograms() -> instr::PipelineHistogramsSnapshot {
 
 fn sample_db_runtime() -> instr::DbRuntimeMetricsSnapshot {
     instr::DbRuntimeMetricsSnapshot {
-        engine: "sqlite",
+        engine: weaver_server_core::persistence::sql_runtime::SqlEngine::Sqlite,
         concurrency: 1,
         in_flight: 2,
         blocked_submissions_total: 9,

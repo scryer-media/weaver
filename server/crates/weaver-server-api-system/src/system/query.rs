@@ -14,10 +14,10 @@ use weaver_server_api_core::observability::with_timed_config_read;
 use weaver_server_api_types::jobs::types::metrics_from_snapshot;
 use weaver_server_api_types::resolve::queue::global_queue_state;
 use weaver_server_api_types::system::types::{
-    ApplicationUpgradeStatus, ConfiguredStorage, DatabaseEngineGql, DecoderTierGql,
-    DeploymentEnvironmentGql, DiskCapacity, KernelComponentGql, KernelSelectionInfo,
-    MetricsHistoryRangeGql, OperatingSystemGql, ScriptOfferGql, ServerRestartCapability,
-    StorageCapacityCaveat, SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
+    ApplicationUpgradeStatus, ConfiguredStorage, DecoderTierGql, DeploymentEnvironmentGql,
+    DiskCapacity, KernelComponentGql, KernelSelectionInfo, MetricsHistoryRangeGql,
+    OperatingSystemGql, ScriptOfferGql, ServerRestartCapability, StorageCapacityCaveat,
+    SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
 };
 use weaver_server_api_types::system::types::{
     DirectoryBrowseResult, DiskUsage, DownloadBlock, Metrics, MetricsHistoryResult,
@@ -154,11 +154,7 @@ impl SystemQuery {
             deployment: deployment_environment_gql(environment.deployment),
             operating_system: operating_system_gql(environment.operating_system),
             architecture: environment.architecture.to_string(),
-            database_engine: if database.engine_name() == "postgres" {
-                DatabaseEngineGql::Postgres
-            } else {
-                DatabaseEngineGql::Sqlite
-            },
+            database_engine: database.engine().into(),
             compute: SystemComputeInfo {
                 physical_cores: u32::try_from(profile.cpu.physical_cores).unwrap_or(u32::MAX),
                 logical_cores: u32::try_from(profile.cpu.logical_cores).unwrap_or(u32::MAX),

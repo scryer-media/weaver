@@ -25,7 +25,7 @@ use weaver_server_db::persistence::WriteLabel;
 use crate::JobHistoryRow;
 use crate::categories::CategoryConfig;
 use crate::operations::backup::manifest::BackupInstanceSecrets;
-use crate::persistence::sql_runtime::{SqlConn, SqlRuntime};
+use crate::persistence::sql_runtime::{SqlConn, SqlEngine, SqlRuntime};
 use crate::settings::Config;
 use crate::{PipelineMetrics, SharedPipelineState};
 use tokio::sync::{RwLock, broadcast};
@@ -299,7 +299,10 @@ async fn logical_v2_postgres_source_restores_to_sqlite_and_postgres() {
         .inspect_backup(&artifact.path, Some("cross-engine-secret".into()))
         .await
         .unwrap();
-    assert_eq!(inspect.manifest.source_engine, "postgres");
+    assert_eq!(
+        inspect.manifest.source_engine.known(),
+        Some(SqlEngine::Postgres)
+    );
 
     let target_root = tempfile::tempdir().unwrap();
     let target_db = open_temp_db();
@@ -2546,7 +2549,7 @@ async fn failed_automatic_backup_never_prunes_retained_ready_artifacts() {
     for _ in 0..5 {
         let mut info = super::stored::new_backup_info(
             BackupTrigger::Auto,
-            "sqlite",
+            SqlEngine::Sqlite,
             env!("CARGO_PKG_VERSION"),
         )
         .unwrap();

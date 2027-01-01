@@ -24,6 +24,7 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::sql_engine::SqlEngine;
 // ---------------------------------------------------------------------------
 // Histograms
 // ---------------------------------------------------------------------------
@@ -1276,7 +1277,7 @@ pub struct PipelineHistogramsSnapshot {
 // for the existing `perf_probe` record.
 #[derive(Debug)]
 pub struct DbRuntimeMetrics {
-    engine: &'static str,
+    engine: SqlEngine,
     concurrency: u64,
     in_flight: AtomicU64,
     blocked_submissions_total: AtomicU64,
@@ -1284,7 +1285,7 @@ pub struct DbRuntimeMetrics {
 }
 
 impl DbRuntimeMetrics {
-    pub fn new(engine: &'static str, concurrency: u64) -> Self {
+    pub fn new(engine: SqlEngine, concurrency: u64) -> Self {
         Self {
             engine,
             concurrency,
@@ -1294,7 +1295,7 @@ impl DbRuntimeMetrics {
         }
     }
 
-    pub const fn engine(&self) -> &'static str {
+    pub const fn engine(&self) -> SqlEngine {
         self.engine
     }
 
@@ -1351,7 +1352,7 @@ impl Drop for DbInFlightGuard<'_> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DbRuntimeMetricsSnapshot {
     // `sqlite` or `postgres`.
-    pub engine: &'static str,
+    pub engine: SqlEngine,
     // Configured executor concurrency (always 1 for the serialized sqlite worker).
     pub concurrency: u64,
     // Operations currently submitted and not yet answered.

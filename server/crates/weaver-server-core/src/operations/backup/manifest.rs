@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use super::catalog::{BackupTableClassification, catalog_tables};
 use super::logical::{LogicalBackupExport, TablePartMetadata};
 use crate::Database;
+use crate::jobs::stored_word::StoredWord;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::settings::Config;
 
 pub(crate) const LEGACY_BACKUP_FORMAT_VERSION: u32 = 1;
@@ -61,7 +63,7 @@ pub struct BackupManifest {
     #[serde(default)]
     pub source_weaver_version: String,
     #[serde(default)]
-    pub source_engine: String,
+    pub source_engine: StoredWord<SqlEngine>,
     #[serde(default)]
     pub included_tables: Vec<String>,
     #[serde(default)]
@@ -220,7 +222,7 @@ pub(crate) fn build_bundle_manifest(
         created_at_epoch_ms: epoch_ms_now(),
         weaver_schema_version: export.schema_version,
         source_weaver_version: env!("CARGO_PKG_VERSION").to_string(),
-        source_engine: export.source_engine.clone(),
+        source_engine: export.source_engine.into(),
         included_tables: export.tables.keys().cloned().collect(),
         tables: export.tables.clone(),
         part_checksums,
@@ -296,7 +298,7 @@ pub(crate) fn validate_manifest_structure(
             .collect::<BTreeMap<_, _>>();
         if !manifest.encrypted
             || manifest.tables.is_empty()
-            || !matches!(manifest.source_engine.as_str(), "sqlite" | "postgres")
+            || manifest.source_engine.known().is_none()
             || manifest.source_paths.data_dir.trim().is_empty()
             || manifest.source_paths.intermediate_dir.trim().is_empty()
             || manifest.source_paths.complete_dir.trim().is_empty()
@@ -353,7 +355,7 @@ mod tests {
             created_at_epoch_ms: 1_800_000_000_123,
             weaver_schema_version: 196,
             source_weaver_version: "0.18.2".into(),
-            source_engine: "sqlite".into(),
+            source_engine: SqlEngine::Sqlite.into(),
             included_tables: vec!["jobs".into(), "feeds".into()],
             tables: BTreeMap::new(),
             part_checksums: BTreeMap::from([("instance-secrets.json".into(), "ab".into())]),

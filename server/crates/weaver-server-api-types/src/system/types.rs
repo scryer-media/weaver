@@ -12,6 +12,7 @@ use weaver_server_core::operations::{
     DirectoryBrowseEntry as CoreDirectoryBrowseEntry,
     DirectoryBrowseListing as CoreDirectoryBrowseListing,
 };
+use weaver_server_core::persistence::sql_runtime::SqlEngine;
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct DirectoryBrowseEntry {
@@ -1262,6 +1263,15 @@ pub enum OperatingSystemGql {
 pub enum DatabaseEngineGql {
     Sqlite,
     Postgres,
+}
+
+impl From<SqlEngine> for DatabaseEngineGql {
+    fn from(engine: SqlEngine) -> Self {
+        match engine {
+            SqlEngine::Sqlite => Self::Sqlite,
+            SqlEngine::Postgres => Self::Postgres,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]

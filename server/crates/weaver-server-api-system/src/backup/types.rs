@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use weaver_server_api_core::refusal_code::RefusalCode;
+use weaver_server_api_types::system::types::DatabaseEngineGql;
 use weaver_server_core::operations::BackupServiceError;
 
 pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::StatusCode {
@@ -40,7 +41,8 @@ pub struct BackupInfoGql {
     pub created_at: String,
     pub format_version: String,
     pub source_weaver_version: String,
-    pub source_engine: String,
+    /// Null when the bundle names no engine this version knows.
+    pub source_engine: Option<DatabaseEngineGql>,
     pub encrypted: bool,
     pub row_counts: graphql_turbo::Json<std::collections::BTreeMap<String, u64>>,
     pub trigger: BackupTriggerGql,
@@ -71,7 +73,7 @@ impl From<weaver_server_core::operations::backup::BackupInfo> for BackupInfoGql 
             created_at: info.created_at.to_rfc3339(),
             format_version: info.format_version,
             source_weaver_version: info.source_weaver_version,
-            source_engine: info.source_engine,
+            source_engine: info.source_engine.known().map(Into::into),
             encrypted: info.encrypted,
             row_counts: graphql_turbo::Json(info.row_counts),
             error: info.error,

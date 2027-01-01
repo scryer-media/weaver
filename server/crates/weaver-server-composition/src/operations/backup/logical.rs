@@ -23,7 +23,7 @@ use super::catalog::{
 use crate::Database;
 use crate::StateError;
 use crate::persistence::encryption::{EncryptionKey, decrypt_value};
-use crate::persistence::sql_runtime::{SqlConn, StoreDatastore};
+use crate::persistence::sql_runtime::{SqlConn, SqlEngine, StoreDatastore};
 use crate::schema_migrations::{
     egress_quotas_v53, history_retention_v89, history_search_key_v88, networking_bandwidth_v94,
     proxy_dns_v125, proxy_resolver_v64, script_concurrency_v58, script_instances_v55,
@@ -96,7 +96,7 @@ pub struct TablePartMetadata {
 
 pub struct LogicalBackupExport {
     pub staging: tempfile::TempDir,
-    pub source_engine: String,
+    pub source_engine: SqlEngine,
     pub schema_version: i64,
     pub tables: BTreeMap<String, TablePartMetadata>,
 }
@@ -267,7 +267,7 @@ impl LogicalBackupExportQueries for SqlDatabase {
         };
         Ok(LogicalBackupExport {
             staging,
-            source_engine: self.datastore().engine().as_str().to_string(),
+            source_engine: self.datastore().engine(),
             schema_version,
             tables,
         })
@@ -2383,7 +2383,7 @@ pub async fn export_before_migrations_cancellable(
                     .map_err(db_err)?;
                 let tables =
                     export_postgres(pool.clone(), &tables_dir, true, &cancellation).await?;
-                Ok::<_, StateError>(("postgres", version, tables))
+                Ok::<_, StateError>((SqlEngine::Postgres, version, tables))
             }
             .await;
             pool.close().await;
@@ -2406,7 +2406,7 @@ pub async fn export_before_migrations_cancellable(
                 .map_err(db_err)?;
             connection.close().await.map_err(db_err)?;
             (
-                "sqlite",
+                SqlEngine::Sqlite,
                 version,
                 export_sqlite(&path, &tables_dir, true, &cancellation).await?,
             )
@@ -2414,7 +2414,7 @@ pub async fn export_before_migrations_cancellable(
     };
     Ok(LogicalBackupExport {
         staging,
-        source_engine: source_engine.into(),
+        source_engine,
         schema_version,
         tables,
     })

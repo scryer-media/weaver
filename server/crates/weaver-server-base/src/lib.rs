@@ -25,6 +25,7 @@ pub mod operations {
 pub mod random_text;
 pub mod runtime;
 pub mod security;
+pub mod sql_engine;
 
 pub use error::Error;
 

@@ -1531,7 +1531,7 @@ fn render_pipeline_histograms(out: &mut Encoder, histograms: &PipelineHistograms
 }
 
 fn render_db_runtime(out: &mut Encoder, db: &DbRuntimeMetricsSnapshot) {
-    out.sample(&f::DB_RUNTIME_INFO, &[("engine", db.engine)], 1);
+    out.sample(&f::DB_RUNTIME_INFO, &[("engine", db.engine.as_str())], 1);
     out.sample(&f::DB_RUNTIME_CONCURRENCY, &[], db.concurrency);
     out.sample(&f::DB_RUNTIME_IN_FLIGHT, &[], db.in_flight);
     out.sample(
@@ -1542,7 +1542,7 @@ fn render_db_runtime(out: &mut Encoder, db: &DbRuntimeMetricsSnapshot) {
     render_histogram(
         out,
         &f::DB_OP_DURATION,
-        &[("engine", db.engine)],
+        &[("engine", db.engine.as_str())],
         &db.op_duration,
     );
 }

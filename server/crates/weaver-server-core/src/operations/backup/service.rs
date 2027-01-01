@@ -220,7 +220,7 @@ impl BackupService {
         let temporary_directory = super::create_backup_temp_dir().map_err(io_err)?;
         let info = super::stored::new_backup_info(
             super::stored::BackupTrigger::Manual,
-            self.inner.db.engine_name(),
+            self.inner.db.engine(),
             env!("CARGO_PKG_VERSION"),
         )?;
         let path = temporary_directory.path().join(&info.filename);

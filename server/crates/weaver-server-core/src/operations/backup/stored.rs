@@ -4,6 +4,8 @@
 use super::faults::BackupFault;
 use super::manifest::{BACKUP_FORMAT_VERSION, io_err};
 use super::{BackupArtifact, BackupService, BackupServiceError};
+use crate::jobs::stored_word::StoredWord;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use chrono::{DateTime, Utc};
@@ -37,7 +39,7 @@ pub struct BackupInfo {
     pub created_at: DateTime<Utc>,
     pub format_version: String,
     pub source_weaver_version: String,
-    pub source_engine: String,
+    pub source_engine: StoredWord<SqlEngine>,
     pub encrypted: bool,
     pub row_counts: BTreeMap<String, u64>,
     pub trigger: BackupTrigger,
@@ -53,7 +55,7 @@ pub struct BackupSettings {
 
 pub(super) fn new_backup_info(
     trigger: BackupTrigger,
-    source_engine: &str,
+    source_engine: SqlEngine,
     version: &str,
 ) -> Result<BackupInfo, BackupServiceError> {
     let now = weaver_server_base::e2e_clock::utc_now();
@@ -583,11 +585,7 @@ impl BackupService {
         {
             return Err(BackupServiceError::Validation(BackupFault::ShuttingDown));
         }
-        let info = new_backup_info(
-            trigger,
-            self.inner.db.engine_name(),
-            env!("CARGO_PKG_VERSION"),
-        )?;
+        let info = new_backup_info(trigger, self.inner.db.engine(), env!("CARGO_PKG_VERSION"))?;
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         let write_dir = dir.clone();
         let creating = info.clone();
@@ -669,19 +667,20 @@ mod tests {
     fn metadata_recovers_missing_and_stale_artifacts_without_invalidating_old_versions() {
         let dir = tempfile::tempdir().unwrap();
         let now = weaver_server_base::e2e_clock::utc_now();
-        let mut missing = new_backup_info(BackupTrigger::Manual, "sqlite", "0.1.0").unwrap();
+        let mut missing =
+            new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "0.1.0").unwrap();
         missing.status = BackupArtifactStatus::Ready;
         write_metadata(dir.path(), &missing).unwrap();
-        let mut stale = new_backup_info(BackupTrigger::Auto, "sqlite", "0.1.0").unwrap();
+        let mut stale = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.1.0").unwrap();
         stale.created_at = now
             - chrono::Duration::from_std(BACKUP_EXECUTION_TIMEOUT).unwrap()
             - chrono::Duration::seconds(1);
         write_metadata(dir.path(), &stale).unwrap();
-        let mut old = new_backup_info(BackupTrigger::Auto, "sqlite", "0.1.0").unwrap();
+        let mut old = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.1.0").unwrap();
         old.status = BackupArtifactStatus::Ready;
         std::fs::write(dir.path().join(&old.filename), b"retained").unwrap();
         write_metadata(dir.path(), &old).unwrap();
-        let current = new_backup_info(BackupTrigger::Manual, "sqlite", "0.2.0").unwrap();
+        let current = new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "0.2.0").unwrap();
         write_metadata(dir.path(), &current).unwrap();
         let rows = list_backups(dir.path(), now).unwrap();
         let row = |filename: &str| rows.iter().find(|row| row.filename == filename).unwrap();
@@ -724,7 +723,8 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+            let mut info =
+                new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
             info.status = BackupArtifactStatus::Ready;
             info.created_at = now - chrono::Duration::minutes(index as i64);
             rows.push(info);
@@ -734,7 +734,7 @@ mod tests {
             (BackupTrigger::Auto, BackupArtifactStatus::Failed),
             (BackupTrigger::Auto, BackupArtifactStatus::Creating),
         ] {
-            let mut info = new_backup_info(trigger, "sqlite", "0.0.1").unwrap();
+            let mut info = new_backup_info(trigger, SqlEngine::Sqlite, "0.0.1").unwrap();
             info.status = status;
             rows.push(info);
         }
@@ -752,7 +752,8 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
-                let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+                let mut info =
+                    new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
                 info.status = BackupArtifactStatus::Ready;
                 info.created_at = now - chrono::Duration::minutes(index as i64);
                 info
@@ -772,7 +773,8 @@ mod tests {
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
-                let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+                let mut info =
+                    new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
                 info.status = BackupArtifactStatus::Failed;
                 info.created_at = now - chrono::Duration::minutes(index as i64);
                 info
@@ -814,7 +816,7 @@ mod tests {
     #[test]
     fn completed_archive_stat_failure_publishes_failed_metadata() {
         let dir = tempfile::tempdir().unwrap();
-        let info = new_backup_info(BackupTrigger::Manual, "sqlite", "1.0.0").unwrap();
+        let info = new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "1.0.0").unwrap();
         write_metadata(dir.path(), &info).unwrap();
         let manifest = super::super::manifest::BackupManifest {
             format_version: super::super::manifest::BackupFormatVersion::Named(
@@ -824,7 +826,7 @@ mod tests {
             created_at_epoch_ms: 0,
             weaver_schema_version: 0,
             source_weaver_version: "1.0.0".into(),
-            source_engine: "sqlite".into(),
+            source_engine: SqlEngine::Sqlite.into(),
             included_tables: Vec::new(),
             tables: BTreeMap::new(),
             part_checksums: BTreeMap::new(),

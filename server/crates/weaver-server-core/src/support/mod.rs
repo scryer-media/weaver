@@ -38,6 +38,7 @@ use crate::jobs::model::{ActiveStatus, HistoryStatus, TerminalDiscardKind};
 use crate::jobs::server_attribution::{JobServerContribution, contributions_from_storage};
 use crate::jobs::support_facts::JobSupportFacts;
 use crate::persistence::Database;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::torrents::service::{TorrentService, TorrentSupport};
 use crate::{JobHistoryRow, JobId, JobInfo, SchedulerHandle, StateError};
 
@@ -111,7 +112,7 @@ impl SupportReportError {
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct ReportEnvironment {
     pub weaver_version: &'static str,
-    pub datastore: &'static str,
+    pub datastore: SqlEngine,
     pub os: &'static str,
     pub arch: &'static str,
     pub hardware_profile: Option<&'static str>,
@@ -121,7 +122,7 @@ impl ReportEnvironment {
     pub fn current(db: &Database, handle: &SchedulerHandle) -> Self {
         Self {
             weaver_version: env!("CARGO_PKG_VERSION"),
-            datastore: db.engine_name(),
+            datastore: db.engine(),
             os: std::env::consts::OS,
             arch: std::env::consts::ARCH,
             hardware_profile: handle

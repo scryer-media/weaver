@@ -23,6 +23,7 @@ use weaver_server_core::jobs::diagnostic_tables::DiagnosticTableSize;
 use weaver_server_core::persistence::connection::{
     PragmaUnread, SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
 };
+use weaver_server_core::persistence::sql_runtime::SqlEngine;
 
 use super::archive::Component;
 use super::bounded::{self, REASON_READ_FAILED, REASON_TIMED_OUT};
@@ -119,7 +120,7 @@ pub(super) enum TableOutcome {
 
 #[derive(Serialize)]
 struct DatabaseFacts<'a> {
-    engine: &'static str,
+    engine: SqlEngine,
     files: DatabaseFiles,
     page_size: Option<u64>,
     page_count: Option<u64>,
@@ -311,7 +312,7 @@ fn components_with<'a>(
     components.push(Component::json(
         FILE,
         &DatabaseFacts {
-            engine: "sqlite",
+            engine: SqlEngine::Sqlite,
             files,
             page_size,
             page_count,

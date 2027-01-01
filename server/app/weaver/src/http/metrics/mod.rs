@@ -183,7 +183,7 @@ impl PrometheusMetricsExporter {
         >,
         config: SharedConfig,
     ) -> Self {
-        let build = BuildInfo::new(db.engine_name());
+        let build = BuildInfo::new(db.engine().as_str());
         process_start_epoch_seconds();
         Self {
             handle,
