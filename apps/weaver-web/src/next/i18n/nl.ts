@@ -1018,6 +1018,34 @@ export const nextNl: LocaleDictionary = {
   "next.watchFolder.problems": "Problemen",
   "next.watchFolder.scanning": "Scannen…",
   "next.watchFolder.scanNow": "Nu scannen",
+  "next.watchFolder.reason.unknown_category": "Submap is geen categorie",
+  "next.watchFolder.reason.marked": "Gemarkeerd door een eerdere scan",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Wacht op het eerste archiefvolume",
+  "next.watchFolder.reason.unsupported": "Niet-ondersteund bestand",
+  "next.watchFolder.reason.not_utf8": "Bestandsnaam is geen geldige UTF-8",
+  "next.watchFolder.reason.not_stable": "Wordt nog geschreven",
+  "next.watchFolder.reason.claim_failed":
+    "Kon niet worden gereserveerd om te lezen",
+  "next.watchFolder.reason.intake_failed": "Lezen onverwacht gestopt",
+  "next.watchFolder.reason.not_readable": "Kon niet worden gelezen",
+  "next.watchFolder.reason.no_nzbs": "Geen NZB aanwezig",
+  "next.watchFolder.reason.too_many_nzbs": "Te veel NZB’s aanwezig",
+  "next.watchFolder.reason.too_large": "Boven de groottelimiet",
+  "next.watchFolder.reason.damaged": "Beschadigd archief",
+  "next.watchFolder.reason.unsafe_path": "Onveilig pad in het archief",
+  "next.watchFolder.reason.all_refused": "Elke NZB is geweigerd",
+  "next.watchFolder.reason.entry_refused": "Niet aan de wachtrij toegevoegd",
+  "next.watchFolder.reason.all_put_off": "Er kon nog niets worden toegevoegd",
+  "next.watchFolder.reason.put_off_too_long": "Te lang uitgesteld",
+  "next.watchFolder.reason.restore_failed":
+    "Kon de eigen naam niet terugkrijgen",
+  "next.watchFolder.reason.mark_failed":
+    "Kon niet als verwerkt worden gemarkeerd",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mapitem kon niet worden gelezen",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Restant van een eerdere uitvoering kon niet worden hersteld",
   "next.proxies.needsPrivateKey": "WireGuard heeft een privésleutel nodig.",
   "next.proxies.malformedPrivateKey":
     "De privésleutel lijkt niet op een WireGuard-sleutel: 32 bytes in base64, precies zoals wg genkey ze toont.",

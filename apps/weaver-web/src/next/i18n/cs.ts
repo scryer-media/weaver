@@ -1022,6 +1022,32 @@ export const nextCs: LocaleDictionary = {
   "next.watchFolder.problems": "Problémy",
   "next.watchFolder.scanning": "Prohledávání…",
   "next.watchFolder.scanNow": "Prohledat hned",
+  "next.watchFolder.reason.unknown_category": "Podsložka není kategorie",
+  "next.watchFolder.reason.marked": "Označeno dřívější kontrolou",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Čeká se na první svazek archivu",
+  "next.watchFolder.reason.unsupported": "Nepodporovaný soubor",
+  "next.watchFolder.reason.not_utf8": "Název souboru není platné UTF-8",
+  "next.watchFolder.reason.not_stable": "Stále se zapisuje",
+  "next.watchFolder.reason.claim_failed": "Nepodařilo se vyhradit ke čtení",
+  "next.watchFolder.reason.intake_failed": "Čtení se neočekávaně zastavilo",
+  "next.watchFolder.reason.not_readable": "Nepodařilo se přečíst",
+  "next.watchFolder.reason.no_nzbs": "Neobsahuje žádné NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Obsahuje příliš mnoho NZB",
+  "next.watchFolder.reason.too_large": "Překračuje limit velikosti",
+  "next.watchFolder.reason.damaged": "Poškozený archiv",
+  "next.watchFolder.reason.unsafe_path": "Nebezpečná cesta v archivu",
+  "next.watchFolder.reason.all_refused": "Všechna NZB byla odmítnuta",
+  "next.watchFolder.reason.entry_refused": "Nepřidáno do fronty",
+  "next.watchFolder.reason.all_put_off": "Zatím se nepodařilo nic přidat",
+  "next.watchFolder.reason.put_off_too_long": "Odkládáno příliš dlouho",
+  "next.watchFolder.reason.restore_failed":
+    "Nepodařilo se vrátit původní název",
+  "next.watchFolder.reason.mark_failed": "Nepodařilo se označit jako hotové",
+  "next.watchFolder.reason.folder_not_readable":
+    "Položku složky se nepodařilo přečíst",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Pozůstatek dřívějšího běhu se nepodařilo obnovit",
   "next.proxies.needsPrivateKey": "WireGuard potřebuje soukromý klíč.",
   "next.proxies.malformedPrivateKey":
     "Soukromý klíč nevypadá jako klíč WireGuard: 32 bajtů v base64, přesně jak je vypíše wg genkey.",

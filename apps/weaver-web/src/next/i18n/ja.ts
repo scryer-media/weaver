@@ -1000,6 +1000,33 @@ export const nextJa: LocaleDictionary = {
   "next.watchFolder.problems": "問題",
   "next.watchFolder.scanning": "スキャン中…",
   "next.watchFolder.scanNow": "今すぐスキャン",
+  "next.watchFolder.reason.unknown_category":
+    "サブフォルダーがカテゴリではありません",
+  "next.watchFolder.reason.marked": "以前のスキャンでマーク済み",
+  "next.watchFolder.reason.awaits_first_volume":
+    "最初のアーカイブボリュームを待機中",
+  "next.watchFolder.reason.unsupported": "サポートされていないファイル",
+  "next.watchFolder.reason.not_utf8": "ファイル名が有効な UTF-8 ではありません",
+  "next.watchFolder.reason.not_stable": "まだ書き込み中です",
+  "next.watchFolder.reason.claim_failed": "読み取り用に確保できませんでした",
+  "next.watchFolder.reason.intake_failed": "読み取りが予期せず停止しました",
+  "next.watchFolder.reason.not_readable": "読み取れませんでした",
+  "next.watchFolder.reason.no_nzbs": "NZB が含まれていません",
+  "next.watchFolder.reason.too_many_nzbs": "含まれる NZB が多すぎます",
+  "next.watchFolder.reason.too_large": "サイズ上限を超えています",
+  "next.watchFolder.reason.damaged": "破損したアーカイブ",
+  "next.watchFolder.reason.unsafe_path":
+    "アーカイブ内に安全でないパスがあります",
+  "next.watchFolder.reason.all_refused": "すべての NZB が拒否されました",
+  "next.watchFolder.reason.entry_refused": "キューに追加されませんでした",
+  "next.watchFolder.reason.all_put_off": "まだ何も追加できませんでした",
+  "next.watchFolder.reason.put_off_too_long": "保留期間が長すぎます",
+  "next.watchFolder.reason.restore_failed": "元の名前に戻せませんでした",
+  "next.watchFolder.reason.mark_failed": "完了としてマークできませんでした",
+  "next.watchFolder.reason.folder_not_readable":
+    "フォルダーの項目を読み取れませんでした",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "以前の実行の残りを復旧できませんでした",
   "next.proxies.needsPrivateKey": "WireGuard には秘密鍵が必要です。",
   "next.proxies.malformedPrivateKey":
     "秘密鍵が WireGuard の鍵の形式ではありません。wg genkey が出力するとおりの 32 バイトの base64 です。",

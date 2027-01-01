@@ -1081,6 +1081,32 @@ export const nextUk: LocaleDictionary = {
   "next.watchFolder.problems": "Проблеми",
   "next.watchFolder.scanning": "Сканування…",
   "next.watchFolder.scanNow": "Сканувати зараз",
+  "next.watchFolder.reason.unknown_category": "Підтека не є категорією",
+  "next.watchFolder.reason.marked": "Позначено під час попереднього сканування",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Очікування першого тому архіву",
+  "next.watchFolder.reason.unsupported": "Непідтримуваний файл",
+  "next.watchFolder.reason.not_utf8": "Назва файлу не є коректним UTF-8",
+  "next.watchFolder.reason.not_stable": "Ще записується",
+  "next.watchFolder.reason.claim_failed": "Не вдалося зайняти для читання",
+  "next.watchFolder.reason.intake_failed": "Читання несподівано перервано",
+  "next.watchFolder.reason.not_readable": "Не вдалося прочитати",
+  "next.watchFolder.reason.no_nzbs": "Усередині немає NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Усередині забагато NZB",
+  "next.watchFolder.reason.too_large": "Перевищено граничний розмір",
+  "next.watchFolder.reason.damaged": "Пошкоджений архів",
+  "next.watchFolder.reason.unsafe_path": "Небезпечний шлях в архіві",
+  "next.watchFolder.reason.all_refused": "Усі NZB відхилено",
+  "next.watchFolder.reason.entry_refused": "Не додано до черги",
+  "next.watchFolder.reason.all_put_off": "Поки нічого не вдалося додати",
+  "next.watchFolder.reason.put_off_too_long": "Відкладалося надто довго",
+  "next.watchFolder.reason.restore_failed":
+    "Не вдалося повернути початкову назву",
+  "next.watchFolder.reason.mark_failed": "Не вдалося позначити як оброблене",
+  "next.watchFolder.reason.folder_not_readable":
+    "Не вдалося прочитати елемент теки",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Не вдалося відновити залишок попереднього запуску",
   "next.proxies.needsPrivateKey": "WireGuard потребує приватного ключа.",
   "next.proxies.malformedPrivateKey":
     "Приватний ключ не схожий на ключ WireGuard: 32 байти в base64, точно так, як їх виводить wg genkey.",

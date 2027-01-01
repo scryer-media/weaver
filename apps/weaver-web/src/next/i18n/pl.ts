@@ -1086,6 +1086,34 @@ export const nextPl: LocaleDictionary = {
   "next.watchFolder.problems": "Problemy",
   "next.watchFolder.scanning": "Skanowanie…",
   "next.watchFolder.scanNow": "Skanuj teraz",
+  "next.watchFolder.reason.unknown_category": "Podfolder nie jest kategorią",
+  "next.watchFolder.reason.marked":
+    "Oznaczono podczas wcześniejszego skanowania",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Oczekiwanie na pierwszy wolumin archiwum",
+  "next.watchFolder.reason.unsupported": "Nieobsługiwany plik",
+  "next.watchFolder.reason.not_utf8": "Nazwa pliku nie jest poprawnym UTF-8",
+  "next.watchFolder.reason.not_stable": "Nadal zapisywany",
+  "next.watchFolder.reason.claim_failed":
+    "Nie udało się zarezerwować do odczytu",
+  "next.watchFolder.reason.intake_failed": "Odczyt nieoczekiwanie przerwany",
+  "next.watchFolder.reason.not_readable": "Nie udało się odczytać",
+  "next.watchFolder.reason.no_nzbs": "Brak NZB w środku",
+  "next.watchFolder.reason.too_many_nzbs": "Zbyt wiele NZB w środku",
+  "next.watchFolder.reason.too_large": "Przekracza limit rozmiaru",
+  "next.watchFolder.reason.damaged": "Uszkodzone archiwum",
+  "next.watchFolder.reason.unsafe_path": "Niebezpieczna ścieżka w archiwum",
+  "next.watchFolder.reason.all_refused": "Odrzucono wszystkie NZB",
+  "next.watchFolder.reason.entry_refused": "Nie dodano do kolejki",
+  "next.watchFolder.reason.all_put_off": "Nic jeszcze nie udało się dodać",
+  "next.watchFolder.reason.put_off_too_long": "Odkładano zbyt długo",
+  "next.watchFolder.reason.restore_failed": "Nie udało się przywrócić nazwy",
+  "next.watchFolder.reason.mark_failed":
+    "Nie udało się oznaczyć jako ukończone",
+  "next.watchFolder.reason.folder_not_readable":
+    "Nie udało się odczytać elementu folderu",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Nie udało się odzyskać pozostałości po wcześniejszym uruchomieniu",
   "next.proxies.needsPrivateKey": "WireGuard wymaga klucza prywatnego.",
   "next.proxies.malformedPrivateKey":
     "Klucz prywatny nie wygląda jak klucz WireGuard: 32 bajty w base64, dokładnie tak, jak wypisuje je wg genkey.",

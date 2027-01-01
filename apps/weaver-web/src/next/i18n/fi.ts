@@ -1009,6 +1009,33 @@ export const nextFi: LocaleDictionary = {
   "next.watchFolder.problems": "Ongelmat",
   "next.watchFolder.scanning": "Tarkistetaan…",
   "next.watchFolder.scanNow": "Tarkista nyt",
+  "next.watchFolder.reason.unknown_category": "Alikansio ei ole luokka",
+  "next.watchFolder.reason.marked": "Merkitty aiemmassa tarkistuksessa",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Odottaa arkiston ensimmäistä osaa",
+  "next.watchFolder.reason.unsupported": "Tiedostoa ei tueta",
+  "next.watchFolder.reason.not_utf8":
+    "Tiedostonimi ei ole kelvollista UTF-8:aa",
+  "next.watchFolder.reason.not_stable": "Kirjoitetaan yhä",
+  "next.watchFolder.reason.claim_failed": "Ei voitu varata lukemista varten",
+  "next.watchFolder.reason.intake_failed": "Lukeminen päättyi odottamatta",
+  "next.watchFolder.reason.not_readable": "Ei voitu lukea",
+  "next.watchFolder.reason.no_nzbs": "Ei sisällä NZB-tiedostoa",
+  "next.watchFolder.reason.too_many_nzbs": "Sisältää liikaa NZB-tiedostoja",
+  "next.watchFolder.reason.too_large": "Ylittää kokorajan",
+  "next.watchFolder.reason.damaged": "Vioittunut arkisto",
+  "next.watchFolder.reason.unsafe_path": "Vaarallinen polku arkistossa",
+  "next.watchFolder.reason.all_refused": "Kaikki NZB-tiedostot hylättiin",
+  "next.watchFolder.reason.entry_refused": "Ei lisätty jonoon",
+  "next.watchFolder.reason.all_put_off": "Mitään ei voitu vielä lisätä",
+  "next.watchFolder.reason.put_off_too_long": "Lykätty liian kauan",
+  "next.watchFolder.reason.restore_failed":
+    "Alkuperäistä nimeä ei voitu palauttaa",
+  "next.watchFolder.reason.mark_failed": "Ei voitu merkitä valmiiksi",
+  "next.watchFolder.reason.folder_not_readable":
+    "Kansion kohdetta ei voitu lukea",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Aiemman ajon jäännöstä ei voitu palauttaa",
   "next.proxies.needsPrivateKey": "WireGuard tarvitsee yksityisen avaimen.",
   "next.proxies.malformedPrivateKey":
     "Yksityinen avain ei näytä WireGuard-avaimelta: 32 tavua base64-muodossa, täsmälleen niin kuin wg genkey ne tulostaa.",

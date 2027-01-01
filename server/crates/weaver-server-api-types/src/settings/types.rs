@@ -293,17 +293,126 @@ pub struct WatchFolderSettingsInput {
     pub scanning_paused: Option<bool>,
 }
 
+/// Why a scan skipped, refused or put off an input.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "WatchFolderScanReason")]
+pub enum WatchFolderScanReasonGql {
+    /// Its subfolder names no category.
+    UnknownCategory,
+    /// Its name carries a marker of an earlier scan.
+    Marked,
+    /// A later part of an archive set whose first part is not here.
+    AwaitsFirstVolume,
+    /// Not a kind of input that is taken.
+    Unsupported,
+    /// Its name is not valid UTF-8.
+    NotUtf8,
+    /// It is still being written.
+    NotStable,
+    /// It could not be renamed while it is read.
+    ClaimFailed,
+    /// Reading it ended before it had an answer.
+    IntakeFailed,
+    /// It could not be read this time.
+    NotReadable,
+    /// It holds no NZB.
+    NoNzbs,
+    /// It holds more NZBs than one input may.
+    TooManyNzbs,
+    /// What it holds is over the size limit.
+    TooLarge,
+    /// Its archive or compression could not be read.
+    Damaged,
+    /// An entry's path leads out of its archive.
+    UnsafePath,
+    /// Every NZB it holds was refused.
+    AllRefused,
+    /// One NZB or torrent of it made no job.
+    EntryRefused,
+    /// No NZB of it could be added this time.
+    AllPutOff,
+    /// It was put off for as long as an input may be.
+    PutOffTooLong,
+    /// Its own name could not be given back.
+    RestoreFailed,
+    /// It could not be marked as done.
+    MarkFailed,
+    /// An entry of the folder could not be read.
+    FolderNotReadable,
+    /// A claim left by an earlier run could not be undone.
+    ClaimRecoveryFailed,
+}
+
+impl From<weaver_server_core::watch_folder::ScanReason> for WatchFolderScanReasonGql {
+    fn from(reason: weaver_server_core::watch_folder::ScanReason) -> Self {
+        use weaver_server_core::watch_folder::ScanReason;
+        match reason {
+            ScanReason::UnknownCategory => Self::UnknownCategory,
+            ScanReason::Marked => Self::Marked,
+            ScanReason::AwaitsFirstVolume => Self::AwaitsFirstVolume,
+            ScanReason::Unsupported => Self::Unsupported,
+            ScanReason::NotUtf8 => Self::NotUtf8,
+            ScanReason::NotStable => Self::NotStable,
+            ScanReason::ClaimFailed => Self::ClaimFailed,
+            ScanReason::IntakeFailed => Self::IntakeFailed,
+            ScanReason::NotReadable => Self::NotReadable,
+            ScanReason::NoNzbs => Self::NoNzbs,
+            ScanReason::TooManyNzbs => Self::TooManyNzbs,
+            ScanReason::TooLarge => Self::TooLarge,
+            ScanReason::Damaged => Self::Damaged,
+            ScanReason::UnsafePath => Self::UnsafePath,
+            ScanReason::AllRefused => Self::AllRefused,
+            ScanReason::EntryRefused => Self::EntryRefused,
+            ScanReason::AllPutOff => Self::AllPutOff,
+            ScanReason::PutOffTooLong => Self::PutOffTooLong,
+            ScanReason::RestoreFailed => Self::RestoreFailed,
+            ScanReason::MarkFailed => Self::MarkFailed,
+            ScanReason::FolderNotReadable => Self::FolderNotReadable,
+            ScanReason::ClaimRecoveryFailed => Self::ClaimRecoveryFailed,
+        }
+    }
+}
+
+/// What a scan renamed a source for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "WatchFolderMarker")]
+pub enum WatchFolderMarkerGql {
+    /// Its NZBs are in the queue.
+    Queued,
+    /// None of it was taken.
+    Error,
+    /// A part of it was taken.
+    Partial,
+    /// A claim left by an earlier run was given its name back.
+    Recovered,
+}
+
+impl From<weaver_server_core::watch_folder::RenamedAs> for WatchFolderMarkerGql {
+    fn from(renamed: weaver_server_core::watch_folder::RenamedAs) -> Self {
+        use weaver_server_core::watch_folder::{Marker, RenamedAs};
+        match renamed {
+            RenamedAs::Marked(Marker::Queued) => Self::Queued,
+            RenamedAs::Marked(Marker::Error) => Self::Error,
+            RenamedAs::Marked(Marker::Partial) => Self::Partial,
+            RenamedAs::Recovered => Self::Recovered,
+        }
+    }
+}
+
 #[derive(Debug, Clone, SimpleObject)]
 pub struct WatchFolderScanIssue {
     pub path: String,
-    pub reason: String,
+    pub reason: WatchFolderScanReasonGql,
+    /// The file, size or error the reason is about, in words; null where the
+    /// reason says it all.
+    pub detail: Option<String>,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
 pub struct WatchFolderMarkerRename {
     pub from: String,
     pub to: String,
-    pub marker: String,
+    pub marker: WatchFolderMarkerGql,
 }
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -353,7 +462,8 @@ impl From<weaver_server_core::watch_folder::ScanIssue> for WatchFolderScanIssue 
     fn from(value: weaver_server_core::watch_folder::ScanIssue) -> Self {
         Self {
             path: value.path,
-            reason: value.reason.to_string(),
+            reason: value.reason.reason().into(),
+            detail: value.reason.detail(),
         }
     }
 }
@@ -363,7 +473,7 @@ impl From<weaver_server_core::watch_folder::MarkerRename> for WatchFolderMarkerR
         Self {
             from: value.from,
             to: value.to,
-            marker: value.marker.to_string(),
+            marker: value.marker.into(),
         }
     }
 }

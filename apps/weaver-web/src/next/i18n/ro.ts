@@ -1056,6 +1056,32 @@ export const nextRo: LocaleDictionary = {
   "next.watchFolder.problems": "Probleme",
   "next.watchFolder.scanning": "Se scanează…",
   "next.watchFolder.scanNow": "Scanează acum",
+  "next.watchFolder.reason.unknown_category": "Subdosarul nu este o categorie",
+  "next.watchFolder.reason.marked": "Marcat de o scanare anterioară",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Se așteaptă primul volum al arhivei",
+  "next.watchFolder.reason.unsupported": "Fișier neacceptat",
+  "next.watchFolder.reason.not_utf8": "Numele fișierului nu este UTF-8 valid",
+  "next.watchFolder.reason.not_stable": "Încă se scrie",
+  "next.watchFolder.reason.claim_failed":
+    "Nu a putut fi rezervat pentru citire",
+  "next.watchFolder.reason.intake_failed": "Citirea s-a oprit neașteptat",
+  "next.watchFolder.reason.not_readable": "Nu a putut fi citit",
+  "next.watchFolder.reason.no_nzbs": "Niciun NZB în interior",
+  "next.watchFolder.reason.too_many_nzbs": "Prea multe NZB-uri în interior",
+  "next.watchFolder.reason.too_large": "Peste limita de dimensiune",
+  "next.watchFolder.reason.damaged": "Arhivă deteriorată",
+  "next.watchFolder.reason.unsafe_path": "Cale nesigură în arhivă",
+  "next.watchFolder.reason.all_refused": "Toate NZB-urile au fost refuzate",
+  "next.watchFolder.reason.entry_refused": "Neadăugat în coadă",
+  "next.watchFolder.reason.all_put_off": "Încă nu s-a putut adăuga nimic",
+  "next.watchFolder.reason.put_off_too_long": "Amânat prea mult timp",
+  "next.watchFolder.reason.restore_failed": "Numele nu i-a putut fi redat",
+  "next.watchFolder.reason.mark_failed": "Nu a putut fi marcat ca finalizat",
+  "next.watchFolder.reason.folder_not_readable":
+    "Un element din dosar nu a putut fi citit",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Restul unei rulări anterioare nu a putut fi recuperat",
   "next.proxies.needsPrivateKey": "WireGuard are nevoie de o cheie privată.",
   "next.proxies.malformedPrivateKey":
     "Cheia privată nu arată ca o cheie WireGuard: 32 de octeți în base64, exact cum îi afișează wg genkey.",

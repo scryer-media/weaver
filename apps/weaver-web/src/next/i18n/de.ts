@@ -1029,6 +1029,36 @@ export const nextDe: LocaleDictionary = {
   "next.watchFolder.problems": "Probleme",
   "next.watchFolder.scanning": "Wird gescannt…",
   "next.watchFolder.scanNow": "Jetzt scannen",
+  "next.watchFolder.reason.unknown_category": "Unterordner ist keine Kategorie",
+  "next.watchFolder.reason.marked": "Bei einem früheren Scan markiert",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Wartet auf das erste Archivvolume",
+  "next.watchFolder.reason.unsupported": "Nicht unterstützte Datei",
+  "next.watchFolder.reason.not_utf8": "Dateiname ist kein gültiges UTF-8",
+  "next.watchFolder.reason.not_stable": "Wird noch geschrieben",
+  "next.watchFolder.reason.claim_failed":
+    "Konnte nicht zum Lesen reserviert werden",
+  "next.watchFolder.reason.intake_failed": "Lesen unerwartet beendet",
+  "next.watchFolder.reason.not_readable": "Konnte nicht gelesen werden",
+  "next.watchFolder.reason.no_nzbs": "Keine NZB enthalten",
+  "next.watchFolder.reason.too_many_nzbs": "Zu viele NZBs enthalten",
+  "next.watchFolder.reason.too_large": "Über der Größenbeschränkung",
+  "next.watchFolder.reason.damaged": "Beschädigtes Archiv",
+  "next.watchFolder.reason.unsafe_path": "Unsicherer Pfad im Archiv",
+  "next.watchFolder.reason.all_refused": "Jede NZB wurde abgelehnt",
+  "next.watchFolder.reason.entry_refused":
+    "Nicht zur Warteschlange hinzugefügt",
+  "next.watchFolder.reason.all_put_off":
+    "Noch nichts konnte hinzugefügt werden",
+  "next.watchFolder.reason.put_off_too_long": "Zu lange zurückgestellt",
+  "next.watchFolder.reason.restore_failed":
+    "Konnte den ursprünglichen Namen nicht zurückerhalten",
+  "next.watchFolder.reason.mark_failed":
+    "Konnte nicht als erledigt markiert werden",
+  "next.watchFolder.reason.folder_not_readable":
+    "Ordnereintrag konnte nicht gelesen werden",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest eines früheren Laufs konnte nicht wiederhergestellt werden",
   "next.proxies.needsPrivateKey": "WireGuard braucht einen privaten Schlüssel.",
   "next.proxies.malformedPrivateKey":
     "Der private Schlüssel sieht nicht wie ein WireGuard-Schlüssel aus: 32 Byte Base64, genau so, wie wg genkey sie ausgibt.",

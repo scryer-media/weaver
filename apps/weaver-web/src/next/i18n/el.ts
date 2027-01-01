@@ -1027,6 +1027,35 @@ export const nextEl: LocaleDictionary = {
   "next.watchFolder.problems": "Προβλήματα",
   "next.watchFolder.scanning": "Σάρωση…",
   "next.watchFolder.scanNow": "Σάρωση τώρα",
+  "next.watchFolder.reason.unknown_category":
+    "Ο υποφάκελος δεν είναι κατηγορία",
+  "next.watchFolder.reason.marked": "Επισημάνθηκε από προηγούμενη σάρωση",
+  "next.watchFolder.reason.awaits_first_volume": "Αναμονή για τον πρώτο τόμο",
+  "next.watchFolder.reason.unsupported": "Μη υποστηριζόμενο αρχείο",
+  "next.watchFolder.reason.not_utf8": "Το όνομα αρχείου δεν είναι έγκυρο UTF-8",
+  "next.watchFolder.reason.not_stable": "Εγγράφεται ακόμη",
+  "next.watchFolder.reason.claim_failed":
+    "Δεν ήταν δυνατή η δέσμευση για ανάγνωση",
+  "next.watchFolder.reason.intake_failed": "Η ανάγνωση διακόπηκε απροσδόκητα",
+  "next.watchFolder.reason.not_readable": "Δεν ήταν δυνατή η ανάγνωση",
+  "next.watchFolder.reason.no_nzbs": "Δεν περιέχει NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Περιέχει πάρα πολλά NZB",
+  "next.watchFolder.reason.too_large": "Πάνω από το όριο μεγέθους",
+  "next.watchFolder.reason.damaged": "Κατεστραμμένο αρχείο συμπίεσης",
+  "next.watchFolder.reason.unsafe_path":
+    "Μη ασφαλής διαδρομή στο αρχείο συμπίεσης",
+  "next.watchFolder.reason.all_refused": "Όλα τα NZB απορρίφθηκαν",
+  "next.watchFolder.reason.entry_refused": "Δεν προστέθηκε στην ουρά",
+  "next.watchFolder.reason.all_put_off": "Δεν ήταν δυνατή ακόμη καμία προσθήκη",
+  "next.watchFolder.reason.put_off_too_long": "Αναβλήθηκε για πολύ καιρό",
+  "next.watchFolder.reason.restore_failed":
+    "Δεν ήταν δυνατή η επαναφορά του ονόματος",
+  "next.watchFolder.reason.mark_failed":
+    "Δεν ήταν δυνατή η επισήμανση ως ολοκληρωμένο",
+  "next.watchFolder.reason.folder_not_readable":
+    "Δεν ήταν δυνατή η ανάγνωση στοιχείου του φακέλου",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Δεν ήταν δυνατή η ανάκτηση υπολείμματος προηγούμενης εκτέλεσης",
   "next.proxies.needsPrivateKey": "Το WireGuard χρειάζεται ιδιωτικό κλειδί.",
   "next.proxies.malformedPrivateKey":
     "Το ιδιωτικό κλειδί δεν μοιάζει με κλειδί WireGuard: 32 byte σε base64, ακριβώς όπως τα εμφανίζει το wg genkey.",

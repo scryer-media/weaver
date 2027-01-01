@@ -3549,14 +3549,17 @@ export const SCAN_WATCH_FOLDER_MUTATION = gql`
       skippedInputs {
         path
         reason
+        detail
       }
       permanentErrors {
         path
         reason
+        detail
       }
       transientErrors {
         path
         reason
+        detail
       }
       markerRenamedSources {
         from
