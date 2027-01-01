@@ -113,7 +113,7 @@ fn run(tracker: &Arc<Tracker>, identity: &Identity, port: u16) -> Run {
         force_interval: None,
         listen_port: watch::channel(ToldPorts::both(Some(port))).1,
         vote: no_vote(),
-        protocols: TrackerProtocols::from_rows(vec![("http", protocol)]),
+        protocols: TrackerProtocols::from_rows(vec![(weaver_model::UrlScheme::Http, protocol)]),
         stopped: StoppedAnnounces::default(),
         counts: Default::default(),
     });

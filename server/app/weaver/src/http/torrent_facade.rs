@@ -6477,7 +6477,7 @@ impl FeedRefusal {
 // A feed's url, which Weaver fetches over http or https.
 fn feed_url(url: &str) -> Result<(), FeedRefusal> {
     match reqwest::Url::parse(url) {
-        Ok(parsed) if matches!(parsed.scheme(), "http" | "https") => Ok(()),
+        Ok(parsed) if weaver_server_core::UrlScheme::of(parsed.scheme()).is_http() => Ok(()),
         _ => Err(FeedRefusal::InvalidUrl {
             shown: redacted_tracker_url(url),
         }),

@@ -25,6 +25,7 @@ pub mod runtime;
 pub mod security;
 
 pub use error::Error;
+pub use weaver_model::UrlScheme;
 
 // Allocation counter for the tests that assert a hot path allocates nothing.
 //

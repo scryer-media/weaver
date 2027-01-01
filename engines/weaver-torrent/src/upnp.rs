@@ -444,7 +444,7 @@ pub fn parse_upnp_discover_response(
     let location =
         Url::parse(location).with_context(|| format!("failed parsing location {location}"))?;
     // libtorrent `on_reply`: plain HTTP on a real port at a plausible host.
-    if location.scheme() != "http" {
+    if weaver_model::UrlScheme::of(location.scheme()) != weaver_model::UrlScheme::Http {
         bail!("unsupported protocol in location {location}");
     }
     if location.port_or_known_default() == Some(0) {

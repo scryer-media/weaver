@@ -375,7 +375,9 @@ impl<'a> RequestTemplate<'a> {
         let url = Url::parse(self.url).map_err(|_| TemplateFault::Url)?;
         // Nothing is put into the host: whom a source is asked at is fixed.
         let host = url.host_str().unwrap_or_default();
-        if !matches!(url.scheme(), "http" | "https") || host.is_empty() || host.contains(['{', '}'])
+        if !weaver_server_base::UrlScheme::of(url.scheme()).is_http()
+            || host.is_empty()
+            || host.contains(['{', '}'])
         {
             return Err(TemplateFault::Url);
         }

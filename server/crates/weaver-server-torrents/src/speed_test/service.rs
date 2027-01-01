@@ -736,7 +736,10 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
         (SpeedTestKind::Bandwidth { provider, upload }, _) => {
             upload::validate(upload)?;
             match provider {
-                BandwidthProvider::Custom { url } if url.url().scheme() != "https" => {
+                BandwidthProvider::Custom { url }
+                    if weaver_server_base::UrlScheme::of(url.url().scheme())
+                        != weaver_server_base::UrlScheme::Https =>
+                {
                     Err(RunInvalid::CustomUrl.into())
                 }
                 // A list provider run without a server takes the nearest one.
@@ -758,7 +761,9 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
                 return Err(RunInvalid::UsenetDuration.into());
             }
             match nzb {
-                TestNzbSource::Url(url) if !matches!(url.url().scheme(), "http" | "https") => {
+                TestNzbSource::Url(url)
+                    if !weaver_server_base::UrlScheme::of(url.url().scheme()).is_http() =>
+                {
                     Err(RunInvalid::NzbUrl.into())
                 }
                 _ => Ok(()),

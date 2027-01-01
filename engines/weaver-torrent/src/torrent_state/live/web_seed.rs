@@ -670,7 +670,7 @@ fn check_url(url: &str, banned: bool, allow_idna: bool) -> Result<Option<SocketA
     if banned {
         return Err(Refused::Disabled("banned"));
     }
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !weaver_model::UrlScheme::of(parsed.scheme()).is_http() {
         return Err(Refused::Disabled("not http or https"));
     }
     if host.is_empty() {

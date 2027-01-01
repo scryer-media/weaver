@@ -171,7 +171,7 @@ impl IpRanges {
     pub async fn load_from_url(clients: &dyn crate::HttpClients, url: &str) -> Result<Self> {
         let parsed_url = Url::parse(url).context("failed to parse URL")?;
 
-        if parsed_url.scheme() == "file" {
+        if weaver_model::UrlScheme::of(parsed_url.scheme()) == weaver_model::UrlScheme::File {
             let path = parsed_url
                 .to_file_path()
                 .ok()

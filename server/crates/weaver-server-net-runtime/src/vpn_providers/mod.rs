@@ -303,7 +303,7 @@ impl ProviderHttp for RoutedProviderHttp {
         let url = reqwest::Url::parse(&url).map_err(|_| VpnProviderRefusal::Unreachable {
             host: String::new(),
         })?;
-        if url.scheme() != "https" {
+        if weaver_server_base::UrlScheme::of(url.scheme()) != weaver_server_base::UrlScheme::Https {
             return Err(VpnProviderRefusal::Unreachable {
                 host: url.host_str().unwrap_or_default().to_owned(),
             });

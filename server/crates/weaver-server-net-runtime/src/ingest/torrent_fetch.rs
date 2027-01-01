@@ -109,7 +109,7 @@ pub async fn fetch_torrent_url(
     cookie: Option<&str>,
     client: ClientIdentity,
 ) -> Result<Vec<u8>, TorrentFetchError> {
-    if !matches!(url.scheme(), "http" | "https") {
+    if !weaver_server_base::UrlScheme::of(url.scheme()).is_http() {
         return Err(TorrentFetchError::Scheme);
     }
     let options = FetchOptions {
@@ -156,5 +156,8 @@ pub async fn fetch_torrent_url(
 // and never over http once it began over https.
 pub fn sends_cookie(first: &reqwest::Url, current: &reqwest::Url) -> bool {
     current.host_str() == first.host_str()
-        && !(first.scheme() == "https" && current.scheme() == "http")
+        && !(weaver_server_base::UrlScheme::of(first.scheme())
+            == weaver_server_base::UrlScheme::Https
+            && weaver_server_base::UrlScheme::of(current.scheme())
+                == weaver_server_base::UrlScheme::Http)
 }

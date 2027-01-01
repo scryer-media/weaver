@@ -101,7 +101,7 @@ pub struct Admitted {
 
 // The host a URL names, when a fetch may go to it.
 fn admitted_host(url: &reqwest::Url) -> Result<&str, UrlRefused> {
-    if !matches!(url.scheme(), "http" | "https") {
+    if !weaver_server_base::UrlScheme::of(url.scheme()).is_http() {
         return Err(UrlRefused::Scheme);
     }
     let host = url
@@ -120,7 +120,8 @@ pub fn names_i2p_host(url: &reqwest::Url) -> bool {
 }
 
 fn https_on_i2p(url: &reqwest::Url) -> bool {
-    url.scheme() == "https" && names_i2p_host(url)
+    weaver_server_base::UrlScheme::of(url.scheme()) == weaver_server_base::UrlScheme::Https
+        && names_i2p_host(url)
 }
 
 /// Why an address and the route it would be asked on do not go together.
@@ -1555,7 +1556,10 @@ where
             went_on.store(true, Ordering::Relaxed);
         }
         *at.lock().expect("fetch hop") = scheme_host_port(&current);
-        if options.https_only && current.scheme() != "https" {
+        if options.https_only
+            && weaver_server_base::UrlScheme::of(current.scheme())
+                != weaver_server_base::UrlScheme::Https
+        {
             return Err(AttemptError::Destination(FetchFailure::new(
                 FetchFailureKind::Url,
                 FetchCause::NotHttps { label },

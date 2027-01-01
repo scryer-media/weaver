@@ -155,15 +155,16 @@ impl RoutedClient {
                     return attempt.error("too many redirects");
                 }
                 let url = attempt.url();
-                if url.scheme() == "http"
-                    && attempt
-                        .previous()
-                        .iter()
-                        .any(|previous| previous.scheme() == "https")
+                if weaver_server_base::UrlScheme::of(url.scheme())
+                    == weaver_server_base::UrlScheme::Http
+                    && attempt.previous().iter().any(|previous| {
+                        weaver_server_base::UrlScheme::of(previous.scheme())
+                            == weaver_server_base::UrlScheme::Https
+                    })
                 {
                     return attempt.error("HTTPS speed-test redirects must remain HTTPS");
                 }
-                if matches!(url.scheme(), "http" | "https")
+                if weaver_server_base::UrlScheme::of(url.scheme()).is_http()
                     && url.host_str().map(|h| h.trim_matches(['[', ']']))
                         == Some(same_host.as_str())
                 {

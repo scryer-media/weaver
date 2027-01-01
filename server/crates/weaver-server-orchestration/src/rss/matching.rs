@@ -1119,7 +1119,7 @@ pub(super) fn fetchable(item: &FeedItem) -> Result<(&str, u64), NotFetchable> {
 pub(super) fn requestable(item: &FeedItem) -> Result<(Url, u64), NotFetchable> {
     let (url, size) = fetchable(item)?;
     match Url::parse(url) {
-        Ok(url) if matches!(url.scheme(), "http" | "https") => Ok((url, size)),
+        Ok(url) if weaver_server_base::UrlScheme::of(url.scheme()).is_http() => Ok((url, size)),
         Ok(_) | Err(_) => Err(NotFetchable::NoTorrent),
     }
 }

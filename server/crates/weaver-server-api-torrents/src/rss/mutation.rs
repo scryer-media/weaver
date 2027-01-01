@@ -455,13 +455,11 @@ fn validate_feed_input(input: &RssFeedInput) -> Result<reqwest::Url> {
     check_placement(&input.url, Parts::PathAndQuery).map_err(address_refusal)?;
     let url = reqwest::Url::parse(&input.url)
         .map_err(|e| invalid_input(format!("invalid RSS feed URL: {e}")))?;
-    match url.scheme() {
-        "http" | "https" => {}
-        other => {
-            return Err(invalid_input(format!(
-                "unsupported RSS feed URL scheme: {other}"
-            )));
-        }
+    if !weaver_server_core::UrlScheme::of(url.scheme()).is_http() {
+        return Err(invalid_input(format!(
+            "unsupported RSS feed URL scheme: {}",
+            url.scheme()
+        )));
     }
     if let Some(interval) = input.poll_interval_secs
         && interval == 0

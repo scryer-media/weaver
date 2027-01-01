@@ -30,6 +30,7 @@ use std::net::IpAddr;
 use serde::Serialize;
 use serde::ser::Serializer;
 use url::Url;
+use weaver_model::UrlScheme;
 use weaver_model::files::{FileExt, FileRole, file_ext, is_executable_name};
 
 use crate::core::hash_id::{Id20, InfoHashes};
@@ -420,7 +421,15 @@ impl Scheme {
     // Whether Weaver announces to a tracker of this scheme: the tracker
     // protocol table's list.
     pub fn announces(self) -> bool {
-        crate::tracker::announces_over(self.as_str())
+        let scheme = match self {
+            Self::Http => UrlScheme::Http,
+            Self::Https => UrlScheme::Https,
+            Self::Udp => UrlScheme::Udp,
+            Self::Ws => UrlScheme::Ws,
+            Self::Wss => UrlScheme::Wss,
+            Self::Other | Self::Invalid => return false,
+        };
+        crate::tracker::announces_over(scheme)
     }
 }
 
@@ -495,13 +504,15 @@ impl Endpoint {
                 has_path: false,
             };
         };
-        let scheme = match url.scheme() {
-            "http" => Scheme::Http,
-            "https" => Scheme::Https,
-            "udp" => Scheme::Udp,
-            "ws" => Scheme::Ws,
-            "wss" => Scheme::Wss,
-            _ => Scheme::Other,
+        let scheme = match UrlScheme::of(url.scheme()) {
+            UrlScheme::Http => Scheme::Http,
+            UrlScheme::Https => Scheme::Https,
+            UrlScheme::Udp => Scheme::Udp,
+            UrlScheme::Ws => Scheme::Ws,
+            UrlScheme::Wss => Scheme::Wss,
+            UrlScheme::Ftp | UrlScheme::File | UrlScheme::Magnet | UrlScheme::Other => {
+                Scheme::Other
+            }
         };
         // A scheme the URL standard does not know, such as udp, keeps its
         // host as written, so an address is read from the host's text.

@@ -29,6 +29,7 @@ pub use weaver_server_pipeline::{
     pipeline, settings,
 };
 pub mod auth;
+pub use weaver_server_base::UrlScheme;
 pub use weaver_server_script_runtimes as script_runtimes;
 pub use weaver_server_secrets as secrets;
 pub use weaver_server_settings::categories;
