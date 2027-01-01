@@ -942,7 +942,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        SqlEngine::Postgres.as_str(),
+                        SqlEngine::Postgres,
                         WriteLabel::CompleteFile.as_str(),
                         started.elapsed(),
                     );
@@ -1039,7 +1039,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                         SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
                     }
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        SqlEngine::Postgres.as_str(),
+                        SqlEngine::Postgres,
                         WriteLabel::CompleteFiles.as_str(),
                         started.elapsed(),
                     );
@@ -1180,7 +1180,7 @@ impl<D: JobsDatabase> JobsPersistenceQueries for D {
                     .await
                     .map(|_| ());
                     weaver_server_base::runtime::perf_probe::record_sql_op(
-                        SqlEngine::Postgres.as_str(),
+                        SqlEngine::Postgres,
                         WriteLabel::SaveFileIdentity.as_str(),
                         started.elapsed(),
                     );
