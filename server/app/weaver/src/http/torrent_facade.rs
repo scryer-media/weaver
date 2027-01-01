@@ -550,6 +550,30 @@ struct Params {
     files: Vec<(String, Vec<u8>)>,
 }
 
+// How a request's body carries its parameters.
+enum BodyKind {
+    Multipart,
+    Form,
+    Other,
+}
+
+impl BodyKind {
+    fn of(headers: &HeaderMap) -> Self {
+        let content_type = headers
+            .get(header::CONTENT_TYPE)
+            .and_then(|value| value.to_str().ok())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if content_type.starts_with("multipart/form-data") {
+            Self::Multipart
+        } else if content_type.starts_with("application/x-www-form-urlencoded") {
+            Self::Form
+        } else {
+            Self::Other
+        }
+    }
+}
+
 impl Params {
     fn get(&self, name: &str) -> Option<&str> {
         self.fields.get(name).map(String::as_str)
@@ -578,38 +602,37 @@ impl Params {
         if request.method() == Method::GET {
             return Ok(params);
         }
-        let content_type = request
-            .headers()
-            .get(header::CONTENT_TYPE)
-            .and_then(|value| value.to_str().ok())
-            .unwrap_or_default()
-            .to_ascii_lowercase();
-        if content_type.starts_with("multipart/form-data") {
-            let mut multipart = Multipart::from_request(request, &())
-                .await
-                .map_err(IntoResponse::into_response)?;
-            while let Some(field) = multipart
-                .next_field()
-                .await
-                .map_err(IntoResponse::into_response)?
-            {
-                let name = field.name().unwrap_or_default().to_owned();
-                let file_name = field.file_name().map(str::to_owned);
-                let bytes = field.bytes().await.map_err(IntoResponse::into_response)?;
-                if let Some(file_name) = file_name {
-                    params.files.push((file_name, bytes.to_vec()));
-                } else {
-                    params
-                        .fields
-                        .insert(name, String::from_utf8_lossy(&bytes).into_owned());
-                }
-            }
-        } else if content_type.starts_with("application/x-www-form-urlencoded") {
-            let axum::Form(form) =
-                axum::Form::<HashMap<String, String>>::from_request(request, &())
+        match BodyKind::of(request.headers()) {
+            BodyKind::Multipart => {
+                let mut multipart = Multipart::from_request(request, &())
                     .await
                     .map_err(IntoResponse::into_response)?;
-            params.fields.extend(form);
+                while let Some(field) = multipart
+                    .next_field()
+                    .await
+                    .map_err(IntoResponse::into_response)?
+                {
+                    let name = field.name().unwrap_or_default().to_owned();
+                    let file_name = field.file_name().map(str::to_owned);
+                    let bytes = field.bytes().await.map_err(IntoResponse::into_response)?;
+                    if let Some(file_name) = file_name {
+                        params.files.push((file_name, bytes.to_vec()));
+                    } else {
+                        params
+                            .fields
+                            .insert(name, String::from_utf8_lossy(&bytes).into_owned());
+                    }
+                }
+            }
+            BodyKind::Form => {
+                let axum::Form(form) =
+                    axum::Form::<HashMap<String, String>>::from_request(request, &())
+                        .await
+                        .map_err(IntoResponse::into_response)?;
+                params.fields.extend(form);
+            }
+            // Nothing of it is read.
+            BodyKind::Other => {}
         }
         Ok(params)
     }
@@ -917,6 +940,21 @@ enum ApiAction {
     Transfer(TransferAction),
 }
 
+actions! {
+/// A group of actions.
+Group {
+    Auth "auth",
+    App "app",
+    ClientData "clientdata",
+    Log "log",
+    Rss "rss",
+    Search "search",
+    Sync "sync",
+    TorrentCreator "torrentcreator",
+    Torrents "torrents",
+    Transfer "transfer",
+} }
+
 // What qBittorrent does not have: the group, or the action in a group it has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum NoEndpoint {
@@ -944,20 +982,24 @@ enum Asked {
 
 impl Asked {
     fn of(group: &str, action: &str) -> Self {
+        let Some(group) = Group::named(group) else {
+            return Self::Api(Err(NoEndpoint::Group));
+        };
         let found = match group {
-            "auth" => {
+            Group::Auth => {
                 return Self::Auth(AuthAction::named(action).ok_or(NoEndpoint::Action));
             }
-            "app" => AppAction::named(action).map(ApiAction::App),
-            "clientdata" => ClientDataAction::named(action).map(ApiAction::ClientData),
-            "log" => LogAction::named(action).map(ApiAction::Log),
-            "rss" => RssAction::named(action).map(ApiAction::Rss),
-            "search" => SearchAction::named(action).map(ApiAction::Search),
-            "sync" => SyncAction::named(action).map(ApiAction::Sync),
-            "torrentcreator" => TorrentCreatorAction::named(action).map(ApiAction::TorrentCreator),
-            "torrents" => TorrentsAction::named(action).map(ApiAction::Torrents),
-            "transfer" => TransferAction::named(action).map(ApiAction::Transfer),
-            _ => return Self::Api(Err(NoEndpoint::Group)),
+            Group::App => AppAction::named(action).map(ApiAction::App),
+            Group::ClientData => ClientDataAction::named(action).map(ApiAction::ClientData),
+            Group::Log => LogAction::named(action).map(ApiAction::Log),
+            Group::Rss => RssAction::named(action).map(ApiAction::Rss),
+            Group::Search => SearchAction::named(action).map(ApiAction::Search),
+            Group::Sync => SyncAction::named(action).map(ApiAction::Sync),
+            Group::TorrentCreator => {
+                TorrentCreatorAction::named(action).map(ApiAction::TorrentCreator)
+            }
+            Group::Torrents => TorrentsAction::named(action).map(ApiAction::Torrents),
+            Group::Transfer => TransferAction::named(action).map(ApiAction::Transfer),
         };
         Self::Api(found.ok_or(NoEndpoint::Action))
     }

@@ -7286,6 +7286,56 @@ async fn torrents_info_filters_and_pages_as_the_whole_list() {
     assert_eq!(all[0]["name"], "00.mkv");
     assert_eq!(all[44]["name"], "44.mkv");
 }
+
+// A group the client does not have, and an action a group of its does not,
+// each answer the client's own words.
+#[tokio::test]
+async fn an_endpoint_the_client_does_not_have_answers_in_its_words() {
+    let rig = rig().await;
+    for (path, body) in [
+        ("/api/v2/nosuch/version", "Not Found"),
+        ("/api/v2/App/version", "Not Found"),
+        ("/api/v2/app/nosuch", "Endpoint does not exist"),
+        ("/api/v2/torrents/Info", "Endpoint does not exist"),
+    ] {
+        let reply = rig.get(path).await;
+        assert_eq!(reply.status, StatusCode::NOT_FOUND, "{path}");
+        assert_eq!(reply.body, body, "{path}");
+    }
+}
+
+// A form and a multipart body give their fields, by a content type of any
+// case; a body of another type gives none.
+#[tokio::test]
+async fn a_body_gives_its_fields_by_its_content_type() {
+    let rig = rig().await;
+    let part = "--b\r\nContent-Disposition: form-data; name=\"tags\"\r\n\r\npart\r\n--b--\r\n";
+    for (content_type, body, tags) in [
+        ("text/plain", "tags=plain", "[]"),
+        (
+            "application/x-www-form-urlencoded; charset=UTF-8",
+            "tags=form",
+            r#"["form"]"#,
+        ),
+        (
+            "Multipart/Form-Data; boundary=b",
+            part,
+            r#"["form","part"]"#,
+        ),
+    ] {
+        rig.send(
+            Request::post("/api/v2/torrents/createTags")
+                .header("x-api-key", ADMIN)
+                .header(header::CONTENT_TYPE, content_type)
+                .body(Body::from(body))
+                .unwrap(),
+        )
+        .await;
+        let made = rig.get("/api/v2/torrents/tags").await;
+        assert_eq!(made.body, tags, "{content_type}");
+    }
+}
+
 mod creator;
 mod cross_seed_tools;
 mod rows;
