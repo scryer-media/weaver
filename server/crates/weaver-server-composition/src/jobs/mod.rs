@@ -26,6 +26,7 @@ pub mod persistence;
 pub use weaver_server_jobs::jobs::phase_progress;
 pub mod queries;
 pub use weaver_server_jobs::jobs::record;
+pub use weaver_server_jobs::jobs::root_phase;
 pub mod report;
 pub mod repository;
 pub use support_facts_persistence::JobsSupportFactsPersistenceQueries;

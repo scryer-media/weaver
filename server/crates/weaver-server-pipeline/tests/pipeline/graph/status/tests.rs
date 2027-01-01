@@ -64,7 +64,7 @@ impl RootJob for Prepared {
                 .map(|(at, set)| self.ruled.get(at).copied().or(set.outcome)),
             false,
         );
-        RootPhase::derive(false, activity, self.extracting)
+        phase::derive(false, activity, self.extracting)
     }
 
     fn namespace(&self, _: NodeId) -> Option<&Namespace> {

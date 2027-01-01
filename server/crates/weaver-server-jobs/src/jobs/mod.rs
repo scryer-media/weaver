@@ -25,6 +25,7 @@ mod server_attribution_persistence;
 pub mod share_send;
 pub mod share_send_persistence;
 pub use server_attribution_persistence::JobsServerAttributionPersistenceInternalQueries;
+pub mod root_phase;
 pub mod stored_passwords;
 pub mod stored_word;
 pub mod support_facts;

@@ -1278,7 +1278,7 @@ impl Pipeline {
         if let Err(error) =
             self.db
                 .try_queue_job_write(job_id, WriteLabel::SaveActiveJobRootPhase, move |db| {
-                    db.save_active_job_root_phase(job_id, phase.as_str())
+                    db.save_active_job_root_phase(job_id, phase)
                 })
         {
             warn!(job_id = job_id.0, error = %error, "could not queue the root phase write");
