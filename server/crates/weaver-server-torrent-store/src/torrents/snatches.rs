@@ -16,6 +16,7 @@ use weaver_server_db::persistence::sql_runtime::{
     SqlArg, SqlRow, SqlRuntime, SqlTx, StoreDatastore, max_rows_for_engine,
 };
 use weaver_server_db::persistence::{StateError, TorrentColumn};
+use weaver_server_jobs::jobs::stored_word::StoredWord;
 use weaver_server_postproc::post_processing::facts::CrossSeedFault;
 pub use weaver_torrent::core::hash_id::InfoHashes;
 
@@ -370,11 +371,12 @@ pub const SNATCH_LIST_SQL: &str = "SELECT kept.origin, kept.origin_id, kept.guid
        AND (kept.at < {} OR (kept.origin, kept.origin_id, kept.guid_hash) > ({}, {}, {})) \
      ORDER BY kept.at DESC, kept.origin, kept.origin_id, kept.guid_hash LIMIT {}";
 
-/// Which row of the list one is, by its columns as they are stored.
+/// Which row of the list one is, by its columns as they are stored: one of
+/// an origin this build does not know has its place too.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SnatchPlace {
     pub at: i64,
-    pub origin: String,
+    pub origin: StoredWord<CrossSeedOrigin>,
     pub origin_id: i64,
     pub guid_hash: Vec<u8>,
 }
@@ -383,7 +385,7 @@ impl SnatchPlace {
     fn of(row: &SqlRow) -> Result<Self, StateError> {
         Ok(Self {
             at: row.i64("at")?,
-            origin: row.text("origin")?,
+            origin: StoredWord::read(row.text("origin")?),
             origin_id: row.i64("origin_id")?,
             guid_hash: row.bytes("guid_hash")?,
         })
@@ -394,7 +396,7 @@ impl SnatchPlace {
         [
             SqlArg::I64(self.at),
             SqlArg::I64(self.at),
-            SqlArg::Text(self.origin),
+            SqlArg::Text(self.origin.as_str().to_owned()),
             SqlArg::I64(self.origin_id),
             SqlArg::Bytes(self.guid_hash),
         ]
@@ -979,7 +981,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         // Every row is past one of a time that never comes.
         let after = after.unwrap_or(SnatchPlace {
             at: i64::MAX,
-            origin: String::new(),
+            origin: StoredWord::default(),
             origin_id: 0,
             guid_hash: Vec::new(),
         });
@@ -1062,7 +1064,7 @@ impl<T: TorrentDatabase> CrossSeedSnatches for T {
         let past = match from {
             UndecidedFrom::At(at) => SnatchPlace {
                 at,
-                origin: String::new(),
+                origin: StoredWord::default(),
                 origin_id: 0,
                 guid_hash: Vec::new(),
             },

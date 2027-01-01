@@ -11,6 +11,7 @@ use chrono::{DateTime, Utc};
 use graphql_turbo::{Context, Enum, InputObject, OneofObject, Result, SimpleObject, Upload};
 use weaver_server_core::jobs::class::CrossSeedAsker;
 use weaver_server_core::jobs::ids::JobId;
+use weaver_server_core::jobs::stored_word::StoredWord;
 use weaver_server_core::settings::model::{CrossSeedMatch, CrossSeedingRefusal};
 use weaver_server_core::torrents::model::CrossSeedOrigin;
 use weaver_server_core::torrents::service::cross_seed::{
@@ -42,6 +43,7 @@ fn snatch_cursor(place: &SnatchPlace) -> String {
         guid_hash,
     } = place;
     let guid_hash = hex::encode(guid_hash);
+    let origin = origin.as_str();
     let list = CursorList::Snatches.as_str();
     URL_SAFE_NO_PAD.encode(format!("{list}:{at}:{origin}:{origin_id}:{guid_hash}"))
 }
@@ -50,7 +52,7 @@ fn snatch_place(cursor: &str) -> Result<SnatchPlace> {
     let [at, origin, origin_id, guid_hash] = cursor_parts(cursor, CursorList::Snatches)?;
     Ok(SnatchPlace {
         at: at.parse().map_err(|_| bad_cursor())?,
-        origin,
+        origin: StoredWord::read(origin),
         origin_id: origin_id.parse().map_err(|_| bad_cursor())?,
         guid_hash: hex::decode(guid_hash).map_err(|_| bad_cursor())?,
     })
@@ -1150,13 +1152,18 @@ mod tests {
     fn a_cursor_of_another_list_is_refused() {
         let place = SnatchPlace {
             at: 5,
-            origin: "feed".to_owned(),
+            origin: CrossSeedOrigin::Feed.into(),
             origin_id: 1,
             guid_hash: vec![7; 32],
         };
         let cursor = snatch_cursor(&place);
         assert_eq!(snatch_place(&cursor).unwrap(), place);
         assert!(cursor_parts::<4>(&cursor, CursorList::Made).is_err());
+        let later = SnatchPlace {
+            origin: StoredWord::Unknown("later".to_owned()),
+            ..place
+        };
+        assert_eq!(snatch_place(&snatch_cursor(&later)).unwrap(), later);
         for refused in [
             "cross:5",
             "snatch:5:1",
