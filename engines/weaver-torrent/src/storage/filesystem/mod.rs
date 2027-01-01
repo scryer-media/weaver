@@ -5,7 +5,6 @@
 // licensed under the Apache License 2.0 (see LICENSE-APACHE). Modified by the
 // Weaver authors from 2026-10-20 onward.
 
-mod confined;
 mod fs;
 mod opened_file;
 mod sparse;
