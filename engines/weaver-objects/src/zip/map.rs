@@ -10,7 +10,7 @@
 
 use weaver_graph::{ByteRange, Coverage, MemberId};
 
-use super::records::{self, Header};
+use super::records::Header;
 
 // What has been said for one member.
 #[derive(Debug, Default, serde::Serialize, serde::Deserialize)]
@@ -96,10 +96,6 @@ pub(super) struct Map {
     pub(super) waiting: std::collections::BTreeSet<usize>,
     #[serde(skip)]
     pub(super) waiting_filed: usize,
-    // What the walk holds in memory of the entries it read; added up again
-    // after a restore.
-    #[serde(skip)]
-    pub(super) holds: Option<u64>,
 }
 
 impl Map {
@@ -135,26 +131,6 @@ impl Map {
         self.entries
             .get(index + 1)
             .map_or_else(|| self.end.unwrap_or(self.frontier), |next| next.header)
-    }
-
-    // What the entries walked hold: their headers and records, and what an
-    // entry of no length leaves before the next, kept as envelope.
-    pub(super) fn walked_holds(&self) -> u64 {
-        self.holds.unwrap_or_else(|| {
-            self.entries
-                .iter()
-                .enumerate()
-                .fold(0, |held, (index, entry)| {
-                    let data = entry.data.unwrap_or(entry.header);
-                    let left = match entry.length {
-                        0 => self.stretch_end(index).saturating_sub(data),
-                        _ => 0,
-                    };
-                    records::held(data.saturating_sub(entry.header), 1)
-                        .saturating_add(left)
-                        .saturating_add(held)
-                })
-        })
     }
 
     // Where entries start: what comes before the first is the envelope.

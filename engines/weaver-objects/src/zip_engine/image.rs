@@ -168,7 +168,7 @@ impl Image {
     // last volume's own tail, where its declared length puts it, and says
     // how many disks come before it; every place in a spanned set is the
     // length of the disks before it. No volume needs to close first. A
-    // directory that names more than `budget` lets it is refused unread.
+    // directory that lists more entries than `budget` allows is refused unread.
     pub(super) fn open(joined: Joined, budget: &Budget) -> Result<Image, Unopened> {
         let (last, length, start, found) = loop {
             let bound = joined.bound()?;
@@ -277,7 +277,7 @@ impl Image {
             return Err(Unopened::Refused(Why::Unsupported));
         }
         if end.size <= after
-            && let Some(why) = budget.over_listing(end.listed(), end.held())
+            && let Some(why) = budget.over_entries(end.listed())
         {
             return Err(Unopened::Refused(why));
         }

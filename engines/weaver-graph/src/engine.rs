@@ -246,18 +246,13 @@ impl Budget {
             .min(self.memory_or(u64::MAX))
     }
 
-    // Why an archive of `entries` whose headers and the records made of them
-    // hold `bytes` is more than the grant lets one be, if it is.
-    pub fn over_listing(&self, entries: u64, bytes: u64) -> Option<Why> {
-        if let Some(limit) = self.entries.filter(|limit| entries > *limit) {
-            return Some(Why::TooMany { entries, limit });
-        }
-        self.memory_bytes
-            .filter(|allowed| bytes > *allowed)
-            .map(|allowed| Why::TooLarge {
-                needed: Some(bytes),
-                allowed: Some(allowed),
-            })
+    // Why an archive of `entries` is more than its owner lets one be, if it
+    // is. What its directory or headers take is no part of the grant: the
+    // memory granted is for decoding.
+    pub fn over_entries(&self, entries: u64) -> Option<Why> {
+        self.entries
+            .filter(|limit| entries > *limit)
+            .map(|limit| Why::TooMany { entries, limit })
     }
 }
 

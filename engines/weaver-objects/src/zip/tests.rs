@@ -1145,25 +1145,17 @@ fn a_zip_that_lists_more_entries_than_allowed_is_refused() {
     }
 }
 
+// What its directory and headers take is no part of the memory granted to
+// decode with.
 #[test]
-fn a_zip_whose_entries_hold_more_memory_than_granted_is_refused() {
+fn a_zip_is_read_whatever_memory_is_granted() {
     for walked in [false, true] {
-        let granted = |memory| weaver_graph::Budget {
-            memory_bytes: Some(memory),
+        let granted = weaver_graph::Budget {
+            memory_bytes: Some(1),
             ..Default::default()
         };
-        no_trouble(&links_read(walked, granted(1 << 20)));
-        let refused = links_read(walked, granted(1 << 10));
-        assert!(
-            refused.said.iter().any(|emit| matches!(
-                emit,
-                Emit::Refuse(Why::TooLarge {
-                    needed: Some(needed),
-                    allowed: Some(1024)
-                }) if *needed > 1024
-            )),
-            "walked {walked}: {:?}",
-            refused.said
-        );
+        let owner = links_read(walked, granted);
+        no_trouble(&owner);
+        assert!(owner.object.map.as_ref().is_some_and(|map| map.checked));
     }
 }

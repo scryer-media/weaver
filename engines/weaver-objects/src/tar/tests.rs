@@ -1198,14 +1198,10 @@ fn a_tar_of_more_entries_than_allowed_is_refused() {
     );
 }
 
-// The entries' headers, and the extensions ahead of one header however many
-// there are, are held to the memory granted.
+// What its headers and the extensions ahead of them take is no part of the
+// memory granted to decode with.
 #[test]
-fn a_tar_whose_headers_hold_more_memory_than_granted_is_refused() {
-    let granted = |memory| weaver_graph::Budget {
-        memory_bytes: Some(memory),
-        ..Default::default()
-    };
+fn a_tar_is_read_whatever_memory_is_granted() {
     let mut chained = Writer::default();
     for _ in 0..8 {
         let long = vec![b'y'; 4 * BLOCK];
@@ -1216,20 +1212,12 @@ fn a_tar_whose_headers_hold_more_memory_than_granted_is_refused() {
     }
     chained.file("last.bin", &payload(1, 100));
     let chained = chained.finish().bytes;
+    let granted = weaver_graph::Budget {
+        memory_bytes: Some(1),
+        ..Default::default()
+    };
     for volume in [links(40), chained] {
-        assert_eq!(
-            refused(&said_within(volume.clone(), granted(1 << 20))),
-            None
-        );
-        assert!(
-            matches!(
-                refused(&said_within(volume, granted(8 << 10))),
-                Some(Why::TooLarge {
-                    needed: Some(needed),
-                    allowed: Some(8192)
-                }) if needed > 8192
-            ),
-            "a tar over its grant is refused"
-        );
+        let said = said_within(volume, granted.clone());
+        assert_eq!(refused(&said), None);
     }
 }

@@ -303,25 +303,13 @@ fn run_granted(budget: weaver_graph::Budget) -> Vec<Said> {
     said(&emits)
 }
 
-// A directory is read by a run granted what its entries hold, and refused
-// unread by one granted a byte less, which says what it needs.
 #[test]
-fn a_directory_is_held_to_the_memory_the_run_is_granted() {
-    let needed = records::find_end(&plain()).unwrap().held();
-    let granted = |memory| weaver_graph::Budget {
-        memory_bytes: Some(memory),
+fn a_directory_opens_whatever_memory_the_run_is_granted() {
+    let granted = weaver_graph::Budget {
+        memory_bytes: Some(1),
         ..Default::default()
     };
-    assert_eq!(run_granted(granted(needed)), plain_said());
-    super::image::peak::take();
-    assert_eq!(
-        run_granted(granted(needed - 1)),
-        vec![Said::Refuse(Why::TooLarge {
-            needed: Some(needed),
-            allowed: Some(needed - 1)
-        })]
-    );
-    assert_eq!(super::image::peak::take(), 0, "none of it was read");
+    assert_eq!(run_granted(granted), plain_said());
 }
 
 // The link the archive lists is no member, and counts as an entry.

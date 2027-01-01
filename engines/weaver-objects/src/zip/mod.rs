@@ -209,7 +209,7 @@ pub struct Zip {
     // asked every time.
     #[serde(skip)]
     placed: Placed,
-    // What its entries may number and hold.
+    // What its entries may number.
     #[serde(skip)]
     budget: Budget,
 }
