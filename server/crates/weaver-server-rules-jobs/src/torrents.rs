@@ -30,6 +30,9 @@ struct Reader {
     seen: u64,
     // Moved since each was last given.
     pending: BTreeSet<JobId>,
+    // Given, and not told gone since: one id for each torrent the reader
+    // knows of.
+    given: BTreeSet<JobId>,
     // The last one given, so that ids given often keep no other waiting.
     after: Option<JobId>,
 }
@@ -81,11 +84,13 @@ impl Reader {
         let gone = match since.removed {
             // One that came back since is not gone.
             Some(removed) => without_row(snapshot, removed.into_iter().map(|(id, _)| id)),
-            // Too long ago to be told: what is held is looked up.
-            None => without_row(snapshot, self.pending.iter().copied()),
+            // Too long ago to be told: what is held and what was given are
+            // looked up.
+            None => without_row(snapshot, self.pending.union(&self.given).copied()),
         };
         for id in &gone {
             self.pending.remove(id);
+            self.given.remove(id);
         }
         gone
     }
@@ -138,6 +143,10 @@ impl JobSource for TorrentSource {
         }
         // Gone between the two looks at the rows.
         gone.extend(left);
+        reader.given.extend(jobs.iter().map(|facts| JobId(facts.id.0)));
+        for id in &gone {
+            reader.given.remove(id);
+        }
         Changed {
             revision: reader.seen,
             jobs,
