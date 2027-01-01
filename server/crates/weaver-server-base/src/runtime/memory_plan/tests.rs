@@ -707,9 +707,16 @@ fn sized_machines() -> String {
         for class in STORAGE {
             let write = backlog_sizing::write_backlog_bytes(&class, ceiling, sizing.base_bytes);
             let decode = backlog_sizing::decode_backlog_bytes(ceiling, sizing.base_bytes, write);
+            // As that release named them.
+            let named = match class {
+                StorageKind::Solid => "Ssd",
+                StorageKind::Rotational => "Hdd",
+                StorageKind::Network => "Network",
+                StorageKind::Unknown => "Unknown",
+            };
             writeln!(
                 out,
-                "{} {class:?}: write {write} decode {decode}",
+                "{} {named}: write {write} decode {decode}",
                 memory / MIB
             )
             .unwrap();
