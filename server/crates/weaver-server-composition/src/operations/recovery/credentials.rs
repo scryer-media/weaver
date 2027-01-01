@@ -5,7 +5,9 @@ use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::{Database, StateError};
 use weaver_server_db::persistence::store_fault::Source;
-use weaver_server_db::persistence::store_fault::{ConflictFault, StoredCredential};
+use weaver_server_db::persistence::store_fault::{
+    ConflictFault, CredentialRow, SealedList, StoredCredential,
+};
 
 // The start-up credential reads of the queue. Each predicate is the one a
 // partial index of migration 90 is built on, so the reads walk only the jobs
@@ -30,19 +32,19 @@ const ONE_TIME_CODE_SECRET_SQL: &str = "SELECT id, secret AS password FROM one_t
 // a row that holds one, and one stored value of it. A seen item does not
 // count: its id is a digest no key is needed for, and a link that does not
 // decrypt reads as none, so a key lost never refuses a start for one.
-const SEALED_COLUMNS: [(&str, &str, &str); 3] = [
+const SEALED_COLUMNS: [(SealedList, &str, &str); 3] = [
     (
-        "torrent metainfo",
+        SealedList::TorrentMetainfo,
         "SELECT 1 AS held FROM torrent_metainfo LIMIT 1",
         "SELECT metainfo AS sample FROM torrent_metainfo LIMIT 1",
     ),
     (
-        "torrent tracker URL",
+        SealedList::TorrentTrackerUrl,
         "SELECT 1 AS held FROM torrent_trackers LIMIT 1",
         "SELECT url AS sample FROM torrent_trackers LIMIT 1",
     ),
     (
-        "RSS feed URL",
+        SealedList::RssFeedUrl,
         "SELECT 1 AS held FROM rss_feeds WHERE url <> '' LIMIT 1",
         "SELECT url AS sample FROM rss_feeds WHERE url <> '' LIMIT 1",
     ),
@@ -143,55 +145,55 @@ impl StoredCredentialQueries for Database {
         self.run_sql_blocking_read(async move {
             for (kind, query) in [
                 (
-                    "server",
+                    CredentialRow::Server,
                     "SELECT id, password FROM servers WHERE password IS NOT NULL",
                 ),
                 (
-                    "SMB share",
+                    CredentialRow::SmbShare,
                     "SELECT id, password FROM smb_shares WHERE password IS NOT NULL",
                 ),
                 (
-                    "RSS feed",
+                    CredentialRow::RssFeed,
                     "SELECT id, password FROM rss_feeds WHERE password IS NOT NULL",
                 ),
                 (
-                    "proxy",
+                    CredentialRow::Proxy,
                     "SELECT id, password FROM proxy_profiles WHERE password IS NOT NULL",
                 ),
                 (
-                    "cross-seed search source",
+                    CredentialRow::CrossSeedSource,
                     "SELECT id, secret AS password FROM cross_seed_search_sources WHERE secret IS NOT NULL",
                 ),
                 (
-                    "webhook address",
+                    CredentialRow::WebhookAddress,
                     "SELECT id, address AS password FROM webhooks",
                 ),
                 (
-                    "webhook password",
+                    CredentialRow::WebhookPassword,
                     "SELECT id, password FROM webhooks WHERE password IS NOT NULL",
                 ),
                 (
-                    "webhook signing secret",
+                    CredentialRow::WebhookSigningSecret,
                     "SELECT id, signing_secret AS password FROM webhooks WHERE signing_secret IS NOT NULL",
                 ),
                 (
-                    "webhook header",
+                    CredentialRow::WebhookHeader,
                     "SELECT webhook_id AS id, value AS password FROM webhook_headers",
                 ),
-                ("VPN account session", VPN_ACCOUNT_SESSIONS_SQL),
-                ("VPN account tunnel", VPN_ACCOUNT_TUNNELS_SQL),
-                ("sign-in provider", OIDC_CLIENT_SECRET_SQL),
-                ("one-time code", ONE_TIME_CODE_SECRET_SQL),
+                (CredentialRow::VpnSession, VPN_ACCOUNT_SESSIONS_SQL),
+                (CredentialRow::VpnTunnel, VPN_ACCOUNT_TUNNELS_SQL),
+                (CredentialRow::SignInProvider, OIDC_CLIENT_SECRET_SQL),
+                (CredentialRow::OneTimeCode, ONE_TIME_CODE_SECRET_SQL),
                 (
-                    "archive job",
+                    CredentialRow::ArchiveJob,
                     ACTIVE_JOB_PASSWORDS_SQL,
                 ),
                 (
-                    "archive job candidates",
+                    CredentialRow::ArchiveJobCandidates,
                     ACTIVE_JOB_PASSWORD_CANDIDATES_SQL,
                 ),
                 (
-                    "archive candidate",
+                    CredentialRow::ArchiveCandidate,
                     "SELECT job_id AS id, source_password AS password FROM semantic_duplicate_candidates WHERE source_password IS NOT NULL",
                 ),
             ] {
@@ -456,20 +458,23 @@ impl SealedCredentialQueries for Database {
                 else {
                     continue;
                 };
-                let opened = if kind == "torrent metainfo" {
-                    let stored = row.bytes("sample")?;
-                    crate::torrents::sealed::is_sealed(&stored).then(|| {
-                        crate::torrents::sealed::open_metainfo(Some(&key), stored)
-                            .map(drop)
-                            .map_err(|error| Box::new(error) as Source)
-                    })
-                } else {
-                    let stored = row.text("sample")?;
-                    is_encrypted(&stored).then(|| {
-                        decrypt_value(&key, &stored)
-                            .map(drop)
-                            .map_err(|error| Box::new(error) as Source)
-                    })
+                let opened = match kind {
+                    SealedList::TorrentMetainfo => {
+                        let stored = row.bytes("sample")?;
+                        crate::torrents::sealed::is_sealed(&stored).then(|| {
+                            crate::torrents::sealed::open_metainfo(Some(&key), stored)
+                                .map(drop)
+                                .map_err(|error| Box::new(error) as Source)
+                        })
+                    }
+                    SealedList::TorrentTrackerUrl | SealedList::RssFeedUrl => {
+                        let stored = row.text("sample")?;
+                        is_encrypted(&stored).then(|| {
+                            decrypt_value(&key, &stored)
+                                .map(drop)
+                                .map_err(|error| Box::new(error) as Source)
+                        })
+                    }
                 };
                 if let Some(Err(error)) = opened {
                     return Err(StateError::from(ConflictFault::ListedNotOpened {

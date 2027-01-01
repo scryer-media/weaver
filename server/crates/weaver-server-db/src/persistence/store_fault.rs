@@ -1067,12 +1067,74 @@ impl std::fmt::Display for SealedSecret {
     }
 }
 
+// What a row that keeps a credential is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CredentialRow {
+    Server,
+    SmbShare,
+    RssFeed,
+    Proxy,
+    CrossSeedSource,
+    WebhookAddress,
+    WebhookPassword,
+    WebhookSigningSecret,
+    WebhookHeader,
+    VpnSession,
+    VpnTunnel,
+    SignInProvider,
+    OneTimeCode,
+    ArchiveJob,
+    ArchiveJobCandidates,
+    ArchiveCandidate,
+}
+
+impl std::fmt::Display for CredentialRow {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Server => "server",
+            Self::SmbShare => "SMB share",
+            Self::RssFeed => "RSS feed",
+            Self::Proxy => "proxy",
+            Self::CrossSeedSource => "cross-seed search source",
+            Self::WebhookAddress => "webhook address",
+            Self::WebhookPassword => "webhook password",
+            Self::WebhookSigningSecret => "webhook signing secret",
+            Self::WebhookHeader => "webhook header",
+            Self::VpnSession => "VPN account session",
+            Self::VpnTunnel => "VPN account tunnel",
+            Self::SignInProvider => "sign-in provider",
+            Self::OneTimeCode => "one-time code",
+            Self::ArchiveJob => "archive job",
+            Self::ArchiveJobCandidates => "archive job candidates",
+            Self::ArchiveCandidate => "archive candidate",
+        })
+    }
+}
+
+// What a list of sealed values holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SealedList {
+    TorrentMetainfo,
+    TorrentTrackerUrl,
+    RssFeedUrl,
+}
+
+impl std::fmt::Display for SealedList {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::TorrentMetainfo => "torrent metainfo",
+            Self::TorrentTrackerUrl => "torrent tracker URL",
+            Self::RssFeedUrl => "RSS feed URL",
+        })
+    }
+}
+
 // A stored credential, by where it is kept.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum StoredCredential {
     AutomaticBackupKey,
     // A row of a table, by what the row is.
-    Row { kind: &'static str, id: i64 },
+    Row { kind: CredentialRow, id: i64 },
     Secret { name: String, id: String },
     ScriptInput { name: String, instance: String },
 }
@@ -1124,7 +1186,7 @@ pub enum ConflictFault {
     },
     // A sealed value of a list, by what the list holds.
     #[error("cannot decrypt a stored {kind}: {error}")]
-    ListedNotOpened { kind: &'static str, error: Source },
+    ListedNotOpened { kind: SealedList, error: Source },
     #[error("an app needs an address to be answered at")]
     NoRedirectAddress,
     #[error("the passkey is too large")]
