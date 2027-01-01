@@ -384,13 +384,13 @@ impl ProfilesMutation {
         let runtime = runtime(ctx)?;
         let _guard = runtime.mutations.lock().await;
         let db = ctx.data::<Database>()?.clone();
-        spawn_blocking_db("proxies.delete", move || {
+        let moved = spawn_blocking_db("proxies.delete", move || {
             db.remove_proxy_profile(id, removal)
         })
         .await?;
         // The reload ends each usenet connection that went through the proxy,
         // and its server dials its route as it is now.
-        refresh(ctx).await?;
+        crate::networking::routes_saved(ctx, &moved).await?;
         Ok(true)
     }
     #[graphql(guard = "AdminGuard")]

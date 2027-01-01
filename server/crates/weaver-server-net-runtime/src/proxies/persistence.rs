@@ -139,10 +139,16 @@ pub trait ProxiesPersistenceQueries {
     // Refused while a pool or a route still uses the proxy.
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError> {
         self.remove_proxy_profile(id, ProxyRemoval::Refused)
+            .map(|_| ())
     }
     // Deletes the proxy and, in the same transaction, moves the pools and
-    // routes that still use it as `removal` says: all of it or none.
-    fn remove_proxy_profile(&self, id: u32, removal: ProxyRemoval) -> Result<(), StateError>;
+    // routes that still use it as `removal` says: all of it or none. Answers
+    // the holders of the routes it saved again.
+    fn remove_proxy_profile(
+        &self,
+        id: u32,
+        removal: ProxyRemoval,
+    ) -> Result<HashSet<Consumer>, StateError>;
     fn list_proxy_routes(&self) -> Result<SavedRoutes, StateError>;
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError>;
     // `consumer`'s route as saved, or `None` when it has no row.
@@ -239,7 +245,11 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         self.write_proxy_profile(profile, true, None)
     }
 
-    fn remove_proxy_profile(&self, id: u32, removal: ProxyRemoval) -> Result<(), StateError> {
+    fn remove_proxy_profile(
+        &self,
+        id: u32,
+        removal: ProxyRemoval,
+    ) -> Result<HashSet<Consumer>, StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&store, WriteLabel::DeleteProxy, |tx| {
@@ -258,7 +268,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                         )
                         .await?;
                     }
-                    Ok(())
+                    Ok(moved)
                 })
             })
             .await

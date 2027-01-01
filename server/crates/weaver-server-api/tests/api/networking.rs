@@ -475,6 +475,51 @@ async fn a_proxy_in_use_is_deleted_once_its_routes_have_another() {
     runtime.stop_all().await;
 }
 
+// A delete that moves routes puts them in force as saving each would: a moved
+// posting route has the usenet pools built again, a feed's does not.
+#[tokio::test]
+async fn a_delete_that_moves_a_posting_route_rebuilds_the_usenet_pools() {
+    use weaver_server_core::proxies::{Consumer, RoutingPolicy};
+    let h = harness().await;
+    let (feed, first) = feed_and_proxy(&h).await;
+    let mut proxies = vec![first as u32];
+    for name in ["second", "third"] {
+        let response = h
+            .execute(&format!(r#"mutation{{saveProxyProfile(input:{{name:"{name}",kind:SOCKS5,enabled:false,host:"127.0.0.1",port:1080}}){{id}}}}"#))
+            .await;
+        assert_no_errors(&response);
+        let id = &response_data(&response)["saveProxyProfile"]["id"];
+        proxies.push(id.as_u64().unwrap() as u32);
+    }
+    let over = |proxy: u32| RoutingPolicy {
+        proxy_ids: vec![proxy],
+        allow_direct: false,
+        ..Default::default()
+    };
+    h.db.save_proxy_routing_policy(Consumer::Rss(feed as u32), &over(proxies[0]))
+        .unwrap();
+    h.db.save_proxy_routing_policy(Consumer::Post(1), &over(proxies[1]))
+        .unwrap();
+    let built = || {
+        h.handle
+            .nntp_runtime_activation()
+            .map(|active| active.generation)
+    };
+    let before = built();
+    let delete = |id: u32| {
+        format!(
+            "mutation{{deleteProxyProfile(id:{id},replaceWith:{})}}",
+            proxies[2]
+        )
+    };
+
+    assert_no_errors(&h.execute(&delete(proxies[0])).await);
+    assert_eq!(built(), before);
+    assert_no_errors(&h.execute(&delete(proxies[1])).await);
+    assert!(built() > before);
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
 #[tokio::test]
 async fn advanced_route_round_trip_refuses_lossy_legacy_writes_and_preserves_unrelated_edits() {
     let h = harness().await;

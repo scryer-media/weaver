@@ -798,6 +798,41 @@ impl NetworkingQuery {
     }
 }
 
+// Puts the routes saved for `consumers` in force, and tells whoever waits for
+// one of them. With none, the routes are only loaded again.
+pub(crate) async fn routes_saved(
+    ctx: &Context<'_>,
+    consumers: &std::collections::HashSet<core::Consumer>,
+) -> Result<()> {
+    weaver_server_api_shared::routes::refresh(ctx).await?;
+    if consumers.is_empty() {
+        return Ok(());
+    }
+    // A posting route gives its server a posting route of its own, which only
+    // a new pool generation puts in force, as a server save does.
+    if consumers
+        .iter()
+        .any(|consumer| matches!(consumer, core::Consumer::Post(_)))
+    {
+        let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
+        let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
+        weaver_server_core::runtime::rebuild_nntp_from_config(config, handle)
+            .await
+            .map_err(|error| {
+                weaver_server_api_core::auth::graphql_error(
+                    RefusalCode::Internal,
+                    error.to_string(),
+                )
+            })?;
+    }
+    let rss = ctx.data::<weaver_server_core::rss::RssService>()?;
+    rss.routes_changed();
+    if consumers.contains(&core::Consumer::CrossSeedSearch) {
+        rss.search_changed();
+    }
+    Ok(())
+}
+
 #[derive(Default)]
 pub struct NetworkingMutation;
 #[Object]
@@ -1059,29 +1094,7 @@ impl NetworkingMutation {
             db.proxy_routing_policy(consumer)
         })
         .await?;
-        runtime.reload().await.map_err(|error| {
-            weaver_server_api_core::auth::graphql_error(RefusalCode::Internal, error.to_string())
-        })?;
-        // A posting route saved here gives its server a posting route of its
-        // own, which only a new pool generation puts in force, as a server
-        // save does.
-        if matches!(consumer, core::Consumer::Post(_)) {
-            let config = ctx.data::<weaver_server_core::settings::SharedConfig>()?;
-            let handle = ctx.data::<weaver_server_core::SchedulerHandle>()?;
-            weaver_server_core::runtime::rebuild_nntp_from_config(config, handle)
-                .await
-                .map_err(|error| {
-                    weaver_server_api_core::auth::graphql_error(
-                        RefusalCode::Internal,
-                        error.to_string(),
-                    )
-                })?;
-        }
-        let rss = ctx.data::<weaver_server_core::rss::RssService>()?;
-        rss.routes_changed();
-        if consumer == core::Consumer::CrossSeedSearch {
-            rss.search_changed();
-        }
+        routes_saved(ctx, &[consumer].into()).await?;
         Ok(NetworkRoute {
             consumer: consumer.key(),
             legs: route.legs.into_iter().map(Into::into).collect(),
