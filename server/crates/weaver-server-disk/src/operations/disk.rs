@@ -500,34 +500,7 @@ impl CapacitySampler {
 // which is at most this old plus however long the probe itself took.
 pub const STORAGE_CAPACITY_REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 
-// The configured storage roots whose free space the runtime tracks.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub enum StorageRoot {
-    Data,
-    Intermediate,
-    Complete,
-}
-
-impl StorageRoot {
-    pub const ALL: [Self; 3] = [Self::Data, Self::Intermediate, Self::Complete];
-
-    // Stable label for metrics and logs.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Data => "data",
-            Self::Intermediate => "intermediate",
-            Self::Complete => "complete",
-        }
-    }
-
-    fn index(self) -> usize {
-        match self {
-            Self::Data => 0,
-            Self::Intermediate => 1,
-            Self::Complete => 2,
-        }
-    }
-}
+pub use weaver_server_base::operations::storage::StorageRoot;
 
 // What every writer on one filesystem has promised to write there and not
 // yet written, shared by all of them, so two cannot each spend the same free
@@ -3131,7 +3104,7 @@ impl StorageCapacity {
                     .read()
                     .reading()
                     .map(|reading| DiskSpaceSnapshot {
-                        role: slot.root.label(),
+                        role: slot.root,
                         path: state.path.to_string(),
                         total_bytes: reading.total_bytes,
                         available_bytes: reading.available_bytes,
@@ -3771,7 +3744,7 @@ mod tests {
                     .iter()
                     .map(|snapshot| (snapshot.role, snapshot.available_bytes))
                     .collect::<Vec<_>>(),
-                vec![("data", 5), ("intermediate", 13)],
+                vec![(StorageRoot::Data, 5), (StorageRoot::Intermediate, 13)],
                 "a root that never read is omitted, not reported as empty"
             );
             assert_eq!(reader.current().fresh_available_bytes(), Some(13));

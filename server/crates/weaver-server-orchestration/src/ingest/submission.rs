@@ -24,10 +24,10 @@ use crate::ingest::{
     derive_release_name, nzb_password_candidates, strip_nzb_source_suffix,
 };
 use crate::jobs::{
-    DuplicateAction, DuplicateAdmission, DuplicateAdmissionRequest, DuplicateBackfillEntry,
-    DuplicateDecision, FingerprintEvidence, SemanticAdmission, SemanticCandidateSource,
-    SemanticDuplicateLifecycleEvent, SemanticPromotionClaim, record_duplicate_admission_metric,
-    record_semantic_duplicate_lifecycle_metric,
+    DuplicateAction, DuplicateAdmission, DuplicateAdmissionRequest, DuplicateAdmissionStatus,
+    DuplicateBackfillEntry, DuplicateDecision, FingerprintEvidence, SemanticAdmission,
+    SemanticCandidateSource, SemanticDuplicateLifecycleEvent, SemanticPromotionClaim,
+    record_duplicate_admission_metric, record_semantic_duplicate_lifecycle_metric,
 };
 
 const MAX_FETCH_REDIRECTS: usize = 10;
@@ -253,7 +253,7 @@ async fn submit_prepared_nzb(
                     category: spec.category.clone(),
                     metadata: spec.metadata.to_vec(),
                 }),
-            origin: options.origin.clone(),
+            origin: options.origin,
             idempotency: options.idempotency.clone(),
             policy: duplicate_policy,
         };
@@ -283,13 +283,13 @@ async fn submit_prepared_nzb(
             semantic,
         } => {
             let status = if decision.force_bypassed {
-                "force_accepted"
+                DuplicateAdmissionStatus::ForceAccepted
             } else {
                 match decision.action {
-                    DuplicateAction::Accept => "accepted",
-                    DuplicateAction::Warn => "warned",
-                    DuplicateAction::Pause => "paused",
-                    DuplicateAction::Block => "blocked",
+                    DuplicateAction::Accept => DuplicateAdmissionStatus::Accepted,
+                    DuplicateAction::Warn => DuplicateAdmissionStatus::Warned,
+                    DuplicateAction::Pause => DuplicateAdmissionStatus::Paused,
+                    DuplicateAction::Block => DuplicateAdmissionStatus::Blocked,
                 }
             };
             record_duplicate_admission_metric(&options.origin, status);
@@ -321,7 +321,7 @@ async fn submit_prepared_nzb(
             created_at,
             semantic,
         } => {
-            record_duplicate_admission_metric(&options.origin, "parked");
+            record_duplicate_admission_metric(&options.origin, DuplicateAdmissionStatus::Parked);
             return Ok(SubmittedJob {
                 job_id,
                 job_hash,
@@ -332,7 +332,10 @@ async fn submit_prepared_nzb(
             });
         }
         DuplicateAdmission::Idempotent { job_id, created_at } => {
-            record_duplicate_admission_metric(&options.origin, "idempotent_replay");
+            record_duplicate_admission_metric(
+                &options.origin,
+                DuplicateAdmissionStatus::IdempotentReplay,
+            );
             return Ok(SubmittedJob {
                 job_id,
                 job_hash,
@@ -343,11 +346,14 @@ async fn submit_prepared_nzb(
             });
         }
         DuplicateAdmission::IdempotencyConflict { job_id } => {
-            record_duplicate_admission_metric(&options.origin, "idempotency_conflict");
+            record_duplicate_admission_metric(
+                &options.origin,
+                DuplicateAdmissionStatus::IdempotencyConflict,
+            );
             return Err(SubmitNzbError::IdempotencyConflict { job_id: job_id.0 });
         }
         DuplicateAdmission::Blocked { decision } => {
-            record_duplicate_admission_metric(&options.origin, "blocked");
+            record_duplicate_admission_metric(&options.origin, DuplicateAdmissionStatus::Blocked);
             return Err(SubmitNzbError::DuplicateBlocked { decision });
         }
     };
@@ -414,7 +420,7 @@ async fn submit_prepared_nzb(
             // invalidated its materialization generation.  Releasing the admission
             // here would delete the only retained fallback payload.
             semantic.state = crate::jobs::SemanticCandidateState::Parked;
-            record_duplicate_admission_metric(&options.origin, "parked");
+            record_duplicate_admission_metric(&options.origin, DuplicateAdmissionStatus::Parked);
             return Ok(SubmittedJob {
                 job_id,
                 job_hash,

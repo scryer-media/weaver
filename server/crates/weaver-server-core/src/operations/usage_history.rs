@@ -25,6 +25,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use crate::StateError;
 use crate::jobs::job_failure::{JobFailureCode, StoredFailureCause};
 use crate::jobs::model::HistoryStatus;
+use crate::operations::instrumentation::JobStageKind;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 use crate::torrents::metrics::LedgerTotals;
@@ -395,9 +396,9 @@ pub struct ServerUsageReading {
 }
 
 /// One stage's timed runs since the process started.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageReading {
-    pub stage: &'static str,
+    pub stage: JobStageKind,
     pub runs: u64,
     pub total_ms: u64,
 }
@@ -461,7 +462,7 @@ struct RecorderState {
     categories: HashMap<String, u64>,
     jobs_finished: u64,
     jobs_repaired: u64,
-    stages: HashMap<&'static str, (u64, u64)>,
+    stages: HashMap<JobStageKind, (u64, u64)>,
     torrents: HashMap<u64, LedgerTotals>,
     states: HashMap<u32, StateMark>,
     last_tick_epoch_sec: Option<i64>,
@@ -825,7 +826,7 @@ impl UsageRecorder {
             }
         }
         for stage in &reading.stages {
-            let (runs, total_ms) = state.stages.get(stage.stage).copied().unwrap_or((0, 0));
+            let (runs, total_ms) = state.stages.get(&stage.stage).copied().unwrap_or((0, 0));
             state
                 .stages
                 .insert(stage.stage, (stage.runs, stage.total_ms));
@@ -835,7 +836,12 @@ impl UsageRecorder {
                 ..UsageCounts::default()
             };
             if !counts.is_zero() {
-                state.add_pending(today, UsageConsumerKind::Stage, stage.stage, counts);
+                state.add_pending(
+                    today,
+                    UsageConsumerKind::Stage,
+                    stage.stage.as_str(),
+                    counts,
+                );
             }
         }
 

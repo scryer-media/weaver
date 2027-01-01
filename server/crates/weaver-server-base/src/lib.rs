@@ -15,11 +15,13 @@ pub mod jobs {
     pub mod ids;
     pub mod job_failure;
     pub mod model;
+    pub mod submission_origin;
 }
 pub mod operations {
     pub mod instrumentation;
     pub mod metrics;
     pub mod speed_test;
+    pub mod storage;
     pub mod usage_history;
 }
 pub mod random_text;

@@ -19,7 +19,9 @@ use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 use crate::jobs::error::SchedulerError;
 use crate::jobs::model::{HeldClass, JobSpec, JobStatus, JobUpdate, Protocol};
 use crate::pipeline::queue::{Change, Queue};
-use weaver_server_base::operations::metrics::{MetricsSnapshot, PipelineMetrics};
+use weaver_server_base::operations::metrics::{
+    ExtractionRejectionClass, MetricsSnapshot, PipelineMetrics,
+};
 
 pub use weaver_server_composition::jobs::control::*;
 
@@ -1614,7 +1616,9 @@ impl SchedulerHandle {
         self.state.metrics().download_time()
     }
 
-    pub fn get_extraction_rejections(&self) -> [u64; 9] {
+    pub fn get_extraction_rejections(
+        &self,
+    ) -> [(ExtractionRejectionClass, u64); ExtractionRejectionClass::ALL.len()] {
         self.state.metrics().extraction_rejections()
     }
 
@@ -1639,7 +1643,7 @@ impl SchedulerHandle {
         self.state
             .metrics()
             .job_lifecycle
-            .note_submitted(origin.as_str(), category.unwrap_or(""));
+            .note_submitted(origin, category.unwrap_or(""));
     }
 
     // Per-server article attempt counters and latency for the servers of the

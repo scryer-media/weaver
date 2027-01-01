@@ -48,12 +48,12 @@ pub use control::{
     NntpRuntimeActivation, QueueMoveTarget, RestartRead, RestoreJobRequest, ServerTransportHealth,
 };
 pub use duplicate::{
-    CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
-    DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence, FingerprintKind,
-    JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent, SemanticTerminalCause,
-    SubmissionOrigin, duplicate_admission_metrics_snapshot, normalize_semantic_duplicate_key,
-    record_duplicate_admission_metric, record_semantic_duplicate_lifecycle_metric,
-    semantic_duplicate_lifecycle_metrics_snapshot,
+    CallerScopedIdempotency, DuplicateAction, DuplicateAdmissionStatus, DuplicateDecision,
+    DuplicateJobLifecycle, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
+    FingerprintKind, JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent,
+    SemanticTerminalCause, SubmissionOrigin, duplicate_admission_metrics_snapshot,
+    normalize_semantic_duplicate_key, record_duplicate_admission_metric,
+    record_semantic_duplicate_lifecycle_metric, semantic_duplicate_lifecycle_metrics_snapshot,
 };
 pub use duplicate_persistence::{
     DuplicateAdmission, DuplicateAdmissionRequest, DuplicateBackfillEntry, DuplicateBackfillSource,

@@ -19,6 +19,8 @@ use serde::{Deserialize, Serialize};
 
 use super::Pipeline;
 use crate::jobs::JobStatus;
+use crate::jobs::stored_word::StoredWord;
+use weaver_server_base::operations::storage::StorageKind;
 use weaver_server_base::runtime::tuning::TunedParameters;
 
 // Everything the diagnostics package records about the running pipeline.
@@ -208,8 +210,7 @@ pub struct MemoryDiagnostics {
 pub struct VolumeDiagnostics {
     // The mount path or drive root.
     pub label: String,
-    // `ssd`, `platter`, `network` or `unknown`.
-    pub storage_kind: String,
+    pub storage_kind: StoredWord<StorageKind>,
     pub device: Option<u64>,
     // Bytes per second inside write calls over the last window; zero until
     // measured.
@@ -238,7 +239,7 @@ impl From<weaver_server_base::operations::instrumentation::VolumeSnapshot> for V
     fn from(volume: weaver_server_base::operations::instrumentation::VolumeSnapshot) -> Self {
         Self {
             label: volume.label,
-            storage_kind: volume.kind.to_string(),
+            storage_kind: volume.kind.into(),
             device: volume.device,
             write_rate_bytes_per_second: volume.write_rate,
             buffered_bytes: volume.buffered_bytes,

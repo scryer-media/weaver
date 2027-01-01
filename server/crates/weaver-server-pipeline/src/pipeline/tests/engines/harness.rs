@@ -21,6 +21,7 @@ use std::path::Path;
 
 use weaver_graph::recovery::RepairOutcome;
 use weaver_model::files::FileRole;
+use weaver_server_base::operations::instrumentation::JobStageKind;
 
 use super::super::{
     checkpoint_plan, insert_active_job, job_status_for_assert, new_direct_pipeline_with_backlog,
@@ -1435,7 +1436,7 @@ pub struct Outcome {
     // The job's history row, as stored.
     pub history: Option<crate::JobHistoryRow>,
     // How many times each job stage's duration was observed, by stage name.
-    pub stages_timed: Vec<(&'static str, u64)>,
+    pub stages_timed: Vec<(JobStageKind, u64)>,
     // The job's report as the run left it: its finished record once it
     // has finished.
     pub report: Option<crate::jobs::handle::JobInfo>,
@@ -1799,7 +1800,10 @@ async fn drive_out(
         .collect();
     drop(heard);
     let events = kept.await.expect("every event the run sent is kept");
-    let rejections = pipeline.metrics.extraction_rejections();
+    let rejections = pipeline
+        .metrics
+        .extraction_rejections()
+        .map(|(_, count)| count);
     let metrics = pipeline.metrics.raw_snapshot();
     let validated_password = pipeline.db.validated_archive_password(JOB.0).unwrap();
     let history = pipeline.db.get_job_history(JOB.0).unwrap();
