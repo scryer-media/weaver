@@ -284,6 +284,8 @@ fn many_members_cost_grows_with_the_set() {
             assert!(c.compared <= members, "{at}");
             assert!(c.visited <= VISITS_PER_MEMBER * members, "{at}");
             assert!(c.laid_members <= members * (members + 1) / 2, "{at}");
+            assert!(c.read_members <= WALKS_PER_MEMBER * members, "{at}");
+            assert!(c.filed <= WALKS_PER_MEMBER * members, "{at}");
         }
     }
 }

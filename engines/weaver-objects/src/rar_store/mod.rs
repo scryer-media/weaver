@@ -269,6 +269,8 @@ mod counts {
         pub(crate) remaps: usize,
         pub(crate) keyed: usize,
         pub(crate) read_members: usize,
+        // Members and services a walk filed to look them up by.
+        pub(crate) filed: usize,
         pub(crate) laid_members: usize,
         pub(crate) recovery_looked: usize,
         // Headers looked at to find a part by where its data starts, and
