@@ -58,8 +58,8 @@ use super::open_files::{
     self, OpenTarget, OpenedItem, PageMessage, PendingOpens, open_message_json, parse_page_message,
 };
 use super::shared::{
-    self, DEFAULT_PORT, POPOVER_WIDTH, PopoverContent, SERVER_READY_TIMEOUT, SMOKE_SUCCESS_LINE,
-    SMOKE_TIMEOUT, ServerSupervisor, SupervisedServer,
+    self, DEFAULT_PORT, POPOVER_WIDTH, PopoverContent, PortGate, PortUse, SERVER_READY_TIMEOUT,
+    SMOKE_SUCCESS_LINE, SMOKE_TIMEOUT, ServerSupervisor, SupervisedServer,
 };
 
 // The notification a second invocation posts so the running instance shows
@@ -269,6 +269,10 @@ struct PopoverViews {
 // State the delegate owns for the whole run.
 struct DelegateState {
     supervisor: RefCell<ServerSupervisor>,
+    // Whether anything may be sent to what is on the port.
+    gate: PortGate,
+    // Set while the user is being asked about a foreign listener.
+    asking: Cell<bool>,
     window: RefCell<Option<Retained<NSWindow>>>,
     webview: RefCell<Option<Retained<WKWebView>>>,
     status_item: RefCell<Option<Retained<NSStatusItem>>>,
@@ -327,16 +331,20 @@ define_class!(
 
         #[unsafe(method(openInBrowser:))]
         fn menu_open_in_browser(&self, _sender: Option<&AnyObject>) {
-            let result = self
-                .ensure_server_ready()
-                .and_then(|()| open_external(&self.ivars().url));
+            let result = self.ensure_server_ready().and_then(|ready| {
+                if ready {
+                    open_external(&self.ivars().url)
+                } else {
+                    Ok(())
+                }
+            });
             self.report(result);
         }
 
         #[unsafe(method(startWeaver:))]
         fn menu_start_weaver(&self, _sender: Option<&AnyObject>) {
-            let result = self.ivars().supervisor.borrow_mut().start();
-            self.report(result);
+            let started = self.ivars().supervisor.borrow_mut().start();
+            self.report_start(started);
         }
 
         #[unsafe(method(stopWeaver:))]
@@ -347,8 +355,8 @@ define_class!(
 
         #[unsafe(method(restartWeaver:))]
         fn menu_restart_weaver(&self, _sender: Option<&AnyObject>) {
-            let result = self.ivars().supervisor.borrow_mut().restart();
-            self.report(result);
+            let started = self.ivars().supervisor.borrow_mut().restart();
+            self.report_start(started);
         }
 
         #[unsafe(method(openLogs:))]
@@ -399,7 +407,12 @@ define_class!(
                 }
                 _ => {
                     self.stop_ready_polling();
-                    self.load_html(&startup_failure_html());
+                    // Another program took the port before the server could.
+                    if self.ivars().gate.refuses() {
+                        self.report(self.open_weaver());
+                    } else {
+                        self.load_html(&startup_failure_html());
+                    }
                 }
             }
         }
@@ -629,6 +642,11 @@ define_class!(
                 }
                 return;
             }
+            if self.loads_the_app(navigation_action) && self.ivars().gate.refuses() {
+                decision_handler.call((WKNavigationActionPolicy::Cancel,));
+                self.reopen();
+                return;
+            }
             decision_handler.call((WKNavigationActionPolicy::Allow,));
         }
     }
@@ -737,6 +755,8 @@ impl WeaverDelegate {
     fn new(mtm: MainThreadMarker, supervisor: ServerSupervisor) -> Retained<Self> {
         let port = supervisor.port();
         let this = Self::alloc(mtm).set_ivars(DelegateState {
+            gate: supervisor.gate(),
+            asking: Cell::new(false),
             supervisor: RefCell::new(supervisor),
             window: RefCell::new(None),
             webview: RefCell::new(None),
@@ -846,14 +866,16 @@ impl WeaverDelegate {
     // asked for a window and the wait is the interesting part, so the splash
     // is what they see while the server comes up.
     fn open_weaver(&self) -> Result<(), String> {
-        self.ivars().supervisor.borrow_mut().start()?;
+        let port_use = self.ivars().supervisor.borrow_mut().start()?;
+        if !self.may_use_port(port_use) {
+            return Ok(());
+        }
         self.show_window();
 
-        let port = self.ivars().supervisor.borrow().port();
         // Re-checking here is what makes "Stop Weaver" followed by "Open
         // Weaver" work: the window is still showing the UI it loaded before
         // the server went away, and that page is now dead.
-        if self.ivars().showing_app.get() && shared::server_ready(port) {
+        if self.ivars().showing_app.get() && self.ivars().gate.ready() {
             return Ok(());
         }
         self.ivars().showing_app.set(false);
@@ -862,15 +884,66 @@ impl WeaverDelegate {
         Ok(())
     }
 
-    // Used by the menu items that only need a server, not a window.
-    fn ensure_server_ready(&self) -> Result<(), String> {
-        {
-            let mut supervisor = self.ivars().supervisor.borrow_mut();
-            supervisor.start()?;
-            supervisor.wait_until_ready()?;
+    // Used by the menu items that only need a server, not a window. False
+    // when the user would not open what holds the port.
+    fn ensure_server_ready(&self) -> Result<bool, String> {
+        let started = self.ivars().supervisor.borrow_mut().start()?;
+        if !self.may_use_port(started) {
+            return Ok(false);
+        }
+        let waited = self.ivars().supervisor.borrow_mut().wait_until_ready()?;
+        if !self.may_use_port(waited) {
+            return Ok(false);
         }
         self.show_setup_code_if_needed();
-        Ok(())
+        Ok(true)
+    }
+
+    // Opening the window is what asks about a foreign listener.
+    fn report_start(&self, started: Result<PortUse, String>) {
+        self.report(started.and_then(|port_use| match port_use {
+            PortUse::Allowed => Ok(()),
+            PortUse::AskFirst => self.open_weaver(),
+        }));
+    }
+
+    // Load the app again through the one path that asks about a foreign
+    // listener first.
+    fn reopen(&self) {
+        self.ivars().page_ready.set(false);
+        self.ivars().showing_app.set(false);
+        self.report(self.open_weaver());
+    }
+
+    // Whether the port may be used, asking the user about a foreign listener.
+    // Anything but opening it quits.
+    fn may_use_port(&self, port_use: PortUse) -> bool {
+        match port_use {
+            PortUse::Allowed => return true,
+            PortUse::AskFirst => {}
+        }
+        // The alert runs the event loop, which can ask for the window again.
+        if self.ivars().asking.replace(true) {
+            return false;
+        }
+        let port = self.ivars().supervisor.borrow().port();
+        let alert = NSAlert::new(self.mtm());
+        alert.setMessageText(&NSString::from_str(&shared::foreign_listener_question(
+            port,
+        )));
+        alert.addButtonWithTitle(&NSString::from_str("Open it"));
+        alert.addButtonWithTitle(&NSString::from_str("Quit"));
+        let open = alert.runModal() == NSAlertFirstButtonReturn;
+        self.ivars().asking.set(false);
+        if open {
+            self.ivars().gate.open_foreign();
+            // Whatever the window shows was loaded from something else.
+            self.ivars().showing_app.set(false);
+        } else {
+            self.ivars().quit_confirmed.set(true);
+            NSApplication::sharedApplication(self.mtm()).terminate(None);
+        }
+        open
     }
 
     fn show_setup_code_if_needed(&self) {
@@ -967,11 +1040,11 @@ impl WeaverDelegate {
         if self.ivars().ready_timer.borrow().is_some() {
             return;
         }
-        let port = self.ivars().supervisor.borrow().port();
+        let gate = self.ivars().gate.clone();
         let probe = Arc::new(AtomicU8::new(PROBE_PENDING));
         let worker = Arc::clone(&probe);
         std::thread::spawn(move || {
-            let outcome = if shared::wait_for_server(port, SERVER_READY_TIMEOUT) {
+            let outcome = if gate.wait_until_ready(SERVER_READY_TIMEOUT) {
                 PROBE_READY
             } else {
                 PROBE_TIMED_OUT
@@ -1046,7 +1119,8 @@ impl WeaverDelegate {
             // Not running from a bundle: there is nothing to relaunch, and the
             // server should never have asked. Start it again so the user is not
             // left with a wrapper supervising nothing.
-            self.report(self.ivars().supervisor.borrow_mut().start());
+            let started = self.ivars().supervisor.borrow_mut().start();
+            self.report_start(started);
             self.begin_supervision_polling();
             return;
         };
@@ -1287,7 +1361,7 @@ impl WeaverDelegate {
     // Fetch off the main thread. A menu bar that stalls while a socket times
     // out is worse than a popover that fills in a moment late.
     fn spawn_queue_fetch(&self) {
-        let port = self.ivars().supervisor.borrow().port();
+        let gate = self.ivars().gate.clone();
         let result = Arc::clone(&self.ivars().queue_result);
         let cookie = Arc::clone(&self.ivars().queue_cookie);
         let fetching = Arc::clone(&self.ivars().queue_fetching);
@@ -1299,7 +1373,7 @@ impl WeaverDelegate {
                 let mut cookie = cookie
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                shared::fetch_popover_content(port, &mut cookie)
+                shared::fetch_popover_content(&gate, &mut cookie)
             };
             *result
                 .lock()
@@ -1341,25 +1415,16 @@ impl WeaverDelegate {
     // pointing somewhere else is the page doing its job, not the user
     // following a link out of the app.
     fn leaves_the_app(&self, navigation_action: &WKNavigationAction) -> bool {
-        // SAFETY: These are the action's own properties, read on the thread
-        // WebKit called us on.
-        let is_main_frame = unsafe {
-            navigation_action
-                .targetFrame()
-                .is_some_and(|frame| frame.isMainFrame())
-        };
-        if !is_main_frame {
-            return false;
-        }
-        // SAFETY: As above.
-        let Some(url) = (unsafe { navigation_action.request().URL() }) else {
-            return false;
-        };
-        // SAFETY: As above.
-        let Some(url) = url.absoluteString() else {
-            return false;
-        };
-        shared::opens_in_external_browser(&self.ivars().origin, &url.to_string())
+        main_frame_url(navigation_action)
+            .is_some_and(|url| shared::opens_in_external_browser(&self.ivars().origin, &url))
+    }
+
+    // Whether a navigation loads a page from the app's own port.
+    fn loads_the_app(&self, navigation_action: &WKNavigationAction) -> bool {
+        main_frame_url(navigation_action).is_some_and(|url| {
+            shared::http_origin(&url)
+                .is_some_and(|origin| origin.eq_ignore_ascii_case(&self.ivars().origin))
+        })
     }
 
     // Gives the app's pages `window.weaverDesktop`, and listens to what they
@@ -1388,7 +1453,12 @@ impl WeaverDelegate {
     // Hands every waiting file and link to the page, once it is ready. An
     // item the page did not take goes back to wait for its next ready.
     fn deliver_pending_opens(&self) {
-        if !self.ivars().page_ready.get() {
+        if !self.ivars().page_ready.get() || self.ivars().pending_opens.borrow().is_empty() {
+            return;
+        }
+        // The page would send them on to whatever holds the port now.
+        if self.ivars().gate.refuses() {
+            self.reopen();
             return;
         }
         let Some(webview) = self.ivars().webview.borrow().clone() else {
@@ -1797,6 +1867,23 @@ fn document_html(heading: &str, body: &str) -> String {
          </style>\
          <main><h1>{heading}</h1><p>{body}</p></main>"
     )
+}
+
+// The address a navigation of the main frame goes to.
+fn main_frame_url(navigation_action: &WKNavigationAction) -> Option<String> {
+    // SAFETY: These are the action's own properties, read on the thread
+    // WebKit called us on.
+    let is_main_frame = unsafe {
+        navigation_action
+            .targetFrame()
+            .is_some_and(|frame| frame.isMainFrame())
+    };
+    if !is_main_frame {
+        return None;
+    }
+    // SAFETY: As above.
+    let url = unsafe { navigation_action.request().URL() }?;
+    Some(url.absoluteString()?.to_string())
 }
 
 fn open_external(url: &str) -> Result<(), String> {

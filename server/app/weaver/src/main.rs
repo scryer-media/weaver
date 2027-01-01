@@ -28,6 +28,9 @@ mod commands;
 mod copy_file_range;
 #[cfg(windows)]
 mod crash_dump;
+// The proof the desktop wrapper asks the server it started for. Both binaries
+// compile the same file, for the same reason.
+mod desktop_proof;
 mod heartbeat;
 mod http;
 mod job_debug_layer;
@@ -365,6 +368,19 @@ async fn async_main() {
 
     let restore_locator_dir =
         weaver_server_core::persistence::setup::default_data_dir_for_config_path(&config_path);
+    // Taken before anything can bind the port: whatever answers on it must be
+    // able to prove itself to the desktop app.
+    let desktop_secret = match &command {
+        Command::Serve { .. } => match desktop_proof::ProofSecret::received() {
+            Ok(secret) => secret,
+            Err(error) => {
+                error!("{error}");
+                drop(log_guards.take());
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     // A schema upgrade can take long enough that a browser would give up on a
     // Weaver that is not answering, so the address answers with a holding page
     // for as long as one runs.
@@ -373,6 +389,7 @@ async fn async_main() {
             config_path.clone(),
             *port,
             base_url,
+            desktop_secret.clone(),
         )),
         _ => None,
     };
@@ -657,9 +674,10 @@ async fn async_main() {
                 &base_url,
                 log_ring_buffer.clone(),
                 seeded_probe_latencies,
+                desktop_secret.clone(),
             )
             .await
-            .and_then(|stop| stop.finish(|| drop(log_guards.take())))
+            .and_then(|stop| stop.finish(desktop_secret.as_ref(), || drop(log_guards.take())))
             {
                 error!("server failed: {error}");
                 drop(log_guards.take());

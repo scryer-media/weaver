@@ -21,6 +21,7 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use crate::desktop_proof::{ProofFault, ProofNonce, ProofSecret};
 use graphql_turbo::resolver_utils::EnumType;
 use weaver_server_api_types::jobs::types::QueueItemState;
 use weaver_server_core::runtime::{
@@ -160,87 +161,148 @@ pub(crate) fn http_origin(url: &str) -> Option<&str> {
     Some(&url[..scheme.len() + "://".len() + authority_len])
 }
 
-// Poll until the server answers, or the timeout expires.
-pub(crate) fn wait_for_server(port: u16, timeout: Duration) -> bool {
-    let deadline = Instant::now() + timeout;
-    while Instant::now() < deadline {
-        if server_ready(port) {
-            return true;
-        }
-        thread::sleep(Duration::from_millis(250));
-    }
-    false
-}
-
-// Whether the server is serving the UI yet.
-//
-// A connected socket is not enough: the listener binds before the SPA is
-// mounted, so the wrapper would open a window on an error page. Asking for
-// the document itself is the only readiness signal that means what the user
-// is about to see is there.
-//
-// A `200` is not enough either. The wrapper owns a fixed port, and anything
-// else on the machine can be listening on it; accepting whatever answers
-// would skip starting the bundled server and load a stranger's page into the
-// window. The document has to be one of Weaver's.
-pub(crate) fn server_ready(port: u16) -> bool {
-    probe_port(port) == PortProbe::Weaver
-}
-
-// What one probe of the wrapper's port found.
+// Who is listening on the wrapper's port.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum PortProbe {
-    // Nothing answered: the port is free, or a server is still starting. The
-    // server binds its listener before it serves, so a connection accepted in
-    // that window simply gets no response and lands here too.
-    NotAnswering,
-    // Something answered, and it was not Weaver's entry page.
+pub(crate) enum PortHolder {
+    // It proved it holds the secret of the server this wrapper started.
+    Ours,
+    // Nothing is listening.
+    Free,
+    // Something is listening and did not prove that, whatever it looks like.
     Foreign,
-    // Weaver's entry page came back.
-    Weaver,
 }
 
-pub(crate) fn probe_port(port: u16) -> PortProbe {
-    let request = format!(
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
-    );
-    match http_exchange(port, request.as_bytes(), READY_PROBE_TIMEOUT) {
-        None => PortProbe::NotAnswering,
-        Some(response) if is_weaver_document(&response) => PortProbe::Weaver,
-        Some(_) => PortProbe::Foreign,
+// Whether the wrapper may use what is on its port.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PortUse {
+    // The wrapper's own server, or a listener the user chose to open.
+    Allowed,
+    // A foreign listener nobody has asked the user about yet.
+    AskFirst,
+}
+
+// The one answer to whether anything may be sent to the wrapper's port: the
+// page load, the files handed to the page and the popover's session all ask
+// here. Cloned into the threads and callbacks that need it.
+#[derive(Clone)]
+pub(crate) struct PortGate {
+    port: u16,
+    // How long one probe may take.
+    patience: Duration,
+    state: Arc<Mutex<GateState>>,
+}
+
+#[derive(Default)]
+struct GateState {
+    // The secret of the server last started, if one was.
+    secret: Option<ProofSecret>,
+    // The user chose to open the foreign listener. Held in memory only, and
+    // forgotten once the port is seen free.
+    opened: bool,
+}
+
+impl PortGate {
+    fn new(port: u16) -> Self {
+        Self {
+            port,
+            patience: PROBE_TIMEOUT,
+            state: Arc::default(),
+        }
+    }
+
+    fn state(&self) -> std::sync::MutexGuard<'_, GateState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    // Ask the port who it is, with a nonce nobody has seen before.
+    pub(crate) fn holder(&self) -> PortHolder {
+        let Ok(nonce) = ProofNonce::generate() else {
+            return PortHolder::Foreign;
+        };
+        let request = get_request(self.port, &nonce.question(), "application/octet-stream");
+        match http_exchange(self.port, request.as_bytes(), self.patience) {
+            Exchange::NotListening => {
+                self.state().opened = false;
+                PortHolder::Free
+            }
+            Exchange::NoAnswer => PortHolder::Foreign,
+            Exchange::Answered(response) => {
+                let proved = response.status == 200
+                    && self
+                        .state()
+                        .secret
+                        .as_ref()
+                        .is_some_and(|secret| secret.proved_by(&nonce, &response.body));
+                if proved {
+                    PortHolder::Ours
+                } else {
+                    PortHolder::Foreign
+                }
+            }
+        }
+    }
+
+    // Whether a foreign listener holds the port that the user has not chosen
+    // to open.
+    pub(crate) fn refuses(&self) -> bool {
+        match self.holder() {
+            PortHolder::Ours | PortHolder::Free => false,
+            PortHolder::Foreign => !self.state().opened,
+        }
+    }
+
+    // The user chose to open the foreign listener.
+    pub(crate) fn open_foreign(&self) {
+        self.state().opened = true;
+    }
+
+    // Whether there is a page to show. A proof is not enough: the listener is
+    // bound, and the upgrade page up, before the web UI is there.
+    pub(crate) fn ready(&self) -> bool {
+        match self.holder() {
+            PortHolder::Ours => {
+                let request = get_request(self.port, "/", "text/html");
+                matches!(
+                    http_exchange(self.port, request.as_bytes(), self.patience),
+                    Exchange::Answered(response) if response.status == 200
+                )
+            }
+            PortHolder::Free => false,
+            PortHolder::Foreign => self.state().opened,
+        }
+    }
+
+    // Poll until there is a page to show, or the timeout expires.
+    pub(crate) fn wait_until_ready(&self, timeout: Duration) -> bool {
+        let deadline = Instant::now() + timeout;
+        while Instant::now() < deadline {
+            if self.ready() {
+                return true;
+            }
+            thread::sleep(Duration::from_millis(250));
+        }
+        false
     }
 }
 
-// How long one readiness probe waits on the socket. Short: the probe runs on
-// a timer while the splash screen is up, and a server that takes longer than
-// this to hand over its entry page is not ready.
-const READY_PROBE_TIMEOUT: Duration = Duration::from_millis(500);
-
-// Whether a response to `GET /` is Weaver's entry page rather than some other
-// program's.
-//
-// Every document the server answers `/` with — the SPA shell, the login page,
-// the setup wizard, and the pages that tell an unadmitted browser why it is
-// not getting in — is titled with the product name, and the server's own
-// tests pin those titles. The title is the one thing all of them share that a
-// listener which merely happens to be on the port would not produce.
-pub(crate) fn is_weaver_document(response: &HttpResponse) -> bool {
-    if response.status != 200 {
-        return false;
-    }
-    let Ok(body) = std::str::from_utf8(&response.body) else {
-        return false;
-    };
-    html_title(body).is_some_and(|title| title.contains("Weaver"))
+// What the user is asked about a foreign listener. Each platform adds its own
+// two actions: open it, or quit.
+pub(crate) fn foreign_listener_question(port: u16) -> String {
+    format!("A Weaver or another program is already using port {port}.")
 }
 
-// The text of the first `<title>` element, if the document has one.
-fn html_title(html: &str) -> Option<&str> {
-    let lower = html.to_ascii_lowercase();
-    let start = lower.find("<title>")? + "<title>".len();
-    let end = lower[start..].find("</title>")? + start;
-    Some(html[start..end].trim())
+fn get_request(port: u16, target: &str, accept: &str) -> String {
+    format!(
+        "GET {target} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: {accept}\r\nConnection: close\r\n\r\n"
+    )
 }
+
+// How long one probe may take in all. Short: it runs on a timer while the
+// splash screen is up and before each page load, and a server that takes
+// longer than this is not ready.
+const PROBE_TIMEOUT: Duration = Duration::from_millis(500);
 
 // ---------------------------------------------------------------------------
 // The queue snapshot the menu-bar popover shows
@@ -321,7 +383,18 @@ impl PopoverContent {
 // The cookie is refreshed at most once per call: a second 401 means the server
 // is never going to hand this peer a session, and retrying it on every hover
 // would be a login attempt loop the user cannot see.
-pub(crate) fn fetch_popover_content(port: u16, cookie: &mut Option<String>) -> PopoverContent {
+//
+// The session goes only to the wrapper's own server, or to a listener the
+// user opened; before any other it is dropped.
+pub(crate) fn fetch_popover_content(
+    gate: &PortGate,
+    cookie: &mut Option<String>,
+) -> PopoverContent {
+    if gate.refuses() {
+        *cookie = None;
+        return PopoverContent::unavailable();
+    }
+    let port = gate.port;
     if cookie.is_none() {
         *cookie = fetch_session_cookie(port);
     }
@@ -349,10 +422,8 @@ pub(crate) fn fetch_popover_content(port: u16, cookie: &mut Option<String>) -> P
 
 // Fetch the document the way a browser does, for the session cookie it sets.
 fn fetch_session_cookie(port: u16) -> Option<String> {
-    let request = format!(
-        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nAccept: text/html\r\nConnection: close\r\n\r\n"
-    );
-    let response = http_exchange(port, request.as_bytes(), QUEUE_FETCH_TIMEOUT)?;
+    let request = get_request(port, "/", "text/html");
+    let response = http_exchange(port, request.as_bytes(), QUEUE_FETCH_TIMEOUT).answer()?;
     set_cookie_value(&response.headers, SESSION_COOKIE)
 }
 
@@ -372,10 +443,29 @@ fn post_graphql(port: u16, cookie: Option<&str>) -> Option<HttpResponse> {
     }
     request.push_str("\r\n");
     request.push_str(&body);
-    http_exchange(port, request.as_bytes(), QUEUE_FETCH_TIMEOUT)
+    http_exchange(port, request.as_bytes(), QUEUE_FETCH_TIMEOUT).answer()
 }
 
-// One request and one response on a connection the server closes.
+// What came of one request to the port.
+enum Exchange {
+    // No connection: nothing is listening.
+    NotListening,
+    // Connected, and no whole response came back in time.
+    NoAnswer,
+    Answered(HttpResponse),
+}
+
+impl Exchange {
+    fn answer(self) -> Option<HttpResponse> {
+        match self {
+            Self::NotListening | Self::NoAnswer => None,
+            Self::Answered(response) => Some(response),
+        }
+    }
+}
+
+// One request and one response on a connection the server closes, within
+// `timeout` for the connection and again for the exchange.
 //
 // `Connection: close` is what makes reading to EOF a complete response, so
 // this needs no keep-alive framing of its own.
@@ -383,16 +473,31 @@ fn post_graphql(port: u16, cookie: Option<&str>) -> Option<HttpResponse> {
     clippy::disallowed_methods,
     reason = "the tray asks the local Weaver over loopback"
 )]
-fn http_exchange(port: u16, request: &[u8], timeout: Duration) -> Option<HttpResponse> {
+fn http_exchange(port: u16, request: &[u8], timeout: Duration) -> Exchange {
     let address = SocketAddr::from(([127, 0, 0, 1], port));
-    let mut stream = TcpStream::connect_timeout(&address, timeout).ok()?;
-    stream.set_read_timeout(Some(timeout)).ok()?;
+    match TcpStream::connect_timeout(&address, timeout) {
+        Ok(stream) => {
+            ask_over(stream, request, timeout).map_or(Exchange::NoAnswer, Exchange::Answered)
+        }
+        Err(_) => Exchange::NotListening,
+    }
+}
+
+fn ask_over(mut stream: TcpStream, request: &[u8], timeout: Duration) -> Option<HttpResponse> {
+    // One deadline for the whole answer: a listener that sends a byte at a
+    // time must not hold the caller.
+    let deadline = Instant::now() + timeout;
     stream.set_write_timeout(Some(timeout)).ok()?;
     stream.write_all(request).ok()?;
 
     let mut raw = Vec::new();
     let mut chunk = [0u8; 8192];
     loop {
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return None;
+        }
+        stream.set_read_timeout(Some(left)).ok()?;
         let read = stream.read(&mut chunk).ok()?;
         if read == 0 {
             break;
@@ -793,13 +898,12 @@ pub(crate) fn relaunch_app_bundle(bundle: &Path) -> Result<(), String> {
 // The `weaver` server process the wrapper owns.
 //
 // The wrapper is the parent of the server it started, so this is also what
-// guarantees the server goes away when the user quits the wrapper. It
-// deliberately tolerates a server it did not start: a user who already has
-// `weaver serve` running on the port gets the same window, and the wrapper
-// simply has no child to supervise.
+// guarantees the server goes away when the user quits the wrapper. A server
+// it did not start is used only once the user has chosen to open it, and the
+// wrapper then simply has no child to supervise.
 pub(crate) struct ServerSupervisor {
     profile_dir: PathBuf,
-    port: u16,
+    gate: PortGate,
     server: Option<Child>,
     setup_code: Arc<Mutex<Option<String>>>,
     // The active offset and rotation sequence when the server started, so a failed
@@ -866,7 +970,7 @@ impl ServerSupervisor {
     pub(crate) fn new(profile_dir: PathBuf, port: u16) -> Self {
         Self {
             profile_dir,
-            port,
+            gate: PortGate::new(port),
             server: None,
             setup_code: Arc::new(Mutex::new(None)),
             log_checkpoint: LogCheckpoint::default(),
@@ -933,7 +1037,11 @@ impl ServerSupervisor {
     }
 
     pub(crate) fn port(&self) -> u16 {
-        self.port
+        self.gate.port
+    }
+
+    pub(crate) fn gate(&self) -> PortGate {
+        self.gate.clone()
     }
 
     pub(crate) fn take_setup_code(&self) -> Option<String> {
@@ -954,29 +1062,20 @@ impl ServerSupervisor {
             })
     }
 
-    // Start the server unless something is already serving the port.
+    // Start the server unless one this wrapper started is running, or the
+    // user opened what holds the port.
     //
-    // Returning early on a live port is what makes this idempotent for every
+    // Returning early on those is what makes this idempotent for every
     // caller — menu item, window open, and login start all funnel through
     // here — but it is also why a caller that has just torn the server down
     // must wait for the old process to disappear first.
-    pub(crate) fn start(&mut self) -> Result<(), String> {
+    pub(crate) fn start(&mut self) -> Result<PortUse, String> {
         LogFilePolicy::from_env().map_err(|error| error.to_string())?;
-        match probe_port(self.port) {
-            PortProbe::Weaver => return Ok(()),
-            // Spawning a server here would only make it fail to bind, and the
-            // user would be told Weaver timed out rather than what is wrong.
-            PortProbe::Foreign => {
-                return Err(format!(
-                    "port {} is already in use by a program that is not Weaver; stop it, or run `weaver serve --port {}` yourself",
-                    self.port, self.port
-                ));
-            }
-            PortProbe::NotAnswering => {}
-        }
         if let Some(child) = self.server.as_mut() {
             match child.try_wait() {
-                Ok(None) => return Ok(()),
+                // Its own start-up decides what becomes of it. Until it
+                // serves it can prove nothing, and that is no stranger.
+                Ok(None) => return Ok(PortUse::Allowed),
                 Ok(Some(status)) => {
                     self.record_server_exit(status);
                     self.server = None;
@@ -991,12 +1090,25 @@ impl ServerSupervisor {
         if self.relaunch_pending {
             return Err(RELAUNCH_PENDING_MESSAGE.to_string());
         }
+        match self.gate.holder() {
+            PortHolder::Ours => return Ok(PortUse::Allowed),
+            // Spawning a server here would only make it fail to bind.
+            PortHolder::Foreign => return Ok(self.foreign_port_use()),
+            PortHolder::Free => {}
+        }
 
         let server_executable = self.server_executable()?;
         let log_file = self.log_file();
         self.log_checkpoint = LogCheckpoint::capture(&log_file);
-        let mut command =
-            build_server_command(&server_executable, &self.profile_dir, &log_file, self.port);
+        let secret = ProofSecret::generate().map_err(|error| error.to_string())?;
+        let mut command = build_server_command(
+            &server_executable,
+            &self.profile_dir,
+            &log_file,
+            self.gate.port,
+            &secret,
+        )
+        .map_err(|error| error.to_string())?;
         configure_server_command(&mut command);
         self.setup_code = Arc::new(Mutex::new(None));
         let mut child = command.spawn().map_err(|error| {
@@ -1005,6 +1117,7 @@ impl ServerSupervisor {
                 server_executable.display()
             )
         })?;
+        self.gate.state().secret = Some(secret);
         #[cfg(windows)]
         let contained = self.contain_in_job(&child);
         if let Some(stderr) = child.stderr.take() {
@@ -1037,7 +1150,15 @@ impl ServerSupervisor {
             });
         }
         self.server = Some(child);
-        Ok(())
+        Ok(PortUse::Allowed)
+    }
+
+    fn foreign_port_use(&self) -> PortUse {
+        if self.gate.state().opened {
+            PortUse::Allowed
+        } else {
+            PortUse::AskFirst
+        }
     }
 
     // Put a just-spawned server in the wrapper's kill-on-close job, creating
@@ -1090,31 +1211,38 @@ impl ServerSupervisor {
     }
 
     // Stop and start again, from a user action.
-    pub(crate) fn restart(&mut self) -> Result<(), String> {
+    pub(crate) fn restart(&mut self) -> Result<PortUse, String> {
         self.stop()?;
-        self.start()?;
-        self.wait_until_ready()
+        match self.start()? {
+            PortUse::Allowed => self.wait_until_ready(),
+            PortUse::AskFirst => Ok(PortUse::AskFirst),
+        }
     }
 
     // Wait for the server to answer. An owned server that exits first is
     // reported with the error it logged: a server that cannot start says why
-    // in its log, and waiting out the timeout would only hide it.
-    pub(crate) fn wait_until_ready(&mut self) -> Result<(), String> {
+    // in its log, and waiting out the timeout would only hide it. One that
+    // exited because another program took the port first is that program's
+    // question for the user.
+    pub(crate) fn wait_until_ready(&mut self) -> Result<PortUse, String> {
         let deadline = Instant::now() + SERVER_READY_TIMEOUT;
         loop {
-            if server_ready(self.port) {
-                return Ok(());
+            if self.gate.ready() {
+                return Ok(PortUse::Allowed);
             }
             if let Some(status) = self.exited_server()? {
                 if self.relaunch_pending {
                     return Err(RELAUNCH_PENDING_MESSAGE.to_string());
                 }
-                return Err(self.start_failure(status));
+                return match self.gate.holder() {
+                    PortHolder::Foreign => Ok(self.foreign_port_use()),
+                    PortHolder::Ours | PortHolder::Free => Err(self.start_failure(status)),
+                };
             }
             if Instant::now() >= deadline {
                 return Err(format!(
                     "timed out waiting for Weaver to become ready at {}",
-                    app_origin(self.port)
+                    app_origin(self.gate.port)
                 ));
             }
             thread::sleep(Duration::from_millis(250));
@@ -1169,8 +1297,8 @@ impl ServerSupervisor {
 
     // Wait for the running server to disappear, bounded so a process that
     // never exits cannot strand the wrapper. The owned child is the reliable
-    // signal; when the wrapper does not own one, the port answering is the
-    // only evidence left. Falls back to the kill path on timeout.
+    // signal; when the wrapper does not own one, the port it was using still
+    // being held is the only evidence left. Falls back to the kill path on timeout.
     pub(crate) fn wait_for_exit(&mut self, timeout: Duration) {
         let deadline = Instant::now() + timeout;
         while Instant::now() < deadline {
@@ -1185,7 +1313,13 @@ impl ServerSupervisor {
                     Err(_) => break,
                 },
                 None => {
-                    if !server_ready(self.port) {
+                    let gone = match self.gate.holder() {
+                        PortHolder::Ours => false,
+                        PortHolder::Free => true,
+                        // Not one the wrapper was using.
+                        PortHolder::Foreign => self.foreign_port_use() == PortUse::AskFirst,
+                    };
+                    if gone {
                         return;
                     }
                 }
@@ -1308,13 +1442,15 @@ fn remove_entry(disk: &Disk, at: &Location) -> store::Result<()> {
 // Separate from `start` so a test can read the environment back: the
 // supervision marker is what tells the server it may hand a bundle upgrade to
 // the wrapper, so losing it would silently make in-app upgrades ineligible
-// rather than fail loudly.
+// rather than fail loudly. The secret goes over standard input; see
+// `desktop_proof`.
 fn build_server_command(
     server_executable: &Path,
     profile_dir: &Path,
     log_file: &Path,
     port: u16,
-) -> Command {
+    secret: &ProofSecret,
+) -> Result<Command, ProofFault> {
     let mut command = Command::new(server_executable);
     command
         .arg("--config")
@@ -1327,7 +1463,8 @@ fn build_server_command(
             "1",
         )
         .stderr(Stdio::piped());
-    command
+    secret.hand_to(&mut command)?;
+    Ok(command)
 }
 
 // Keep the server out of the user's face. On Windows a console subsystem
@@ -1448,18 +1585,21 @@ pub(crate) const SMOKE_SUCCESS_LINE: &str = "webview-smoke: ok";
 
 #[cfg(test)]
 mod tests {
+    use std::io::{BufRead, Write};
     use std::path::Path;
 
     use super::{
-        HttpResponse, PopoverContent, QueueRow, SMOKE_BODY, SMOKE_RESPONSE, app_origin, app_url,
-        build_server_command, decode_chunked, desktop_profile_dir_from, format_bytes, format_speed,
-        http_origin, is_http_url, is_weaver_document, last_logged_error, logged_error_message,
-        note_version_change, opens_in_external_browser, parse_http_response, parse_setup_code_line,
+        PopoverContent, PortGate, PortHolder, PortUse, QueueRow, SMOKE_BODY, SMOKE_RESPONSE,
+        ServerSupervisor, app_origin, app_url, build_server_command, decode_chunked,
+        desktop_profile_dir_from, fetch_popover_content, format_bytes, format_speed, http_origin,
+        is_http_url, last_logged_error, logged_error_message, note_version_change,
+        opens_in_external_browser, parse_http_response, parse_setup_code_line,
         popover_content_from_graphql, remove_desktop_profile, row_detail, set_cookie_value,
         tcp_table_port,
     };
     #[cfg(unix)]
-    use super::{RELAUNCH_PENDING_MESSAGE, ServerSupervisor, SupervisedServer};
+    use super::{RELAUNCH_PENDING_MESSAGE, SupervisedServer};
+    use crate::desktop_proof::{PROOF_PATH, ProofNonce, ProofSecret};
 
     // The Windows installer cannot read the constant, so its own wait for the
     // old processes is held to it here.
@@ -1493,12 +1633,16 @@ mod tests {
 
     #[test]
     fn the_spawn_command_marks_the_server_as_tray_supervised() {
+        let secret = ProofSecret::generate().unwrap();
         let command = build_server_command(
             Path::new("/opt/weaver/weaver"),
             Path::new("/opt/weaver/profile"),
             Path::new("/opt/weaver/profile/logs/weaver.log"),
             8080,
-        );
+            &secret,
+        )
+        .unwrap();
+        crate::desktop_proof::tests::assert_kept_out(&secret, &command);
         let marker = weaver_server_core::application_upgrade::WEAVER_PRODUCT.tray_supervised_env;
         let supervised = command
             .get_envs()
@@ -1839,49 +1983,159 @@ mod tests {
         );
     }
 
-    fn document(status: u16, body: &str) -> HttpResponse {
-        HttpResponse {
-            status,
-            headers: vec![("content-type".to_string(), "text/html".to_string())],
-            body: body.as_bytes().to_vec(),
-        }
+    // -- who is on the port --------------------------------------------------
+
+    // A listener on a port of its own that answers every request with what
+    // `answer` makes of its first line, one after another until the test ends.
+    fn listener(answer: impl Fn(&str) -> (u16, Vec<u8>) + Send + 'static) -> u16 {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let mut stream = stream.unwrap();
+                let mut lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+                let Some(Ok(first)) = lines.next() else {
+                    continue;
+                };
+                while lines
+                    .next()
+                    .is_some_and(|line| line.is_ok_and(|line| !line.is_empty()))
+                {}
+                let (status, body) = answer(&first);
+                let head = format!(
+                    "HTTP/1.1 {status} x\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(&[head.as_bytes(), &body].concat());
+            }
+        });
+        port
+    }
+
+    // The nonce a request line asks about, if it asks for a proof.
+    fn nonce_of(first_line: &str) -> Option<ProofNonce> {
+        let target = first_line.split(' ').nth(1)?;
+        let (path, query) = target.split_once('?')?;
+        (path == PROOF_PATH)
+            .then(|| ProofNonce::from_query(query))
+            .flatten()
+    }
+
+    // A server that holds `secret` and answers `/` with `root`.
+    fn prover(secret: ProofSecret, root: u16) -> u16 {
+        listener(move |line| match nonce_of(line) {
+            Some(nonce) => (200, secret.prove(&nonce).as_ref().to_vec()),
+            None => (root, WEAVER_PAGE.to_vec()),
+        })
+    }
+
+    // No probe in a test gives up before the listener has answered it.
+    const PATIENT: std::time::Duration = std::time::Duration::from_secs(3600);
+
+    const WEAVER_PAGE: &[u8] = b"<!doctype html><title>Weaver</title>";
+
+    fn gate(port: u16, secret: Option<&ProofSecret>) -> PortGate {
+        let gate = PortGate {
+            patience: PATIENT,
+            ..PortGate::new(port)
+        };
+        gate.state().secret = secret.cloned();
+        gate
+    }
+
+    fn free_port() -> u16 {
+        std::net::TcpListener::bind("127.0.0.1:0")
+            .and_then(|listener| listener.local_addr())
+            .expect("free port")
+            .port()
     }
 
     #[test]
-    fn every_page_the_server_answers_the_root_with_counts_as_ready() {
-        for body in [
-            "<!doctype html><html><head><title>Weaver</title></head><body></body></html>",
-            "<!doctype html><html><head>\n<title>Weaver - Login</title>\n</head></html>",
-            "<html><head><TITLE>Set up Weaver</TITLE></head></html>",
-        ] {
-            assert!(is_weaver_document(&document(200, body)), "{body}");
-        }
+    fn only_the_server_that_holds_this_starts_secret_is_ours() {
+        let secret = ProofSecret::generate().unwrap();
+        let port = prover(secret.clone(), 200);
+        let ours = gate(port, Some(&secret));
+        assert_eq!(ours.holder(), PortHolder::Ours);
+        assert!(ours.ready());
+        assert!(!ours.refuses());
+
+        // The same server to an app that did not start it, and a server that
+        // was started by another app.
+        assert_eq!(gate(port, None).holder(), PortHolder::Foreign);
+        let another = ProofSecret::generate().unwrap();
+        assert_eq!(gate(port, Some(&another)).holder(), PortHolder::Foreign);
     }
 
     #[test]
-    fn a_stranger_on_the_port_is_not_a_ready_server() {
-        // Another local program answering 200 must not be mistaken for Weaver,
-        // or the wrapper would skip starting its own server and show its page.
-        assert!(!is_weaver_document(&document(
-            200,
-            "<html><head><title>Grafana</title></head><body></body></html>"
-        )));
-        assert!(!is_weaver_document(&document(200, "{\"status\":\"ok\"}")));
-        assert!(!is_weaver_document(&document(200, "")));
+    fn our_server_is_not_ready_before_its_page_is() {
+        let secret = ProofSecret::generate().unwrap();
+        let gate = gate(prover(secret.clone(), 503), Some(&secret));
+        assert_eq!(gate.holder(), PortHolder::Ours);
+        assert!(!gate.ready());
     }
 
     #[test]
-    fn a_weaver_page_that_is_not_a_200_is_not_ready_yet() {
-        assert!(!is_weaver_document(&document(
-            503,
-            "<html><head><title>Weaver</title></head></html>"
-        )));
+    fn a_page_titled_weaver_proves_nothing() {
+        let secret = ProofSecret::generate().unwrap();
+        let gate = gate(listener(|_| (200, WEAVER_PAGE.to_vec())), Some(&secret));
+        assert_eq!(gate.holder(), PortHolder::Foreign);
+        assert!(gate.refuses());
+        assert!(!gate.ready());
     }
 
     #[test]
-    fn the_smoke_document_is_a_weaver_page() {
-        let response = parse_http_response(SMOKE_RESPONSE.as_bytes()).unwrap();
-        assert!(is_weaver_document(&response));
+    fn an_answer_to_an_earlier_nonce_proves_nothing() {
+        let secret = ProofSecret::generate().unwrap();
+        let earlier = ProofNonce::generate().unwrap();
+        let replayed = secret.prove(&earlier).as_ref().to_vec();
+        let port = listener(move |_| (200, replayed.clone()));
+        assert_eq!(gate(port, Some(&secret)).holder(), PortHolder::Foreign);
+    }
+
+    #[test]
+    fn opening_a_foreign_listener_holds_until_the_port_is_free() {
+        let foreign = gate(listener(|_| (200, WEAVER_PAGE.to_vec())), None);
+        foreign.open_foreign();
+        assert_eq!(foreign.holder(), PortHolder::Foreign);
+        assert!(!foreign.refuses());
+        assert!(foreign.ready());
+
+        let free = gate(free_port(), None);
+        free.open_foreign();
+        assert_eq!(free.holder(), PortHolder::Free);
+        assert!(!free.ready());
+        assert!(!free.state().opened);
+    }
+
+    // The session the popover keeps goes to nobody the user did not choose.
+    #[test]
+    fn the_popover_sends_a_foreign_listener_no_session() {
+        let (seen, requests) = std::sync::mpsc::channel();
+        let port = listener(move |line| {
+            seen.send(nonce_of(line).is_some()).unwrap();
+            (200, WEAVER_PAGE.to_vec())
+        });
+        let mut cookie = Some("session".to_string());
+        let content = fetch_popover_content(&gate(port, None), &mut cookie);
+        assert_eq!(content, PopoverContent::unavailable());
+        assert_eq!(cookie, None);
+        assert_eq!(requests.try_iter().collect::<Vec<_>>(), [true]);
+    }
+
+    #[test]
+    fn starting_over_a_foreign_weaver_asks_first_and_starts_nothing() {
+        let profile = tempfile::tempdir().expect("tempdir");
+        let port = listener(|_| (200, WEAVER_PAGE.to_vec()));
+        let mut supervisor = ServerSupervisor::new(profile.path().to_path_buf(), port);
+        supervisor.gate.patience = PATIENT;
+        assert_eq!(supervisor.start(), Ok(PortUse::AskFirst));
+        assert_eq!(supervisor.restart(), Ok(PortUse::AskFirst));
+        assert!(supervisor.server.is_none());
+
+        supervisor.gate().open_foreign();
+        assert_eq!(supervisor.start(), Ok(PortUse::Allowed));
+        assert_eq!(supervisor.wait_until_ready(), Ok(PortUse::Allowed));
+        assert!(supervisor.server.is_none());
     }
 
     // -- the queue snapshot the popover shows --------------------------------
@@ -2177,10 +2431,7 @@ mod tests {
     #[test]
     fn a_relaunch_exit_reaped_by_start_still_reaches_the_poll() {
         let profile = tempfile::tempdir().expect("tempdir");
-        let port = std::net::TcpListener::bind("127.0.0.1:0")
-            .and_then(|listener| listener.local_addr())
-            .expect("free port")
-            .port();
+        let port = free_port();
         let mut supervisor = ServerSupervisor::new(profile.path().to_path_buf(), port);
         let mut child = std::process::Command::new("/bin/sh")
             .args(["-c", "exit 87"])

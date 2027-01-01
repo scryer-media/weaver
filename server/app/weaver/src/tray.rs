@@ -15,6 +15,11 @@
 // the two halves of the protocol cannot drift apart.
 mod bundle_relaunch;
 
+// The proof that the server on the port is the one this wrapper started. Both
+// binaries compile the same file, for the same reason.
+#[cfg(any(windows, target_os = "macos", test))]
+mod desktop_proof;
+
 #[cfg(windows)]
 #[path = "tray_ipc.rs"]
 mod tray_ipc;

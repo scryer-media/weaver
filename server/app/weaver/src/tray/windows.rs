@@ -101,8 +101,8 @@ use application_updater::windows_process::{
 };
 
 use super::shared::{
-    self, DEFAULT_PORT, PopoverContent, QueueRow, SERVER_EXECUTABLE, SMOKE_SUCCESS_LINE,
-    SMOKE_TIMEOUT, ServerSupervisor, WRAPPER_EXECUTABLE,
+    self, DEFAULT_PORT, PopoverContent, PortGate, PortUse, QueueRow, SERVER_EXECUTABLE,
+    SMOKE_SUCCESS_LINE, SMOKE_TIMEOUT, ServerSupervisor, WRAPPER_EXECUTABLE,
 };
 use super::windows_process;
 use crate::windows_startup::{register_startup, startup_enabled, unregister_startup};
@@ -739,6 +739,11 @@ struct TrayState {
     // shows an empty frame, which is what every WebView2 host does and is
     // still better than the alternative of ignoring the user's click.
     app_window: Option<HWND>,
+    // What the app window shows came from something that no longer holds the
+    // port, so the next open loads it again.
+    app_page_stale: bool,
+    // Set while the user is being asked about a foreign listener.
+    asking: bool,
     // Set once the app window class has been registered with the system,
     // which may only happen once per process.
     app_class_registered: bool,
@@ -789,6 +794,8 @@ impl TrayState {
             login_start,
             icon_added: false,
             app_window: None,
+            app_page_stale: false,
+            asking: false,
             app_class_registered: false,
             flyout: None,
             flyout_class_registered: false,
@@ -811,7 +818,11 @@ impl TrayState {
         // SAFETY: The window is live for the duration of tray initialization.
         unsafe { self.add_icon(window)? };
         let started = if self.login_start {
-            self.supervisor.start()
+            match self.supervisor.start() {
+                Ok(PortUse::Allowed) => Ok(()),
+                Ok(PortUse::AskFirst) => self.open_weaver(window),
+                Err(error) => Err(error),
+            }
         } else {
             if let Err(error) = self.enable_startup() {
                 show_error("Weaver", &error);
@@ -910,9 +921,20 @@ impl TrayState {
         // same pointer opened, so the flyout goes first — and without its
         // grace period, because the pointer is not coming back.
         self.hide_flyout(tray_window);
-        self.wait_for_ready_server()?;
+        if !self.wait_for_ready_server(tray_window)? {
+            return Ok(());
+        }
 
         if let Some(window) = self.app_window {
+            if std::mem::take(&mut self.app_page_stale)
+                && let Some(webview) = app_webview(window)
+            {
+                self.page_ready = false;
+                let url = windows::core::HSTRING::from(shared::app_url(self.supervisor.port()));
+                // SAFETY: The webview belongs to the app window on this thread.
+                unsafe { webview.Navigate(&url) }
+                    .map_err(|error| format!("WebView2 could not open Weaver: {error}"))?;
+            }
             show_and_focus(window);
             return Ok(());
         }
@@ -924,25 +946,77 @@ impl TrayState {
                 // machine: it gets the browser, exactly as every build before
                 // this one did.
                 eprintln!("Weaver: {error}; opening the browser instead");
-                self.open_in_browser()
+                self.open_in_browser(tray_window)
             }
         }
     }
 
     // Open the Weaver UI in the user's default browser. This is also the
     // fallback whenever the embedded browser cannot be started.
-    fn open_in_browser(&mut self) -> Result<(), String> {
-        self.wait_for_ready_server()?;
+    fn open_in_browser(&mut self, tray_window: HWND) -> Result<(), String> {
+        if !self.wait_for_ready_server(tray_window)? {
+            return Ok(());
+        }
         open_target(&shared::app_url(self.supervisor.port()))
     }
 
-    fn wait_for_ready_server(&mut self) -> Result<(), String> {
-        self.supervisor.start()?;
-        self.supervisor.wait_until_ready()?;
+    // False when the user would not open what holds the port.
+    fn wait_for_ready_server(&mut self, tray_window: HWND) -> Result<bool, String> {
+        let started = self.supervisor.start()?;
+        if !self.may_use_port(tray_window, started) {
+            return Ok(false);
+        }
+        let waited = self.supervisor.wait_until_ready()?;
+        if !self.may_use_port(tray_window, waited) {
+            return Ok(false);
+        }
         if let Some(code) = self.supervisor.take_setup_code() {
             show_setup_code(&code);
         }
-        Ok(())
+        Ok(true)
+    }
+
+    // Whether the port may be used, asking the user about a foreign listener.
+    // Anything but opening it quits.
+    fn may_use_port(&mut self, tray_window: HWND, port_use: PortUse) -> bool {
+        match port_use {
+            PortUse::Allowed => return true,
+            PortUse::AskFirst => {}
+        }
+        // The dialog pumps messages, which can ask for the window again.
+        if std::mem::replace(&mut self.asking, true) {
+            return false;
+        }
+        let open = confirm_foreign_listener(self.supervisor.port());
+        self.asking = false;
+        if open {
+            self.supervisor.gate().open_foreign();
+            // Whatever the window shows was loaded from something else.
+            self.app_page_stale = true;
+        } else {
+            // SAFETY: The tray window is owned by this thread. Posted, so the
+            // tray is torn down from the message loop and not from in here.
+            unsafe { PostMessageW(tray_window, SHUTDOWN_MESSAGE, 0, 0) };
+        }
+        open
+    }
+
+    // A start or restart that found a foreign listener asks about it by
+    // opening the window.
+    fn open_if_foreign(&mut self, tray_window: HWND, port_use: PortUse) -> Result<(), String> {
+        match port_use {
+            PortUse::Allowed => Ok(()),
+            PortUse::AskFirst => self.open_weaver(tray_window),
+        }
+    }
+
+    // Load the app again through the one path that asks about a foreign
+    // listener first. Posted: it is asked for from inside WebView2 callbacks.
+    fn reopen(&mut self, tray_window: HWND) {
+        self.page_ready = false;
+        self.app_page_stale = true;
+        // SAFETY: The tray window is owned by this thread.
+        unsafe { PostMessageW(tray_window, OPEN_WINDOW_MESSAGE, 0, 0) };
     }
 
     // Create the app window and start WebView2 in it.
@@ -965,12 +1039,15 @@ impl TrayState {
         let window = create_app_window(APP_WINDOW_WIDTH, APP_WINDOW_HEIGHT, "Weaver")?;
         let url = shared::app_url(self.supervisor.port());
         let origin = shared::app_origin(self.supervisor.port());
-        if let Err(error) = start_webview(tray_window, window, &user_data_folder, url, origin) {
+        let gate = self.supervisor.gate();
+        if let Err(error) = start_webview(tray_window, window, &user_data_folder, url, origin, gate)
+        {
             // SAFETY: The window was created above and has not been handed out.
             unsafe { DestroyWindow(window) };
             return Err(error);
         }
         self.app_window = Some(window);
+        self.app_page_stale = false;
         Ok(())
     }
 
@@ -1064,13 +1141,18 @@ impl TrayState {
             self.abandon_pending_opens();
             return Ok(());
         }
-        self.deliver_pending_opens();
+        self.deliver_pending_opens(tray_window);
         Ok(())
     }
 
     // Posts every waiting item to the page once it has said it is listening.
-    fn deliver_pending_opens(&mut self) {
+    fn deliver_pending_opens(&mut self, tray_window: HWND) {
         if !self.page_ready || self.pending_opens.is_empty() {
+            return;
+        }
+        // The page would send them on to whatever holds the port now.
+        if self.supervisor.gate().refuses() {
+            self.reopen(tray_window);
             return;
         }
         let Some(webview) = self.app_window.and_then(app_webview) else {
@@ -1108,24 +1190,25 @@ impl TrayState {
         }
     }
 
-    fn page_signal(&mut self, signal: usize) {
+    fn page_signal(&mut self, tray_window: HWND, signal: PageSignal) {
         match signal {
-            PAGE_SIGNAL_READY => {
+            PageSignal::Ready => {
                 self.page_ready = true;
-                self.deliver_pending_opens();
+                self.deliver_pending_opens(tray_window);
             }
-            PAGE_SIGNAL_MAKE_DEFAULT => {
+            PageSignal::MakeDefault => {
                 if let Err(error) = open_target(DEFAULT_APPS_SETTINGS) {
                     show_error("Weaver", &error);
                 }
             }
-            _ => self.page_ready = false,
+            PageSignal::NotReady => self.page_ready = false,
+            PageSignal::Refused => self.reopen(tray_window),
         }
     }
 
     // WebView2 could not be started after the window already existed. Tear
     // the window down and fall back to the browser.
-    fn webview_failed(&mut self) {
+    fn webview_failed(&mut self, tray_window: HWND) {
         if let Some(window) = self.app_window.take() {
             // SAFETY: The window belongs to this process and nothing else
             // holds it once it is taken out of the state.
@@ -1133,7 +1216,7 @@ impl TrayState {
         }
         self.page_ready = false;
         self.abandon_pending_opens();
-        if let Err(error) = self.open_in_browser() {
+        if let Err(error) = self.open_in_browser(tray_window) {
             show_error("Weaver", &error);
         }
     }
@@ -1142,13 +1225,16 @@ impl TrayState {
     //
     // Unlike the menu path, the server is already tearing itself down, so
     // the old process must be gone before the replacement starts:
-    // `ServerSupervisor::start` returns early while the port still answers,
+    // `ServerSupervisor::start` returns early while the old one still runs,
     // so starting without waiting would silently leave the user with no
     // server at all.
-    fn restart_requested_by_server(&mut self) -> Result<(), String> {
+    fn restart_requested_by_server(&mut self, tray_window: HWND) -> Result<(), String> {
         self.supervisor.wait_for_exit(shared::GRACEFUL_STOP_TIMEOUT);
-        self.supervisor.start()?;
-        self.supervisor.wait_until_ready()
+        let restarted = match self.supervisor.start()? {
+            PortUse::Allowed => self.supervisor.wait_until_ready()?,
+            PortUse::AskFirst => PortUse::AskFirst,
+        };
+        self.open_if_foreign(tray_window, restarted)
     }
 
     // -- the hover flyout ----------------------------------------------------
@@ -1333,7 +1419,7 @@ impl TrayState {
     // Fetch off the message loop's thread. A tray that stalls while a socket
     // times out is worse than a flyout that fills in a moment late.
     fn spawn_queue_fetch(&mut self) {
-        let port = self.supervisor.port();
+        let gate = self.supervisor.gate();
         let result = Arc::clone(&self.queue_result);
         let cookie = Arc::clone(&self.queue_cookie);
         let fetching = Arc::clone(&self.queue_fetching);
@@ -1345,7 +1431,7 @@ impl TrayState {
                 let mut cookie = cookie
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner());
-                shared::fetch_popover_content(port, &mut cookie)
+                shared::fetch_popover_content(&gate, &mut cookie)
             };
             *result
                 .lock()
@@ -1431,10 +1517,16 @@ impl TrayState {
         match command {
             0 => Ok(()),
             MENU_OPEN => self.open_weaver(window),
-            MENU_OPEN_BROWSER => self.open_in_browser(),
-            MENU_START => self.supervisor.start(),
+            MENU_OPEN_BROWSER => self.open_in_browser(window),
+            MENU_START => {
+                let started = self.supervisor.start()?;
+                self.open_if_foreign(window, started)
+            }
             MENU_STOP => self.supervisor.stop(),
-            MENU_RESTART => self.supervisor.restart(),
+            MENU_RESTART => {
+                let restarted = self.supervisor.restart()?;
+                self.open_if_foreign(window, restarted)
+            }
             MENU_OPEN_LOGS => open_target(&self.supervisor.logs_dir().to_string_lossy()),
             MENU_TOGGLE_STARTUP => {
                 if startup_enabled()? {
@@ -1487,7 +1579,7 @@ impl TrayState {
     // Stop the installed server answering on the tray's port when the tray
     // did not start it.
     //
-    // The tray adopts whatever Weaver already answers on its port, and the
+    // The user may have opened a Weaver already on the port, and the
     // user cannot tell an adopted server from an owned one: both are "Weaver"
     // in the same window. Exiting the tray has to stop both, or a server left
     // behind by an earlier tray — one ended from Task Manager during a frozen
@@ -1563,12 +1655,14 @@ unsafe extern "system" fn window_proc(
             }
             OPEN_FILES_MESSAGE => state.open_received_targets(window),
             PAGE_SIGNAL_MESSAGE => {
-                state.page_signal(wparam);
+                if let Some(signal) = PageSignal::from_wparam(wparam) {
+                    state.page_signal(window, signal);
+                }
                 Ok(())
             }
-            RESTART_MESSAGE => state.restart_requested_by_server(),
+            RESTART_MESSAGE => state.restart_requested_by_server(window),
             WEBVIEW_FAILED_MESSAGE => {
-                state.webview_failed();
+                state.webview_failed(window);
                 Ok(())
             }
             WM_TIMER if wparam == FLYOUT_POLL_TIMER => {
@@ -1840,6 +1934,7 @@ fn start_webview(
     user_data_folder: &Path,
     url: String,
     origin: String,
+    gate: PortGate,
 ) -> Result<(), String> {
     let user_data_folder = wide(&user_data_folder.to_string_lossy());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
@@ -1856,6 +1951,7 @@ fn start_webview(
                 }
             };
 
+            let gate = gate.clone();
             let controller_handler = CreateCoreWebView2ControllerCompletedHandler::create(
                 Box::new(move |result, controller| {
                     let controller = match (result, controller) {
@@ -1873,7 +1969,7 @@ fn start_webview(
                         }
                     };
                     if let Err(error) =
-                        attach_controller(tray_window, window, &controller, &url, &origin)
+                        attach_controller(tray_window, window, &controller, &url, &origin, &gate)
                     {
                         report_webview_failure(tray_window, &format!("WebView2 failed: {error}"));
                     }
@@ -1911,6 +2007,7 @@ fn attach_controller(
     controller: &ICoreWebView2Controller,
     url: &str,
     origin: &str,
+    gate: &PortGate,
 ) -> windows::core::Result<()> {
     // SAFETY: The pointer was installed by WM_CREATE and is cleared by
     // WM_DESTROY, so a null here means the window is already gone.
@@ -1930,6 +2027,7 @@ fn attach_controller(
     let webview = unsafe { controller.CoreWebView2() }?;
 
     let external_origin = origin.to_string();
+    let gate = gate.clone();
     let navigation_handler =
         NavigationStartingEventHandler::create(Box::new(move |_webview, arguments| {
             let Some(arguments) = arguments else {
@@ -1946,9 +2044,16 @@ fn attach_controller(
                 // SAFETY: Cancelling is only valid from inside this event.
                 unsafe { arguments.SetCancel(true) }?;
                 let _ = open_target(&uri);
+            } else if shared::http_origin(&uri)
+                .is_some_and(|origin| origin.eq_ignore_ascii_case(&external_origin))
+                && gate.refuses()
+            {
+                // SAFETY: As above.
+                unsafe { arguments.SetCancel(true) }?;
+                post_page_signal(tray_window, PageSignal::Refused);
             } else {
                 // The new document has no listener until it says so.
-                post_page_signal(tray_window, PAGE_SIGNAL_NOT_READY);
+                post_page_signal(tray_window, PageSignal::NotReady);
             }
             Ok(())
         }));
@@ -1981,9 +2086,9 @@ fn attach_controller(
                 return Ok(());
             };
             match parse_page_message(&text) {
-                Some(PageMessage::Ready) => post_page_signal(tray_window, PAGE_SIGNAL_READY),
+                Some(PageMessage::Ready) => post_page_signal(tray_window, PageSignal::Ready),
                 Some(PageMessage::MakeDefaultUsenet | PageMessage::MakeDefaultAll) => {
-                    post_page_signal(tray_window, PAGE_SIGNAL_MAKE_DEFAULT);
+                    post_page_signal(tray_window, PageSignal::MakeDefault);
                 }
                 None => {}
             }
@@ -2074,10 +2179,38 @@ fn attach_controller(
     Ok(())
 }
 
-// What the page told the tray, carried in `PAGE_SIGNAL_MESSAGE`'s `wparam`.
-const PAGE_SIGNAL_NOT_READY: usize = 0;
-const PAGE_SIGNAL_READY: usize = 1;
-const PAGE_SIGNAL_MAKE_DEFAULT: usize = 2;
+// What the page told the tray or a navigation came to, carried in
+// `PAGE_SIGNAL_MESSAGE`'s `wparam`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum PageSignal {
+    NotReady,
+    Ready,
+    MakeDefault,
+    // The page was not loaded: a foreign listener holds the port.
+    Refused,
+}
+
+impl PageSignal {
+    fn wparam(self) -> WPARAM {
+        match self {
+            Self::NotReady => 0,
+            Self::Ready => 1,
+            Self::MakeDefault => 2,
+            Self::Refused => 3,
+        }
+    }
+
+    fn from_wparam(wparam: WPARAM) -> Option<Self> {
+        [
+            Self::NotReady,
+            Self::Ready,
+            Self::MakeDefault,
+            Self::Refused,
+        ]
+        .into_iter()
+        .find(|signal| signal.wparam() == wparam)
+    }
+}
 
 // Windows lets an app open its default-apps page; it does not let an app
 // make itself the default.
@@ -2103,10 +2236,10 @@ const PAGE_BRIDGE_SCRIPT: &str = r#"(() => {
   });
 })();"#;
 
-fn post_page_signal(tray_window: HWND, signal: usize) {
+fn post_page_signal(tray_window: HWND, signal: PageSignal) {
     // SAFETY: The tray window is owned by this thread and outlives every
     // WebView2 callback, which are all delivered to this thread's message loop.
-    unsafe { PostMessageW(tray_window, PAGE_SIGNAL_MESSAGE, signal, 0) };
+    unsafe { PostMessageW(tray_window, PAGE_SIGNAL_MESSAGE, signal.wparam(), 0) };
 }
 
 // The webview in the app window, once its controller is attached.
@@ -3171,6 +3304,26 @@ fn open_target(target: &str) -> Result<(), String> {
         ));
     }
     Ok(())
+}
+
+// Ask whether to open what holds the port. Anything but OK is no.
+fn confirm_foreign_listener(port: u16) -> bool {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{IDOK, MB_ICONWARNING, MB_OKCANCEL};
+    let title = wide("Weaver");
+    let message = wide(&format!(
+        "{}\r\n\r\nChoose OK to open it, or Cancel to quit.",
+        shared::foreign_listener_question(port)
+    ));
+    // SAFETY: Both nul-terminated buffers remain live until the dialog closes.
+    let choice = unsafe {
+        MessageBoxW(
+            ptr::null_mut(),
+            message.as_ptr(),
+            title.as_ptr(),
+            MB_ICONWARNING | MB_OKCANCEL,
+        )
+    };
+    choice == IDOK
 }
 
 fn show_setup_code(code: &str) {
