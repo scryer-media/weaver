@@ -8,14 +8,15 @@
 use super::{
     BuiltinProvider, CountryCodes, PROVIDER_REQUEST_TIMEOUT, ProviderDescriptor, ProviderHttp,
     ProviderMethod, ProviderRequest, ProviderServer, ServerFilterKind, SessionBlob, SignInKind,
-    VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded, expect_ok,
-    finish_list, parse_off_runtime,
+    TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
+    expect_ok, finish_list, parse_off_runtime,
 };
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     id: BuiltinProvider::FastestVpn,
     name: "FastestVPN",
     sign_in: SignInKind::None,
+    tunnel: TunnelSource::Configuration,
     filters: &[
         ServerFilterKind::Country,
         ServerFilterKind::City,
@@ -59,6 +60,7 @@ impl VpnProvider for FastestVpn {
                 headers: Vec::new(),
                 limit: PAGE_BODY_LIMIT,
                 timeout: PROVIDER_REQUEST_TIMEOUT,
+                certificate: None,
             };
             pages.push(expect_ok(http.send(request).await?)?);
         }

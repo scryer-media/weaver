@@ -1235,7 +1235,12 @@ export const nextZh: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint 不是 host:port 格式。",
   "next.proxies.configBadNumber": "{{key}} 不是数字。",
   "next.proxies.removeBody":
-    "经由此代理的连接会改走下一条路由;若允许直连,则改为直连。",
+    "将删除此代理及其保存的凭据。如果仍有内容在使用它，由你选择改用什么。",
+  "next.proxies.useInstead": "改用",
+  "next.proxies.chooseInstead": "选择代理",
+  "next.proxies.takeOut": "无：仅将其移出",
+  "next.proxies.noOther": "没有其他代理",
+  "next.proxies.inUseByBoth": "仍在使用：{{routes}}。也在代理池中：{{pools}}。",
   "next.proxies.forgetKey": "忘记密钥",
   "next.proxies.forgetBody":
     "下次连接将信任主机出示的任何密钥。只有在确定主机已重建时才这样做。",
@@ -2346,8 +2351,10 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "此代理已在别处更改，请重新打开后再试。",
   "next.refusal.PROXY_NOT_FOUND": "此代理已不存在。",
-  "next.refusal.PROXY_IN_POOL": "此代理在代理池中，请先将其从代理池移除。",
-  "next.refusal.PROXY_IN_USE": "仍有路由在使用此代理。",
+  "next.refusal.PROXY_IN_POOL": "仍在代理池中：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "仍在使用：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "以下路由将没有代理：{{routes}}。请选择要改用的代理，或先更改路由。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "只有 SSH 代理有主机密钥。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "测速 {{runId}} 仍在运行。",
   "next.refusal.SPEED_TEST_QUEUE_BUSY": "上一次测速仍在释放队列。",
@@ -3501,6 +3508,10 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "该账户需要先重新登录。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "该服务商需要账户的邮箱和密码。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "该服务商需要账户中的 WireGuard 配置。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "该服务商不接受 WireGuard 配置。Weaver 会注册自己的密钥。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "不支持该服务商。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "该服务商无需登录。",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED": "该服务商的列表无法这样筛选。",
@@ -3538,6 +3549,10 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_VERIFICATION_INVALID": "验证令牌和验证方式需同时提供。",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "所选服务器已不在列表中。请刷新列表后重新选择。",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "系统未提供随机字节，因此未生成密钥。请重试。",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "服务器列表没有提供商的有效签名，因此未使用。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "请选择 1 到 {{max}} 台不同的服务器。",
   "next.posting.refusal.POSTING_DISABLED": "发帖已关闭。请在设置中开启。",

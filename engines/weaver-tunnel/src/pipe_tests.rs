@@ -4575,6 +4575,35 @@ fn a_hop_failing_for_its_egress_and_then_itself_tells_both() {
     );
 }
 
+// A hop whose key goes unanswered after it failed for another cause tells
+// that turn, and the turn back, once each however often either is said.
+#[test]
+fn a_hop_whose_key_goes_unanswered_tells_that_turn() {
+    let turns = Arc::new(Turns::default());
+    let failure = HopFailure::watched(turns.clone());
+    let silent = || ProxyFault::WireGuardPeerSilent { seconds: 30 };
+    let no_handshake = || ProxyFault::WireGuardNoHandshake {
+        seconds: 30,
+        public_key: "KEY".into(),
+    };
+    failure.record(ProxyFault::NameNotResolved);
+    failure.record(ProxyFault::ConnectionRefused);
+    for _ in 0..50 {
+        failure.record(silent());
+        failure.record(no_handshake());
+    }
+    failure.record(ProxyFault::NameNotResolved);
+    failure.record(ProxyFault::ConnectionRefused);
+    assert_eq!(
+        turns.taken(),
+        vec![
+            Some(ProxyFault::NameNotResolved),
+            Some(silent()),
+            Some(ProxyFault::NameNotResolved),
+        ]
+    );
+}
+
 // A SOCKS5 proxy silent at its own greeting is failing however lately it
 // answered: only a quiet CONNECT after an answered greeting is the
 // destination's.

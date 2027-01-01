@@ -1,17 +1,19 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
 
 use super::{
     Bandwidth, Consumer, EgressBinding, EgressInterface, EgressQuota, LegPath, NetworkRefusal,
-    ProxyPool, ProxyProfile, Route, RoutingPolicy, Rung,
+    ProxyPool, ProxyProfile, ProxyRemoval, Route, RoutingPolicy, Rung,
 };
 use crate::servers::ServerDownloadQuotaPeriod;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
-use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx};
+use weaver_server_db::persistence::sql_runtime::{
+    SqlArg, SqlConn, SqlRow, SqlRuntime, SqlTx, max_rows_for_tx,
+};
 use weaver_server_db::persistence::{RoutingStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::BandwidthSplit;
 use weaver_server_net::proxies::network::EgressBindingKind;
@@ -160,6 +162,145 @@ pub(super) async fn routes_by_holder(
         Ok((holder, stored_route(&row.text("policy")?)?))
     })
     .collect()
+}
+
+// Moves every pool and route off proxy `id` as `removal` says, before its row
+// is deleted, and returns the holders of the routes that moved. The caller
+// holds the network lock, and checks the stored network once the row is gone.
+pub(super) async fn release_proxy(
+    tx: &mut SqlTx<'_>,
+    id: u32,
+    removal: ProxyRemoval,
+) -> Result<HashSet<Consumer>, StateError> {
+    let mut pools = tx
+        .fetch_all("SELECT * FROM proxy_pools ORDER BY id", &[])
+        .await?
+        .into_iter()
+        .map(pool_row)
+        .collect::<Result<Vec<_>, _>>()?;
+    let mut routes = routes_by_holder(tx).await?;
+    let in_pools: Vec<u32> = pools
+        .iter()
+        .filter(|pool| pool.member_ids.contains(&id))
+        .map(|pool| pool.id)
+        .collect();
+    let changed: HashSet<u32> = in_pools.iter().copied().collect();
+    // Those that reach it through a pool as well: the removal rewrites them,
+    // since a route's row lists its pools' members.
+    routes.retain(|(_, route)| route.names_any(id, &changed));
+    let in_routes: Vec<Consumer> = routes.iter().map(|(holder, _)| *holder).collect();
+    let with = match removal {
+        _ if in_pools.is_empty() && in_routes.is_empty() => return Ok(HashSet::new()),
+        ProxyRemoval::Refused if in_pools.is_empty() => {
+            return Err(NetworkRefusal::ProxyInUse { routes: in_routes }.into());
+        }
+        ProxyRemoval::Refused => {
+            return Err(NetworkRefusal::ProxyInPool {
+                pools: in_pools,
+                routes: in_routes,
+            }
+            .into());
+        }
+        ProxyRemoval::Replaced(with) => Some(with),
+        ProxyRemoval::TakenOut => None,
+    };
+    let mut profiles = profiles(tx).await?;
+    profiles.remove(&id);
+    if with.is_some_and(|with| !profiles.contains_key(&with)) {
+        return Err(NetworkRefusal::ProxyNotFound.into());
+    }
+
+    // The pools left with no proxy. They stay, as one emptied by hand does,
+    // and no route names them any more.
+    let mut emptied = HashSet::new();
+    let mut pool_rows = Vec::with_capacity(changed.len());
+    for pool in pools.iter_mut().filter(|pool| changed.contains(&pool.id)) {
+        pool.swap_proxy(id, with);
+        pool.validate(&profiles)?;
+        if pool.member_ids.is_empty() {
+            emptied.insert(pool.id);
+        }
+        pool_rows.push((
+            SqlArg::I64(i64::from(pool.id)),
+            weaver_json::to_string(&pool.member_ids).map_err(error)?,
+        ));
+    }
+    let mut bare = Vec::new();
+    for (holder, route) in &mut routes {
+        let kept = match with {
+            Some(with) => {
+                route.replace_proxy(id, with);
+                true
+            }
+            None => route.take_out_proxy(id, &emptied),
+        };
+        if !kept {
+            bare.push(*holder);
+        }
+    }
+    if !bare.is_empty() {
+        return Err(NetworkRefusal::ProxyLastOnRoute { routes: bare }.into());
+    }
+
+    let pools: HashMap<u32, ProxyPool> = pools.into_iter().map(|pool| (pool.id, pool)).collect();
+    let moved = routes.iter().map(|(holder, _)| *holder).collect();
+    let route_rows = routes
+        .into_iter()
+        .map(|(holder, route)| {
+            let policy = RoutingPolicy::from_route(route, &pools);
+            Ok((
+                SqlArg::Text(holder.key()),
+                weaver_json::to_string(&policy).map_err(error)?,
+            ))
+        })
+        .collect::<Result<Vec<_>, StateError>>()?;
+    let now = chrono::Utc::now().timestamp();
+    rewrite(tx, Rewritten::PoolMembers { now }, pool_rows).await?;
+    rewrite(tx, Rewritten::RoutePolicies, route_rows).await?;
+    Ok(moved)
+}
+
+// What `rewrite` writes again.
+#[derive(Clone, Copy)]
+enum Rewritten {
+    // The members of pools, changed at `now`.
+    PoolMembers { now: i64 },
+    RoutePolicies,
+}
+
+// Sets what `what` names of each stored row, by its key, to the text beside
+// it: one statement for every row the bind limit lets into it.
+async fn rewrite(
+    tx: &mut SqlTx<'_>,
+    what: Rewritten,
+    rows: Vec<(SqlArg, String)>,
+) -> Result<(), StateError> {
+    let (table, key, column, also) = match what {
+        Rewritten::PoolMembers { now } => (
+            "proxy_pools",
+            "id",
+            "member_ids",
+            format!(", updated_at = {now}"),
+        ),
+        Rewritten::RoutePolicies => ("proxy_routes", "consumer", "policy", String::new()),
+    };
+    for rows in rows.chunks(max_rows_for_tx(tx, 3)) {
+        let arms = vec!["WHEN {} THEN {}"; rows.len()].join(" ");
+        let marks = vec!["{}"; rows.len()].join(", ");
+        let args: Vec<SqlArg> = rows
+            .iter()
+            .flat_map(|(key, text)| [key.clone(), SqlArg::Text(text.clone())])
+            .chain(rows.iter().map(|(key, _)| key.clone()))
+            .collect();
+        tx.execute(
+            &format!(
+                "UPDATE {table} SET {column} = CASE {key} {arms} END{also} WHERE {key} IN ({marks})"
+            ),
+            &args,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 // The next free egress id. An id a route still names stays reserved even

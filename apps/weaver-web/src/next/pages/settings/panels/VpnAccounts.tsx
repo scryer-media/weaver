@@ -24,6 +24,7 @@ import {
   VPN_SERVER_PAGE,
   accountConfigProblems,
   clearsWithCountry,
+  linkNeeds,
   pageRange,
   serverFilterInput,
   serverFlags,
@@ -38,6 +39,7 @@ import {
   type VpnSignInResult,
   type VpnTextFilter,
 } from "@/lib/vpn-accounts";
+import { refusalCodeOf } from "@/lib/refusal";
 import { parseWireguardConfig } from "@/lib/wireguard-config";
 import { testIds } from "@/next/testids";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
@@ -208,7 +210,7 @@ export function useProviderAccountsBlock({
               >
                 {t("next.vpn.refresh")}
               </SecondaryButton>
-              {provider?.signIn === "EMAIL_PASSWORD" ? (
+              {linkNeeds(provider).signIn ? (
                 <SecondaryButton
                   icon="lock"
                   onClick={() => setLinking(account)}
@@ -264,7 +266,7 @@ export function useProviderAccountsBlock({
             >
               {t("next.vpn.refresh")}
             </SecondaryButton>
-            {provider?.signIn === "EMAIL_PASSWORD" ? (
+            {linkNeeds(provider).signIn ? (
               <SecondaryButton
                 icon="lock"
                 className="h-7 px-2"
@@ -330,8 +332,9 @@ export function useProviderAccountsBlock({
 
 /**
  * Link an account, or sign a linked one in again. A provider with no sign-in
- * takes its configuration alone; one with a sign-in also takes an email and
- * password, then a two-factor code or a verification when it asks for one.
+ * takes its configuration alone; one with a sign-in also takes an email or a
+ * username and a password, then a two-factor code or a verification when it
+ * asks for one. One whose servers are given their keys takes no configuration.
  * What is typed to sign in is sent once and kept nowhere.
  */
 export function LinkAccountDialog({
@@ -383,10 +386,13 @@ export function LinkAccountDialog({
   };
 
   const provider = providers.find((entry) => entry.id === providerId);
-  const signsIn = provider?.signIn === "EMAIL_PASSWORD";
+  const needs = linkNeeds(provider);
+  const signsIn = needs.signIn !== null;
+  const byUsername = needs.signIn === "username";
+  const configures = account === null && needs.configuration;
   const parsed = config.trim() ? parseWireguardConfig(config) : null;
   const configProblems =
-    account !== null || !config.trim()
+    !configures || !config.trim()
       ? []
       : config.length > CONFIG_MAX
         ? [t("next.proxies.configTooLarge")]
@@ -429,12 +435,18 @@ export function LinkAccountDialog({
       setError(t("next.vpn.providerRequired"));
       return;
     }
-    if (account === null && (!parsed || configProblems.length > 0)) {
+    if (configures && (!parsed || configProblems.length > 0)) {
       setError(configProblems[0] ?? t("next.vpn.configRequired"));
       return;
     }
     if (signsIn && (!email.trim() || !password)) {
-      setError(t("next.vpn.credentialsRequired"));
+      setError(
+        t(
+          byUsername
+            ? "next.security.credentialsRequired"
+            : "next.vpn.credentialsRequired",
+        ),
+      );
       return;
     }
     const signIn = signsIn
@@ -454,14 +466,21 @@ export function LinkAccountDialog({
             input: {
               provider: provider.id,
               label: label.trim() || null,
-              tunnel: tunnelInputFromConfig(parsed!),
+              tunnel: configures ? tunnelInputFromConfig(parsed!) : null,
               signIn,
             },
           })
         : await signInAgain({ accountId: account.id, signIn });
     setBusy(false);
     if (result.error) {
-      setError(await namedRefusal(result.error));
+      // The refusal's own sentence names an email.
+      const refusedUsername =
+        byUsername && refusalCodeOf(result.error) === "VPN_SIGN_IN_REFUSED";
+      setError(
+        refusedUsername
+          ? t("next.login.invalid")
+          : await namedRefusal(result.error),
+      );
       return;
     }
     const answer: VpnSignInResult | undefined =
@@ -521,6 +540,10 @@ export function LinkAccountDialog({
               onChange: setLabel,
             },
           },
+        ]
+      : []),
+    ...(configures
+      ? [
           {
             id: "vpnConfig",
             label: t("next.vpn.config"),
@@ -578,7 +601,7 @@ export function LinkAccountDialog({
     ? [
         {
           id: "vpnEmail",
-          label: t("next.vpn.email"),
+          label: t(byUsername ? "next.proxies.username" : "next.vpn.email"),
           control: {
             kind: "text",
             mono: false,

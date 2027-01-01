@@ -1309,7 +1309,13 @@ export const nextHu: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Az Endpoint nem host:port formátumú.",
   "next.proxies.configBadNumber": "Nem szám: {{key}}.",
   "next.proxies.removeBody":
-    "Ami ezen a proxyn át van irányítva, a következő útvonalára vált, vagy közvetlen kapcsolatra, ha az engedélyezett.",
+    "A proxy és a tárolt hitelesítő adatai törlődnek. Ha még használja valami, Ön választja ki, mit használjon helyette.",
+  "next.proxies.useInstead": "Használat helyette",
+  "next.proxies.chooseInstead": "Válasszon proxyt",
+  "next.proxies.takeOut": "Semmi: csak vegye ki",
+  "next.proxies.noOther": "Nincs másik proxy",
+  "next.proxies.inUseByBoth":
+    "Még használja: {{routes}}. Készletben is van: {{pools}}.",
   "next.proxies.forgetKey": "Kulcs elfelejtése",
   "next.proxies.forgetBody":
     "A következő kapcsolat bármilyen kulcsot elfogad, amelyet a gazdagép bemutat. Csak akkor tegye ezt, ha tudja, hogy a gazdagépet újratelepítették.",
@@ -2558,9 +2564,10 @@ export const nextHu: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Ez a proxy máshol megváltozott. Nyissa meg újra, és próbálja újra.",
   "next.refusal.PROXY_NOT_FOUND": "Ez a proxy már nem létezik.",
-  "next.refusal.PROXY_IN_POOL":
-    "Ez a proxy egy készletben van. Előbb távolítsa el a készletből.",
-  "next.refusal.PROXY_IN_USE": "Egy útvonal még használja ezt a proxyt.",
+  "next.refusal.PROXY_IN_POOL": "Még készletben van: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Még használja: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Nem maradna proxy ehhez: {{routes}}. Válasszon helyette proxyt, vagy előbb módosítsa az útvonalat.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Csak az SSH-proxyknak van gazdagépkulcsa.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3821,6 +3828,10 @@ export const nextHu: LocaleDictionary = {
     "Előbb újra be kell jelentkezni a fiókba.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ehhez a szolgáltatóhoz a fiók e-mail-címe és jelszava kell.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Ennek a szolgáltatónak a fiókból származó WireGuard-konfigurációra van szüksége.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Ez a szolgáltató nem fogad WireGuard-konfigurációt. A Weaver saját kulcsokat regisztrál.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Ez a szolgáltató nem támogatott.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Ennél a szolgáltatónál nincs bejelentkezés.",
@@ -3869,6 +3880,10 @@ export const nextHu: LocaleDictionary = {
     "Az ellenőrző token és az ellenőrzési mód csak együtt adható meg.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Egy kiválasztott szerver már nem szerepel a listán. Frissítse a listát, és válasszon újra.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "A rendszer nem adott véletlen bájtokat, ezért nem készült kulcs. Próbálja újra.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "A szerverlistán nincs érvényes szolgáltatói aláírás, ezért nem lett felhasználva.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Válasszon 1 és {{max}} közötti számú különböző szervert.",
   "next.posting.refusal.POSTING_DISABLED":

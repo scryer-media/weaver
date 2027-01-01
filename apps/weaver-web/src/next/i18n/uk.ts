@@ -1387,7 +1387,13 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint не має формату host:port.",
   "next.proxies.configBadNumber": "{{key}} не є числом.",
   "next.proxies.removeBody":
-    "Усе, що маршрутизується через цей проксі, переходить на наступний маршрут або на пряме з'єднання, якщо воно дозволене.",
+    "Проксі та його збережені облікові дані буде видалено. Якщо його ще щось використовує, ви виберете, що використовувати замість нього.",
+  "next.proxies.useInstead": "Використовувати замість нього",
+  "next.proxies.chooseInstead": "Виберіть проксі",
+  "next.proxies.takeOut": "Нічого: просто вилучити",
+  "next.proxies.noOther": "Інших проксі немає",
+  "next.proxies.inUseByBoth":
+    "Досі використовує: {{routes}}. Також у пулі: {{pools}}.",
   "next.proxies.forgetKey": "Забути ключ",
   "next.proxies.forgetBody":
     "Наступне з'єднання довірятиме будь-якому ключу, який надасть хост. Робіть це лише тоді, коли знаєте, що хост було перевстановлено.",
@@ -2653,9 +2659,10 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Цей проксі змінено деінде. Відкрийте його знову й спробуйте ще раз.",
   "next.refusal.PROXY_NOT_FOUND": "Цього проксі більше не існує.",
-  "next.refusal.PROXY_IN_POOL":
-    "Цей проксі в пулі. Спершу вилучіть його з пулу.",
-  "next.refusal.PROXY_IN_USE": "Маршрут досі використовує цей проксі.",
+  "next.refusal.PROXY_IN_POOL": "Досі в пулі: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Досі використовує: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без проксі залишиться: {{routes}}. Виберіть проксі на заміну або спершу змініть маршрут.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Ключ хоста мають лише SSH-проксі.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Тест швидкості {{runId}} ще виконується.",
@@ -3917,6 +3924,10 @@ export const nextUk: LocaleDictionary = {
     "Спершу потрібно знову ввійти в обліковий запис.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Цей постачальник потребує електронної пошти й пароля облікового запису.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Цьому постачальнику потрібна конфігурація WireGuard з облікового запису.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Цей постачальник не приймає конфігурацію WireGuard. Weaver реєструє власні ключі.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Цей постачальник не підтримується.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Цей постачальник не приймає вхід.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3964,6 +3975,10 @@ export const nextUk: LocaleDictionary = {
     "Токен перевірки й спосіб перевірки мають бути вказані разом.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Вибраного сервера більше немає в списку. Оновіть список і виберіть знову.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Система не надала випадкових байтів, тому ключ не створено. Спробуйте ще раз.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Список серверів не має дійсного підпису провайдера, тому його не використано.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Виберіть від 1 до {{max}} різних серверів.",
   "next.posting.refusal.POSTING_DISABLED":

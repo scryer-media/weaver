@@ -519,14 +519,26 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
         (R::ProxyGone, "PROXY_NOT_FOUND", "proxy no longer exists"),
         (R::ProxyNotFound, "PROXY_NOT_FOUND", "proxy not found"),
         (
-            R::ProxyInPool { pool: 2 },
+            R::ProxyInPool {
+                pools: vec![2, 5],
+                routes: vec![Consumer::Rss(4)],
+            },
             "PROXY_IN_POOL",
-            "proxy belongs to pool 2; remove it from the pool first",
+            "proxy is used by pool 2, pool 5, RSS feed 4; replace it there or take it out first",
         ),
         (
-            R::ProxyInUse(Consumer::Server(3)),
+            R::ProxyInUse {
+                routes: vec![Consumer::Server(3), Consumer::Outbound],
+            },
             "PROXY_IN_USE",
-            "proxy is used by server 3",
+            "proxy is used by server 3, the default outbound route; replace it there or take it out first",
+        ),
+        (
+            R::ProxyLastOnRoute {
+                routes: vec![Consumer::Torrent(TorrentScope::Default)],
+            },
+            "PROXY_LAST_ON_ROUTE",
+            "taking the proxy out would leave no proxy for the default torrent route; choose one to replace it",
         ),
         (
             R::FeedRouteInUse {
@@ -740,7 +752,7 @@ fn slot(refusal: &R) -> usize {
         R::ProxyGone => 67,
         R::ProxyNotFound => 68,
         R::ProxyInPool { .. } => 69,
-        R::ProxyInUse(_) => 70,
+        R::ProxyInUse { .. } => 70,
         R::ProxyHostKeyNotSsh => 71,
         R::SpeedTestAlreadyRunning { .. } => 72,
         R::SpeedTestQueueBusy => 73,
@@ -797,9 +809,10 @@ fn slot(refusal: &R) -> usize {
         R::ProxyDnsUrlSecretMisplaced => 124,
         R::ProxyDnsUrlSecretUnknown { .. } => 125,
         R::ProxyDnsUrlSecretInvalid { .. } => 126,
+        R::ProxyLastOnRoute { .. } => 127,
     }
 }
-const SLOTS: usize = 127;
+const SLOTS: usize = 128;
 
 #[test]
 fn every_refusal_keeps_its_code_and_its_sentence() {
@@ -914,9 +927,18 @@ fn only_the_sentences_that_name_values_carry_them() {
             "POOL_IN_USE_EMPTY" => {
                 assert_eq!(params, serde_json::json!({ "consumer": "torrent:default" }))
             }
-            "PROXY_IN_POOL" => assert_eq!(params, serde_json::json!({ "poolId": 2 })),
+            "PROXY_IN_POOL" => assert_eq!(
+                params,
+                serde_json::json!({ "poolId": 2, "pools": [2, 5], "routes": ["rss:4"] })
+            ),
+            "PROXY_IN_USE" => assert_eq!(
+                params,
+                serde_json::json!({ "consumer": "server:3", "routes": ["server:3", "outbound"] })
+            ),
+            "PROXY_LAST_ON_ROUTE" => {
+                assert_eq!(params, serde_json::json!({ "routes": ["torrent:default"] }))
+            }
             "FEED_ROUTE_IN_USE" => assert_eq!(params, serde_json::json!({ "webhook": "Chat" })),
-            "PROXY_IN_USE" => assert_eq!(params, serde_json::json!({ "consumer": "server:3" })),
             "DNS_LIST_IN_USE" => {
                 assert_eq!(params, serde_json::json!({ "profiles": ["Quad", "Home"] }))
             }

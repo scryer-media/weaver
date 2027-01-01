@@ -90,6 +90,15 @@ export const ROUTE_NAMES_QUERY = gql`
     }
   }
 `;
+/** The names of the pools a refusal names by id. */
+export const POOL_NAMES_QUERY = gql`
+  query PoolNames {
+    proxyPools {
+      id
+      name
+    }
+  }
+`;
 /** What each server supports, probed through a drafted route. Nothing is saved. */
 export const TEST_DNS_SERVERS = gql`mutation TestDnsServers($route:RouteInput!,$servers:[DnsServerInput!]!) {
   testDnsServers(route:$route,servers:$servers) {

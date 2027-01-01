@@ -3414,3 +3414,20 @@ kind = "sql"
 file = "migrations/0214_rss_feed_fault_backfill/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 215
+description = "The DNS servers that came with a VPN proxy's last registered key"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0215_registered_dns_servers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0215_registered_dns_servers/postgres.sql"
+engine = "postgres"
+scope = "all"

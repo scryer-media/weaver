@@ -3,7 +3,8 @@
 
 use super::{
     AccountTunnel, BuiltinProvider, MAX_VPN_ACCOUNTS, MAX_VPN_SERVER_OPTIONS, ProviderServer,
-    ServerFilter, SessionBlob, VpnAccount, VpnAccountState, VpnProviderRefusal, server_list_digest,
+    ServerFilter, SessionBlob, TunnelUnreadable, VpnAccount, VpnAccountState, VpnProviderRefusal,
+    account_tunnel_from_sealed_json, account_tunnel_to_sealed_json, server_list_digest,
 };
 use crate::database::NetDatabase;
 use std::collections::HashMap;
@@ -177,7 +178,8 @@ pub trait VpnProvidersPersistenceQueries {
     // The account's session; none for a provider without a sign-in, or a
     // stored one this build cannot read, which then signs in again.
     fn vpn_account_session(&self, id: u32) -> Result<Option<SessionBlob>, StateError>;
-    // The account's tunnel; none when it cannot be read.
+    // The account's tunnel; none for an account that holds none. One that
+    // cannot be read is a fault.
     fn vpn_account_tunnel(&self, id: u32) -> Result<Option<AccountTunnel>, StateError>;
     // The new account's id is past every stored one and past `after`: the
     // caller names the highest id it unlinked in this run, so work still
@@ -187,7 +189,7 @@ pub trait VpnProvidersPersistenceQueries {
         provider: BuiltinProvider,
         label: &str,
         session: Option<&SessionBlob>,
-        tunnel: &AccountTunnel,
+        tunnel: Option<&AccountTunnel>,
         after: u32,
         now_ms: i64,
     ) -> Result<VpnAccount, StateError>;
@@ -315,13 +317,11 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
     }
 
     fn vpn_account_tunnel(&self, id: u32) -> Result<Option<AccountTunnel>, StateError> {
-        let Some(sealed) = sealed_column(self, id, "tunnel")? else {
-            return Ok(None);
-        };
+        let unreadable = || error(VpnStoreFault::TunnelUnreadable);
+        let sealed = sealed_column(self, id, "tunnel")?.ok_or_else(unreadable)?;
         let key = key_for(self)?;
-        Ok(decrypt_value(&key, &sealed)
-            .ok()
-            .and_then(|plain| AccountTunnel::from_sealed_json(&plain)))
+        let plain = decrypt_value(&key, &sealed).map_err(|_| unreadable())?;
+        account_tunnel_from_sealed_json(&plain).map_err(|TunnelUnreadable| unreadable())
     }
 
     fn insert_vpn_account(
@@ -329,7 +329,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         provider: BuiltinProvider,
         label: &str,
         session: Option<&SessionBlob>,
-        tunnel: &AccountTunnel,
+        tunnel: Option<&AccountTunnel>,
         after: u32,
         now_ms: i64,
     ) -> Result<VpnAccount, StateError> {
@@ -337,7 +337,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         let session = session
             .map(|session| seal_session(&key, session))
             .transpose()?;
-        let tunnel = seal_value(&key, &tunnel.to_sealed_json()).map_err(error)?;
+        let tunnel = seal_value(&key, &account_tunnel_to_sealed_json(tunnel)).map_err(error)?;
         let label = label.to_owned();
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
@@ -449,7 +449,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                     )
                     .await?;
                     tx.execute(
-                        "UPDATE proxy_profiles SET vpn_account_id = NULL, vpn_endpoint = NULL WHERE vpn_account_id = {}",
+                        "UPDATE proxy_profiles SET vpn_account_id = NULL, vpn_endpoint = NULL, registered_dns_servers = NULL WHERE vpn_account_id = {}",
                         &id,
                     )
                     .await?;

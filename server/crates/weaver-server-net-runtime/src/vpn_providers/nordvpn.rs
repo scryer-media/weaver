@@ -6,9 +6,9 @@
 
 use super::{
     BuiltinProvider, CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer,
-    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
-    base_server, bounded, decode_json, fetch_list, finish_list, is_wireguard_key,
-    parse_off_runtime,
+    ServerFilterKind, SessionBlob, SignInKind, TunnelSource, VpnProvider, VpnProviderRefusal,
+    WireGuardDefaults, base_server, bounded, decode_json, fetch_list, finish_list,
+    is_wireguard_key, parse_off_runtime,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
@@ -18,6 +18,7 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     id: BuiltinProvider::NordVpn,
     name: "NordVPN",
     sign_in: SignInKind::None,
+    tunnel: TunnelSource::Configuration,
     filters: &[
         ServerFilterKind::Country,
         ServerFilterKind::Region,

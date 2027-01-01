@@ -1357,7 +1357,13 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint не в формате host:port.",
   "next.proxies.configBadNumber": "{{key}} не является числом.",
   "next.proxies.removeBody":
-    "Всё, что направлялось через этот прокси, переходит на его следующий маршрут или на прямое соединение, если оно разрешено.",
+    "Прокси и его сохранённые учётные данные будут удалены. Если его что-то ещё использует, вы выберете, что использовать вместо него.",
+  "next.proxies.useInstead": "Использовать вместо него",
+  "next.proxies.chooseInstead": "Выберите прокси",
+  "next.proxies.takeOut": "Ничего: просто убрать",
+  "next.proxies.noOther": "Других прокси нет",
+  "next.proxies.inUseByBoth":
+    "Ещё используется: {{routes}}. Также входит в пул: {{pools}}.",
   "next.proxies.forgetKey": "Забыть ключ",
   "next.proxies.forgetBody":
     "При следующем соединении будет принят любой ключ, который предъявит хост. Делайте это, только если знаете, что хост был переустановлен.",
@@ -2611,9 +2617,10 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Этот прокси был изменён в другом месте. Откройте его заново и повторите.",
   "next.refusal.PROXY_NOT_FOUND": "Этого прокси больше нет.",
-  "next.refusal.PROXY_IN_POOL":
-    "Этот прокси входит в пул. Сначала удалите его из пула.",
-  "next.refusal.PROXY_IN_USE": "Этот прокси ещё использует маршрут.",
+  "next.refusal.PROXY_IN_POOL": "Ещё входит в пул: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ещё используется: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без прокси останется: {{routes}}. Выберите прокси на замену или сначала измените маршрут.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Ключ хоста есть только у прокси SSH.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Тест скорости {{runId}} ещё выполняется.",
@@ -3877,6 +3884,10 @@ export const nextRu: LocaleDictionary = {
     "Сначала нужно снова войти в учётную запись.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Этому провайдеру нужны адрес эл. почты и пароль учётной записи.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Этому провайдеру нужна конфигурация WireGuard из учётной записи.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Этот провайдер не принимает конфигурацию WireGuard. Weaver регистрирует собственные ключи.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Этот провайдер не поддерживается.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Этот провайдер не требует входа.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3924,6 +3935,10 @@ export const nextRu: LocaleDictionary = {
     "Токен проверки и способ указываются вместе.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Выбранного сервера больше нет в списке. Обновите список и выберите снова.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Система не предоставила случайные байты, поэтому ключ не создан. Повторите попытку.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "У списка серверов нет действительной подписи провайдера, поэтому он не использован.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Выберите от 1 до {{max}} разных серверов.",
   "next.posting.refusal.POSTING_DISABLED":

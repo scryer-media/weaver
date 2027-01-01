@@ -1362,7 +1362,13 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint nu are forma host:port.",
   "next.proxies.configBadNumber": "{{key}} nu este un număr.",
   "next.proxies.removeBody":
-    "Tot ce este rutat prin acest proxy trece la următoarea rută sau la o conexiune directă, când aceasta este permisă.",
+    "Proxy-ul și datele sale de autentificare salvate sunt șterse. Dacă ceva încă îl folosește, alegeți ce se folosește în locul lui.",
+  "next.proxies.useInstead": "Folosește în loc",
+  "next.proxies.chooseInstead": "Alegeți un proxy",
+  "next.proxies.takeOut": "Nimic: doar scoate-l",
+  "next.proxies.noOther": "Niciun alt proxy",
+  "next.proxies.inUseByBoth":
+    "Încă folosit de: {{routes}}. Este și într-un pool: {{pools}}.",
   "next.proxies.forgetKey": "Uită cheia",
   "next.proxies.forgetBody":
     "Următoarea conexiune va avea încredere în orice cheie prezintă gazda. Faceți asta doar când știți că gazda a fost reconstruită.",
@@ -2644,9 +2650,10 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Acest proxy a fost modificat în altă parte. Redeschideți-l și încercați din nou.",
   "next.refusal.PROXY_NOT_FOUND": "Acest proxy nu mai există.",
-  "next.refusal.PROXY_IN_POOL":
-    "Acest proxy este într-un pool. Eliminați-l mai întâi din pool.",
-  "next.refusal.PROXY_IN_USE": "O rută încă folosește acest proxy.",
+  "next.refusal.PROXY_IN_POOL": "Încă într-un pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Încă folosit de: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Ar rămâne fără proxy: {{routes}}. Alegeți un proxy de înlocuire sau modificați mai întâi ruta.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Doar proxy-urile SSH au o cheie de gazdă.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -3918,6 +3925,10 @@ export const nextRo: LocaleDictionary = {
     "Contul trebuie mai întâi să se autentifice din nou.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Acest furnizor are nevoie de e-mailul și parola contului.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Acest furnizor are nevoie de o configurație WireGuard din cont.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Acest furnizor nu acceptă o configurație WireGuard. Weaver își înregistrează propriile chei.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Acest furnizor nu este acceptat.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Acest furnizor nu folosește autentificare.",
@@ -3966,6 +3977,10 @@ export const nextRo: LocaleDictionary = {
     "Tokenul de verificare și metoda merg împreună.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Un server ales nu mai este listat. Reîmprospătați lista și alegeți din nou.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Sistemul nu a oferit octeți aleatori, așa că nu s-a creat nicio cheie. Încercați din nou.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Lista de servere nu are o semnătură validă a furnizorului, așa că nu a fost folosită.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":

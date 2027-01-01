@@ -1320,7 +1320,13 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint није у облику host:port.",
   "next.proxies.configBadNumber": "{{key}} није број.",
   "next.proxies.removeBody":
-    "Све што иде преко овог проксија прелази на следећу руту или на директну везу када је она дозвољена.",
+    "Прокси и његови сачувани акредитиви се бришу. Ако га нешто још користи, бирате шта ће користити уместо њега.",
+  "next.proxies.useInstead": "Користи уместо њега",
+  "next.proxies.chooseInstead": "Изаберите прокси",
+  "next.proxies.takeOut": "Ништа: само га уклони",
+  "next.proxies.noOther": "Нема другог проксија",
+  "next.proxies.inUseByBoth":
+    "Још га користи: {{routes}}. Такође је у пулу: {{pools}}.",
   "next.proxies.forgetKey": "Заборави кључ",
   "next.proxies.forgetBody":
     "Следећа веза ће веровати било ком кључу који хост покаже. Урадите ово само када знате да је хост поново изграђен.",
@@ -2566,9 +2572,10 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Овај прокси је промењен на другом месту. Отворите га поново и покушајте опет.",
   "next.refusal.PROXY_NOT_FOUND": "Овај прокси више не постоји.",
-  "next.refusal.PROXY_IN_POOL":
-    "Овај прокси је у пулу. Прво га уклоните из пула.",
-  "next.refusal.PROXY_IN_USE": "Нека рута још користи овај прокси.",
+  "next.refusal.PROXY_IN_POOL": "Још је у пулу: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Још га користи: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без проксија би остало: {{routes}}. Изаберите прокси који ће га заменити или прво промените руту.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Само SSH проксији имају кључ хоста.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "Тест брзине {{runId}} још траје.",
   "next.refusal.SPEED_TEST_QUEUE_BUSY":
@@ -3814,6 +3821,10 @@ export const nextSr: LocaleDictionary = {
     "Прво се поново пријавите на налог.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Овом провајдеру су потребни е-пошта и лозинка налога.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Овом провајдеру је потребна WireGuard конфигурација са налога.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Овај провајдер не прима WireGuard конфигурацију. Weaver региструје сопствене кључеве.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Овај провајдер није подржан.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Овај провајдер нема пријаву.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3860,6 +3871,10 @@ export const nextSr: LocaleDictionary = {
     "Токен за верификацију и начин иду заједно.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Изабрани сервер више није на листи. Освежите листу и изаберите поново.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Систем није дао насумичне бајтове, па кључ није направљен. Покушајте поново.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Списак сервера нема важећи потпис провајдера, па није употребљен.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Изаберите између 1 и {{max}} различитих сервера.",
   "next.posting.refusal.POSTING_DISABLED":

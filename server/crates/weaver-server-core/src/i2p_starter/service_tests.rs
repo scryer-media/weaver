@@ -76,6 +76,7 @@ async fn service(
                 i2p: None,
                 i2p_mode: I2pMode::BuiltIn,
                 revision: 0,
+                registered_dns_servers: None,
                 secrets: Default::default(),
             },
             &I2pFirstEnable {

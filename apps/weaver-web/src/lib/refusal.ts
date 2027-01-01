@@ -34,10 +34,13 @@ export const REFUSAL_CODES = [
   "PASSWORD_LOGIN_DISABLED",
   "POSTING_DISABLED",
   "POSTING_PASSWORD_NEEDS_KEY",
+  "PROXY_IN_POOL",
+  "PROXY_IN_USE",
   // The server asks for a password check first; its HTTP answers carry the same code.
   "REAUTH_REQUIRED",
   "TLS_NAME_MISMATCH",
   "TORRENTS_DISABLED",
+  "VPN_SIGN_IN_REFUSED",
   "WEBHOOK_HEADER_INVALID",
   "WEBHOOK_SECRET_UNKNOWN",
   "WEBHOOK_SECRET_UNUSABLE",
@@ -87,18 +90,17 @@ export function refusalMessage(
 
 const named = (list: unknown) => Array.isArray(list) && list.length > 0;
 
-/** A profile in use names the routes, the proxies, or both that still follow it, each in its own sentence. */
+/** A profile in use names the routes, the proxies, or both that still follow it, each in its own sentence; so does a proxy still on a route, in a pool, or both. */
 function sentenceKey(code: string, params: unknown): string {
-  if (
-    refusalCode(code) === "DNS_PROFILE_IN_USE" &&
-    typeof params === "object" &&
-    params !== null
-  ) {
+  if (typeof params === "object" && params !== null) {
     const { routes, proxies } = params as {
       routes?: unknown;
       proxies?: unknown;
     };
-    if (named(proxies))
+    const refused = refusalCode(code);
+    if (refused === "PROXY_IN_POOL" && named(routes))
+      return "next.proxies.inUseByBoth";
+    if (refused === "DNS_PROFILE_IN_USE" && named(proxies))
       return named(routes)
         ? "next.dns.profiles.inUseByBoth"
         : "next.dns.profiles.inUseByProxies";
@@ -106,32 +108,37 @@ function sentenceKey(code: string, params: unknown): string {
   return refusalKey(code);
 }
 
-/** How a refusal's route keys and proxy ids read: the names the pages show for them. */
+/** How a refusal's route keys, proxy ids and pool ids read: the names the pages show for them. */
 export type RefusalNames = {
   route?: (key: string) => string;
   proxy?: (id: number) => string | undefined;
+  pool?: (id: number) => string | undefined;
 };
 
-/** Whether a refusal names routes or proxies, which read by name only once their names are known. */
-export function refusalNamesSomething(error: FailedRequest): boolean {
+/** Which names a refusal needs before it can be read: routes and proxies together, and pools. */
+export function refusalNamesNeeded(error: FailedRequest): {
+  routes: boolean;
+  pools: boolean;
+} {
   const params = error.graphQLErrors[0]?.extensions?.params;
-  if (typeof params !== "object" || params === null) return false;
-  const { routes, proxies, proxyId } = params as {
+  if (typeof params !== "object" || params === null)
+    return { routes: false, pools: false };
+  const { routes, proxies, pools, proxyId } = params as {
     routes?: unknown;
     proxies?: unknown;
+    pools?: unknown;
     proxyId?: unknown;
   };
-  return (
-    Array.isArray(routes) ||
-    Array.isArray(proxies) ||
-    typeof proxyId === "number"
-  );
+  return {
+    routes: named(routes) || named(proxies) || typeof proxyId === "number",
+    pools: named(pools),
+  };
 }
 
 /**
  * The params with each route key turned into the name the routes page shows
- * for it, and each proxy id into its name: `proxies` as a list, `proxyId` as
- * `proxy`. A proxy not known by name reads as its number.
+ * for it, and each proxy and pool id into its name: `proxies` and `pools` as
+ * lists, `proxyId` as `proxy`. One not known by name reads as its number.
  */
 function namedParams(
   t: Translate,
@@ -139,9 +146,10 @@ function namedParams(
   names?: RefusalNames,
 ): unknown {
   if (typeof params !== "object" || params === null) return params;
-  const { routes, proxies, proxyId } = params as {
+  const { routes, proxies, pools, proxyId } = params as {
     routes?: unknown;
     proxies?: unknown;
+    pools?: unknown;
     proxyId?: unknown;
   };
   const proxy = (id: number) =>
@@ -154,6 +162,8 @@ function namedParams(
   }
   if (Array.isArray(proxies) && proxies.every((id) => typeof id === "number"))
     named.proxies = proxies.map(proxy);
+  if (Array.isArray(pools) && pools.every((id) => typeof id === "number"))
+    named.pools = pools.map((id) => names?.pool?.(id) ?? `#${id}`);
   if (typeof proxyId === "number") named.proxy = proxy(proxyId);
   return named;
 }

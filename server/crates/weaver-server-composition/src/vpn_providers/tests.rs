@@ -11,7 +11,10 @@ use crate::persistence::connection::test_schema::create_postgres_test_schema;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::encryption::EncryptionKey;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore};
-use crate::proxies::{ProxiesPersistenceQueries, ProxyProfile};
+use crate::proxies::{
+    Consumer, LegPath, ProxiesNetworkPersistenceQueries, ProxiesPersistenceQueries, ProxyKind,
+    ProxyPool, ProxyProfile, ProxyRemoval, RouteLeg, RoutingPolicy, Rung, SYSTEM_EGRESS_ID,
+};
 use weaver_server_net_runtime::vpn_providers::persistence::ServerAttribute;
 
 const KEY: &str = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk=";
@@ -119,7 +122,7 @@ fn exercise(db: Database) {
             BuiltinProvider::ProtonVpn,
             "Home",
             Some(&session),
-            &tunnel(),
+            Some(&tunnel()),
             0,
             1_000,
         )
@@ -128,6 +131,12 @@ fn exercise(db: Database) {
     assert_eq!(account.servers_fetched_at_ms, None);
     assert_eq!(db.vpn_account_session(account.id).unwrap(), Some(session));
     assert_eq!(db.vpn_account_tunnel(account.id).unwrap(), Some(tunnel()));
+    // An account whose proxies each register a key holds no tunnel.
+    let keyless = db
+        .insert_vpn_account(BuiltinProvider::Pia, "Keyless", None, None, 0, 1_000)
+        .unwrap();
+    assert_eq!(db.vpn_account_tunnel(keyless.id).unwrap(), None);
+    db.delete_vpn_account(keyless.id).unwrap();
     assert!(db.any_linked_vpn_account().unwrap());
 
     // A list is stored once; the same list again writes nothing and keeps
@@ -299,6 +308,42 @@ fn exercise(db: Database) {
         1
     );
 
+    // A linked proxy that is in use leaves with its link, and its replacement
+    // takes its place on the route and in the pool.
+    let mut spare = proxy_from_server(5, "spare".into(), &list[4], &tunnel(), &DEFAULTS);
+    spare.revision = 1;
+    db.save_vpn_proxy_profiles(account.id, vec![(spare, list[4].endpoint())])
+        .unwrap();
+    db.create_proxy_pool(&ProxyPool {
+        id: 0,
+        name: "Exits".into(),
+        kind: ProxyKind::WireGuard,
+        member_ids: vec![5],
+        enabled: true,
+    })
+    .unwrap();
+    let through = |id| RoutingPolicy {
+        legs: vec![RouteLeg {
+            egress_id: SYSTEM_EGRESS_ID,
+            weight: 100,
+            path: LegPath::Ladder {
+                rungs: vec![Rung::Proxy { id }],
+                direct_fallback: false,
+            },
+        }],
+        ..Default::default()
+    };
+    db.save_proxy_routing_policy(Consumer::Outbound, &through(5))
+        .unwrap();
+    db.remove_proxy_profile(5, ProxyRemoval::Replaced(2))
+        .unwrap();
+    assert_eq!(linked(&db), all_linked);
+    assert_eq!(
+        db.proxy_routing_policy(Consumer::Outbound).unwrap().legs,
+        through(2).legs
+    );
+    assert_eq!(db.list_proxy_pools().unwrap()[0].member_ids, [2]);
+
     // A rejected session is marked once; unlinking keeps the proxy.
     db.mark_vpn_account_needs_sign_in(account.id).unwrap();
     assert_eq!(
@@ -334,6 +379,89 @@ fn accounts_and_servers_on_sqlite() {
     run(&db, exercise);
 }
 
+// The DNS servers a proxy's last key came with are kept with its row: a
+// linked save stores them, a plain one leaves them, and unlinking clears
+// them. Text no save wrote reads as not known, and the proxy still reads.
+fn registered_dns(db: Database) {
+    let account = db
+        .insert_vpn_account(
+            BuiltinProvider::ProtonVpn,
+            "Home",
+            None,
+            Some(&tunnel()),
+            0,
+            1_000,
+        )
+        .unwrap();
+    let server = server("192.0.2.1", "S#00", "Sweden", "Stockholm");
+    let stored = |db: &Database| {
+        let [profile] = db.list_proxy_profiles().unwrap().try_into().unwrap();
+        profile.registered_dns_servers
+    };
+    let mut profile = proxy_from_server(1, "one".into(), &server, &tunnel(), &DEFAULTS);
+    for known in [
+        None,
+        Some(vec![]),
+        Some(vec![
+            "10.0.0.243".parse().unwrap(),
+            "fd00::1".parse().unwrap(),
+        ]),
+    ] {
+        profile.registered_dns_servers.clone_from(&known);
+        db.save_vpn_proxy_profiles(account.id, vec![(profile.clone(), server.endpoint())])
+            .unwrap();
+        assert_eq!(stored(&db), known);
+        profile.revision += 1;
+    }
+    let known = profile.registered_dns_servers.take();
+    db.save_proxy_profile(&profile).unwrap();
+    assert_eq!(stored(&db), known);
+
+    let write = |text: String| {
+        let store = db.datastore();
+        db.run_sql_blocking(async move {
+            SqlRuntime::execute(
+                store.write_exec(),
+                "UPDATE proxy_profiles SET registered_dns_servers = {}",
+                &[SqlArg::Text(text)],
+            )
+            .await
+        })
+        .unwrap();
+    };
+    for unreadable in [
+        "garbage".to_owned(),
+        "10.0.0.243,".to_owned(),
+        "10.0.0.243,resolver.invalid".to_owned(),
+        ["10.0.0.243"; crate::proxies::MAX_DNS_SERVERS + 1].join(","),
+    ] {
+        write(unreadable.clone());
+        assert_eq!(stored(&db), None, "{unreadable}");
+    }
+    write("10.0.0.243".into());
+    assert!(stored(&db).is_some());
+    db.delete_vpn_account(account.id).unwrap();
+    assert_eq!(stored(&db), None);
+}
+
+#[test]
+fn registered_dns_on_sqlite() {
+    let db = sqlite();
+    run(&db, registered_dns);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn registered_dns_on_postgres() {
+    let Some((db, admin, schema)) = postgres("registered_dns").await else {
+        eprintln!("skipping; WEAVER_TEST_POSTGRES_URL is not set");
+        return;
+    };
+    tokio::task::spawn_blocking(move || registered_dns(db))
+        .await
+        .unwrap();
+    drop_schema(admin, schema).await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn accounts_and_servers_on_postgres() {
     let Some((db, admin, schema)) = postgres("store").await else {
@@ -353,7 +481,14 @@ fn a_long_list_is_written_in_chunks() {
     let db = sqlite();
     run(&db, |db| {
         let account = db
-            .insert_vpn_account(BuiltinProvider::Mullvad, "Many", None, &tunnel(), 0, 1)
+            .insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                "Many",
+                None,
+                Some(&tunnel()),
+                0,
+                1,
+            )
             .unwrap();
         let list: Vec<ProviderServer> = (0..5_000u32)
             .map(|n| {
@@ -409,7 +544,7 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
                 BuiltinProvider::ProtonVpn,
                 "Home",
                 session.as_ref(),
-                &tunnel(),
+                Some(&tunnel()),
                 0,
                 1,
             )
@@ -431,10 +566,24 @@ fn an_account_of_an_unknown_provider_is_refused() {
     let db = sqlite();
     run(&db, |db| {
         let known = db
-            .insert_vpn_account(BuiltinProvider::Mullvad, "known", None, &tunnel(), 0, 1)
+            .insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                "known",
+                None,
+                Some(&tunnel()),
+                0,
+                1,
+            )
             .unwrap();
         let other = db
-            .insert_vpn_account(BuiltinProvider::Mullvad, "other", None, &tunnel(), 0, 1)
+            .insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                "other",
+                None,
+                Some(&tunnel()),
+                0,
+                1,
+            )
             .unwrap();
         let store = db.datastore();
         let id = i64::from(other.id);
@@ -470,14 +619,20 @@ fn the_account_limit_holds() {
                 BuiltinProvider::Mullvad,
                 &format!("A{n}"),
                 None,
-                &tunnel(),
+                Some(&tunnel()),
                 0,
                 1,
             )
             .unwrap();
         }
-        let refused =
-            db.insert_vpn_account(BuiltinProvider::Mullvad, "one more", None, &tunnel(), 0, 1);
+        let refused = db.insert_vpn_account(
+            BuiltinProvider::Mullvad,
+            "one more",
+            None,
+            Some(&tunnel()),
+            0,
+            1,
+        );
         assert!(refused.is_err());
         assert_eq!(db.list_vpn_accounts().unwrap().len(), MAX_VPN_ACCOUNTS);
     });
