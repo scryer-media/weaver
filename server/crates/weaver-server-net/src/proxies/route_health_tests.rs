@@ -50,7 +50,7 @@ fn configured(
     egresses: &[EgressInterface],
     profiles: &[ProxyProfile],
 ) -> (Arc<RouteHealth>, mpsc::UnboundedReceiver<RouteEvent>) {
-    let (health, events, _) = clocked(egresses, profiles, &[], vec![]);
+    let (health, events, _) = clocked(egresses, profiles, &[], every_path(egresses, profiles));
     (health, events)
 }
 
@@ -72,7 +72,25 @@ fn clocked(
 }
 
 fn configure(health: &RouteHealth, egresses: &[EgressInterface], profiles: &[ProxyProfile]) {
-    configure_with(health, egresses, profiles, &[], vec![]);
+    let routes = every_path(egresses, profiles);
+    configure_with(health, egresses, profiles, &[], routes);
+}
+
+// A route on each egress through each proxy alone and atop each other one.
+fn every_path(egresses: &[EgressInterface], profiles: &[ProxyProfile]) -> Vec<Route> {
+    let mut rungs = Vec::new();
+    for top in profiles {
+        rungs.push(Rung::Proxy { id: top.id });
+        for beneath in profiles.iter().filter(|beneath| beneath.id != top.id) {
+            rungs.push(Rung::Chain {
+                ids: vec![beneath.id, top.id],
+            });
+        }
+    }
+    egresses
+        .iter()
+        .map(|egress| route(egress.id, rungs.clone()))
+        .collect()
 }
 
 fn configure_with(
@@ -947,11 +965,79 @@ fn an_unanswered_key_is_told_when_the_path_that_worked_fails() {
     let chained = health.watcher(1, &[5], 4, 1);
     chained.working();
     alone.failing(&no_handshake());
-    assert!(woken());
+    assert!(!woken());
     assert!(health.proxies_failing().is_empty());
     chained.failing(&ProxyFault::NameNotResolved);
     assert!(woken());
     assert!(health.proxies_failing().contains_key(&4));
     chained.failing(&ProxyFault::NameNotResolved);
     assert!(!woken());
+}
+
+// What worked on a path that cannot be dialled now says nothing of the key:
+// not on an egress that is down, and not above a hop that fails.
+#[test]
+fn a_path_that_cannot_be_dialled_hides_no_failing_proxy() {
+    let egresses = [interface(1), interface(2)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    health.watcher(1, &[], 4, 1).working();
+    health.watcher(2, &[], 4, 1).failing(&no_handshake());
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+    health.egress(1, &down(LegDown::InterfaceDown));
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    health.egress(1, &EgressHealth::Up);
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+
+    let carrier = health.watcher(1, &[], 5, 1);
+    health.watcher(1, &[5], 4, 1).working();
+    health.watcher(1, &[], 4, 1).failing(&no_handshake());
+    assert!(!woken());
+    carrier.failing(&ProxyFault::ConnectionRefused);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    carrier.working();
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+}
+
+// A route moved to another egress takes what its proxy said on the first
+// with it. A late word from a session still up there hides nothing.
+#[test]
+fn a_path_no_route_uses_hides_no_failing_proxy() {
+    let egresses = [interface(1), interface(2)];
+    let profiles = [wireguard(4, 1)];
+    let through = |egress| route(egress, vec![Rung::Proxy { id: 4 }]);
+    let routes = vec![through(1), through(2)];
+    let (health, _events, _) = clocked(&egresses, &profiles, &[], routes);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let left = health.watcher(1, &[], 4, 1);
+    left.working();
+    health.watcher(2, &[], 4, 1).failing(&no_handshake());
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+
+    configure_with(&health, &egresses, &profiles, &[], vec![through(2)]);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    left.working();
+    assert!(!woken());
+    assert!(health.proxies_failing().contains_key(&4));
+
+    // A route back through the first finds nothing said there before it
+    // left.
+    configure_with(&health, &egresses, &profiles, &[], vec![through(2)]);
+    configure_with(
+        &health,
+        &egresses,
+        &profiles,
+        &[],
+        vec![through(1), through(2)],
+    );
+    assert!(health.proxies_failing().contains_key(&4));
 }
