@@ -284,20 +284,26 @@ async fn a_refused_sign_in_says_what_was_refused() {
     );
 }
 
+fn replaced(renewal: Renewal) -> SessionBlob {
+    match renewal {
+        Renewal::Replaced(session) => session,
+        other => panic!("not replaced: {other:?}"),
+    }
+}
+
 #[tokio::test]
 async fn tokens_with_time_left_are_kept_and_others_replaced() {
     let none = MockHttp::default();
-    assert_eq!(pia().renew_session(&none, &session(60, 60)).await, Ok(None));
+    assert_eq!(
+        pia().renew_session(&none, &session(60, 60)).await,
+        Renewal::Serves
+    );
     assert!(none.seen().is_empty());
 
     let http = MockHttp::default()
         .on(REFRESH, |_| answer(200, api_answer("api-new")))
         .on(VPN_TOKEN, |_| answer(200, vpn_answer("new")));
-    let renewed = pia()
-        .renew_session(&http, &session(5, 5))
-        .await
-        .unwrap()
-        .expect("a renewed session");
+    let renewed = replaced(pia().renew_session(&http, &session(5, 5)).await);
     assert_eq!(
         tokens(&renewed),
         ("api-new".into(), "vpn_token_new:secret".into())
@@ -317,17 +323,20 @@ async fn a_session_is_renewed_as_its_tokens_run_out() {
     let session = session(60, 60);
     let silent = MockHttp::default();
     clock.advance(Duration::from_secs(39 * 24 * 60 * 60));
-    assert_eq!(pia.renew_session(&silent, &session).await, Ok(None));
+    assert_eq!(pia.renew_session(&silent, &session).await, Renewal::Serves);
     assert!(silent.seen().is_empty());
 
     // Under three weeks left: PIA is asked, and the tokens still serve.
     clock.advance(Duration::from_secs(1));
-    assert_eq!(pia.renew_session(&silent, &session).await, Ok(None));
+    assert_eq!(pia.renew_session(&silent, &session).await, Renewal::Serves);
     assert_eq!(silent.seen().len(), 1);
 
     // Run out: they serve no more.
     clock.advance(Duration::from_secs(21 * 24 * 60 * 60));
-    assert!(pia.renew_session(&silent, &session).await.is_err());
+    assert!(matches!(
+        pia.renew_session(&silent, &session).await,
+        Renewal::Refused { replaced: None, .. }
+    ));
 }
 
 // The servers read with the list serve registrations for ten minutes, and
@@ -364,39 +373,50 @@ async fn a_list_read_a_while_ago_is_read_again_for_a_registration() {
 #[tokio::test]
 async fn a_renewal_that_fails_keeps_what_still_serves() {
     let rejecting = MockHttp::default().on(REFRESH, |_| answer(401, ""));
+    let rejected = Renewal::Refused {
+        replaced: None,
+        refusal: VpnProviderRefusal::SessionRejected,
+    };
     assert_eq!(
         pia().renew_session(&rejecting, &session(5, 60)).await,
-        Err(VpnProviderRefusal::SessionRejected)
+        rejected
     );
     let other = SessionBlob {
         format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({}),
     };
-    assert_eq!(
-        pia().renew_session(&rejecting, &other).await,
-        Err(VpnProviderRefusal::SessionRejected)
-    );
+    assert_eq!(pia().renew_session(&rejecting, &other).await, rejected);
 
     // PIA is unreachable: tokens with time left serve, spent ones do not.
     let silent = MockHttp::default();
-    assert_eq!(pia().renew_session(&silent, &session(5, 5)).await, Ok(None));
-    assert!(
-        pia()
-            .renew_session(&silent, &session(-1, -1))
-            .await
-            .is_err()
+    assert_eq!(
+        pia().renew_session(&silent, &session(5, 5)).await,
+        Renewal::Serves
     );
+    assert!(matches!(
+        pia().renew_session(&silent, &session(-1, -1)).await,
+        Renewal::Refused { replaced: None, .. }
+    ));
 
     // The account's token was replaced and the other was not: the new one is
     // kept, since the old may be over.
     let halfway = MockHttp::default()
         .on(REFRESH, |_| answer(200, api_answer("api-new")))
         .on(VPN_TOKEN, |_| answer(503, ""));
-    let renewed = pia()
-        .renew_session(&halfway, &session(5, 5))
-        .await
-        .unwrap()
-        .expect("the new token");
+    let renewed = replaced(pia().renew_session(&halfway, &session(5, 5)).await);
+    assert_eq!(
+        tokens(&renewed),
+        ("api-new".into(), "vpn_token_old:old".into())
+    );
+
+    // So it is when the other has run out and nothing serves now.
+    let Renewal::Refused {
+        replaced: Some(renewed),
+        refusal: _,
+    } = pia().renew_session(&halfway, &session(5, -1)).await
+    else {
+        panic!("the new token, and why nothing serves");
+    };
     assert_eq!(
         tokens(&renewed),
         ("api-new".into(), "vpn_token_old:old".into())

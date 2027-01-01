@@ -132,6 +132,21 @@ pub enum SignInOutcome {
     },
 }
 
+// What came of asking for the session to use next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Renewal {
+    // The session serves as it is.
+    Serves,
+    // This one takes its place.
+    Replaced(SessionBlob),
+    // None serves now. What was replaced before the refusal is kept all the
+    // same: the provider may have ended what it took the place of.
+    Refused {
+        replaced: Option<SessionBlob>,
+        refusal: VpnProviderRefusal,
+    },
+}
+
 // A key to register for one proxy: where in the account's list, and what the
 // proxy dials now, when it exists already.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -154,15 +169,10 @@ pub trait VpnProvider: Send + Sync {
         Err(VpnProviderRefusal::SignInNotSupported)
     }
 
-    // The session to use in place of `session`, for a provider that replaces
-    // one before it runs out; none while `session` serves. One the provider
-    // no longer takes is `SessionRejected`.
-    async fn renew_session(
-        &self,
-        _http: &dyn ProviderHttp,
-        _session: &SessionBlob,
-    ) -> Result<Option<SessionBlob>, VpnProviderRefusal> {
-        Ok(None)
+    // Renews `session`, for a provider that replaces one before it runs out.
+    // One the provider no longer takes is refused as `SessionRejected`.
+    async fn renew_session(&self, _http: &dyn ProviderHttp, _session: &SessionBlob) -> Renewal {
+        Renewal::Serves
     }
 
     // Registers a new key for each request, for a provider whose descriptor

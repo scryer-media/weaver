@@ -758,7 +758,7 @@ fn region(id: &str) -> ProviderServer {
 struct Registering {
     regions: Mutex<Vec<ProviderServer>>,
     // What the next session is, once, when one is due.
-    renewal: Mutex<Option<Result<SessionBlob, VpnProviderRefusal>>>,
+    renewal: Mutex<Option<Renewal>>,
     // Regions whose servers are down.
     down: Mutex<HashSet<String>>,
     rejecting: std::sync::atomic::AtomicBool,
@@ -791,12 +791,9 @@ impl VpnProvider for Registering {
         self.rejecting.store(false, Ordering::SeqCst);
         Ok(SignInOutcome::Session(token("signed-in")))
     }
-    async fn renew_session(
-        &self,
-        _http: &dyn ProviderHttp,
-        _session: &SessionBlob,
-    ) -> Result<Option<SessionBlob>, VpnProviderRefusal> {
-        self.renewal.lock().unwrap().take().transpose()
+    async fn renew_session(&self, _http: &dyn ProviderHttp, _session: &SessionBlob) -> Renewal {
+        let renewal = self.renewal.lock().unwrap().take();
+        renewal.unwrap_or(Renewal::Serves)
     }
     async fn fetch_servers(
         &self,
@@ -1069,7 +1066,7 @@ async fn a_refresh_that_cannot_renew_a_key_saves_the_rest_and_says_so() {
 async fn a_renewed_session_is_kept_and_a_rejected_one_needs_signing_in() {
     let r = registered().await;
     let made = r.create(&["se"]).await.unwrap();
-    *r.provider.renewal.lock().unwrap() = Some(Ok(token("renewed")));
+    *r.provider.renewal.lock().unwrap() = Some(Renewal::Replaced(token("renewed")));
     r.service.refresh(r.account.id).await.unwrap();
     // Kept: the refresh after it uses it too.
     r.service.refresh(r.account.id).await.unwrap();
@@ -1106,6 +1103,37 @@ async fn a_renewed_session_is_kept_and_a_rejected_one_needs_signing_in() {
     assert_ne!(after[0].secrets, before[0].secrets);
 }
 
+// A renewal that replaced part of the session and was then refused: the
+// refusal is told, and what was replaced is kept for the next try.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_renewal_keeps_what_was_replaced() {
+    let r = registered().await;
+    let id = r.account.id;
+    for (refusal, code_told, state) in [
+        (
+            VpnProviderRefusal::TimedOut {
+                host: "192.0.2.200".into(),
+            },
+            "VPN_PROVIDER_TIMED_OUT",
+            VpnAccountState::Linked,
+        ),
+        (
+            VpnProviderRefusal::SessionRejected,
+            "VPN_SESSION_REJECTED",
+            VpnAccountState::NeedsSignIn,
+        ),
+    ] {
+        *r.provider.renewal.lock().unwrap() = Some(Renewal::Refused {
+            replaced: Some(token(code_told)),
+            refusal,
+        });
+        assert_eq!(code(r.service.refresh(id).await), code_told);
+        let kept = read(&r.service, move |db| db.vpn_account_session(id).unwrap()).await;
+        assert_eq!(kept, Some(token(code_told)));
+        assert_eq!(r.state().await, state);
+    }
+}
+
 // The daily refresh reads the list and renews the session, and gives no proxy
 // a key: not one that works, and not one nothing has dialled since it was
 // made. The operator's refresh gives both a new one.
@@ -1115,7 +1143,7 @@ async fn the_daily_refresh_registers_no_key() {
     let made = r.create(&["se", "uk"]).await.unwrap();
     r.hop(made[0].id).await.working();
     let asked = r.asked();
-    *r.provider.renewal.lock().unwrap() = Some(Ok(token("renewed")));
+    *r.provider.renewal.lock().unwrap() = Some(Renewal::Replaced(token("renewed")));
     *r.provider.regions.lock().unwrap() = vec![region("se"), region("uk"), region("fr")];
 
     tokio::time::advance(REFRESH_INTERVAL + Duration::from_secs(1)).await;

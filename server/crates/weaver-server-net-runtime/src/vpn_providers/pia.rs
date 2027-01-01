@@ -15,7 +15,7 @@
 
 use super::{
     BuiltinProvider, PROVIDER_REQUEST_TIMEOUT, PinnedCertificate, ProviderDescriptor, ProviderHttp,
-    ProviderMethod, ProviderRequest, ProviderServer, RegisteredTunnel, ServerFilterKind,
+    ProviderMethod, ProviderRequest, ProviderServer, RegisteredTunnel, Renewal, ServerFilterKind,
     SessionBlob, SessionFormat, SignInKind, SignInOutcome, SignInRequest, TunnelRequest,
     TunnelSource, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
     country_name, decode_json, expect_ok, fetch_list, is_wireguard_key, parse_off_runtime,
@@ -290,27 +290,28 @@ impl VpnProvider for Pia {
         Ok(SignInOutcome::Session(Session { api, vpn }.blob()))
     }
 
-    async fn renew_session(
-        &self,
-        http: &dyn ProviderHttp,
-        session: &SessionBlob,
-    ) -> Result<Option<SessionBlob>, VpnProviderRefusal> {
-        let mut renewed = Session::from_blob(session).ok_or(VpnProviderRefusal::SessionRejected)?;
-        match renew(http, &mut renewed, self.clock.as_ref()).await {
-            Ok(()) => {}
-            // Tokens with time left still serve; the next refresh asks again.
-            Err(refusal)
-                if refusal != VpnProviderRefusal::SessionRejected
-                    && !renewed
-                        .vpn
-                        .runs_out_within(TimeDelta::zero(), self.clock.as_ref()) =>
-            {
-                tracing::warn!(%refusal, "could not renew the PIA session yet");
-            }
-            Err(refusal) => return Err(refusal),
-        }
+    async fn renew_session(&self, http: &dyn ProviderHttp, session: &SessionBlob) -> Renewal {
+        let Some(mut renewed) = Session::from_blob(session) else {
+            return Renewal::Refused {
+                replaced: None,
+                refusal: VpnProviderRefusal::SessionRejected,
+            };
+        };
+        let outcome = renew(http, &mut renewed, self.clock.as_ref()).await;
+        let spent = renewed
+            .vpn
+            .runs_out_within(TimeDelta::zero(), self.clock.as_ref());
         let renewed = renewed.blob();
-        Ok((renewed != *session).then_some(renewed))
+        let replaced = (renewed != *session).then_some(renewed);
+        match outcome {
+            Err(refusal) if spent || refusal == VpnProviderRefusal::SessionRejected => {
+                return Renewal::Refused { replaced, refusal };
+            }
+            // Tokens with time left still serve; the next refresh asks again.
+            Err(refusal) => tracing::warn!(%refusal, "could not renew the PIA session yet"),
+            Ok(()) => {}
+        }
+        replaced.map_or(Renewal::Serves, Renewal::Replaced)
     }
 
     async fn fetch_servers(

@@ -481,18 +481,21 @@ impl VpnAccountsService {
                     .await),
             };
         };
-        match provider
+        let (replaced, refusal) = match provider
             .renew_session(self.inner.http.as_ref(), &session)
             .await
         {
-            Ok(None) => Ok(Some(session)),
-            Ok(Some(renewed)) => {
-                let db = self.inner.db.clone();
-                let stored = renewed.clone();
-                blocking(move || db.update_vpn_account_session(account_id, &stored)).await?;
-                Ok(Some(renewed))
-            }
-            Err(refusal) => Err(self.failed(account_id, refusal).await),
+            Renewal::Serves => (None, None),
+            Renewal::Replaced(renewed) => (Some(renewed), None),
+            Renewal::Refused { replaced, refusal } => (replaced, Some(refusal)),
+        };
+        if let Some(renewed) = replaced.clone() {
+            let db = self.inner.db.clone();
+            blocking(move || db.update_vpn_account_session(account_id, &renewed)).await?;
+        }
+        match refusal {
+            Some(refusal) => Err(self.failed(account_id, refusal).await),
+            None => Ok(Some(replaced.unwrap_or(session))),
         }
     }
 
