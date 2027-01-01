@@ -21,7 +21,7 @@ use weaver_server_core::auth::oidc_sign_in::{
     ProviderConnector, ProviderDraft, ProviderRefusal, ProviderStep, Started, failed_step,
 };
 use weaver_server_core::auth::repository::{AuthRepositoryQueries, BrowserSession};
-use weaver_server_core::auth::{OidcProviderQueries, SignInMethod, hash_api_key};
+use weaver_server_core::auth::{OidcProviderQueries, SignInMethod, SignInProof, hash_api_key};
 use weaver_server_core::persistence::encryption::EncryptionKey;
 use weaver_server_oidc::{OidcError, OidcHttp, OsRandom, Reason, Secret, TransportError};
 
@@ -35,7 +35,11 @@ fn provider(subject: &str) -> SignInMethod {
 
 fn signed_in(subject: &str) -> Completed {
     Completed::SignedIn {
-        subject: subject.into(),
+        proof: SignInProof::Oidc {
+            issuer: "https://idp.example.test/app/".into(),
+            client_id: CLIENT_ID.into(),
+            subject: subject.into(),
+        },
     }
 }
 

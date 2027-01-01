@@ -15,15 +15,15 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use weaver_server_core::auth::passkeys::PublicKeyCredential;
 use weaver_server_core::auth::{
-    CachedLoginAuth, PasskeyError, PasskeyRefusal, Passkeys, SignInMethod,
+    CachedLoginAuth, PasskeyError, PasskeyRefusal, Passkeys, SignInProof,
 };
 use weaver_server_core::security::RuntimeSecurityConfig;
 
 use super::RequestAuthContext;
 use super::assets::BaseUrl;
 use super::auth::{
-    LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, login_client_id,
-    open_browser_session, signed_in_answer,
+    LoginRateLimiter, NewSession, NotOpened, browser_cookie_secure, canonical_browser_origin,
+    login_client_id, open_browser_session, signed_in_answer,
 };
 use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
@@ -238,12 +238,12 @@ pub(super) async fn finish_handler(
                     client_ip: security.resolve_client_ip(Some(peer), &headers),
                     secure,
                     remembered,
-                    sign_in: SignInMethod::Passkey,
+                    proof: SignInProof::Passkey,
                 },
             )
             .await
             .map_or_else(
-                || Refusal::Failed.answer(),
+                |(NotOpened::Changed | NotOpened::Failed)| Refusal::Failed.answer(),
                 |opened| signed_in_answer(opened, remembered),
             )
         }

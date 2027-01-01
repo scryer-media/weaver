@@ -140,6 +140,74 @@ impl SignInMethod {
     }
 }
 
+// What a person was signed in against. A session opens only while it stands:
+// the check itself takes time, and what it was made against may change in it.
+#[derive(Clone, PartialEq, Eq)]
+pub enum SignInProof {
+    // The password that `password_hash` was made of.
+    Password {
+        password_hash: String,
+    },
+    Passkey,
+    // The word of the provider at `issuer`, for the client `client_id`.
+    Oidc {
+        issuer: String,
+        client_id: String,
+        subject: String,
+    },
+}
+
+// Never the hash.
+impl std::fmt::Debug for SignInProof {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_tuple("SignInProof").field(&self.method()).finish()
+    }
+}
+
+impl SignInProof {
+    pub fn method(&self) -> SignInMethod {
+        match self {
+            Self::Password { .. } => SignInMethod::Password,
+            Self::Passkey => SignInMethod::Passkey,
+            Self::Oidc { subject, .. } => SignInMethod::Oidc {
+                subject: subject.clone(),
+            },
+        }
+    }
+
+    // Whether what was checked is what is stored now. The row is written as it
+    // stands, so a change of it waits for the session this transaction opens,
+    // and then ends it.
+    async fn stands(&self, tx: &mut SqlTx<'_>) -> Result<bool, StateError> {
+        let held = match self {
+            Self::Password { password_hash } => {
+                tx.execute(
+                    "UPDATE auth_credentials SET password_hash = password_hash
+                     WHERE id = 1 AND password_hash = {}",
+                    &[SqlArg::Text(password_hash.clone())],
+                )
+                .await?
+            }
+            Self::Passkey => return Ok(true),
+            Self::Oidc {
+                issuer, client_id, ..
+            } => {
+                tx.execute(
+                    "UPDATE oidc_provider SET enabled = enabled
+                     WHERE id = 1 AND enabled = {} AND issuer = {} AND client_id = {}",
+                    &[
+                        SqlArg::Bool(true),
+                        SqlArg::Text(issuer.clone()),
+                        SqlArg::Text(client_id.clone()),
+                    ],
+                )
+                .await?
+            }
+        };
+        Ok(held > 0)
+    }
+}
+
 const PASSWORD_SIGN_IN: &str = "password";
 pub(super) const OIDC_SIGN_IN: &str = "oidc";
 const DEVICE_SIGN_IN: &str = "device";
@@ -179,6 +247,13 @@ pub trait AuthRepositoryQueries {
     ) -> Result<(), StateError>;
     fn clear_auth_credentials(&self) -> Result<(), StateError>;
     fn create_browser_session(&self, session: &BrowserSession) -> Result<(), StateError>;
+    // Stores `session` if what its sign-in was checked against still stands.
+    // False when it does not, with nothing stored.
+    fn create_proven_browser_session(
+        &self,
+        session: &BrowserSession,
+        proof: &SignInProof,
+    ) -> Result<bool, StateError>;
     fn get_active_browser_session(
         &self,
         token_hash: &str,
@@ -499,6 +574,29 @@ impl AuthRepositoryQueries for Database {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateBrowserSession, |tx| {
                 let session = session.clone();
                 Box::pin(insert_browser_session(tx, session))
+            })
+            .await
+        })
+    }
+
+    fn create_proven_browser_session(
+        &self,
+        session: &BrowserSession,
+        proof: &SignInProof,
+    ) -> Result<bool, StateError> {
+        let datastore = self.datastore();
+        let session = session.clone();
+        let proof = proof.clone();
+        self.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateBrowserSession, |tx| {
+                let (session, proof) = (session.clone(), proof.clone());
+                Box::pin(async move {
+                    if !proof.stands(tx).await? {
+                        return Ok(false);
+                    }
+                    insert_browser_session(tx, session).await?;
+                    Ok(true)
+                })
             })
             .await
         })
