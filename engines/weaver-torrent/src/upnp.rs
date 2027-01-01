@@ -204,13 +204,31 @@ async fn read_body(mut response: reqwest::Response) -> anyhow::Result<String> {
     Ok(String::from_utf8_lossy_owned(body))
 }
 
-pub fn make_ssdp_search_request(kind: &str) -> String {
+/// An action asked of a gateway's port-mapping service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoapAction {
+    ExternalAddress,
+    AddMapping,
+    DeleteMapping,
+}
+
+impl std::fmt::Display for SoapAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ExternalAddress => "GetExternalIPAddress",
+            Self::AddMapping => "AddPortMapping",
+            Self::DeleteMapping => "DeletePortMapping",
+        })
+    }
+}
+
+pub fn make_ssdp_search_request() -> String {
     format!(
         "M-SEARCH * HTTP/1.1\r\n\
             Host: 239.255.255.250:1900\r\n\
             Man: \"ssdp:discover\"\r\n\
             MX: 3\r\n\
-            ST: {kind}\r\n\
+            ST: {SSDP_SEARCH_ROOT_ST}\r\n\
             \r\n"
     )
 }
@@ -453,7 +471,7 @@ pub(crate) fn host_ssdp_socket(from: Ipv4Addr) -> std::io::Result<tokio::net::Ud
     tokio::net::UdpSocket::from_std(socket.into())
 }
 
-/// Search for devices of `kind` over `socket`, bound on the interface to
+/// Search for root devices over `socket`, bound on the interface to
 /// search, for `timeout`, sending each that answers to `tx`; returns how
 /// many answered.
 // How much of an SSDP answer that does not parse a log line carries.
@@ -461,11 +479,10 @@ const SSDP_RESPONSE_LOG_BYTES: usize = 256;
 
 pub(crate) async fn discover_once(
     tx: &UnboundedSender<Discovered>,
-    kind: &str,
     timeout: Duration,
     socket: &dyn DatagramSocket,
 ) -> anyhow::Result<usize> {
-    let message = make_ssdp_search_request(kind);
+    let message = make_ssdp_search_request();
     socket
         .send_to(message.as_bytes(), SSDP_MULTICAST_IP)
         .await
@@ -788,13 +805,7 @@ impl UpnpPortForwarder {
             .ssdp_socket(from)
             .await
             .with_context(|| format!("error binding the SSDP socket to {from}"))?;
-        discover_once(
-            tx,
-            SSDP_SEARCH_ROOT_ST,
-            self.opts.discover_timeout,
-            socket.as_ref(),
-        )
-        .await
+        discover_once(tx, self.opts.discover_timeout, socket.as_ref()).await
     }
 
     fn report(
@@ -819,7 +830,7 @@ impl UpnpPortForwarder {
     async fn soap(
         &self,
         gateway: &Gateway,
-        action: &str,
+        action: SoapAction,
         arguments: &str,
     ) -> anyhow::Result<(StatusCode, String)> {
         let namespace = &gateway.service_type;
@@ -844,7 +855,7 @@ impl UpnpPortForwarder {
         let text = read_body(response)
             .await
             .with_context(|| format!("error reading the {action} response"))?;
-        trace!(%status, text, action, "SOAP response");
+        trace!(%status, text, %action, "SOAP response");
         Ok((status, text))
     }
 
@@ -900,7 +911,7 @@ impl UpnpPortForwarder {
             external_ip: None,
         };
         // A gateway that does not say its address still maps ports.
-        match self.soap(&gateway, "GetExternalIPAddress", "").await {
+        match self.soap(&gateway, SoapAction::ExternalAddress, "").await {
             Ok((status, body)) if status.is_success() => {
                 gateway.external_ip =
                     xml_element_text(&body, "NewExternalIPAddress").and_then(|ip| ip.parse().ok());
@@ -951,7 +962,8 @@ impl UpnpPortForwarder {
                 self.opts.description,
                 lease.as_secs(),
             );
-            let (status, body) = match self.soap(gateway, "AddPortMapping", &arguments).await {
+            let (status, body) = match self.soap(gateway, SoapAction::AddMapping, &arguments).await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     let unmapped = Unmapped::Gateway(Arc::new(e));
@@ -1035,7 +1047,10 @@ impl UpnpPortForwarder {
                 external_port,
                 mapping.request.protocol.upnp_name(),
             );
-            let error = match self.soap(gateway, "DeletePortMapping", &arguments).await {
+            let error = match self
+                .soap(gateway, SoapAction::DeleteMapping, &arguments)
+                .await
+            {
                 Ok((status, body)) => Refused::of(status, &body).map(Unmapped::Refused),
                 Err(e) => Some(Unmapped::Gateway(Arc::new(e))),
             };
