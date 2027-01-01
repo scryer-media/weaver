@@ -519,6 +519,12 @@ impl Files {
         self.changed.load(Ordering::Acquire)
     }
 
+    // Where the directory led when the files were last written or checked
+    // there (`SaveFolder`), as a row keeps it.
+    pub fn folder_led(&self) -> Option<String> {
+        self.at().folder.recorded().map(Location::into_text)
+    }
+
     // Each file's path under the directory now; padding has none.
     pub fn names(&self) -> Arc<Vec<Option<PathBuf>>> {
         Arc::clone(&self.at().names)

@@ -885,3 +885,41 @@ async fn a_copy_waiting_for_the_recheck_waits_through_a_start() {
     copied_after_a_recheck(&again, &rig.db, job_id, [&first, &second]).await;
     again.stop().await;
 }
+
+// Removed before the tick that records where its folder led, alone or in a
+// batch, its history entry has it all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_torrent_removed_before_its_folder_is_recorded_leaves_it_in_history() {
+    let rig = rig(set_clock());
+    rig.service.open().await.unwrap();
+    let mut jobs = Vec::new();
+    for (name, seed) in [("one", 1), ("two", 2), ("three", 3)] {
+        jobs.push(with_every_piece_of(&rig, name, seed).await.0);
+    }
+    for job_id in &jobs {
+        assert_eq!(leads(&rig.db, *job_id), None);
+    }
+    rig.service.remove(jobs[0], false).await.unwrap();
+    let batch = [(jobs[1], false), (jobs[2], false)];
+    for (_, removed) in rig.service.remove_many(&batch, true).await {
+        removed.unwrap();
+    }
+    let found = |at: usize, name: &str| {
+        rig.db
+            .history_file_named(jobs[at], &format!("{name}/a.bin"))
+            .unwrap()
+    };
+    for (at, name) in ["one", "two", "three"].into_iter().enumerate() {
+        assert!(found(at, name).is_some(), "{name}");
+    }
+    let files: [(&str, &[u8]); 3] = [
+        ("one/one/a.bin", &WHOLE),
+        ("two/two/a.bin", &[2; 3000]),
+        ("three/three/a.bin", &[3; 3000]),
+    ];
+    exchange(&rig.service, rig.dir.path(), &files).await;
+    for (at, name) in ["one", "two", "three"].into_iter().enumerate() {
+        assert_eq!(found(at, name), None, "{name}");
+    }
+    rig.service.stop().await;
+}

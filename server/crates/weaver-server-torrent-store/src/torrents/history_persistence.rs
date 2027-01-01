@@ -267,8 +267,9 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
                         write_histories_files_tx(tx, &lists).await?;
                         // Its torrent's file list is not read at a start:
                         // the row says nothing of which files are whole.
-                        let unlisted: Vec<(i64, Option<&CompletedList>)> =
-                            lists.iter().map(|(id, _)| (*id, None)).collect();
+                        let unlisted = EndedFiles::default();
+                        let unlisted: Vec<(i64, &EndedFiles)> =
+                            lists.iter().map(|(id, _)| (*id, &unlisted)).collect();
                         write_histories_completed_tx(tx, &unlisted).await?;
                         let ids: Vec<i64> = lists.iter().map(|(id, _)| *id).collect();
                         delete_torrents_tx(tx, &ids).await?;
@@ -531,31 +532,61 @@ pub struct CompletedList {
     pub files: Vec<String>,
 }
 
-// The completed files of each of `lists`, a job's id and its list or none,
+// What a torrent had of its files as its job went to history: those it held
+// whole, when it ended complete and its file list is known, and where its
+// save folder led, which its row may not have yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EndedFiles {
+    pub completed: Option<CompletedList>,
+    pub led: Option<String>,
+}
+
+impl From<Option<CompletedList>> for EndedFiles {
+    fn from(completed: Option<CompletedList>) -> Self {
+        Self {
+            completed,
+            led: None,
+        }
+    }
+}
+
+// The completed files of each of `lists`, a job's id and what it ended with,
 // with its history row in `tx`, in place of any list before: a job with
-// none comes to have none. A job appears once. One statement per
-// bind-sized chunk for each of the clear, the folders and the files.
+// none comes to have none. A job appears once. Where its folder led is as its
+// torrent's row has it, or as it ended with while that row has none; a
+// history row written again once both are gone keeps what it had. One
+// statement per bind-sized chunk for each of the clear, the folders and the
+// files.
 pub async fn write_histories_completed_tx(
     tx: &mut SqlTx<'_>,
-    lists: &[(i64, Option<&CompletedList>)],
+    lists: &[(i64, &EndedFiles)],
 ) -> Result<(), StateError> {
     let ids: Vec<i64> = lists.iter().map(|(job_id, _)| *job_id).collect();
     delete_by_job_tx(tx, "job_history_completed_files", &ids).await?;
-    keep_folders_tx(tx, &ids).await?;
     for chunk in lists.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
-        tx, 3,
+        tx, 5,
     )) {
         let cases = vec!["WHEN {} THEN {}"; chunk.len()].join(" ");
         let among = vec!["{}"; chunk.len()].join(", ");
-        let mut args = Vec::with_capacity(chunk.len() * 3);
-        for (job_id, list) in chunk {
+        let mut args = Vec::with_capacity(chunk.len() * 5);
+        for (job_id, ended) in chunk {
             args.push(SqlArg::I64(*job_id));
-            args.push(SqlArg::OptText(list.map(|list| list.root.clone())));
+            let root = ended.completed.as_ref().map(|list| list.root.clone());
+            args.push(SqlArg::OptText(root));
+        }
+        for (job_id, ended) in chunk {
+            args.push(SqlArg::I64(*job_id));
+            args.push(SqlArg::OptText(ended.led.clone()));
         }
         args.extend(chunk.iter().map(|(job_id, _)| SqlArg::I64(*job_id)));
         tx.execute(
             &format!(
-                "UPDATE job_history SET completed_files_root = CASE job_id {cases} END \
+                "UPDATE job_history SET completed_files_root = CASE job_id {cases} END, \
+                        completed_files_resolved = COALESCE( \
+                        (SELECT resolved_dir FROM torrents \
+                          WHERE torrents.job_id = job_history.job_id), \
+                        CASE job_id {cases} END, \
+                        completed_files_resolved) \
                   WHERE job_id IN ({among})"
             ),
             &args,
@@ -564,7 +595,7 @@ pub async fn write_histories_completed_tx(
     }
     let rows: Vec<(i64, usize, &String)> = lists
         .iter()
-        .filter_map(|(job_id, list)| Some((*job_id, (*list)?)))
+        .filter_map(|(job_id, ended)| Some((*job_id, ended.completed.as_ref()?)))
         .flat_map(|(job_id, list)| {
             list.files
                 .iter()
@@ -584,30 +615,6 @@ pub async fn write_histories_completed_tx(
         tx.execute(
             &format!(
                 "INSERT INTO job_history_completed_files (job_id, ordinal, path) VALUES {values}"
-            ),
-            &args,
-        )
-        .await?;
-    }
-    Ok(())
-}
-
-// Where the save folder of each of `ids` led, as its torrent's row has it, on
-// its history row. Written while that row is still there; a history row written
-// again once it is gone keeps what it had.
-async fn keep_folders_tx(tx: &mut SqlTx<'_>, ids: &[i64]) -> Result<(), StateError> {
-    for chunk in ids.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
-        tx, 1,
-    )) {
-        let among = vec!["{}"; chunk.len()].join(", ");
-        let args: Vec<SqlArg> = chunk.iter().copied().map(SqlArg::I64).collect();
-        tx.execute(
-            &format!(
-                "UPDATE job_history SET completed_files_resolved = COALESCE( \
-                        (SELECT resolved_dir FROM torrents \
-                          WHERE torrents.job_id = job_history.job_id), \
-                        completed_files_resolved) \
-                  WHERE job_id IN ({among})"
             ),
             &args,
         )
