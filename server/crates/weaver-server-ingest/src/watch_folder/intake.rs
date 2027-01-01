@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::borrow::Cow;
+use std::cell::Cell;
+use std::collections::BTreeMap;
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 
-use tempfile::TempDir;
 use weaver_model::files::{FileRole, archive_base_name};
 
 use weaver_server_base::security::RuntimeSecurityConfig;
+use weaver_server_disk::pipeline::extraction::safety::OutputRule;
 use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
 mod fault;
@@ -108,6 +111,45 @@ impl IntakeOutput {
         None
     }
 
+    // Reads `member`'s NZB from `reader` and keeps it, or says why not.
+    // Whether the members after it are read.
+    fn take<R: Read>(
+        &mut self,
+        member: NzbMember,
+        reader: R,
+        limit: u64,
+        expanded: &Expanded,
+    ) -> bool {
+        if self.nzbs.len() >= MAX_NZB_MEMBERS_PER_INPUT {
+            self.stop(MemberRejected::TooMany.into());
+            return false;
+        }
+        match read_nzb_member(member.codec, reader, limit, expanded) {
+            Ok(bytes) => {
+                let nzb = ExtractedNzb {
+                    filename: member.codec.nzb_name(&member.path),
+                    bytes,
+                };
+                if let Err(rejected) = self.push_nzb(nzb, limit) {
+                    self.stop(rejected.into());
+                    return false;
+                }
+            }
+            Err(error) => {
+                if let Some(rejected) = expanded.passed() {
+                    self.stop(rejected.into());
+                    return false;
+                }
+                self.refuse(PermanentFault::Member {
+                    archive: member.archive,
+                    name: member.name,
+                    error,
+                });
+            }
+        }
+        true
+    }
+
     fn push_nzb(&mut self, nzb: ExtractedNzb, per_member_limit: u64) -> Result<(), MemberRejected> {
         let len = nzb.bytes.len() as u64;
         if let Some(rejection) = self.rejection_for(len, per_member_limit) {
@@ -116,6 +158,95 @@ impl IntakeOutput {
         self.total_nzb_bytes = self.total_nzb_bytes.saturating_add(len);
         self.nzbs.push(nzb);
         Ok(())
+    }
+}
+
+// What reading one archive has decoded, held to what an archive of its size
+// may write as a job's output is (`OutputRule`).
+struct Expanded {
+    limit: u64,
+    bytes: Cell<u64>,
+}
+
+impl Expanded {
+    fn new(limit: u64) -> Self {
+        Self {
+            limit,
+            bytes: Cell::new(0),
+        }
+    }
+
+    // For an archive of `archive_bytes`.
+    fn of(archive_bytes: u64) -> Result<Self, IntakeError> {
+        let rule = OutputRule::from_env()
+            .map_err(|fault| IntakeError::Transient(TransientFault::Limits(fault)))?;
+        Ok(Self::new(rule.limit(archive_bytes).0))
+    }
+
+    // For the archive `reader` holds whole, left where it stands.
+    fn from<R: Seek>(reader: &mut R) -> Result<Self, IntakeError> {
+        let at = reader.stream_position().map_err(transient_io)?;
+        let end = reader.seek(SeekFrom::End(0)).map_err(transient_io)?;
+        reader.seek(SeekFrom::Start(at)).map_err(transient_io)?;
+        Self::of(end)
+    }
+
+    fn charge(&self, bytes: u64) {
+        self.bytes.set(self.bytes.get().saturating_add(bytes));
+    }
+
+    // The refusal, once more was decoded than the limit.
+    fn passed(&self) -> Option<MemberRejected> {
+        (self.bytes.get() > self.limit).then_some(MemberRejected::Expands { limit: self.limit })
+    }
+
+    fn meter<R: Read>(&self, reader: R) -> Metered<'_, R> {
+        Metered {
+            expanded: self,
+            reader,
+        }
+    }
+}
+
+// A reader whose bytes are charged as they are read, and which fails from
+// the first past the limit.
+struct Metered<'a, R> {
+    expanded: &'a Expanded,
+    reader: R,
+}
+
+impl<R: Read> Read for Metered<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let refused = || match self.expanded.passed() {
+            Some(rejected) => Err(io::Error::new(io::ErrorKind::InvalidData, rejected)),
+            None => Ok(()),
+        };
+        refused()?;
+        let read = self.reader.read(buf)?;
+        self.expanded.charge(read as u64);
+        refused()?;
+        Ok(read)
+    }
+}
+
+// An archive member that is an NZB.
+struct NzbMember {
+    archive: ArchiveKind,
+    name: String,
+    path: PathBuf,
+    codec: NzbMemberCodec,
+}
+
+impl NzbMember {
+    // The member `name` names, if it is an NZB.
+    fn named(archive: ArchiveKind, name: String) -> Result<Option<Self>, UnsafePath> {
+        let path = validate_archive_entry_path(&name, archive)?;
+        Ok(nzb_member_codec(&path).map(|codec| Self {
+            archive,
+            name,
+            path,
+            codec,
+        }))
     }
 }
 
@@ -194,26 +325,37 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
     }
 
     match FileRole::from_filename(name) {
-        FileRole::ZipArchive => extract_zip_nzbs(path, limit),
-        FileRole::TarArchive => extract_tar_nzbs(open_input(path)?, limit),
+        FileRole::ZipArchive => {
+            let mut file = open_input(path)?;
+            let expanded = Expanded::from(&mut file)?;
+            extract_zip_nzbs(file, limit, &expanded)
+        }
+        FileRole::TarArchive => {
+            let mut file = open_input(path)?;
+            let expanded = Expanded::from(&mut file)?;
+            extract_tar_nzbs(file, limit, &expanded)
+        }
         FileRole::TarGzArchive => {
-            let file = open_input(path)?;
+            let mut file = open_input(path)?;
+            let expanded = Expanded::from(&mut file)?;
             let reader = flate2::read::GzDecoder::new(file);
-            extract_tar_nzbs(reader, limit)
+            extract_tar_nzbs(reader, limit, &expanded)
         }
         FileRole::TarBz2Archive => {
-            let file = open_input(path)?;
+            let mut file = open_input(path)?;
+            let expanded = Expanded::from(&mut file)?;
             let reader = bzip2::read::BzDecoder::new(file);
-            extract_tar_nzbs(reader, limit)
+            extract_tar_nzbs(reader, limit, &expanded)
         }
         FileRole::TarXzArchive => {
-            let file = open_input(path)?;
+            let mut file = open_input(path)?;
+            let expanded = Expanded::from(&mut file)?;
             let reader = crate::ingest::xz_multistream_decoder(
                 file,
                 crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
             )
             .map_err(|error| IntakeError::Permanent(PermanentFault::Xz(error)))?;
-            extract_tar_nzbs(reader, limit)
+            extract_tar_nzbs(reader, limit, &expanded)
         }
         FileRole::GzArchive => {
             let file = open_input(path)?;
@@ -257,7 +399,9 @@ pub fn read_nzbs_from_path_with_name(path: &Path, name: &str) -> Result<IntakeOu
             IntakeOutput::one_checked(single_stream_nzb(name, &[".xz"], reader, limit)?, limit)
         }
         FileRole::SevenZipArchive | FileRole::SevenZipSplit { number: 0 } => {
-            extract_7z_nzbs(path, name, limit)
+            let mut reader = open_7z(path, name)?;
+            let expanded = Expanded::from(&mut reader)?;
+            extract_7z_nzbs(reader, limit, &expanded)
         }
         FileRole::RarVolume { volume_number: 0 } => extract_rar_nzbs(path, name, limit),
         FileRole::SplitFile { number: 0 } => extract_split_nzb(path, name, limit),
@@ -290,23 +434,28 @@ pub fn is_nzb_archive_name(name: &str) -> bool {
 /// [`is_nzb_archive_name`] accepts are read.
 pub fn read_nzbs_from_archive<R: Read + Seek + Send + 'static>(
     name: &str,
-    reader: R,
+    mut reader: R,
 ) -> Result<IntakeOutput, IntakeError> {
     let limit = RuntimeSecurityConfig::from_env_or_default_for_tests().nzb_decompressed_limit_bytes;
+    let expanded = &Expanded::from(&mut reader)?;
     match FileRole::from_filename(name) {
-        FileRole::ZipArchive => extract_zip_nzbs_from(reader, limit),
-        FileRole::TarArchive => extract_tar_nzbs(reader, limit),
-        FileRole::TarGzArchive => extract_tar_nzbs(flate2::read::GzDecoder::new(reader), limit),
-        FileRole::TarBz2Archive => extract_tar_nzbs(bzip2::read::BzDecoder::new(reader), limit),
+        FileRole::ZipArchive => extract_zip_nzbs(reader, limit, expanded),
+        FileRole::TarArchive => extract_tar_nzbs(reader, limit, expanded),
+        FileRole::TarGzArchive => {
+            extract_tar_nzbs(flate2::read::GzDecoder::new(reader), limit, expanded)
+        }
+        FileRole::TarBz2Archive => {
+            extract_tar_nzbs(bzip2::read::BzDecoder::new(reader), limit, expanded)
+        }
         FileRole::TarXzArchive => {
             let reader = crate::ingest::xz_multistream_decoder(
                 reader,
                 crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
             )
             .map_err(|error| IntakeError::Permanent(PermanentFault::Xz(error)))?;
-            extract_tar_nzbs(reader, limit)
+            extract_tar_nzbs(reader, limit, expanded)
         }
-        FileRole::SevenZipArchive => extract_7z_nzbs_from(Box::new(reader), limit),
+        FileRole::SevenZipArchive => extract_7z_nzbs(reader, limit, expanded),
         _ => Err(IntakeError::Permanent(PermanentFault::UnsupportedArchive(
             name.to_string(),
         ))),
@@ -383,13 +532,10 @@ fn single_stream_nzb<R: Read>(
     Ok(ExtractedNzb { filename, bytes })
 }
 
-fn extract_zip_nzbs(path: &Path, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    extract_zip_nzbs_from(open_input(path)?, limit)
-}
-
-fn extract_zip_nzbs_from<R: Read + Seek>(
+fn extract_zip_nzbs<R: Read + Seek>(
     reader: R,
     limit: u64,
+    expanded: &Expanded,
 ) -> Result<IntakeOutput, IntakeError> {
     let mut archive = zip::ZipArchive::new(reader)
         .map_err(|error| IntakeError::Permanent(PermanentFault::Zip(error)))?;
@@ -401,7 +547,7 @@ fn extract_zip_nzbs_from<R: Read + Seek>(
     let mut output = IntakeOutput::default();
 
     for i in 0..archive.len() {
-        let mut entry = match archive.by_index(i) {
+        let entry = match archive.by_index(i) {
             Ok(entry) => entry,
             Err(error) => {
                 output.refuse(PermanentFault::ZipEntry { entry: i, error });
@@ -411,59 +557,50 @@ fn extract_zip_nzbs_from<R: Read + Seek>(
         if entry.is_dir() {
             continue;
         }
-        let entry_name = match entry.name() {
+        let name = match entry.name() {
             Ok(name) => name.into_owned(),
             Err(error) => {
                 output.refuse(PermanentFault::ZipEntryName { entry: i, error });
                 continue;
             }
         };
-        let safe_path = match validate_archive_entry_path(&entry_name, ArchiveKind::Zip) {
-            Ok(path) => path,
+        let member = match NzbMember::named(ArchiveKind::Zip, name) {
+            Ok(Some(member)) => member,
+            Ok(None) => continue,
             Err(error) => {
                 output.refuse(error.into());
                 continue;
             }
         };
-        let Some(codec) = nzb_member_codec(&safe_path) else {
-            continue;
-        };
-        match read_nzb_member(codec, &mut entry, limit) {
-            Ok(bytes) => {
-                if let Err(error) = output.push_nzb(
-                    ExtractedNzb {
-                        filename: codec.nzb_name(&safe_path),
-                        bytes,
-                    },
-                    limit,
-                ) {
-                    output.stop(error.into());
-                    break;
-                }
-            }
-            Err(error) => output.refuse(PermanentFault::Member {
-                archive: ArchiveKind::Zip,
-                name: entry_name,
-                error,
-            }),
+        if !output.take(member, expanded.meter(entry), limit, expanded) {
+            break;
         }
     }
 
     Ok(output)
 }
 
-fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    let mut archive = tar::Archive::new(reader);
+// Everything the tar is read through is metered: headers, long names and
+// the members passed over as well as those taken.
+fn extract_tar_nzbs<R: Read>(
+    reader: R,
+    limit: u64,
+    expanded: &Expanded,
+) -> Result<IntakeOutput, IntakeError> {
+    let mut archive = tar::Archive::new(expanded.meter(reader));
     let mut output = IntakeOutput::default();
 
     let tar_entries = archive
         .entries()
         .map_err(|error| IntakeError::Permanent(PermanentFault::Tar(error)))?;
     for entry in tar_entries {
-        let mut entry = match entry {
+        let entry = match entry {
             Ok(entry) => entry,
             Err(error) => {
-                output.stop(PermanentFault::TarEntry(error));
+                output.stop(match expanded.passed() {
+                    Some(rejected) => rejected.into(),
+                    None => PermanentFault::TarEntry(error),
+                });
                 break;
             }
         };
@@ -485,43 +622,24 @@ fn extract_tar_nzbs<R: Read>(reader: R, limit: u64) -> Result<IntakeOutput, Inta
             }));
             continue;
         }
-        let safe_path = match validate_archive_entry_path(&raw_name, ArchiveKind::Tar) {
-            Ok(path) => path,
+        let member = match NzbMember::named(ArchiveKind::Tar, raw_name) {
+            Ok(Some(member)) => member,
+            Ok(None) => continue,
             Err(error) => {
                 output.refuse(error.into());
                 continue;
             }
         };
-        let Some(codec) = nzb_member_codec(&safe_path) else {
-            continue;
-        };
-        match read_nzb_member(codec, &mut entry, limit) {
-            Ok(bytes) => {
-                if let Err(error) = output.push_nzb(
-                    ExtractedNzb {
-                        filename: codec.nzb_name(&safe_path),
-                        bytes,
-                    },
-                    limit,
-                ) {
-                    output.stop(error.into());
-                    break;
-                }
-            }
-            Err(error) => output.refuse(PermanentFault::Member {
-                archive: ArchiveKind::Tar,
-                name: raw_name,
-                error,
-            }),
+        if !output.take(member, entry, limit, expanded) {
+            break;
         }
     }
 
     Ok(output)
 }
 
-fn extract_7z_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    let role = FileRole::from_filename(name);
-    let reader: Box<dyn ReadSeek> = match role {
+fn open_7z(path: &Path, name: &str) -> Result<Box<dyn ReadSeek>, IntakeError> {
+    Ok(match FileRole::from_filename(name) {
         FileRole::SevenZipSplit { number: 0 } => {
             let parts = adjacent_archive_parts(path, name, |role| {
                 matches!(role, FileRole::SevenZipSplit { .. })
@@ -532,85 +650,16 @@ fn extract_7z_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, 
             )
         }
         _ => Box::new(open_input(path)?),
-    };
-    extract_7z_nzbs_from(reader, limit)
+    })
 }
 
-fn extract_7z_nzbs_from(
-    reader: Box<dyn ReadSeek>,
+fn extract_7z_nzbs<R: Read + Seek>(
+    reader: R,
     limit: u64,
+    expanded: &Expanded,
 ) -> Result<IntakeOutput, IntakeError> {
-    let temp =
-        TempDir::new().map_err(|error| IntakeError::Transient(TransientFault::NoTempDir(error)))?;
-    let password = sevenz_turbo::Password::empty();
     let mut output = IntakeOutput::default();
-    let mut cap_reached = false;
-
-    let mut extract_fn = |entry: &sevenz_turbo::ArchiveEntry,
-                          reader: &mut dyn Read,
-                          _dest: &PathBuf|
-     -> Result<bool, sevenz_turbo::Error> {
-        // No member is taken any more: the rest of this folder is not
-        // decoded, nor is any after it.
-        if cap_reached {
-            return Ok(false);
-        }
-        // An anti-item is a deletion marker with no data; read as a member it
-        // would be an empty NZB.
-        if entry.is_directory() || entry.is_anti_item() {
-            return Ok(true);
-        }
-        let safe_path = match validate_archive_entry_path(entry.name(), ArchiveKind::SevenZip) {
-            Ok(path) => path,
-            Err(error) => {
-                output.refuse(error.into());
-                return Ok(true);
-            }
-        };
-        if let Some(codec) = nzb_member_codec(&safe_path) {
-            if output.nzbs.len() >= MAX_NZB_MEMBERS_PER_INPUT {
-                output.stop(MemberRejected::TooMany.into());
-                cap_reached = true;
-                return Ok(false);
-            }
-            match read_nzb_member(codec, reader, limit) {
-                Ok(bytes) => {
-                    if let Err(error) = output.push_nzb(
-                        ExtractedNzb {
-                            filename: codec.nzb_name(&safe_path),
-                            bytes,
-                        },
-                        limit,
-                    ) {
-                        output.stop(error.into());
-                        cap_reached = true;
-                        return Ok(false);
-                    }
-                }
-                Err(error) => output.refuse(PermanentFault::Member {
-                    archive: ArchiveKind::SevenZip,
-                    name: entry.name().to_string(),
-                    error,
-                }),
-            }
-        }
-        Ok(true)
-    };
-
-    // Bounded before anything is allocated on the header's say-so: the
-    // input came from a folder anyone with write access can drop into.
-    let limits = sevenz_turbo::ArchiveLimits {
-        memory_limit_bytes: MAX_7Z_INPUT_DECODER_BYTES,
-        max_end_header_bytes: MAX_7Z_INPUT_END_HEADER_BYTES,
-        ..sevenz_turbo::ArchiveLimits::default()
-    };
-    let destination = temp.path().to_path_buf();
-    let result = sevenz_turbo::ArchiveReader::with_limits(reader, password, limits).and_then(
-        |mut archive_reader| {
-            archive_reader.for_each_entries(|entry, reader| extract_fn(entry, reader, &destination))
-        },
-    );
-    if let Err(error) = result {
+    if let Err(error) = take_7z_nzbs(reader, limit, expanded, &mut output) {
         if output.nzbs.is_empty() {
             return Err(fault::seven_zip(error));
         }
@@ -619,8 +668,97 @@ fn extract_7z_nzbs_from(
     Ok(output)
 }
 
+// A folder that holds no NZB is not decoded, and one that does is decoded
+// no further than its last.
+fn take_7z_nzbs<R: Read + Seek>(
+    reader: R,
+    limit: u64,
+    expanded: &Expanded,
+    output: &mut IntakeOutput,
+) -> Result<(), sevenz_turbo::Error> {
+    // Bounded before anything is allocated on the header's say-so: the
+    // input came from a folder anyone with write access can drop into.
+    let limits = sevenz_turbo::ArchiveLimits {
+        memory_limit_bytes: MAX_7Z_INPUT_DECODER_BYTES,
+        max_end_header_bytes: MAX_7Z_INPUT_END_HEADER_BYTES,
+        ..sevenz_turbo::ArchiveLimits::default()
+    };
+    let mut reader =
+        sevenz_turbo::ArchiveReader::with_limits(reader, sevenz_turbo::Password::empty(), limits)?;
+
+    // The NZBs by their place in the archive: those of each folder that has
+    // any, and those of no bytes, which are in none.
+    let mut folders: BTreeMap<usize, BTreeMap<usize, NzbMember>> = BTreeMap::new();
+    let mut empty = Vec::new();
+    let archive = reader.archive();
+    for (index, entry) in archive.files.iter().enumerate() {
+        // An anti-item is a deletion marker with no data; read as a member
+        // it would be an empty NZB.
+        if entry.is_directory() || entry.is_anti_item() {
+            continue;
+        }
+        let member = match NzbMember::named(ArchiveKind::SevenZip, entry.name().to_string()) {
+            Ok(Some(member)) => member,
+            Ok(None) => continue,
+            Err(error) => {
+                output.refuse(error.into());
+                continue;
+            }
+        };
+        match archive.stream_map.file_block_index.get(index) {
+            Some(Some(folder)) => {
+                folders.entry(*folder).or_default().insert(index, member);
+            }
+            _ => empty.push(member),
+        }
+    }
+
+    for (folder, mut members) in folders {
+        let first = reader
+            .archive()
+            .stream_map
+            .block_first_file_index
+            .get(folder);
+        let mut next = *first.ok_or(sevenz_turbo::Error::Other(Cow::Borrowed(
+            "a folder the archive does not map",
+        )))?;
+        let mut goes_on = true;
+        reader
+            .block_decoder(folder)?
+            .for_each_entries(&mut |_, read| {
+                let member = members.remove(&next);
+                next += 1;
+                if let Some(member) = member {
+                    goes_on = output.take(member, expanded.meter(&mut *read), limit, expanded);
+                }
+                if !goes_on || members.is_empty() {
+                    return Ok(false);
+                }
+                // What is left of this entry is decoded to reach the next.
+                let passed_over = io::copy(&mut expanded.meter(read), &mut io::sink());
+                if let Some(rejected) = expanded.passed() {
+                    output.stop(rejected.into());
+                    goes_on = false;
+                    return Ok(false);
+                }
+                passed_over?;
+                Ok(true)
+            })?;
+        if !goes_on {
+            return Ok(());
+        }
+    }
+    for member in empty {
+        if !output.take(member, io::empty(), limit, expanded) {
+            return Ok(());
+        }
+    }
+    Ok(())
+}
+
 fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, IntakeError> {
     let first = open_input(path)?;
+    let mut archive_bytes = first.metadata().map_err(transient_io)?.len();
     let mut archive = unrar_rs::RarArchive::open(first)
         .map_err(|error| IntakeError::Permanent(PermanentFault::Rar(Box::new(error))))?;
     archive.set_limits(rar_limits(limit));
@@ -636,11 +774,13 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
             continue;
         };
         let file = open_input(&part)?;
+        archive_bytes = archive_bytes.saturating_add(file.metadata().map_err(transient_io)?.len());
         archive
             .add_volume(volume_number as usize, Box::new(file))
             .map_err(|error| IntakeError::Permanent(PermanentFault::RarVolume(Box::new(error))))?;
     }
 
+    let expanded = Expanded::of(archive_bytes)?;
     let mut output = IntakeOutput::default();
     let metadata = archive.metadata();
     for (idx, member) in metadata.members.iter().enumerate() {
@@ -673,6 +813,11 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
                     .read_to_end(&mut bytes)
                     .map_err(RarMemberFault::from)
             });
+        expanded.charge(bytes.len() as u64);
+        if let Some(rejected) = expanded.passed() {
+            output.stop(rejected.into());
+            break;
+        }
         match read {
             Ok(_) => {}
             Err(RarMemberFault::Transient(fault)) => return Err(IntakeError::Transient(fault)),
@@ -703,9 +848,13 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         let bytes = if codec == NzbMemberCodec::Plain {
             bytes
         } else {
-            match read_nzb_member(codec, bytes.as_slice(), limit) {
+            match read_nzb_member(codec, bytes.as_slice(), limit, &expanded) {
                 Ok(bytes) => bytes,
                 Err(error) => {
+                    if let Some(rejected) = expanded.passed() {
+                        output.stop(rejected.into());
+                        break;
+                    }
                     output.refuse(PermanentFault::RarMemberDecompress {
                         name: member.name.clone(),
                         error,
@@ -905,17 +1054,28 @@ fn nzb_member_codec(path: &Path) -> Option<NzbMemberCodec> {
 }
 
 /// A member's NZB bytes, decompressed as its codec says, held to `limit`
-/// decompressed bytes.
-fn read_nzb_member<R: Read>(codec: NzbMemberCodec, reader: R, limit: u64) -> io::Result<Vec<u8>> {
+/// decompressed bytes. Those are charged to `expanded`; what `reader` gives
+/// is charged by whoever meters it.
+fn read_nzb_member<R: Read>(
+    codec: NzbMemberCodec,
+    reader: R,
+    limit: u64,
+    expanded: &Expanded,
+) -> io::Result<Vec<u8>> {
     match codec {
         NzbMemberCodec::Plain => read_limited(reader, limit),
-        NzbMemberCodec::Gzip => read_limited(flate2::read::GzDecoder::new(reader), limit),
-        NzbMemberCodec::Zstd => read_limited(zstd::stream::read::Decoder::new(reader)?, limit),
+        NzbMemberCodec::Gzip => {
+            read_limited(expanded.meter(flate2::read::GzDecoder::new(reader)), limit)
+        }
+        NzbMemberCodec::Zstd => read_limited(
+            expanded.meter(zstd::stream::read::Decoder::new(reader)?),
+            limit,
+        ),
         NzbMemberCodec::Xz => read_limited(
-            crate::ingest::xz_multistream_decoder(
+            expanded.meter(crate::ingest::xz_multistream_decoder(
                 reader,
                 crate::ingest::XZ_DECODER_MEMORY_LIMIT_BYTES,
-            )?,
+            )?),
             limit,
         ),
     }
@@ -1221,12 +1381,12 @@ mod tests {
         ] {
             assert!(bytes.len() < 1024, "{codec:?}");
             assert_eq!(
-                read_nzb_member(codec, bytes.as_slice(), 4096).unwrap(),
+                read_nzb_member(codec, bytes.as_slice(), 4096, &Expanded::new(u64::MAX)).unwrap(),
                 document,
                 "{codec:?}"
             );
             assert!(
-                read_nzb_member(codec, bytes.as_slice(), 1024).is_err(),
+                read_nzb_member(codec, bytes.as_slice(), 1024, &Expanded::new(u64::MAX)).is_err(),
                 "{codec:?}"
             );
         }
@@ -1530,6 +1690,160 @@ mod tests {
     }
 
     // A 7z's index is at its end, so one still being written ends early.
+    fn refused_as_expanding(output: &IntakeOutput, limit: u64) -> bool {
+        matches!(
+            output.permanent_errors[..],
+            [PermanentFault::Rejected(MemberRejected::Expands { limit: at })] if at == limit
+        )
+    }
+
+    // What a compressed tar decodes to is held to one limit, whether it is a
+    // member passed over, the headers of many, or long names.
+    #[test]
+    fn all_a_tar_expands_to_is_held_to_one_limit() {
+        const LIMIT: u64 = 64 * 1024;
+        let add = |tar: &mut tar::Builder<Vec<u8>>, name: &str, bytes: &[u8]| {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(bytes.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, name, bytes).unwrap();
+        };
+        let build = |fill: &dyn Fn(&mut tar::Builder<Vec<u8>>)| {
+            let mut tar = tar::Builder::new(Vec::new());
+            add(&mut tar, "first.nzb", &minimal_nzb("first"));
+            fill(&mut tar);
+            add(&mut tar, "last.nzb", &minimal_nzb("last"));
+            let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+            gzip.write_all(&tar.into_inner().unwrap()).unwrap();
+            gzip.finish().unwrap()
+        };
+        let read = |bytes: &[u8]| {
+            let expanded = Expanded::new(LIMIT);
+            extract_tar_nzbs(flate2::read::GzDecoder::new(bytes), 1 << 20, &expanded).unwrap()
+        };
+
+        let whole = read(&build(&|tar| add(tar, "readme.txt", &[0; 1024])));
+        assert_eq!(whole.nzbs.len(), 2);
+        assert!(whole.permanent_errors.is_empty());
+
+        let passed_over = build(&|tar| add(tar, "filler.bin", &[0; 2 * LIMIT as usize]));
+        let headers = build(&|tar| {
+            for _ in 0..LIMIT / 512 {
+                add(tar, "empty.txt", &[]);
+            }
+        });
+        let long_names = build(&|tar| {
+            let name = format!("{}.txt", "a".repeat(2 * LIMIT as usize));
+            add(tar, &name, &[]);
+        });
+        for bytes in [passed_over, headers, long_names] {
+            let output = read(&bytes);
+            assert_eq!(output.nzbs.len(), 1, "what came before is kept");
+            assert!(
+                refused_as_expanding(&output, LIMIT),
+                "{:?}",
+                output.permanent_errors
+            );
+        }
+    }
+
+    // An NZB decoded and refused for its size costs what it decoded to, so
+    // an archive cannot have one after another decoded.
+    #[test]
+    fn refused_members_count_toward_what_an_archive_expands_to() {
+        let mut gzip = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        gzip.write_all(&[b' '; 8192]).unwrap();
+        let member = gzip.finish().unwrap();
+        let mut tar = tar::Builder::new(Vec::new());
+        for index in 0..32 {
+            let mut header = tar::Header::new_gnu();
+            header.set_size(member.len() as u64);
+            header.set_mode(0o644);
+            tar.append_data(&mut header, format!("{index}.nzb.gz"), member.as_slice())
+                .unwrap();
+        }
+        let tar = tar.into_inner().unwrap();
+        let limit = tar.len() as u64 + 3 * 8192;
+        let output = extract_tar_nzbs(tar.as_slice(), 4096, &Expanded::new(limit)).unwrap();
+        assert!(output.nzbs.is_empty());
+        let (last, refused) = output.permanent_errors.split_last().unwrap();
+        assert!(refused.len() < 32, "{}", refused.len());
+        assert!(
+            matches!(last, PermanentFault::Rejected(MemberRejected::Expands { limit: at })
+                if *at == limit),
+            "{last}"
+        );
+    }
+
+    // A solid folder of `members`, for each of `folders`.
+    fn sevenz(folders: &[&[(&str, Vec<u8>)]]) -> Vec<u8> {
+        let mut writer = sevenz_turbo::ArchiveWriter::new(io::Cursor::new(Vec::new())).unwrap();
+        for members in folders {
+            let (entries, readers) = members
+                .iter()
+                .map(|(name, bytes)| {
+                    (
+                        sevenz_turbo::ArchiveEntry::new_file(name),
+                        sevenz_turbo::SourceReader::new(bytes.as_slice()),
+                    )
+                })
+                .unzip();
+            writer.push_archive_entries(entries, readers).unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    }
+
+    // The folder in front is damaged, which decoding it would find.
+    #[test]
+    fn a_7z_folder_without_an_nzb_is_not_decoded() {
+        let nzb = minimal_nzb("kept");
+        let mut archive = sevenz(&[
+            &[("filler.bin", vec![0; 256 * 1024])],
+            &[
+                ("note.txt", vec![b'n'; 1000]),
+                ("kept.nzb", nzb.clone()),
+                ("after.bin", vec![0; 256 * 1024]),
+            ],
+        ]);
+        // The first packed byte follows the 32-byte signature header.
+        archive[32] ^= 0xff;
+        let expanded = Expanded::new(u64::MAX);
+        let output = extract_7z_nzbs(io::Cursor::new(archive), 1 << 20, &expanded).unwrap();
+        assert!(
+            output.permanent_errors.is_empty(),
+            "{:?}",
+            output.permanent_errors
+        );
+        assert_eq!(output.nzbs.len(), 1);
+        assert_eq!(output.nzbs[0].bytes, nzb);
+        assert_eq!(expanded.bytes.get(), 1000 + nzb.len() as u64);
+    }
+
+    #[test]
+    fn all_a_7z_expands_to_is_held_to_one_limit() {
+        const LIMIT: u64 = 64 * 1024;
+        let archive = sevenz(&[
+            &[("first.nzb", minimal_nzb("first"))],
+            &[
+                ("filler.bin", vec![0; 2 * LIMIT as usize]),
+                ("second.nzb", minimal_nzb("second")),
+            ],
+            &[("third.nzb", minimal_nzb("third"))],
+        ]);
+        let read = |limit| {
+            let archive = io::Cursor::new(archive.clone());
+            extract_7z_nzbs(archive, 1 << 20, &Expanded::new(limit)).unwrap()
+        };
+        assert_eq!(read(4 * LIMIT).nzbs.len(), 3);
+        let output = read(LIMIT);
+        assert_eq!(output.nzbs.len(), 1, "what came before is kept");
+        assert!(
+            refused_as_expanding(&output, LIMIT),
+            "{:?}",
+            output.permanent_errors
+        );
+    }
+
     #[test]
     fn a_7z_still_being_written_is_tried_again_and_no_7z_is_not() {
         let read = |bytes: Vec<u8>| read_nzbs_from_archive("a.7z", std::io::Cursor::new(bytes));

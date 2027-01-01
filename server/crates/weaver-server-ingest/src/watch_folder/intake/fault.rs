@@ -3,6 +3,8 @@
 
 use std::io;
 
+use weaver_server_disk::pipeline::extraction::safety::LimitFault;
+
 use super::MAX_NZB_MEMBERS_PER_INPUT;
 
 /// Why an NZB found in an input is not taken.
@@ -12,6 +14,9 @@ pub enum MemberRejected {
     TooMany,
     #[error("extracted NZB members exceed {limit} total bytes")]
     TooLarge { limit: u64 },
+    /// What the archive decodes to passes what an archive of its size may.
+    #[error("archive expands past {limit} bytes")]
+    Expands { limit: u64 },
 }
 
 impl From<MemberRejected> for IntakeError {
@@ -34,8 +39,9 @@ pub enum IntakeError {
 pub enum TransientFault {
     #[error("{0}")]
     Io(io::Error),
-    #[error("failed to create temp dir: {0}")]
-    NoTempDir(io::Error),
+    /// The operator's limit on what an archive may expand to does not read.
+    #[error("{0}")]
+    Limits(#[from] LimitFault),
     /// A later part of a set, whose first part names it.
     #[error("waiting for first archive volume")]
     NotFirstVolume,
