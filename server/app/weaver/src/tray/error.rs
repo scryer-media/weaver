@@ -203,9 +203,9 @@ pub(crate) enum TrayError {
         remaining: Vec<u32>,
         install_dir: PathBuf,
     },
-    #[cfg(windows)]
+    // The folder or address the shell was asked to open.
     ShellRefused {
-        target: Vec<u16>,
+        target: String,
         code: isize,
     },
     #[cfg(windows)]
@@ -335,10 +335,9 @@ impl fmt::Display for TrayError {
                 "Weaver processes {remaining:?} in {} are still running after being asked to stop and terminated",
                 install_dir.display()
             ),
-            #[cfg(windows)]
             Self::ShellRefused { target, code } => write!(
                 f,
-                "Windows could not open {target:?}; ShellExecute error {code}"
+                "Windows could not open {target}; ShellExecute error {code}"
             ),
             #[cfg(windows)]
             Self::WebviewNotStarted(error) => {
@@ -379,6 +378,18 @@ mod tests {
         assert_eq!(
             TrayError::RelaunchPending.to_string(),
             "Weaver was updated and is reopening to finish."
+        );
+    }
+
+    #[test]
+    fn a_refused_open_names_the_folder() {
+        let error = TrayError::ShellRefused {
+            target: r"C:\Users\example\Weaver\logs".into(),
+            code: 2,
+        };
+        assert_eq!(
+            error.to_string(),
+            r"Windows could not open C:\Users\example\Weaver\logs; ShellExecute error 2"
         );
     }
 

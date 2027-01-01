@@ -3223,13 +3223,13 @@ fn append_menu(menu: HMENU, id: u32, label: &str, flags: u32) -> Result<(), Tray
 
 fn open_target(target: &str) -> Result<(), TrayError> {
     let verb = wide("open");
-    let target = wide(target);
+    let wide_target = wide(target);
     // SAFETY: Both strings are nul-terminated and remain live through the shell call.
     let result = unsafe {
         ShellExecuteW(
             ptr::null_mut(),
             verb.as_ptr(),
-            target.as_ptr(),
+            wide_target.as_ptr(),
             ptr::null(),
             ptr::null(),
             SW_SHOWNORMAL,
@@ -3237,7 +3237,7 @@ fn open_target(target: &str) -> Result<(), TrayError> {
     } as isize;
     if result <= 32 {
         return Err(TrayError::ShellRefused {
-            target,
+            target: target.to_owned(),
             code: result,
         });
     }
