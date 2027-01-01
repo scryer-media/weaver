@@ -1254,9 +1254,9 @@ jobs:
         run: |
           cargo run -p xtask --locked -- cross-lto-env --target "x86_64-unknown-linux-musl" --profile release > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "x86_64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
-      # The full-LTO link holds the whole program in memory as one module:
-      # about 13 GB for this build, on a runner with 16 GB. Without swap the
-      # runner is shut down mid-link.
+      # The release link is the largest step of the build: about 10 GB with
+      # ThinLTO, on a runner with 16 GB. The swap keeps a larger link from
+      # shutting the runner down.
       - name: Add swap for the release link
         shell: bash
         run: |
@@ -1275,9 +1275,9 @@ jobs:
           export JEMALLOC_SYS_WITH_LG_PAGE=12
           entropy_headers="$(bash .github/scripts/prepare-musl-entropy.sh "$RUNNER_TEMP")"
           export AWS_LC_SYS_CFLAGS="${CFLAGS_x86_64_unknown_linux_musl} -idirafter ${entropy_headers}"
-          # Cross-language LTO: clang compiles aws-lc's C to bitcode and lld
-          # links it with Rust's bitcode as one module; the other C libraries
-          # stay machine code.
+          # Cross-language ThinLTO: clang compiles aws-lc's C to bitcode and
+          # lld links it with Rust's bitcode; the other C libraries stay
+          # machine code.
           . "$RUNNER_TEMP/cross-lto-env.sh"
           if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
             export CC_x86_64_unknown_linux_musl="sccache ${CC_x86_64_unknown_linux_musl}"
@@ -1665,9 +1665,9 @@ jobs:
         run: |
           cargo run -p xtask --locked -- cross-lto-env --target "aarch64-unknown-linux-musl" --profile "${WEAVER_CARGO_PROFILE}" > "$RUNNER_TEMP/cross-lto-env.sh"
           printf 'RUSTFLAGS=%s\n' "$(cargo run -p xtask --locked -- print-rustflags --ci --target "aarch64-unknown-linux-musl" --lane portable)" >> "$GITHUB_ENV"
-      # The full-LTO link holds the whole program in memory as one module:
-      # about 13 GB for this build, on a runner with 16 GB. Without swap the
-      # runner is shut down mid-link.
+      # The release link is the largest step of the build: about 10 GB with
+      # ThinLTO, on a runner with 16 GB. The swap keeps a larger link from
+      # shutting the runner down.
       - name: Add swap for the release link
         if: ${{ env.WEAVER_CARGO_PROFILE == 'release' }}
         shell: bash
@@ -1696,12 +1696,12 @@ jobs:
           # LLVM schedules its machine outliner on every AArch64 build. It only
           # outlines minsize functions, which these profiles never make, but it
           # keeps every compiled function in memory until the end of the module,
-          # which roughly doubles the peak of a fat-LTO final compile.
+          # which roughly doubles the peak of the final compile.
           export RUSTFLAGS="${RUSTFLAGS} -C llvm-args=-enable-machine-outliner=never"
           if [ -s "$RUNNER_TEMP/cross-lto-env.sh" ]; then
-            # Release: cross-language LTO. clang compiles aws-lc's C to
-            # bitcode and lld links it with Rust's bitcode as one module; the
-            # other C libraries stay machine code.
+            # Release: cross-language ThinLTO. clang compiles aws-lc's C to
+            # bitcode and lld links it with Rust's bitcode; the other C
+            # libraries stay machine code.
             . "$RUNNER_TEMP/cross-lto-env.sh"
             if [ "${WEAVER_SCCACHE_ENABLED:-false}" = "true" ]; then
               export CC_aarch64_unknown_linux_musl="sccache ${CC_aarch64_unknown_linux_musl}"
