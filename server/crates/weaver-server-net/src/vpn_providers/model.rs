@@ -153,41 +153,41 @@ impl std::fmt::Debug for AccountTunnel {
 pub const ACCOUNT_TUNNEL_FORMAT: u32 = 1;
 
 #[derive(Serialize, Deserialize)]
-struct SealedTunnel {
+struct SealedTunnel<T> {
     format: u32,
-    tunnel: AccountTunnel,
+    // Null for an account that holds none. Always written: a value without
+    // it is damaged.
+    #[serde(deserialize_with = "Option::deserialize")]
+    #[serde(bound(deserialize = "T: Deserialize<'de>"))]
+    tunnel: Option<T>,
+}
+
+// A sealed tunnel of a format this build does not read, or a damaged one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct TunnelUnreadable;
+
+// What the account row seals: the account's tunnel, or that it holds none,
+// tagged with the format.
+pub fn account_tunnel_to_sealed_json(tunnel: Option<&AccountTunnel>) -> String {
+    weaver_json::to_string(&SealedTunnel {
+        format: ACCOUNT_TUNNEL_FORMAT,
+        tunnel,
+    })
+    .expect("a tunnel serializes")
+}
+
+// The account's tunnel as sealed; none for an account that holds none.
+pub fn account_tunnel_from_sealed_json(
+    json: &str,
+) -> Result<Option<AccountTunnel>, TunnelUnreadable> {
+    weaver_json::from_str::<SealedTunnel<AccountTunnel>>(json)
+        .ok()
+        .filter(|sealed| sealed.format == ACCOUNT_TUNNEL_FORMAT)
+        .map(|sealed| sealed.tunnel)
+        .ok_or(TunnelUnreadable)
 }
 
 impl AccountTunnel {
-    // What an account of a provider whose tunnels are registered keeps: no
-    // key and no settings. Each of its proxies holds its own.
-    pub fn none() -> Self {
-        Self {
-            private_key: String::new(),
-            preshared_key: None,
-            tunnel_addresses: Vec::new(),
-            dns_servers: Vec::new(),
-            mtu: None,
-            keepalive_seconds: None,
-            natpmp: false,
-        }
-    }
-    // The tunnel as the account row seals it, tagged with its format.
-    pub fn to_sealed_json(&self) -> String {
-        weaver_json::to_string(&SealedTunnel {
-            format: ACCOUNT_TUNNEL_FORMAT,
-            tunnel: self.clone(),
-        })
-        .expect("a tunnel serializes")
-    }
-    // None for a format this build does not read, or a damaged value.
-    pub fn from_sealed_json(json: &str) -> Option<Self> {
-        weaver_json::from_str::<SealedTunnel>(json)
-            .ok()
-            .filter(|sealed| sealed.format == ACCOUNT_TUNNEL_FORMAT)
-            .map(|sealed| sealed.tunnel)
-    }
-
     // Refuses a tunnel no proxy could be made from: the checks a proxy save
     // makes, run on a proxy to a stand-in server.
     pub fn validate(
@@ -230,6 +230,12 @@ impl std::fmt::Debug for RegisteredTunnel {
 }
 
 impl RegisteredTunnel {
+    // A WireGuard proxy of this tunnel, with the editor's defaults.
+    pub fn into_proxy(self, id: u32, name: String) -> ProxyProfile {
+        let mut profile = wireguard_proxy(id, name);
+        self.apply(&mut profile);
+        profile
+    }
     // Puts the tunnel on `profile`. DNS servers the profile already lists
     // stay: the operator may have chosen them.
     pub fn apply(self, profile: &mut ProxyProfile) {
@@ -515,6 +521,32 @@ const EDITOR_MTU: u16 = 1280;
 const EDITOR_KEEPALIVE_SECONDS: u16 = 25;
 const EDITOR_TIMEOUT_SECONDS: u32 = 30;
 
+// The editor's WireGuard proxy, before a tunnel is put on it.
+fn wireguard_proxy(id: u32, name: String) -> ProxyProfile {
+    ProxyProfile {
+        id,
+        name,
+        kind: ProxyKind::WireGuard,
+        enabled: true,
+        host: String::new(),
+        port: 0,
+        dns_servers: Vec::new(),
+        tunnel_addresses: Vec::new(),
+        peer_public_key: None,
+        mtu: EDITOR_MTU,
+        keepalive_seconds: Some(EDITOR_KEEPALIVE_SECONDS),
+        timeout_seconds: EDITOR_TIMEOUT_SECONDS,
+        host_key_fingerprint: None,
+        revision: 1,
+        natpmp: false,
+        forwarded_port: None,
+        i2p: None,
+        i2p_mode: Default::default(),
+        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
+        secrets: ProxySecrets::default(),
+    }
+}
+
 // A WireGuard proxy profile reaching `server` with the account's tunnel.
 // The pasted configuration's settings come first, the provider's defaults
 // fill what it lacks, and the editor's defaults the rest. The gateway
@@ -541,31 +573,22 @@ pub fn proxy_from_server(
     } else {
         tunnel.dns_servers.clone()
     };
+    let editor = wireguard_proxy(id, name);
     ProxyProfile {
-        id,
-        name,
-        kind: ProxyKind::WireGuard,
-        enabled: true,
         host: server.endpoint(),
         port: defaults.port,
         dns_servers,
         tunnel_addresses,
         peer_public_key: Some(server.public_key.clone()),
-        mtu: tunnel.mtu.unwrap_or(EDITOR_MTU),
-        keepalive_seconds: Some(tunnel.keepalive_seconds.unwrap_or(EDITOR_KEEPALIVE_SECONDS)),
-        timeout_seconds: EDITOR_TIMEOUT_SECONDS,
-        host_key_fingerprint: None,
-        revision: 1,
+        mtu: tunnel.mtu.unwrap_or(editor.mtu),
+        keepalive_seconds: tunnel.keepalive_seconds.or(editor.keepalive_seconds),
         natpmp: server.port_forward && tunnel.natpmp,
-        forwarded_port: None,
-        i2p: None,
-        i2p_mode: Default::default(),
-        dns_profile_id: SYSTEM_DNS_PROFILE_ID,
         secrets: ProxySecrets {
             private_key: Some(tunnel.private_key.clone()),
             preshared_key: tunnel.preshared_key.clone(),
             ..ProxySecrets::default()
         },
+        ..editor
     }
 }
 

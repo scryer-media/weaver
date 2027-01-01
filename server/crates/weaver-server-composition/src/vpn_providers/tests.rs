@@ -122,7 +122,7 @@ fn exercise(db: Database) {
             BuiltinProvider::ProtonVpn,
             "Home",
             Some(&session),
-            &tunnel(),
+            Some(&tunnel()),
             0,
             1_000,
         )
@@ -131,6 +131,12 @@ fn exercise(db: Database) {
     assert_eq!(account.servers_fetched_at_ms, None);
     assert_eq!(db.vpn_account_session(account.id).unwrap(), Some(session));
     assert_eq!(db.vpn_account_tunnel(account.id).unwrap(), Some(tunnel()));
+    // An account whose proxies each register a key holds no tunnel.
+    let keyless = db
+        .insert_vpn_account(BuiltinProvider::Pia, "Keyless", None, None, 0, 1_000)
+        .unwrap();
+    assert_eq!(db.vpn_account_tunnel(keyless.id).unwrap(), None);
+    db.delete_vpn_account(keyless.id).unwrap();
     assert!(db.any_linked_vpn_account().unwrap());
 
     // A list is stored once; the same list again writes nothing and keeps
@@ -392,7 +398,14 @@ fn a_long_list_is_written_in_chunks() {
     let db = sqlite();
     run(&db, |db| {
         let account = db
-            .insert_vpn_account(BuiltinProvider::Mullvad, "Many", None, &tunnel(), 0, 1)
+            .insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                "Many",
+                None,
+                Some(&tunnel()),
+                0,
+                1,
+            )
             .unwrap();
         let list: Vec<ProviderServer> = (0..5_000u32)
             .map(|n| {
@@ -448,7 +461,7 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
                 BuiltinProvider::ProtonVpn,
                 "Home",
                 session.as_ref(),
-                &tunnel(),
+                Some(&tunnel()),
                 0,
                 1,
             )
@@ -470,10 +483,24 @@ fn an_account_of_an_unknown_provider_is_refused() {
     let db = sqlite();
     run(&db, |db| {
         let known = db
-            .insert_vpn_account(BuiltinProvider::Mullvad, "known", None, &tunnel(), 0, 1)
+            .insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                "known",
+                None,
+                Some(&tunnel()),
+                0,
+                1,
+            )
             .unwrap();
         let other = db
-            .insert_vpn_account(BuiltinProvider::Mullvad, "other", None, &tunnel(), 0, 1)
+            .insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                "other",
+                None,
+                Some(&tunnel()),
+                0,
+                1,
+            )
             .unwrap();
         let store = db.datastore();
         let id = i64::from(other.id);
@@ -509,14 +536,20 @@ fn the_account_limit_holds() {
                 BuiltinProvider::Mullvad,
                 &format!("A{n}"),
                 None,
-                &tunnel(),
+                Some(&tunnel()),
                 0,
                 1,
             )
             .unwrap();
         }
-        let refused =
-            db.insert_vpn_account(BuiltinProvider::Mullvad, "one more", None, &tunnel(), 0, 1);
+        let refused = db.insert_vpn_account(
+            BuiltinProvider::Mullvad,
+            "one more",
+            None,
+            Some(&tunnel()),
+            0,
+            1,
+        );
         assert!(refused.is_err());
         assert_eq!(db.list_vpn_accounts().unwrap().len(), MAX_VPN_ACCOUNTS);
     });

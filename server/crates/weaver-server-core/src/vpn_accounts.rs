@@ -120,6 +120,14 @@ pub struct RefreshReport {
     pub updated_proxies: Vec<u32>,
 }
 
+// What new proxies reach their servers with.
+enum NewTunnels {
+    // The account's own tunnel, each of them.
+    Account(AccountTunnel),
+    // A tunnel of its own each, by its server's endpoint.
+    Registered(HashMap<String, RegisteredTunnel>),
+}
+
 // An account's list as just read and stored.
 struct ListRead {
     provider: Arc<dyn VpnProvider>,
@@ -268,12 +276,12 @@ impl VpnAccountsService {
         let tunnel = match (descriptor.tunnel, tunnel) {
             (TunnelSource::Configuration, Some(tunnel)) => {
                 tunnel.validate(&descriptor.wireguard)?;
-                tunnel
+                Some(tunnel)
             }
             (TunnelSource::Configuration, None) => {
                 return Err(refused(VpnProviderRefusal::ConfigurationMissing));
             }
-            (TunnelSource::Registered, None) => AccountTunnel::none(),
+            (TunnelSource::Registered, None) => None,
             (TunnelSource::Registered, Some(_)) => {
                 return Err(refused(VpnProviderRefusal::ConfigurationNotTaken));
             }
@@ -312,8 +320,14 @@ impl VpnAccountsService {
         let after = self.inner.unlinked.load(Ordering::Acquire);
         let account = blocking(move || {
             let now = now_ms();
-            let account =
-                db.insert_vpn_account(provider_id, &label, session.as_ref(), &tunnel, after, now)?;
+            let account = db.insert_vpn_account(
+                provider_id,
+                &label,
+                session.as_ref(),
+                tunnel.as_ref(),
+                after,
+                now,
+            )?;
             db.replace_vpn_servers(account.id, &servers, now)?;
             Ok(db.vpn_account(account.id)?.unwrap_or(account))
         })
@@ -733,19 +747,22 @@ impl VpnAccountsService {
             .map_err(refused)?
             .clone();
         let descriptor = provider.descriptor();
-        let mut registered = match descriptor.tunnel {
-            TunnelSource::Configuration => HashMap::new(),
-            TunnelSource::Registered => {
-                self.register_new(&account, provider.as_ref(), &endpoints)
-                    .await?
+        let mut tunnels = match descriptor.tunnel {
+            TunnelSource::Configuration => {
+                let db = self.inner.db.clone();
+                let tunnel = blocking(move || db.vpn_account_tunnel(account_id)).await?;
+                NewTunnels::Account(
+                    tunnel.ok_or_else(|| StateError::from(VpnStoreFault::TunnelUnreadable))?,
+                )
             }
+            TunnelSource::Registered => NewTunnels::Registered(
+                self.register_new(&account, provider.as_ref(), &endpoints)
+                    .await?,
+            ),
         };
         let _guard = self.inner.proxies.mutations.lock().await;
         let db = self.inner.db.clone();
         let saved = blocking(move || {
-            let tunnel = db
-                .vpn_account_tunnel(account_id)?
-                .ok_or_else(|| StateError::from(VpnStoreFault::TunnelUnreadable))?;
             let (servers, profiles) = selection(&db, account_id, &endpoints)?;
             let mut next_id = profiles.iter().map(|profile| profile.id).max().unwrap_or(0);
             let mut names: Vec<String> = profiles
@@ -763,11 +780,15 @@ impl VpnAccountsService {
                 let name =
                     unique_proxy_name(server.display_name(), names.iter().map(String::as_str));
                 names.push(name.clone());
-                let mut profile =
-                    proxy_from_server(next_id, name, server, &tunnel, &descriptor.wireguard);
-                if let Some(tunnel) = registered.remove(endpoint) {
-                    tunnel.apply(&mut profile);
-                }
+                let profile = match &mut tunnels {
+                    NewTunnels::Account(tunnel) => {
+                        proxy_from_server(next_id, name, server, tunnel, &descriptor.wireguard)
+                    }
+                    NewTunnels::Registered(registered) => registered
+                        .remove(endpoint)
+                        .ok_or_else(|| refused(VpnProviderRefusal::BadResponse))?
+                        .into_proxy(next_id, name),
+                };
                 made.push((profile, endpoint.clone()));
             }
             db.save_vpn_proxy_profiles(account_id, made)

@@ -145,9 +145,6 @@ fn natpmp_needs_a_forwarding_server_and_the_configurations_flag() {
 // leaves what the operator may have set on the proxy.
 #[test]
 fn a_registered_tunnel_replaces_the_key_and_keeps_the_operators_settings() {
-    let mut region = server(false);
-    region.entry_ipv4 = None;
-    region.public_key = String::new();
     let registered = |host: &str| RegisteredTunnel {
         private_key: KEY.into(),
         host: host.into(),
@@ -156,14 +153,20 @@ fn a_registered_tunnel_replaces_the_key_and_keeps_the_operators_settings() {
         tunnel_addresses: vec!["10.1.2.3/32".into()],
         dns_servers: DNS.to_vec(),
     };
-    let bare = WireGuardDefaults {
-        port: 1,
-        tunnel_addresses: &[],
-        dns_servers: &[],
-    };
-    let mut profile = proxy_from_server(4, "CH".into(), &region, &AccountTunnel::none(), &bare);
-    registered("192.0.2.1").apply(&mut profile);
+    let mut profile = registered("192.0.2.1").into_proxy(4, "CH".into());
     profile.validate().unwrap();
+    // The editor's defaults, as a proxy of an account's tunnel has.
+    let pasted = proxy_from_server(
+        4,
+        "CH".into(),
+        &server(false),
+        &bare_tunnel(false),
+        &DEFAULTS,
+    );
+    assert_eq!(
+        (profile.mtu, profile.keepalive_seconds, profile.enabled),
+        (pasted.mtu, pasted.keepalive_seconds, pasted.enabled)
+    );
     assert_eq!((profile.host.as_str(), profile.port), ("192.0.2.1", 1337));
     assert_eq!(profile.secrets.private_key.as_deref(), Some(KEY));
     assert_eq!(profile.dns_servers, DNS.to_vec());
@@ -194,11 +197,23 @@ fn a_sealed_tunnel_reads_back_and_another_format_does_not() {
         mtu: Some(1400),
         ..bare_tunnel(true)
     };
-    let sealed = tunnel.to_sealed_json();
-    assert_eq!(AccountTunnel::from_sealed_json(&sealed), Some(tunnel));
+    let sealed = account_tunnel_to_sealed_json(Some(&tunnel));
+    assert_eq!(account_tunnel_from_sealed_json(&sealed), Ok(Some(tunnel)));
     let other = sealed.replace("\"format\":1", "\"format\":99");
-    assert_eq!(AccountTunnel::from_sealed_json(&other), None);
-    assert_eq!(AccountTunnel::from_sealed_json("garbage"), None);
+    for unreadable in [other.as_str(), "garbage", "{\"format\":1}"] {
+        assert_eq!(
+            account_tunnel_from_sealed_json(unreadable),
+            Err(TunnelUnreadable)
+        );
+    }
+}
+
+// An account that holds no tunnel says so, and holds no key.
+#[test]
+fn a_sealed_absence_of_a_tunnel_reads_back_as_none() {
+    let sealed = account_tunnel_to_sealed_json(None);
+    assert_eq!(sealed, "{\"format\":1,\"tunnel\":null}");
+    assert_eq!(account_tunnel_from_sealed_json(&sealed), Ok(None));
 }
 
 #[test]
