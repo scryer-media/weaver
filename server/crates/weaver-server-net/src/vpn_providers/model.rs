@@ -93,20 +93,26 @@ pub struct VpnAccount {
     pub created_at_ms: i64,
 }
 
+// The provider's encoding of a session. A stored session of a format not
+// listed does not deserialize, so its account signs in again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum SessionFormat {
+    #[serde(rename = "protonvpn-session-v1")]
+    ProtonVpnV1,
+}
+
 // What a provider's API takes in place of the password, in the provider's
 // own format. Weaver stores it sealed and hands it back to the provider that
-// made it; nothing else reads it. `format` names the provider's encoding, so
-// a provider can tell a session it cannot read. Never logged, never
-// returned by the API.
+// made it; nothing else reads it. Never logged, never returned by the API.
 #[derive(Clone, PartialEq, Serialize, Deserialize)]
 pub struct SessionBlob {
-    pub format: String,
+    pub format: SessionFormat,
     pub data: serde_json::Value,
 }
 
 impl std::fmt::Debug for SessionBlob {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "SessionBlob({}, [REDACTED])", self.format)
+        write!(f, "SessionBlob({:?}, [REDACTED])", self.format)
     }
 }
 

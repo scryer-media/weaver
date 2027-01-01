@@ -111,7 +111,7 @@ fn run<T: Send + 'static>(db: &Database, task: impl FnOnce(Database) -> T + Send
 // Everything the store does, on one database.
 fn exercise(db: Database) {
     let session = SessionBlob {
-        format: "test-v1".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({ "token": "t" }),
     };
     let account = db
@@ -394,7 +394,7 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
     for session in [
         None,
         Some(SessionBlob {
-            format: "test-v1".into(),
+            format: SessionFormat::ProtonVpnV1,
             data: serde_json::json!({ "token": "t" }),
         }),
     ] {

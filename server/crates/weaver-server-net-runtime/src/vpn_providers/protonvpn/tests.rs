@@ -409,7 +409,7 @@ async fn a_rejected_or_unreadable_session_means_signing_in_again() {
         Err(VpnProviderRefusal::SessionRejected)
     );
     let foreign = SessionBlob {
-        format: "other-v9".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({}),
     };
     assert_eq!(

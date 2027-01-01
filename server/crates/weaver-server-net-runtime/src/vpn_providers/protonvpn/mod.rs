@@ -12,10 +12,10 @@ mod srp;
 
 use super::{
     BuiltinProvider, ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest,
-    ProviderResponse, ProviderServer, ServerFilterKind, SessionBlob, SignInKind, SignInOutcome,
-    SignInRequest, VerificationKind, VerificationMethod, VerificationMethodId, VpnProvider,
-    VpnProviderRefusal, WireGuardDefaults, base_server, bounded, country_name, finish_list,
-    parse_off_runtime,
+    ProviderResponse, ProviderServer, ServerFilterKind, SessionBlob, SessionFormat, SignInKind,
+    SignInOutcome, SignInRequest, VerificationKind, VerificationMethod, VerificationMethodId,
+    VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded, country_name,
+    finish_list, parse_off_runtime,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -49,7 +49,6 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     },
 };
 
-const SESSION_FORMAT: &str = "protonvpn-session-v1";
 // Answers to the sign-in steps are small.
 const AUTH_BODY_LIMIT: u64 = 256 * 1024;
 const LOGICALS_BODY_LIMIT: u64 = 64 * 1024 * 1024;
@@ -87,14 +86,14 @@ struct Session {
 impl Session {
     fn blob(&self) -> SessionBlob {
         SessionBlob {
-            format: SESSION_FORMAT.to_owned(),
+            format: SessionFormat::ProtonVpnV1,
             data: serde_json::to_value(self).expect("a session serializes"),
         }
     }
     fn from_blob(blob: &SessionBlob) -> Option<Self> {
-        (blob.format == SESSION_FORMAT)
-            .then(|| serde_json::from_value(blob.data.clone()).ok())
-            .flatten()
+        match blob.format {
+            SessionFormat::ProtonVpnV1 => serde_json::from_value(blob.data.clone()).ok(),
+        }
     }
 }
 

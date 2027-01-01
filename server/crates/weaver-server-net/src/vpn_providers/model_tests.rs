@@ -205,7 +205,7 @@ fn a_filter_names_the_kinds_it_sets() {
 #[test]
 fn secrets_print_redacted() {
     let session = SessionBlob {
-        format: "test-v1".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({ "token": "token-secret" }),
     };
     let tunnel = AccountTunnel {
@@ -223,4 +223,19 @@ fn a_wireguard_key_is_32_bytes_of_base64() {
     assert!(is_wireguard_key(PEER));
     assert!(!is_wireguard_key("not a key"));
     assert!(!is_wireguard_key("AAAA"));
+}
+
+// The stored spelling of a session, and a stored one of a format this build
+// does not list, which is no session.
+#[test]
+fn a_stored_session_names_its_format() {
+    let session = SessionBlob {
+        format: SessionFormat::ProtonVpnV1,
+        data: serde_json::json!({}),
+    };
+    let stored = r#"{"format":"protonvpn-session-v1","data":{}}"#;
+    assert_eq!(weaver_json::to_string(&session).unwrap(), stored);
+    assert!(weaver_json::from_str::<SessionBlob>(stored).unwrap() == session);
+    let unlisted = r#"{"format":"protonvpn-session-v2","data":{}}"#;
+    assert!(weaver_json::from_str::<SessionBlob>(unlisted).is_err());
 }

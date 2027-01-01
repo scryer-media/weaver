@@ -107,7 +107,7 @@ impl VpnProvider for Canned {
         }
         match (request.password.as_str(), request.totp.as_deref()) {
             ("right", Some("123456")) => Ok(SignInOutcome::Session(SessionBlob {
-                format: "signed-v1".into(),
+                format: SessionFormat::ProtonVpnV1,
                 data: serde_json::json!({ "token": "fresh" }),
             })),
             ("right", None) => Ok(SignInOutcome::TotpRequired),
@@ -444,7 +444,9 @@ async fn a_sign_in_asks_for_its_second_factor_then_links() {
         db.vpn_account_session(account.id).unwrap()
     })
     .await;
-    assert_eq!(session.map(|s| s.format), Some("signed-v1".to_owned()));
+    let signed = session.expect("the sign-in's session is stored");
+    assert_eq!(signed.format, SessionFormat::ProtonVpnV1);
+    assert_eq!(signed.data, serde_json::json!({ "token": "fresh" }));
 }
 
 // A refresh that finds the same list writes nothing; one where a server
