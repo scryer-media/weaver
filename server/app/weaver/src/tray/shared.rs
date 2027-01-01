@@ -22,6 +22,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use crate::desktop_proof::{ProofFault, ProofNonce, ProofSecret};
+use crate::error::{DiskStep, OsStep, StartFailure, TrayError};
 use graphql_turbo::resolver_utils::EnumType;
 use weaver_server_api_types::jobs::types::QueueItemState;
 use weaver_server_core::runtime::{
@@ -58,9 +59,9 @@ pub(crate) const SERVER_EXECUTABLE: &str = "weaver.exe";
 #[cfg(windows)]
 pub(crate) const WRAPPER_EXECUTABLE: &str = "weaver-tray.exe";
 #[cfg(not(windows))]
-const SERVER_EXECUTABLE: &str = "weaver";
+pub(crate) const SERVER_EXECUTABLE: &str = "weaver";
 #[cfg(not(windows))]
-const WRAPPER_EXECUTABLE: &str = "weaver-tray";
+pub(crate) const WRAPPER_EXECUTABLE: &str = "weaver-tray";
 
 // The origin the app window is allowed to stay inside.
 pub(crate) fn app_origin(port: u16) -> String {
@@ -77,16 +78,14 @@ pub(crate) fn app_url(port: u16) -> String {
 // wrapper install writes to per-user application data, and a portable install
 // writes beside itself, and the two must never collide.
 #[cfg(windows)]
-pub(crate) fn desktop_profile_dir() -> Result<PathBuf, String> {
-    let local_app_data = std::env::var_os("LOCALAPPDATA")
-        .ok_or_else(|| "LOCALAPPDATA is not set; cannot locate Weaver desktop data".to_string())?;
+pub(crate) fn desktop_profile_dir() -> Result<PathBuf, TrayError> {
+    let local_app_data = std::env::var_os("LOCALAPPDATA").ok_or(TrayError::ProfileRootUnset)?;
     Ok(desktop_profile_dir_from(Path::new(&local_app_data)))
 }
 
 #[cfg(target_os = "macos")]
-pub(crate) fn desktop_profile_dir() -> Result<PathBuf, String> {
-    let home = std::env::var_os("HOME")
-        .ok_or_else(|| "HOME is not set; cannot locate Weaver desktop data".to_string())?;
+pub(crate) fn desktop_profile_dir() -> Result<PathBuf, TrayError> {
+    let home = std::env::var_os("HOME").ok_or(TrayError::ProfileRootUnset)?;
     Ok(desktop_profile_dir_from(
         &Path::new(&home).join("Library").join("Application Support"),
     ))
@@ -344,37 +343,45 @@ pub(crate) struct QueueRow {
 
 // Everything the popover draws.
 //
-// `status` is absent exactly when there is no queue to describe — the server
-// did not answer, or it refused the wrapper — because in those states a status
-// line would be inventing one.
+// Only a queue has a status line: in the other states one would be invented.
 #[derive(Clone, Debug, PartialEq)]
-pub(crate) struct PopoverContent {
-    pub(crate) status: Option<String>,
-    pub(crate) rows: Vec<QueueRow>,
-    // Shown instead of rows when there are none.
-    pub(crate) message: Option<String>,
-}
-
-impl PopoverContent {
-    fn message_only(message: &str) -> Self {
-        Self {
-            status: None,
-            rows: Vec::new(),
-            message: Some(message.to_string()),
-        }
-    }
-
+pub(crate) enum PopoverContent {
+    // No answer has come yet.
+    Checking,
     // The server is not answering on the port at all.
-    pub(crate) fn offline() -> Self {
-        Self::message_only("Weaver isn't running")
-    }
-
+    Offline,
     // Something is answering the port, but it did not give up a queue: this
     // peer is not one the install hands a session to — a fresh install that
     // trusts nobody yet, or a login-protected one — or the answer was not a
     // snapshot at all. Either way the window is where the user finds out.
-    fn unavailable() -> Self {
-        Self::message_only("Queue unavailable — open Weaver")
+    Unavailable,
+    Queue { status: String, rows: Vec<QueueRow> },
+}
+
+impl PopoverContent {
+    pub(crate) fn status(&self) -> Option<&str> {
+        match self {
+            Self::Queue { status, .. } => Some(status),
+            Self::Checking | Self::Offline | Self::Unavailable => None,
+        }
+    }
+
+    pub(crate) fn rows(&self) -> &[QueueRow] {
+        match self {
+            Self::Queue { rows, .. } => rows,
+            Self::Checking | Self::Offline | Self::Unavailable => &[],
+        }
+    }
+
+    // Shown instead of rows when there are none.
+    pub(crate) fn message(&self) -> Option<&'static str> {
+        match self {
+            Self::Checking => Some("Checking Weaver…"),
+            Self::Offline => Some("Weaver isn't running"),
+            Self::Unavailable => Some("Queue unavailable — open Weaver"),
+            Self::Queue { rows, .. } if rows.is_empty() => Some("Queue is empty"),
+            Self::Queue { .. } => None,
+        }
     }
 }
 
@@ -392,7 +399,7 @@ pub(crate) fn fetch_popover_content(
 ) -> PopoverContent {
     if gate.refuses() {
         *cookie = None;
-        return PopoverContent::unavailable();
+        return PopoverContent::Unavailable;
     }
     let port = gate.port;
     if cookie.is_none() {
@@ -402,22 +409,22 @@ pub(crate) fn fetch_popover_content(
     if response.as_ref().is_some_and(|it| it.status == 401) {
         *cookie = fetch_session_cookie(port);
         if cookie.is_none() {
-            return PopoverContent::unavailable();
+            return PopoverContent::Unavailable;
         }
         response = post_graphql(port, cookie.as_deref());
     }
     // Only a connection that never produced a response means the server is
     // gone; anything that answered is running, whatever it answered with.
     let Some(response) = response else {
-        return PopoverContent::offline();
+        return PopoverContent::Offline;
     };
     if response.status != 200 {
-        return PopoverContent::unavailable();
+        return PopoverContent::Unavailable;
     }
     std::str::from_utf8(&response.body)
         .ok()
         .and_then(popover_content_from_graphql)
-        .unwrap_or_else(PopoverContent::unavailable)
+        .unwrap_or(PopoverContent::Unavailable)
 }
 
 // Fetch the document the way a browser does, for the session cookie it sets.
@@ -696,12 +703,7 @@ pub(crate) fn popover_content_from_graphql(body: &str) -> Option<PopoverContent>
             progress_percent: clamp_percent(item.progress_percent),
         })
         .collect();
-    let message = rows.is_empty().then(|| "Queue is empty".to_string());
-    Some(PopoverContent {
-        status: Some(status),
-        rows,
-        message,
-    })
+    Some(PopoverContent::Queue { status, rows })
 }
 
 // An item's state as the server sent it: the state it names, when this
@@ -840,9 +842,6 @@ pub(crate) fn row_detail(row: &QueueRow) -> String {
 
 use crate::bundle_relaunch::is_bundle_relaunch_exit;
 
-// What a start or readiness wait reports while a bundle relaunch is pending.
-const RELAUNCH_PENDING_MESSAGE: &str = "Weaver was updated and is reopening to finish.";
-
 // What one poll of the supervised server found.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum SupervisedServer {
@@ -879,7 +878,7 @@ pub(crate) fn running_app_bundle() -> Option<PathBuf> {
 // to go, then opens the bundle. The bundle path travels as an argument, never
 // as script text.
 #[cfg(target_os = "macos")]
-pub(crate) fn relaunch_app_bundle(bundle: &Path) -> Result<(), String> {
+pub(crate) fn relaunch_app_bundle(bundle: &Path) -> Result<(), TrayError> {
     const WAIT_THEN_OPEN: &str = "while /bin/kill -0 \"$1\" 2>/dev/null; do /bin/sleep 0.2; done; exec /usr/bin/open -n \"$2\"";
     Command::new("/bin/sh")
         .arg("-c")
@@ -892,7 +891,7 @@ pub(crate) fn relaunch_app_bundle(bundle: &Path) -> Result<(), String> {
         .stderr(Stdio::null())
         .spawn()
         .map(|_| ())
-        .map_err(|error| format!("failed to relaunch {}: {error}", bundle.display()))
+        .map_err(|error| TrayError::os(OsStep::Relaunch(bundle.to_path_buf()), error))
 }
 
 // The `weaver` server process the wrapper owns.
@@ -1051,14 +1050,11 @@ impl ServerSupervisor {
     // Create the profile the server is about to be pointed at. The server
     // creates its own subdirectories, but it is started with an explicit log
     // file path, and it cannot create the directory that path lives in.
-    pub(crate) fn ensure_profile_dirs(&self) -> Result<(), String> {
+    pub(crate) fn ensure_profile_dirs(&self) -> Result<(), TrayError> {
         Disk::local()
             .create_dir_all_blocking(&Location::local(self.logs_dir()))
             .map_err(|error| {
-                format!(
-                    "failed to create Weaver desktop profile at {}: {error}",
-                    self.profile_dir.display()
-                )
+                TrayError::disk(DiskStep::CreateProfile(self.profile_dir.clone()), error)
             })
     }
 
@@ -1069,8 +1065,8 @@ impl ServerSupervisor {
     // caller — menu item, window open, and login start all funnel through
     // here — but it is also why a caller that has just torn the server down
     // must wait for the old process to disappear first.
-    pub(crate) fn start(&mut self) -> Result<PortUse, String> {
-        LogFilePolicy::from_env().map_err(|error| error.to_string())?;
+    pub(crate) fn start(&mut self) -> Result<PortUse, TrayError> {
+        LogFilePolicy::from_env()?;
         if let Some(child) = self.server.as_mut() {
             match child.try_wait() {
                 // Its own start-up decides what becomes of it. Until it
@@ -1081,14 +1077,14 @@ impl ServerSupervisor {
                     self.server = None;
                 }
                 Err(error) => {
-                    return Err(format!("failed to check Weaver server status: {error}"));
+                    return Err(TrayError::os(OsStep::CheckServer, error));
                 }
             }
         }
         // The replaced bundle has to be relaunched as a whole; a server
         // started here would run under a wrapper whose binary is gone.
         if self.relaunch_pending {
-            return Err(RELAUNCH_PENDING_MESSAGE.to_string());
+            return Err(TrayError::RelaunchPending);
         }
         match self.gate.holder() {
             PortHolder::Ours => return Ok(PortUse::Allowed),
@@ -1100,23 +1096,19 @@ impl ServerSupervisor {
         let server_executable = self.server_executable()?;
         let log_file = self.log_file();
         self.log_checkpoint = LogCheckpoint::capture(&log_file);
-        let secret = ProofSecret::generate().map_err(|error| error.to_string())?;
+        let secret = ProofSecret::generate()?;
         let mut command = build_server_command(
             &server_executable,
             &self.profile_dir,
             &log_file,
             self.gate.port,
             &secret,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
         configure_server_command(&mut command);
         self.setup_code = Arc::new(Mutex::new(None));
-        let mut child = command.spawn().map_err(|error| {
-            format!(
-                "failed to start Weaver from {}: {error}",
-                server_executable.display()
-            )
-        })?;
+        let mut child = command
+            .spawn()
+            .map_err(|error| TrayError::os(OsStep::StartServer(server_executable), error))?;
         self.gate.state().secret = Some(secret);
         #[cfg(windows)]
         let contained = self.contain_in_job(&child);
@@ -1164,7 +1156,7 @@ impl ServerSupervisor {
     // Put a just-spawned server in the wrapper's kill-on-close job, creating
     // the job with the first server.
     #[cfg(windows)]
-    fn contain_in_job(&mut self, child: &Child) -> Result<(), String> {
+    fn contain_in_job(&mut self, child: &Child) -> Result<(), TrayError> {
         if self.job.is_none() {
             self.job = Some(crate::windows_process::KillOnCloseJob::create()?);
         }
@@ -1176,7 +1168,7 @@ impl ServerSupervisor {
 
     // Stop the server this wrapper started. A server it did not start is left
     // alone: it belongs to whoever ran it.
-    pub(crate) fn stop(&mut self) -> Result<(), String> {
+    pub(crate) fn stop(&mut self) -> Result<(), TrayError> {
         #[cfg(any(unix, windows))]
         return self.stop_within(GRACEFUL_STOP_TIMEOUT);
         #[cfg(not(any(unix, windows)))]
@@ -1186,14 +1178,14 @@ impl ServerSupervisor {
     // `stop`, giving the server `wait` to exit on its own before it is
     // killed: for a stop someone else puts a shorter limit on.
     #[cfg_attr(not(any(unix, windows)), allow(unused_variables))]
-    pub(crate) fn stop_within(&mut self, wait: Duration) -> Result<(), String> {
+    pub(crate) fn stop_within(&mut self, wait: Duration) -> Result<(), TrayError> {
         let Some(mut child) = self.server.take() else {
             return Ok(());
         };
         *self.setup_code.lock().expect("setup code lock poisoned") = None;
         if child
             .try_wait()
-            .map_err(|error| format!("failed to check Weaver server status: {error}"))?
+            .map_err(|error| TrayError::os(OsStep::CheckServer, error))?
             .is_none()
         {
             #[cfg(any(unix, windows))]
@@ -1202,16 +1194,16 @@ impl ServerSupervisor {
             }
             child
                 .kill()
-                .map_err(|error| format!("failed to stop Weaver server: {error}"))?;
+                .map_err(|error| TrayError::os(OsStep::StopServer, error))?;
             child
                 .wait()
-                .map_err(|error| format!("failed to wait for Weaver server exit: {error}"))?;
+                .map_err(|error| TrayError::os(OsStep::AwaitServerExit, error))?;
         }
         Ok(())
     }
 
     // Stop and start again, from a user action.
-    pub(crate) fn restart(&mut self) -> Result<PortUse, String> {
+    pub(crate) fn restart(&mut self) -> Result<PortUse, TrayError> {
         self.stop()?;
         match self.start()? {
             PortUse::Allowed => self.wait_until_ready(),
@@ -1224,7 +1216,7 @@ impl ServerSupervisor {
     // in its log, and waiting out the timeout would only hide it. One that
     // exited because another program took the port first is that program's
     // question for the user.
-    pub(crate) fn wait_until_ready(&mut self) -> Result<PortUse, String> {
+    pub(crate) fn wait_until_ready(&mut self) -> Result<PortUse, TrayError> {
         let deadline = Instant::now() + SERVER_READY_TIMEOUT;
         loop {
             if self.gate.ready() {
@@ -1232,7 +1224,7 @@ impl ServerSupervisor {
             }
             if let Some(status) = self.exited_server()? {
                 if self.relaunch_pending {
-                    return Err(RELAUNCH_PENDING_MESSAGE.to_string());
+                    return Err(TrayError::RelaunchPending);
                 }
                 return match self.gate.holder() {
                     PortHolder::Foreign => Ok(self.foreign_port_use()),
@@ -1240,10 +1232,9 @@ impl ServerSupervisor {
                 };
             }
             if Instant::now() >= deadline {
-                return Err(format!(
-                    "timed out waiting for Weaver to become ready at {}",
-                    app_origin(self.gate.port)
-                ));
+                return Err(TrayError::ServerNotReady {
+                    port: self.gate.port,
+                });
             }
             thread::sleep(Duration::from_millis(250));
         }
@@ -1256,7 +1247,7 @@ impl ServerSupervisor {
     // here is the exit status of a child *this process started*, which cannot
     // be produced by anything else on the machine, needs no authentication of
     // its own, and adds no listening surface.
-    pub(crate) fn poll_supervised_server(&mut self) -> Result<SupervisedServer, String> {
+    pub(crate) fn poll_supervised_server(&mut self) -> Result<SupervisedServer, TrayError> {
         if std::mem::take(&mut self.relaunch_pending) {
             return Ok(SupervisedServer::RelaunchRequested);
         }
@@ -1271,13 +1262,13 @@ impl ServerSupervisor {
     }
 
     // How the owned server exited, once it has.
-    fn exited_server(&mut self) -> Result<Option<ExitStatus>, String> {
+    fn exited_server(&mut self) -> Result<Option<ExitStatus>, TrayError> {
         let Some(child) = self.server.as_mut() else {
             return Ok(None);
         };
         let status = child
             .try_wait()
-            .map_err(|error| format!("failed to check Weaver server status: {error}"))?;
+            .map_err(|error| TrayError::os(OsStep::CheckServer, error))?;
         if let Some(status) = status {
             self.record_server_exit(status);
             self.server = None;
@@ -1285,14 +1276,11 @@ impl ServerSupervisor {
         Ok(status)
     }
 
-    fn start_failure(&self, status: ExitStatus) -> String {
+    fn start_failure(&self, status: ExitStatus) -> TrayError {
         let log_file = self.log_file();
         let reason = last_logged_error(&log_file, &self.log_checkpoint)
-            .unwrap_or_else(|| format!("the server exited ({status})"));
-        format!(
-            "Weaver could not start: {reason}\n\nThe log is at {}",
-            log_file.display()
-        )
+            .map_or(StartFailure::Exited(status), StartFailure::Logged);
+        TrayError::ServerNotStarted { reason, log_file }
     }
 
     // Wait for the running server to disappear, bounded so a process that
@@ -1332,15 +1320,12 @@ impl ServerSupervisor {
     // The server ships beside the wrapper, so its path is derived rather than
     // searched: picking up a `weaver` from `PATH` would silently run a
     // different install than the one the user launched.
-    fn server_executable(&self) -> Result<PathBuf, String> {
+    fn server_executable(&self) -> Result<PathBuf, TrayError> {
         let wrapper = std::env::current_exe()
-            .map_err(|error| format!("failed to resolve {WRAPPER_EXECUTABLE} path: {error}"))?;
+            .map_err(|error| TrayError::os(OsStep::ResolveWrapper, error))?;
         let server = wrapper.with_file_name(SERVER_EXECUTABLE);
         if !is_plain_file(&server) {
-            return Err(format!(
-                "{SERVER_EXECUTABLE} was not found beside {WRAPPER_EXECUTABLE} at {}",
-                server.display()
-            ));
+            return Err(TrayError::ServerMissing(server));
         }
         Ok(server)
     }
@@ -1391,13 +1376,15 @@ const KEPT_PROFILE_FOLDERS: [&str; 3] = ["complete", "intermediate", "scripts"];
 // other file Weaver keeps there — except download and script folders that
 // hold anything. The profile and its vendor folder go too once empty.
 // Returns what could not be removed.
-pub(crate) fn remove_desktop_profile(profile_dir: &Path) -> Vec<String> {
+pub(crate) fn remove_desktop_profile(profile_dir: &Path) -> Vec<TrayError> {
     let disk = Disk::local();
     let profile = Location::local(profile_dir);
     let entries = match disk.list_blocking(&profile) {
         Ok(entries) => entries,
         Err(error) if error.cause() == Cause::NotFound => return Vec::new(),
-        Err(error) => return vec![format!("cannot read {profile}: {error}")],
+        Err(error) => {
+            return vec![TrayError::disk(DiskStep::ReadProfile(profile), error)];
+        }
     };
     let mut problems = Vec::new();
     for entry in entries.flatten() {
@@ -1415,7 +1402,12 @@ pub(crate) fn remove_desktop_profile(profile_dir: &Path) -> Vec<String> {
         match remove_entry(disk, &at) {
             Ok(()) => {}
             Err(error) if error.cause() == Cause::NotFound => {}
-            Err(error) => problems.push(format!("cannot remove {}: {error}", at)),
+            Err(error) => {
+                problems.push(TrayError::disk(
+                    DiskStep::RemoveProfileEntry(at.into_owned()),
+                    error,
+                ));
+            }
         }
     }
     let _ = disk.remove_dir_blocking(&profile);
@@ -1491,7 +1483,7 @@ fn configure_server_command(_command: &mut Command) {}
 // throws away the flush it would otherwise do, so the signal comes first and
 // the caller only escalates when this returns false.
 #[cfg(any(unix, windows))]
-fn request_graceful_stop(child: &mut Child, wait: Duration) -> Result<bool, String> {
+fn request_graceful_stop(child: &mut Child, wait: Duration) -> Result<bool, TrayError> {
     if !send_stop_request(child) {
         return Ok(false);
     }
@@ -1501,7 +1493,7 @@ fn request_graceful_stop(child: &mut Child, wait: Duration) -> Result<bool, Stri
         match child.try_wait() {
             Ok(Some(_)) => return Ok(true),
             Ok(None) => {}
-            Err(error) => return Err(format!("failed to check Weaver server status: {error}")),
+            Err(error) => return Err(TrayError::os(OsStep::CheckServer, error)),
         }
         thread::sleep(Duration::from_millis(100));
     }
@@ -1536,12 +1528,12 @@ pub(crate) fn tcp_table_port(raw: u32) -> u16 {
 // The smoke test has to prove the webview stack renders a real network
 // document, and it has to do that on a machine where no Weaver server is
 // installed or running — so it serves its own.
-pub(crate) fn start_smoke_server() -> Result<u16, String> {
+pub(crate) fn start_smoke_server() -> Result<u16, TrayError> {
     let listener = TcpListener::bind(("127.0.0.1", 0))
-        .map_err(|error| format!("failed to bind the smoke test HTTP server: {error}"))?;
+        .map_err(|error| TrayError::os(OsStep::BindSmokeServer, error))?;
     let port = listener
         .local_addr()
-        .map_err(|error| format!("failed to read the smoke test HTTP server port: {error}"))?
+        .map_err(|error| TrayError::os(OsStep::ReadSmokePort, error))?
         .port();
 
     thread::spawn(move || {
@@ -1598,7 +1590,7 @@ mod tests {
         tcp_table_port,
     };
     #[cfg(unix)]
-    use super::{RELAUNCH_PENDING_MESSAGE, SupervisedServer};
+    use super::{SupervisedServer, TrayError};
     use crate::desktop_proof::{PROOF_PATH, ProofNonce, ProofSecret};
 
     // The Windows installer cannot read the constant, so its own wait for the
@@ -2117,7 +2109,7 @@ mod tests {
         });
         let mut cookie = Some("session".to_string());
         let content = fetch_popover_content(&gate(port, None), &mut cookie);
-        assert_eq!(content, PopoverContent::unavailable());
+        assert_eq!(content, PopoverContent::Unavailable);
         assert_eq!(cookie, None);
         assert_eq!(requests.try_iter().collect::<Vec<_>>(), [true]);
     }
@@ -2128,13 +2120,13 @@ mod tests {
         let port = listener(|_| (200, WEAVER_PAGE.to_vec()));
         let mut supervisor = ServerSupervisor::new(profile.path().to_path_buf(), port);
         supervisor.gate.patience = PATIENT;
-        assert_eq!(supervisor.start(), Ok(PortUse::AskFirst));
-        assert_eq!(supervisor.restart(), Ok(PortUse::AskFirst));
+        assert_eq!(supervisor.start().unwrap(), PortUse::AskFirst);
+        assert_eq!(supervisor.restart().unwrap(), PortUse::AskFirst);
         assert!(supervisor.server.is_none());
 
         supervisor.gate().open_foreign();
-        assert_eq!(supervisor.start(), Ok(PortUse::Allowed));
-        assert_eq!(supervisor.wait_until_ready(), Ok(PortUse::Allowed));
+        assert_eq!(supervisor.start().unwrap(), PortUse::Allowed);
+        assert_eq!(supervisor.wait_until_ready().unwrap(), PortUse::Allowed);
         assert!(supervisor.server.is_none());
     }
 
@@ -2253,12 +2245,12 @@ mod tests {
         let content =
             popover_content_from_graphql(&snapshot(&items, false)).expect("a snapshot maps");
 
-        assert_eq!(content.status.as_deref(), Some("Downloading — 2.0 MB/s"));
-        assert_eq!(content.message, None);
-        assert_eq!(content.rows.len(), 3);
-        assert_eq!(content.rows[0].name, "Silver Horizon");
-        assert_eq!(content.rows[0].state, "Downloading");
-        assert_eq!(content.rows[1].state, "Fetching repair data");
+        assert_eq!(content.status(), Some("Downloading — 2.0 MB/s"));
+        assert_eq!(content.message(), None);
+        assert_eq!(content.rows().len(), 3);
+        assert_eq!(content.rows()[0].name, "Silver Horizon");
+        assert_eq!(content.rows()[0].state, "Downloading");
+        assert_eq!(content.rows()[1].state, "Fetching repair data");
     }
 
     #[test]
@@ -2272,7 +2264,7 @@ mod tests {
         let content =
             popover_content_from_graphql(&snapshot(&items, true)).expect("a snapshot maps");
 
-        assert_eq!(content.status.as_deref(), Some("Paused"));
+        assert_eq!(content.status(), Some("Paused"));
     }
 
     #[test]
@@ -2280,13 +2272,13 @@ mod tests {
         let waiting = item("Silver Horizon", "QUEUED", 0.0, "");
         let content =
             popover_content_from_graphql(&snapshot(&waiting, false)).expect("a snapshot maps");
-        assert_eq!(content.status.as_deref(), Some("Queued"));
-        assert_eq!(content.message, None);
+        assert_eq!(content.status(), Some("Queued"));
+        assert_eq!(content.message(), None);
 
         let content = popover_content_from_graphql(&snapshot("", false)).expect("a snapshot maps");
-        assert_eq!(content.status.as_deref(), Some("Idle"));
-        assert_eq!(content.message.as_deref(), Some("Queue is empty"));
-        assert!(content.rows.is_empty());
+        assert_eq!(content.status(), Some("Idle"));
+        assert_eq!(content.message(), Some("Queue is empty"));
+        assert!(content.rows().is_empty());
     }
 
     #[test]
@@ -2298,9 +2290,9 @@ mod tests {
         let content =
             popover_content_from_graphql(&snapshot(&items, false)).expect("a snapshot maps");
 
-        assert_eq!(content.rows.len(), 5);
-        assert_eq!(content.rows[0].name, "Item 0");
-        assert_eq!(content.rows[4].name, "Item 4");
+        assert_eq!(content.rows().len(), 5);
+        assert_eq!(content.rows()[0].name, "Item 0");
+        assert_eq!(content.rows()[4].name, "Item 4");
     }
 
     #[test]
@@ -2309,10 +2301,10 @@ mod tests {
         let content =
             popover_content_from_graphql(&snapshot(&items, false)).expect("a snapshot maps");
 
-        assert_eq!(content.rows.len(), 1);
-        assert_eq!(content.rows[0].state, "Teleporting");
+        assert_eq!(content.rows().len(), 1);
+        assert_eq!(content.rows()[0].state, "Teleporting");
         // Unknown states are not downloading states, so no speed is claimed.
-        assert_eq!(content.status.as_deref(), Some("Queued"));
+        assert_eq!(content.status(), Some("Queued"));
     }
 
     #[test]
@@ -2325,8 +2317,8 @@ mod tests {
         let content =
             popover_content_from_graphql(&snapshot(&items, false)).expect("a snapshot maps");
 
-        assert_eq!(content.rows[0].progress_percent, 100.0);
-        assert_eq!(content.rows[1].progress_percent, 0.0);
+        assert_eq!(content.rows()[0].progress_percent, 100.0);
+        assert_eq!(content.rows()[1].progress_percent, 0.0);
     }
 
     #[test]
@@ -2336,14 +2328,14 @@ mod tests {
         let content =
             popover_content_from_graphql(&snapshot(items, false)).expect("a snapshot maps");
 
-        assert_eq!(content.rows[0].name, "amber-tide.nzb");
+        assert_eq!(content.rows()[0].name, "amber-tide.nzb");
     }
 
     #[test]
     fn a_server_that_answers_with_something_else_is_running_but_unavailable() {
         // The offline message is reserved for a port nobody answered; anything
         // that replied is running, whatever it replied with.
-        assert_ne!(PopoverContent::unavailable(), PopoverContent::offline());
+        assert_ne!(PopoverContent::Unavailable, PopoverContent::Offline);
     }
 
     #[test]
@@ -2360,17 +2352,14 @@ mod tests {
 
     #[test]
     fn the_offline_and_refused_states_carry_no_status_line() {
-        let offline = PopoverContent::offline();
-        assert_eq!(offline.status, None);
-        assert_eq!(offline.message.as_deref(), Some("Weaver isn't running"));
-        assert!(offline.rows.is_empty());
+        let offline = PopoverContent::Offline;
+        assert_eq!(offline.status(), None);
+        assert_eq!(offline.message(), Some("Weaver isn't running"));
+        assert!(offline.rows().is_empty());
 
-        let refused = PopoverContent::unavailable();
-        assert_eq!(refused.status, None);
-        assert_eq!(
-            refused.message.as_deref(),
-            Some("Queue unavailable — open Weaver")
-        );
+        let refused = PopoverContent::Unavailable;
+        assert_eq!(refused.status(), None);
+        assert_eq!(refused.message(), Some("Queue unavailable — open Weaver"));
     }
 
     #[test]
@@ -2442,19 +2431,22 @@ mod tests {
         supervisor.server = Some(child);
 
         let started = supervisor.start();
-        assert_eq!(started, Err(RELAUNCH_PENDING_MESSAGE.to_string()));
+        assert!(
+            matches!(started, Err(TrayError::RelaunchPending)),
+            "{started:?}"
+        );
         assert!(
             supervisor.server.is_none(),
             "no server under the stale wrapper"
         );
 
         assert_eq!(
-            supervisor.poll_supervised_server(),
-            Ok(SupervisedServer::RelaunchRequested)
+            supervisor.poll_supervised_server().unwrap(),
+            SupervisedServer::RelaunchRequested
         );
         assert_eq!(
-            supervisor.poll_supervised_server(),
-            Ok(SupervisedServer::Running),
+            supervisor.poll_supervised_server().unwrap(),
+            SupervisedServer::Running,
             "the relaunch is reported once"
         );
     }

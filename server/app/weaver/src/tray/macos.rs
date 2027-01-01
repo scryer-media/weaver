@@ -54,6 +54,7 @@ use objc2_web_kit::{
 
 use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
 
+use super::error::{DiskStep, OsStep, TrayError};
 use super::open_files::{
     self, OpenTarget, OpenedItem, PageMessage, PendingOpens, open_message_json, parse_page_message,
 };
@@ -102,9 +103,32 @@ const WINDOW_MIN_WIDTH: f64 = 720.0;
 const WINDOW_MIN_HEIGHT: f64 = 480.0;
 
 // Result of the background readiness probe, read by the main-thread timer.
-const PROBE_PENDING: u8 = 0;
-const PROBE_READY: u8 = 1;
-const PROBE_TIMED_OUT: u8 = 2;
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ReadyProbe {
+    Pending,
+    Ready,
+    TimedOut,
+}
+
+impl ReadyProbe {
+    // The value held in the atomic the probe thread writes.
+    const fn stored(self) -> u8 {
+        match self {
+            Self::Pending => 0,
+            Self::Ready => 1,
+            Self::TimedOut => 2,
+        }
+    }
+
+    // A value nothing stores ends the wait.
+    const fn from_stored(value: u8) -> Self {
+        match value {
+            0 => Self::Pending,
+            1 => Self::Ready,
+            _ => Self::TimedOut,
+        }
+    }
+}
 
 // The menu-bar glyph: one drawing per menu-bar appearance, at both
 // backing-store scales. The files are named for the appearance they serve —
@@ -149,7 +173,7 @@ enum LaunchMode {
     PrintVersion,
 }
 
-pub(super) fn run() -> Result<(), String> {
+pub(super) fn run() -> Result<(), TrayError> {
     match launch_mode(std::env::args_os().skip(1))? {
         LaunchMode::WebviewSmoke => run_webview_smoke(),
         LaunchMode::Interactive => run_interactive(),
@@ -163,7 +187,9 @@ pub(super) fn run() -> Result<(), String> {
 // Files and links reach the running app through `application:openURLs:`, not
 // through arguments, so `--open` and a bare path are refused like any other
 // unknown argument.
-fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchMode, String> {
+fn launch_mode(
+    arguments: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<LaunchMode, TrayError> {
     let mut mode = LaunchMode::Interactive;
     for argument in arguments {
         if argument == "--version" || argument == "-V" {
@@ -178,10 +204,7 @@ fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<La
             // number when opening a bundle. It is not an argument the wrapper
             // chose to receive, so it must not be an error.
         } else {
-            return Err(format!(
-                "unrecognized weaver-tray argument: {}",
-                argument.to_string_lossy()
-            ));
+            return Err(TrayError::UnknownArgument(argument));
         }
     }
     Ok(mode)
@@ -189,7 +212,7 @@ fn launch_mode(arguments: impl Iterator<Item = std::ffi::OsString>) -> Result<La
 
 const PROCESS_SERIAL_NUMBER_PREFIX: &str = "-psn_";
 
-fn run_interactive() -> Result<(), String> {
+fn run_interactive() -> Result<(), TrayError> {
     let profile_dir = shared::desktop_profile_dir()?;
     let supervisor = ServerSupervisor::new(profile_dir, DEFAULT_PORT);
     supervisor.ensure_profile_dirs()?;
@@ -208,8 +231,7 @@ fn run_interactive() -> Result<(), String> {
     // file open for the whole run is the entire mechanism.
     std::mem::forget(lock);
 
-    let mtm = MainThreadMarker::new()
-        .ok_or_else(|| "the Weaver wrapper must start on the main thread".to_string())?;
+    let mtm = MainThreadMarker::new().ok_or(TrayError::NotMainThread)?;
     let app = NSApplication::sharedApplication(mtm);
     app.setActivationPolicy(NSApplicationActivationPolicy::Regular);
 
@@ -225,19 +247,17 @@ fn run_interactive() -> Result<(), String> {
 // A file lock is used rather than a pid file because the kernel releases it on
 // every exit path, including a crash — a stale pid file would leave the user
 // with a wrapper that refuses to start and no way to tell why.
-fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, String> {
+fn acquire_instance_lock(profile_dir: &Path) -> Result<Option<File>, TrayError> {
     let at = Location::local(profile_dir).join(INSTANCE_LOCK_FILE);
     // The lock is taken on the system's own file.
     let file = Disk::local()
         .open_blocking(&at, OpenMode::ReadWrite)
         .and_then(DiskFile::into_local)
-        .map_err(|error| format!("failed to open the Weaver instance lock at {at}: {error}"))?;
+        .map_err(|error| TrayError::disk(DiskStep::OpenInstanceLock(at.clone()), error))?;
     match file.try_lock() {
         Ok(()) => Ok(Some(file)),
         Err(TryLockError::WouldBlock) => Ok(None),
-        Err(TryLockError::Error(error)) => Err(format!(
-            "failed to take the Weaver instance lock at {at}: {error}"
-        )),
+        Err(TryLockError::Error(error)) => Err(TrayError::os(OsStep::TakeInstanceLock(at), error)),
     }
 }
 
@@ -364,10 +384,7 @@ define_class!(
             let logs = self.ivars().supervisor.borrow().logs_dir();
             let url = NSURL::fileURLWithPath(&NSString::from_str(&logs.to_string_lossy()));
             if !NSWorkspace::sharedWorkspace().openURL(&url) {
-                self.report(Err(format!(
-                    "macOS could not open the Weaver log folder at {}",
-                    logs.display()
-                )));
+                self.report(Err(TrayError::LogFolderNotOpened(logs)));
             }
         }
 
@@ -398,14 +415,16 @@ define_class!(
                 .ready_probe
                 .borrow()
                 .as_ref()
-                .map_or(PROBE_TIMED_OUT, |probe| probe.load(Ordering::Relaxed));
+                .map_or(ReadyProbe::TimedOut, |probe| {
+                    ReadyProbe::from_stored(probe.load(Ordering::Relaxed))
+                });
             match state {
-                PROBE_PENDING => {}
-                PROBE_READY => {
+                ReadyProbe::Pending => {}
+                ReadyProbe::Ready => {
                     self.stop_ready_polling();
                     self.load_app();
                 }
-                _ => {
+                ReadyProbe::TimedOut => {
                     self.stop_ready_polling();
                     // Another program took the port before the server could.
                     if self.ivars().gate.refuses() {
@@ -865,7 +884,7 @@ impl WeaverDelegate {
     // The window is shown before the server answers, on purpose: the user
     // asked for a window and the wait is the interesting part, so the splash
     // is what they see while the server comes up.
-    fn open_weaver(&self) -> Result<(), String> {
+    fn open_weaver(&self) -> Result<(), TrayError> {
         let port_use = self.ivars().supervisor.borrow_mut().start()?;
         if !self.may_use_port(port_use) {
             return Ok(());
@@ -886,7 +905,7 @@ impl WeaverDelegate {
 
     // Used by the menu items that only need a server, not a window. False
     // when the user would not open what holds the port.
-    fn ensure_server_ready(&self) -> Result<bool, String> {
+    fn ensure_server_ready(&self) -> Result<bool, TrayError> {
         let started = self.ivars().supervisor.borrow_mut().start()?;
         if !self.may_use_port(started) {
             return Ok(false);
@@ -900,7 +919,7 @@ impl WeaverDelegate {
     }
 
     // Opening the window is what asks about a foreign listener.
-    fn report_start(&self, started: Result<PortUse, String>) {
+    fn report_start(&self, started: Result<PortUse, TrayError>) {
         self.report(started.and_then(|port_use| match port_use {
             PortUse::Allowed => Ok(()),
             PortUse::AskFirst => self.open_weaver(),
@@ -1041,15 +1060,15 @@ impl WeaverDelegate {
             return;
         }
         let gate = self.ivars().gate.clone();
-        let probe = Arc::new(AtomicU8::new(PROBE_PENDING));
+        let probe = Arc::new(AtomicU8::new(ReadyProbe::Pending.stored()));
         let worker = Arc::clone(&probe);
         std::thread::spawn(move || {
             let outcome = if gate.wait_until_ready(SERVER_READY_TIMEOUT) {
-                PROBE_READY
+                ReadyProbe::Ready
             } else {
-                PROBE_TIMED_OUT
+                ReadyProbe::TimedOut
             };
-            worker.store(outcome, Ordering::Relaxed);
+            worker.store(outcome.stored(), Ordering::Relaxed);
         });
         *self.ivars().ready_probe.borrow_mut() = Some(probe);
 
@@ -1125,11 +1144,10 @@ impl WeaverDelegate {
             return;
         };
         if let Err(error) = shared::relaunch_app_bundle(&bundle) {
-            self.report(Err(format!(
-                "Weaver was updated, but the updated app could not be started: {error}\n\n\
-                 Open {} yourself to finish.",
-                bundle.display()
-            )));
+            self.report(Err(TrayError::UpdatedAppNotOpened {
+                error: Box::new(error),
+                bundle,
+            }));
             return;
         }
         self.ivars().quit_confirmed.set(true);
@@ -1174,11 +1192,7 @@ impl WeaverDelegate {
         let popover = self.popover(mtm);
         if !popover.isShown() {
             if !self.ivars().queue_answered.get() {
-                self.render_popover(&PopoverContent {
-                    status: None,
-                    rows: Vec::new(),
-                    message: Some("Checking Weaver…".to_string()),
-                });
+                self.render_popover(&PopoverContent::Checking);
             }
             popover.showRelativeToRect_ofView_preferredEdge(
                 button.bounds(),
@@ -1294,14 +1308,14 @@ impl WeaverDelegate {
             return;
         };
 
-        match content.status.as_deref() {
+        match content.status() {
             Some(status) => {
                 views.status.setStringValue(&NSString::from_str(status));
                 views.status.setHidden(false);
             }
             None => views.status.setHidden(true),
         }
-        match content.message.as_deref() {
+        match content.message() {
             Some(message) => {
                 views.message.setStringValue(&NSString::from_str(message));
                 views.message.setHidden(false);
@@ -1310,7 +1324,7 @@ impl WeaverDelegate {
         }
 
         for (index, row) in views.rows.iter().enumerate() {
-            match content.rows.get(index) {
+            match content.rows().get(index) {
                 Some(item) => {
                     row.name.setStringValue(&NSString::from_str(&item.name));
                     row.detail
@@ -1581,9 +1595,9 @@ impl WeaverDelegate {
         })
     }
 
-    fn report(&self, result: Result<(), String>) {
+    fn report(&self, result: Result<(), TrayError>) {
         if let Err(error) = result {
-            show_error_on_main_thread(self.mtm(), "Weaver", &error);
+            show_error_on_main_thread(self.mtm(), "Weaver", &error.to_string());
         }
     }
 
@@ -1886,14 +1900,14 @@ fn main_frame_url(navigation_action: &WKNavigationAction) -> Option<String> {
     Some(url.absoluteString()?.to_string())
 }
 
-fn open_external(url: &str) -> Result<(), String> {
+fn open_external(url: &str) -> Result<(), TrayError> {
     let Some(target) = NSURL::URLWithString(&NSString::from_str(url)) else {
-        return Err(format!("{url} is not a URL macOS can open"));
+        return Err(TrayError::NotAUrl(url.to_string()));
     };
     if NSWorkspace::sharedWorkspace().openURL(&target) {
         Ok(())
     } else {
-        Err(format!("macOS could not open {url}"))
+        Err(TrayError::UrlNotOpened(url.to_string()))
     }
 }
 
@@ -1921,7 +1935,7 @@ fn show_error_on_main_thread(mtm: MainThreadMarker, title: &str, message: &str) 
 // This is the check that would have caught a missing framework, a webview
 // that silently fails to start its content process, or a sandbox that
 // refuses the loopback connection.
-fn run_webview_smoke() -> Result<(), String> {
+fn run_webview_smoke() -> Result<(), TrayError> {
     let port = shared::start_smoke_server()?;
     let url = shared::app_url(port);
 
@@ -2099,24 +2113,35 @@ mod tests {
 
     use super::{
         LaunchMode, OpenedItem, PAGE_BRIDGE_HANDLER, PAGE_BRIDGE_SCRIPT, PAGE_TOOK_ITEM,
-        SMOKE_TIMEOUT, document_html, launch_mode, page_receive_script, splash_html,
-        startup_failure_html,
+        ReadyProbe, SMOKE_TIMEOUT, TrayError, document_html, launch_mode, page_receive_script,
+        splash_html, startup_failure_html,
     };
 
-    fn mode(arguments: &[&str]) -> Result<LaunchMode, String> {
+    fn mode(arguments: &[&str]) -> Result<LaunchMode, TrayError> {
         launch_mode(arguments.iter().map(OsString::from))
     }
 
     #[test]
     fn launch_arguments_are_known_or_refused() {
-        assert_eq!(mode(&[]), Ok(LaunchMode::Interactive));
-        assert_eq!(mode(&["-psn_0_12345"]), Ok(LaunchMode::Interactive));
-        assert_eq!(mode(&["--webview-smoke"]), Ok(LaunchMode::WebviewSmoke));
-        assert_eq!(mode(&["--version"]), Ok(LaunchMode::PrintVersion));
+        assert_eq!(mode(&[]).unwrap(), LaunchMode::Interactive);
+        assert_eq!(mode(&["-psn_0_12345"]).unwrap(), LaunchMode::Interactive);
+        assert_eq!(
+            mode(&["--webview-smoke"]).unwrap(),
+            LaunchMode::WebviewSmoke
+        );
+        assert_eq!(mode(&["--version"]).unwrap(), LaunchMode::PrintVersion);
         // Files and links arrive through the app delegate, never as arguments.
         assert!(mode(&["--open", "/tmp/Show.nzb"]).is_err());
         assert!(mode(&["/tmp/Show.nzb"]).is_err());
         assert!(mode(&["magnet:?xt=urn:btih:abc"]).is_err());
+    }
+
+    #[test]
+    fn every_probe_result_survives_its_stored_value() {
+        for probe in [ReadyProbe::Pending, ReadyProbe::Ready, ReadyProbe::TimedOut] {
+            assert_eq!(ReadyProbe::from_stored(probe.stored()), probe);
+        }
+        assert_eq!(ReadyProbe::from_stored(u8::MAX), ReadyProbe::TimedOut);
     }
 
     #[test]

@@ -100,6 +100,7 @@ use application_updater::windows_process::{
     StopPolicy, find_product_processes, stop_product_processes,
 };
 
+use super::error::{DiskStep, OsStep, TrayError};
 use super::shared::{
     self, DEFAULT_PORT, PopoverContent, PortGate, PortUse, QueueRow, SERVER_EXECUTABLE,
     SMOKE_SUCCESS_LINE, SMOKE_TIMEOUT, ServerSupervisor, WRAPPER_EXECUTABLE,
@@ -230,10 +231,6 @@ const FLYOUT_REFRESH_INTERVAL: Duration = Duration::from_secs(2);
 // immediately would make the flyout unreachable.
 const FLYOUT_CLOSE_GRACE_MS: u32 = 250;
 
-// What the flyout shows before the first fetch has answered — the same line
-// the macOS popover shows in the same moment.
-const FLYOUT_PLACEHOLDER: &str = "Checking Weaver…";
-
 // `NIN_KEYSELECT`, which windows-sys does not name: the notification the shell
 // sends when the icon is chosen from the keyboard rather than the mouse. It is
 // `NIN_SELECT + 1` in `shellapi.h` and has been since the notification area
@@ -268,7 +265,7 @@ enum LaunchMode {
     PrintVersion,
 }
 
-pub(super) fn run() -> Result<(), String> {
+pub(super) fn run() -> Result<(), TrayError> {
     let mode = launch_mode(std::env::args_os().skip(1))?;
     match &mode {
         LaunchMode::PrintVersion => {
@@ -277,10 +274,10 @@ pub(super) fn run() -> Result<(), String> {
         }
         LaunchMode::RegisterStartup => {
             let executable = std::env::current_exe()
-                .map_err(|error| format!("failed to resolve weaver-tray.exe path: {error}"))?;
-            return register_startup(&executable);
+                .map_err(|error| TrayError::os(OsStep::ResolveWrapper, error))?;
+            return register_startup(&executable).map_err(TrayError::from);
         }
-        LaunchMode::UnregisterStartup => return unregister_startup(),
+        LaunchMode::UnregisterStartup => return unregister_startup().map_err(TrayError::from),
         LaunchMode::Shutdown => return shutdown_existing_instance(),
         LaunchMode::UninstallCleanup => {
             uninstall_cleanup();
@@ -321,10 +318,7 @@ pub(super) fn run() -> Result<(), String> {
     };
     // SAFETY: The class name and callback remain valid for process lifetime.
     if unsafe { RegisterClassW(&window_class) } == 0 {
-        return Err(format!(
-            "failed to register Weaver tray window class: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(TrayError::last_os(OsStep::RegisterTrayClass));
     }
 
     // SAFETY: The registered class name is valid and this creates an invisible top-level window.
@@ -345,10 +339,7 @@ pub(super) fn run() -> Result<(), String> {
         )
     };
     if window.is_null() {
-        return Err(format!(
-            "failed to create Weaver tray window: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(TrayError::last_os(OsStep::CreateTrayWindow));
     }
 
     register_for_restart();
@@ -384,10 +375,7 @@ pub(super) fn run() -> Result<(), String> {
         if result == -1 {
             // SAFETY: The Box was allocated above and is no longer accessed after this drop.
             unsafe { drop(Box::from_raw(state)) };
-            return Err(format!(
-                "failed to receive Weaver tray message: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::ReceiveMessage));
         }
         if result == 0 {
             break;
@@ -407,7 +395,9 @@ pub(super) fn run() -> Result<(), String> {
 
 // Only the first argument chooses the mode; `--open` also takes the one
 // argument after it.
-fn launch_mode(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<LaunchMode, String> {
+fn launch_mode(
+    mut args: impl Iterator<Item = std::ffi::OsString>,
+) -> Result<LaunchMode, TrayError> {
     match args.next() {
         None => Ok(LaunchMode::Interactive),
         Some(value) if value == "--login-start" => Ok(LaunchMode::Login),
@@ -427,29 +417,26 @@ fn launch_mode(mut args: impl Iterator<Item = std::ffi::OsString>) -> Result<Lau
                 .to_ascii_lowercase()
                 .starts_with("magnet:") =>
         {
-            Err("unrecognized weaver-tray argument: a magnet link without --open".to_string())
+            Err(TrayError::MagnetWithoutOpen)
         }
-        Some(value) => Err(format!(
-            "unrecognized weaver-tray argument: {}",
-            value.to_string_lossy()
-        )),
+        Some(value) => Err(TrayError::UnknownArgument(value)),
     }
 }
 
 // `--open` with a tray already running: hand the target to it and exit. The
 // path is made absolute first, because the running tray has its own working
 // directory.
-fn send_open_target_to_existing_instance(target: &OpenTarget) -> Result<(), String> {
+fn send_open_target_to_existing_instance(target: &OpenTarget) -> Result<(), TrayError> {
     let units: Vec<u16> = match target {
         OpenTarget::File(path) => std::path::absolute(path)
-            .map_err(|error| format!("could not open {}: {error}", target.label()))?
+            .map_err(|error| TrayError::os(OsStep::ResolveOpenTarget(target.label()), error))?
             .as_os_str()
             .encode_wide()
             .collect(),
         OpenTarget::Magnet(link) => link.encode_utf16().collect(),
     };
     let payload = open_files::encode_open_target(&units)
-        .ok_or_else(|| format!("could not open {}: the path is too long", target.label()))?;
+        .ok_or_else(|| TrayError::OpenTargetTooLong(target.label()))?;
     let class_name = wide(CLASS_NAME);
     for _ in 0..40 {
         // SAFETY: The class name is a valid nul-terminated UTF-16 string.
@@ -476,16 +463,13 @@ fn send_open_target_to_existing_instance(target: &OpenTarget) -> Result<(), Stri
                 )
             };
             if sent == 0 || answer == 0 {
-                return Err(format!(
-                    "the running Weaver did not take {}",
-                    target.label()
-                ));
+                return Err(TrayError::OpenTargetRefused(target.label()));
             }
             return Ok(());
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err("another Weaver tray instance is starting but did not create its window".to_string())
+    Err(TrayError::InstanceWithoutWindow)
 }
 
 // Ask Windows to start the tray again when it closes it for an installer
@@ -536,9 +520,8 @@ fn initialize_com() {
     }
 }
 
-fn tray_mutex_name() -> Result<String, String> {
-    let username = std::env::var("USERNAME")
-        .map_err(|_| "USERNAME is not set; cannot scope the Weaver tray instance".to_string())?;
+fn tray_mutex_name() -> Result<String, TrayError> {
+    let username = std::env::var("USERNAME").map_err(|_| TrayError::UserNameUnset)?;
     let domain = std::env::var("USERDOMAIN").unwrap_or_default();
     Ok(tray_mutex_name_for_user(&domain, &username))
 }
@@ -559,15 +542,12 @@ fn tray_mutex_name_for_user(domain: &str, username: &str) -> String {
 struct InstanceGuard(HANDLE, bool);
 
 impl InstanceGuard {
-    fn acquire() -> Result<Self, String> {
+    fn acquire() -> Result<Self, TrayError> {
         let name = wide(&tray_mutex_name()?);
         // SAFETY: `name` is nul-terminated and remains live for this call.
         let handle = unsafe { CreateMutexW(ptr::null(), 0, name.as_ptr()) };
         if handle.is_null() {
-            return Err(format!(
-                "failed to create Weaver tray instance mutex: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::CreateInstanceMutex));
         }
         // SAFETY: GetLastError reads the result associated with CreateMutexW above.
         let is_primary = unsafe { GetLastError() } != ERROR_ALREADY_EXISTS;
@@ -586,7 +566,7 @@ impl Drop for InstanceGuard {
     }
 }
 
-fn signal_existing_instance(message: u32) -> Result<(), String> {
+fn signal_existing_instance(message: u32) -> Result<(), TrayError> {
     let class_name = wide(CLASS_NAME);
     for _ in 0..40 {
         // SAFETY: The class name is a valid nul-terminated UTF-16 string.
@@ -594,16 +574,13 @@ fn signal_existing_instance(message: u32) -> Result<(), String> {
         if !window.is_null() {
             // SAFETY: The target is a same-user Weaver tray window identified by its private class.
             if unsafe { PostMessageW(window, message, 0, 0) } == 0 {
-                return Err(format!(
-                    "failed to signal existing Weaver tray instance: {}",
-                    std::io::Error::last_os_error()
-                ));
+                return Err(TrayError::last_os(OsStep::SignalInstance));
             }
             return Ok(());
         }
         thread::sleep(Duration::from_millis(50));
     }
-    Err("another Weaver tray instance is starting but did not create its window".to_string())
+    Err(TrayError::InstanceWithoutWindow)
 }
 
 // `--shutdown`: stop every Weaver process running from this installation.
@@ -623,7 +600,7 @@ fn signal_existing_instance(message: u32) -> Result<(), String> {
 // as another user's seen from an unelevated run, is not found at all; the
 // installer runs this elevated, where nothing is out of reach. It succeeds
 // when nothing it found is left running.
-fn shutdown_existing_instance() -> Result<(), String> {
+fn shutdown_existing_instance() -> Result<(), TrayError> {
     let started = Instant::now();
     // Held until the sweep is done, so a tray launched meanwhile finds an
     // owner and does not start a server under the stop.
@@ -649,21 +626,20 @@ fn shutdown_existing_instance() -> Result<(), String> {
     if report.all_stopped() {
         Ok(())
     } else {
-        Err(format!(
-            "Weaver processes {:?} in {} are still running after being asked to stop and terminated",
-            report.remaining,
-            install_dir.display()
-        ))
+        Err(TrayError::StillRunning {
+            remaining: report.remaining,
+            install_dir,
+        })
     }
 }
 
 // The directory this tray, and the server beside it, are installed in.
-fn installation_dir() -> Result<PathBuf, String> {
+fn installation_dir() -> Result<PathBuf, TrayError> {
     std::env::current_exe()
-        .map_err(|error| format!("failed to resolve weaver-tray.exe path: {error}"))?
+        .map_err(|error| TrayError::os(OsStep::ResolveWrapper, error))?
         .parent()
         .map(Path::to_path_buf)
-        .ok_or_else(|| "weaver-tray.exe has no parent directory".to_string())
+        .ok_or(TrayError::WrapperWithoutFolder)
 }
 
 // Wait for this session's tray window to go away, or for `deadline`.
@@ -814,7 +790,7 @@ impl TrayState {
         }
     }
 
-    unsafe fn initialize(&mut self, window: HWND) -> Result<(), String> {
+    unsafe fn initialize(&mut self, window: HWND) -> Result<(), TrayError> {
         // SAFETY: The window is live for the duration of tray initialization.
         unsafe { self.add_icon(window)? };
         let started = if self.login_start {
@@ -825,7 +801,7 @@ impl TrayState {
             }
         } else {
             if let Err(error) = self.enable_startup() {
-                show_error("Weaver", &error);
+                show_error("Weaver", &error.to_string());
             }
             self.open_weaver(window)
         };
@@ -843,7 +819,7 @@ impl TrayState {
         Ok(())
     }
 
-    unsafe fn add_icon(&mut self, window: HWND) -> Result<(), String> {
+    unsafe fn add_icon(&mut self, window: HWND) -> Result<(), TrayError> {
         // SAFETY: Resource ID 1 is the application-owned multi-resolution Weaver icon.
         let icon = unsafe {
             LoadIconW(
@@ -852,10 +828,7 @@ impl TrayState {
             )
         };
         if icon.is_null() {
-            return Err(format!(
-                "failed to load Weaver tray icon: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::LoadIcon));
         }
         let mut data = NOTIFYICONDATAW {
             cbSize: std::mem::size_of::<NOTIFYICONDATAW>() as u32,
@@ -878,10 +851,7 @@ impl TrayState {
         data.szTip = tip;
         // SAFETY: `data` is initialized and remains live through the system call.
         if unsafe { Shell_NotifyIconW(NIM_ADD, &data) } == 0 {
-            return Err(format!(
-                "failed to add Weaver tray icon: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::AddIcon));
         }
         self.icon_added = true;
 
@@ -916,7 +886,7 @@ impl TrayState {
     }
 
     // Show the Weaver UI in the app window, starting the server first.
-    fn open_weaver(&mut self, tray_window: HWND) -> Result<(), String> {
+    fn open_weaver(&mut self, tray_window: HWND) -> Result<(), TrayError> {
         // The window the user just asked for would come up over the flyout the
         // same pointer opened, so the flyout goes first — and without its
         // grace period, because the pointer is not coming back.
@@ -932,8 +902,7 @@ impl TrayState {
                 self.page_ready = false;
                 let url = windows::core::HSTRING::from(shared::app_url(self.supervisor.port()));
                 // SAFETY: The webview belongs to the app window on this thread.
-                unsafe { webview.Navigate(&url) }
-                    .map_err(|error| format!("WebView2 could not open Weaver: {error}"))?;
+                unsafe { webview.Navigate(&url) }.map_err(TrayError::WebviewNotNavigated)?;
             }
             show_and_focus(window);
             return Ok(());
@@ -953,7 +922,7 @@ impl TrayState {
 
     // Open the Weaver UI in the user's default browser. This is also the
     // fallback whenever the embedded browser cannot be started.
-    fn open_in_browser(&mut self, tray_window: HWND) -> Result<(), String> {
+    fn open_in_browser(&mut self, tray_window: HWND) -> Result<(), TrayError> {
         if !self.wait_for_ready_server(tray_window)? {
             return Ok(());
         }
@@ -961,7 +930,7 @@ impl TrayState {
     }
 
     // False when the user would not open what holds the port.
-    fn wait_for_ready_server(&mut self, tray_window: HWND) -> Result<bool, String> {
+    fn wait_for_ready_server(&mut self, tray_window: HWND) -> Result<bool, TrayError> {
         let started = self.supervisor.start()?;
         if !self.may_use_port(tray_window, started) {
             return Ok(false);
@@ -1003,7 +972,7 @@ impl TrayState {
 
     // A start or restart that found a foreign listener asks about it by
     // opening the window.
-    fn open_if_foreign(&mut self, tray_window: HWND, port_use: PortUse) -> Result<(), String> {
+    fn open_if_foreign(&mut self, tray_window: HWND, port_use: PortUse) -> Result<(), TrayError> {
         match port_use {
             PortUse::Allowed => Ok(()),
             PortUse::AskFirst => self.open_weaver(tray_window),
@@ -1024,15 +993,15 @@ impl TrayState {
     // Everything after the window itself is asynchronous: WebView2 delivers
     // its environment and controller through the message loop, so the tray
     // state is never borrowed across a nested message pump.
-    fn create_app_window(&mut self, tray_window: HWND) -> Result<(), String> {
+    fn create_app_window(&mut self, tray_window: HWND) -> Result<(), TrayError> {
         self.register_app_window_class()?;
         let user_data_folder = self.supervisor.profile_dir().join(WEBVIEW_USER_DATA_DIR);
         Disk::local()
             .create_dir_all_blocking(&Location::local(user_data_folder.as_path()))
             .map_err(|error| {
-                format!(
-                    "failed to create the WebView2 profile at {}: {error}",
-                    user_data_folder.display()
+                TrayError::disk(
+                    DiskStep::CreateWebviewProfile(user_data_folder.clone()),
+                    error,
                 )
             })?;
 
@@ -1051,7 +1020,7 @@ impl TrayState {
         Ok(())
     }
 
-    fn register_app_window_class(&mut self) -> Result<(), String> {
+    fn register_app_window_class(&mut self) -> Result<(), TrayError> {
         if self.app_class_registered {
             return Ok(());
         }
@@ -1076,10 +1045,7 @@ impl TrayState {
         };
         // SAFETY: The class name and callback remain valid for process lifetime.
         if unsafe { RegisterClassW(&window_class) } == 0 {
-            return Err(format!(
-                "failed to register the Weaver app window class: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::RegisterAppClass));
         }
         self.app_class_registered = true;
         Ok(())
@@ -1121,7 +1087,7 @@ impl TrayState {
 
     // Reads the received targets, shows the window and hands what was read to
     // the page once it is listening.
-    fn open_received_targets(&mut self, tray_window: HWND) -> Result<(), String> {
+    fn open_received_targets(&mut self, tray_window: HWND) -> Result<(), TrayError> {
         let mut refusals = Vec::new();
         for target in std::mem::take(&mut self.received_targets) {
             let queued =
@@ -1198,7 +1164,7 @@ impl TrayState {
             }
             PageSignal::MakeDefault => {
                 if let Err(error) = open_target(DEFAULT_APPS_SETTINGS) {
-                    show_error("Weaver", &error);
+                    show_error("Weaver", &error.to_string());
                 }
             }
             PageSignal::NotReady => self.page_ready = false,
@@ -1217,7 +1183,7 @@ impl TrayState {
         self.page_ready = false;
         self.abandon_pending_opens();
         if let Err(error) = self.open_in_browser(tray_window) {
-            show_error("Weaver", &error);
+            show_error("Weaver", &error.to_string());
         }
     }
 
@@ -1228,7 +1194,7 @@ impl TrayState {
     // `ServerSupervisor::start` returns early while the old one still runs,
     // so starting without waiting would silently leave the user with no
     // server at all.
-    fn restart_requested_by_server(&mut self, tray_window: HWND) -> Result<(), String> {
+    fn restart_requested_by_server(&mut self, tray_window: HWND) -> Result<(), TrayError> {
         self.supervisor.wait_for_exit(shared::GRACEFUL_STOP_TIMEOUT);
         let restarted = match self.supervisor.start()? {
             PortUse::Allowed => self.supervisor.wait_until_ready()?,
@@ -1257,14 +1223,7 @@ impl TrayState {
         unsafe { KillTimer(flyout, FLYOUT_CLOSE_TIMER) };
         self.flyout_anchor = anchor;
         if !self.queue_answered {
-            set_flyout_content(
-                flyout,
-                PopoverContent {
-                    status: None,
-                    rows: Vec::new(),
-                    message: Some(FLYOUT_PLACEHOLDER.to_string()),
-                },
-            );
+            set_flyout_content(flyout, PopoverContent::Checking);
         }
         self.place_flyout(tray_window, flyout);
         // SAFETY: The flyout is a live window owned by this thread, and
@@ -1294,7 +1253,7 @@ impl TrayState {
         self.stop_queue_polling(tray_window);
     }
 
-    fn ensure_flyout(&mut self) -> Result<HWND, String> {
+    fn ensure_flyout(&mut self) -> Result<HWND, TrayError> {
         if let Some(flyout) = self.flyout {
             return Ok(flyout);
         }
@@ -1304,7 +1263,7 @@ impl TrayState {
         Ok(flyout)
     }
 
-    fn register_flyout_class(&mut self) -> Result<(), String> {
+    fn register_flyout_class(&mut self) -> Result<(), TrayError> {
         if self.flyout_class_registered {
             return Ok(());
         }
@@ -1325,10 +1284,7 @@ impl TrayState {
         };
         // SAFETY: The class name and callback remain valid for process lifetime.
         if unsafe { RegisterClassW(&window_class) } == 0 {
-            return Err(format!(
-                "failed to register the Weaver flyout window class: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::RegisterFlyoutClass));
         }
         self.flyout_class_registered = true;
         Ok(())
@@ -1442,7 +1398,7 @@ impl TrayState {
         });
     }
 
-    fn show_menu(&mut self, window: HWND) -> Result<(), String> {
+    fn show_menu(&mut self, window: HWND) -> Result<(), TrayError> {
         if self.menu_open {
             return Ok(());
         }
@@ -1452,16 +1408,13 @@ impl TrayState {
         result
     }
 
-    fn show_menu_inner(&mut self, window: HWND) -> Result<(), String> {
+    fn show_menu_inner(&mut self, window: HWND) -> Result<(), TrayError> {
         // The menu comes up where the flyout already is, so the flyout goes.
         self.hide_flyout(window);
         // SAFETY: CreatePopupMenu creates a menu owned by this function until DestroyMenu.
         let menu = unsafe { CreatePopupMenu() };
         if menu.is_null() {
-            return Err(format!(
-                "failed to create Weaver tray menu: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::CreateMenu));
         }
 
         let result = (|| {
@@ -1486,10 +1439,7 @@ impl TrayState {
             let mut point = POINT::default();
             // SAFETY: `point` is writable storage for the system call.
             if unsafe { GetCursorPos(&mut point) } == 0 {
-                return Err(format!(
-                    "failed to get cursor position for Weaver tray menu: {}",
-                    std::io::Error::last_os_error()
-                ));
+                return Err(TrayError::last_os(OsStep::ReadCursor));
             }
             // SAFETY: The tray window is owned by this process and the menu remains live.
             unsafe { SetForegroundWindow(window) };
@@ -1513,7 +1463,7 @@ impl TrayState {
         result
     }
 
-    fn handle_menu_command(&mut self, window: HWND, command: u32) -> Result<(), String> {
+    fn handle_menu_command(&mut self, window: HWND, command: u32) -> Result<(), TrayError> {
         match command {
             0 => Ok(()),
             MENU_OPEN => self.open_weaver(window),
@@ -1530,7 +1480,7 @@ impl TrayState {
             MENU_OPEN_LOGS => open_target(&self.supervisor.logs_dir().to_string_lossy()),
             MENU_TOGGLE_STARTUP => {
                 if startup_enabled()? {
-                    unregister_startup()
+                    unregister_startup().map_err(TrayError::from)
                 } else {
                     self.enable_startup()
                 }
@@ -1544,10 +1494,10 @@ impl TrayState {
         }
     }
 
-    fn enable_startup(&self) -> Result<(), String> {
+    fn enable_startup(&self) -> Result<(), TrayError> {
         let executable = std::env::current_exe()
-            .map_err(|error| format!("failed to resolve weaver-tray.exe path: {error}"))?;
-        register_startup(&executable)
+            .map_err(|error| TrayError::os(OsStep::ResolveWrapper, error))?;
+        register_startup(&executable).map_err(TrayError::from)
     }
 
     // Tear down everything the tray owns. The app window goes first so its
@@ -1687,7 +1637,7 @@ unsafe extern "system" fn window_proc(
             }
         };
         if let Err(error) = result {
-            show_error("Weaver", &error);
+            show_error("Weaver", &error.to_string());
         }
         return 0;
     }
@@ -1716,7 +1666,7 @@ fn tray_callback(
     window: HWND,
     wparam: WPARAM,
     lparam: LPARAM,
-) -> Result<(), String> {
+) -> Result<(), TrayError> {
     match (lparam as u32) & 0xFFFF {
         WM_LBUTTONUP if state.version4 => Ok(()),
         WM_RBUTTONUP if state.version4 => Ok(()),
@@ -1760,7 +1710,7 @@ struct AppWindowState {
 //
 // It stays hidden until WebView2 has something to show in it: a visible empty
 // frame while the browser starts looks like a broken app.
-fn create_app_window(width: i32, height: i32, title: &str) -> Result<HWND, String> {
+fn create_app_window(width: i32, height: i32, title: &str) -> Result<HWND, TrayError> {
     let class_name = wide(APP_WINDOW_CLASS);
     let title = wide(title);
     // The process is per-monitor-DPI-aware, so both the metrics below and the
@@ -1813,10 +1763,7 @@ fn create_app_window(width: i32, height: i32, title: &str) -> Result<HWND, Strin
     if window.is_null() {
         // SAFETY: WM_CREATE never ran, so this function still owns the Box.
         unsafe { drop(Box::from_raw(state)) };
-        return Err(format!(
-            "failed to create the Weaver app window: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(TrayError::last_os(OsStep::CreateAppWindow));
     }
     apply_window_chrome(window);
     Ok(window)
@@ -1935,18 +1882,18 @@ fn start_webview(
     url: String,
     origin: String,
     gate: PortGate,
-) -> Result<(), String> {
+) -> Result<(), TrayError> {
     let user_data_folder = wide(&user_data_folder.to_string_lossy());
     let handler = CreateCoreWebView2EnvironmentCompletedHandler::create(Box::new(
         move |result, environment| {
             let environment = match (result, environment) {
                 (Ok(()), Some(environment)) => environment,
                 (Err(error), _) => {
-                    report_webview_failure(tray_window, &format!("WebView2 failed: {error}"));
+                    report_webview_failure(tray_window, &TrayError::WebviewFailed(error));
                     return Ok(());
                 }
                 (Ok(()), None) => {
-                    report_webview_failure(tray_window, "WebView2 returned no environment");
+                    report_webview_failure(tray_window, &TrayError::WebviewWithoutEnvironment);
                     return Ok(());
                 }
             };
@@ -1957,21 +1904,21 @@ fn start_webview(
                     let controller = match (result, controller) {
                         (Ok(()), Some(controller)) => controller,
                         (Err(error), _) => {
-                            report_webview_failure(
-                                tray_window,
-                                &format!("WebView2 failed: {error}"),
-                            );
+                            report_webview_failure(tray_window, &TrayError::WebviewFailed(error));
                             return Ok(());
                         }
                         (Ok(()), None) => {
-                            report_webview_failure(tray_window, "WebView2 returned no controller");
+                            report_webview_failure(
+                                tray_window,
+                                &TrayError::WebviewWithoutController,
+                            );
                             return Ok(());
                         }
                     };
                     if let Err(error) =
                         attach_controller(tray_window, window, &controller, &url, &origin, &gate)
                     {
-                        report_webview_failure(tray_window, &format!("WebView2 failed: {error}"));
+                        report_webview_failure(tray_window, &TrayError::WebviewFailed(error));
                     }
                     Ok(())
                 }),
@@ -1981,7 +1928,7 @@ fn start_webview(
             if let Err(error) = unsafe {
                 environment.CreateCoreWebView2Controller(to_com_hwnd(window), &controller_handler)
             } {
-                report_webview_failure(tray_window, &format!("WebView2 failed: {error}"));
+                report_webview_failure(tray_window, &TrayError::WebviewFailed(error));
             }
             Ok(())
         },
@@ -1997,7 +1944,7 @@ fn start_webview(
             &handler,
         )
     }
-    .map_err(|error| format!("the WebView2 runtime could not be started: {error}"))
+    .map_err(TrayError::WebviewNotStarted)
 }
 
 // Wire a freshly created controller into the app window and navigate it.
@@ -2256,8 +2203,8 @@ fn app_webview(window: HWND) -> Option<ICoreWebView2> {
     unsafe { controller.CoreWebView2() }.ok()
 }
 
-fn report_webview_failure(tray_window: HWND, message: &str) {
-    eprintln!("Weaver: {message}");
+fn report_webview_failure(tray_window: HWND, error: &TrayError) {
+    eprintln!("Weaver: {error}");
     // SAFETY: The tray window is owned by this thread and outlives every
     // WebView2 callback, which are all delivered to this thread's message loop.
     unsafe { PostMessageW(tray_window, WEBVIEW_FAILED_MESSAGE, 0, 0) };
@@ -2432,15 +2379,15 @@ impl FlyoutBlock<'_> {
 
 fn flyout_blocks(content: &PopoverContent) -> Vec<FlyoutBlock<'_>> {
     let mut blocks = Vec::new();
-    if let Some(status) = content.status.as_deref() {
+    if let Some(status) = content.status() {
         blocks.push(FlyoutBlock::Status(status));
     }
-    if let Some(message) = content.message.as_deref() {
+    if let Some(message) = content.message() {
         blocks.push(FlyoutBlock::Message(message));
     }
     blocks.extend(
         content
-            .rows
+            .rows()
             .iter()
             .take(shared::POPOVER_ROWS)
             .map(FlyoutBlock::Row),
@@ -2457,7 +2404,7 @@ fn flyout_height(content: &PopoverContent, metrics: &FlyoutMetrics) -> i32 {
 
 // Create the flyout, hidden, sized to nothing. Every later show sizes it to
 // the snapshot it is about to draw.
-fn create_flyout_window() -> Result<HWND, String> {
+fn create_flyout_window() -> Result<HWND, TrayError> {
     let class_name = wide(FLYOUT_WINDOW_CLASS);
     // The process is per-monitor-DPI-aware, so every metric below is in
     // physical pixels and has to be scaled. The system DPI is the one
@@ -2467,11 +2414,7 @@ fn create_flyout_window() -> Result<HWND, String> {
     let dpi = unsafe { GetDpiForSystem() } as i32;
     let (fonts, metrics) = flyout_metrics(dpi);
     let state = Box::into_raw(Box::new(FlyoutState {
-        content: PopoverContent {
-            status: None,
-            rows: Vec::new(),
-            message: Some(FLYOUT_PLACEHOLDER.to_string()),
-        },
+        content: PopoverContent::Checking,
         fonts,
         metrics,
     }));
@@ -2500,10 +2443,7 @@ fn create_flyout_window() -> Result<HWND, String> {
     if window.is_null() {
         // SAFETY: WM_CREATE never ran, so this function still owns the Box.
         unsafe { drop(Box::from_raw(state)) };
-        return Err(format!(
-            "failed to create the Weaver flyout window: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(TrayError::last_os(OsStep::CreateFlyoutWindow));
     }
 
     // Rounded corners, so the flyout reads as one of Windows 11's own surfaces.
@@ -3051,9 +2991,9 @@ mod smoke {
     const WATCHDOG_TIMER_ID: usize = 1;
     const WATCHDOG_INTERVAL_MS: u32 = 1_000;
 
-    pub(super) fn run() -> Result<(), String> {
+    pub(super) fn run() -> Result<(), TrayError> {
         super::initialize_com();
-        let port = shared::start_smoke_server().unwrap_or_else(|error| fail(&error));
+        let port = shared::start_smoke_server().unwrap_or_else(|error| fail(&error.to_string()));
         let url = shared::app_url(port);
 
         let user_data_folder = std::env::temp_dir().join("weaver-webview-smoke");
@@ -3272,19 +3212,16 @@ mod smoke {
     }
 }
 
-fn append_menu(menu: HMENU, id: u32, label: &str, flags: u32) -> Result<(), String> {
+fn append_menu(menu: HMENU, id: u32, label: &str, flags: u32) -> Result<(), TrayError> {
     let label = wide(label);
     // SAFETY: The menu is owned by the caller and the UTF-16 label remains live for the call.
     if unsafe { AppendMenuW(menu, flags, id as usize, label.as_ptr()) } == 0 {
-        return Err(format!(
-            "failed to add Weaver tray menu item: {}",
-            std::io::Error::last_os_error()
-        ));
+        return Err(TrayError::last_os(OsStep::AddMenuItem));
     }
     Ok(())
 }
 
-fn open_target(target: &str) -> Result<(), String> {
+fn open_target(target: &str) -> Result<(), TrayError> {
     let verb = wide("open");
     let target = wide(target);
     // SAFETY: Both strings are nul-terminated and remain live through the shell call.
@@ -3299,9 +3236,10 @@ fn open_target(target: &str) -> Result<(), String> {
         )
     } as isize;
     if result <= 32 {
-        return Err(format!(
-            "Windows could not open {target:?}; ShellExecute error {result}"
-        ));
+        return Err(TrayError::ShellRefused {
+            target,
+            code: result,
+        });
     }
     Ok(())
 }
@@ -3407,10 +3345,10 @@ mod tests {
         APP_WINDOW_CLASS, FLYOUT_CLOSE_TIMER, FLYOUT_POLL_TIMER, FLYOUT_WINDOW_CLASS,
         HIDE_WINDOW_VIRTUAL_KEY, LaunchMode, MENU_EXIT, MENU_OPEN, MENU_OPEN_BROWSER,
         MENU_OPEN_LOGS, MENU_RESTART, MENU_START, MENU_STOP, MENU_TOGGLE_STARTUP, NIN_KEYSELECT,
-        OpenTarget, POINT, callback_anchor, launch_mode, tray_mutex_name_for_user,
+        OpenTarget, POINT, TrayError, callback_anchor, launch_mode, tray_mutex_name_for_user,
     };
 
-    fn mode(arguments: &[&str]) -> Result<LaunchMode, String> {
+    fn mode(arguments: &[&str]) -> Result<LaunchMode, TrayError> {
         launch_mode(arguments.iter().map(std::ffi::OsString::from))
     }
 
@@ -3432,7 +3370,9 @@ mod tests {
         assert!(mode(&["--open", r"C:\Downloads\setup.exe"]).is_err());
         assert!(mode(&["--open", r"C:\a.nzb", r"C:\b.nzb"]).is_err());
         // A link is never echoed back, with or without `--open`.
-        let error = mode(&["magnet:?xt=urn:btih:abc&tr=passkey"]).unwrap_err();
+        let error = mode(&["magnet:?xt=urn:btih:abc&tr=passkey"])
+            .unwrap_err()
+            .to_string();
         assert!(!error.contains("passkey"), "{error}");
         assert!(matches!(mode(&[]), Ok(LaunchMode::Interactive)));
         assert!(matches!(mode(&["--version"]), Ok(LaunchMode::PrintVersion)));
