@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::time::{SystemTime, UNIX_EPOCH};
+use weaver_server_base::closed_words::closed_words;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::store_fault::HistoryStoreFault;
 
@@ -13,11 +14,48 @@ use super::database::HistoryDatabase;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRow, SqlRuntime, SqlTx};
 use weaver_server_db::persistence::stored_json::from_stored;
+use weaver_server_jobs::jobs::control::ArchiveHistoryOutcome;
 
-const HISTORY_JOB_TARGET_KIND: &str = "history_job";
-// The outcome a queued archive ends with when a delete of the same
-// entry is accepted first.
-const SUPERSEDED_OUTCOME: &str = "superseded";
+closed_words! {
+    // What an operation's target is, stored as its kind.
+    OperationTargetKind {
+        HistoryJob => "history_job",
+    }
+}
+
+// How a target ended, stored as its outcome.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TargetOutcome {
+    Archive(ArchiveHistoryOutcome),
+    // A queued archive, when a delete of the same entry is accepted first.
+    Superseded,
+}
+
+impl TargetOutcome {
+    const SUPERSEDED: &'static str = "superseded";
+
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Archive(outcome) => outcome.as_str(),
+            Self::Superseded => Self::SUPERSEDED,
+        }
+    }
+
+    // `None` for a word this version does not know.
+    fn parse(word: &str) -> Option<Self> {
+        match word {
+            Self::SUPERSEDED => Some(Self::Superseded),
+            word => ArchiveHistoryOutcome::parse(word).map(Self::Archive),
+        }
+    }
+
+    fn archived(self) -> Option<ArchiveHistoryOutcome> {
+        match self {
+            Self::Archive(outcome) => Some(outcome),
+            Self::Superseded => None,
+        }
+    }
+}
 
 // Per-dialect bind budgets for chunking large `IN (…)` id lists. A delete-all
 // over a very large history table can produce far more ids than sqlite's
@@ -148,7 +186,7 @@ pub struct HistoryDeleteRowState {
     pub delete_files: bool,
     pub error_message: Option<String>,
     // How an archive ended, once it has; `None` for a delete.
-    pub archive_outcome: Option<weaver_server_jobs::jobs::control::ArchiveHistoryOutcome>,
+    pub archive_outcome: Option<ArchiveHistoryOutcome>,
 }
 
 // What an archive request answers for one id when it is accepted or
@@ -182,7 +220,7 @@ pub struct ArchiveHistoryAcceptance {
 pub struct ArchiveHistorySettlement {
     pub target_id: u64,
     pub state: AsyncOperationTargetState,
-    pub outcome: weaver_server_jobs::jobs::control::ArchiveHistoryOutcome,
+    pub outcome: ArchiveHistoryOutcome,
     pub message: Option<String>,
 }
 
@@ -336,7 +374,7 @@ async fn insert_unclaimed_history_delete_operation_tx(
     let mut available = Vec::new();
     for chunk in ids.chunks(id_chunk_size(bind_budget_for_tx(tx), 1)) {
         let mut args = id_args(chunk);
-        args.push(SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_owned()));
+        args.push(SqlArg::Text(OperationTargetKind::HistoryJob.to_string()));
         let present: HashSet<_> = tx
             .fetch_all(&unclaimed_history_ids_sql(chunk.len()), &args)
             .await?
@@ -467,7 +505,7 @@ async fn rearm_refused_history_deletes_tx(
               RETURNING operation_id",
             placeholders(chunk.len())
         );
-        let mut args = vec![SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())];
+        let mut args = vec![SqlArg::Text(OperationTargetKind::HistoryJob.to_string())];
         args.extend(id_args(chunk));
         args.push(SqlArg::Text(
             HistoryOperationAction::Delete.kind().to_string(),
@@ -553,7 +591,7 @@ async fn count_locked_history_delete_targets(
                AND o.kind = {{}}",
             placeholders(chunk.len())
         );
-        let mut args = vec![SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())];
+        let mut args = vec![SqlArg::Text(OperationTargetKind::HistoryJob.to_string())];
         args.extend(id_args(chunk));
         args.push(SqlArg::Text(
             HistoryOperationAction::Delete.kind().to_string(),
@@ -593,7 +631,7 @@ async fn has_locked_history_delete_targets_tx(tx: &mut SqlTx<'_>) -> Result<bool
              LIMIT 1",
             &[
                 SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
-                SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
             ],
         )
         .await?
@@ -620,8 +658,8 @@ async fn supersede_queued_archive_history_tx(
                           WHERE kind = {} AND state = 'queued')";
     let fixed = || {
         vec![
-            SqlArg::Text(SUPERSEDED_OUTCOME.to_string()),
-            SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+            SqlArg::Text(TargetOutcome::Superseded.as_str().to_string()),
+            SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
             SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
         ]
     };
@@ -726,7 +764,7 @@ async fn bulk_insert_history_delete_targets_tx(
                 let mut builder = QueryBuilder::<Sqlite>::new(prefix);
                 builder.push_values(chunk.iter().enumerate(), |mut row, (offset, id)| {
                     row.push_bind(operation_id as i64)
-                        .push_bind(HISTORY_JOB_TARGET_KIND)
+                        .push_bind(OperationTargetKind::HistoryJob.as_str())
                         .push_bind(*id as i64)
                         .push_bind(state)
                         .push_bind(Option::<String>::None)
@@ -741,7 +779,7 @@ async fn bulk_insert_history_delete_targets_tx(
                 let mut builder = QueryBuilder::<Postgres>::new(prefix);
                 builder.push_values(chunk.iter().enumerate(), |mut row, (offset, id)| {
                     row.push_bind(operation_id as i64)
-                        .push_bind(HISTORY_JOB_TARGET_KIND)
+                        .push_bind(OperationTargetKind::HistoryJob.as_str())
                         .push_bind(*id as i64)
                         .push_bind(state)
                         .push_bind(Option::<String>::None)
@@ -846,7 +884,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                        AND target_id IN ({})",
                     placeholders(chunk.len())
                 );
-                let mut args = vec![SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())];
+                let mut args = vec![SqlArg::Text(OperationTargetKind::HistoryJob.to_string())];
                 args.extend(id_args(chunk));
                 let rows = SqlRuntime::fetch_all(datastore.read_exec(), &sql, &args).await?;
                 for row in rows {
@@ -867,7 +905,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                  WHERE target_kind = {}
                    AND state IN ('queued', 'running')
                  LIMIT 1",
-                &[SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())],
+                &[SqlArg::Text(OperationTargetKind::HistoryJob.to_string())],
             )
             .await?
             .is_some())
@@ -995,7 +1033,8 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                               WHERE h.job_id IN ({})",
                             placeholders(chunk.len())
                         );
-                        let mut args = vec![SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string())];
+                        let mut args =
+                            vec![SqlArg::Text(OperationTargetKind::HistoryJob.to_string())];
                         args.extend(id_args(chunk));
                         for row in tx.fetch_all(&sql, &args).await? {
                             entries.insert(
@@ -1096,11 +1135,11 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                             for settlement in chunk {
                                 args.push(SqlArg::I64(settlement.target_id as i64));
                                 args.push(SqlArg::Text(settlement.state.as_str().to_string()));
-                                args.push(SqlArg::Text(settlement.outcome.as_str().to_string()));
+                                args.push(SqlArg::Text(TargetOutcome::Archive(settlement.outcome).as_str().to_string()));
                                 args.push(SqlArg::OptText(settlement.message.clone()));
                             }
                             args.push(SqlArg::I64(operation_id as i64));
-                            args.push(SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()));
+                            args.push(SqlArg::Text(OperationTargetKind::HistoryJob.to_string()));
                             tx.execute(
                                 &format!(
                                     "WITH settled (settled_id, settled_state, settled_outcome, settled_message)
@@ -1185,7 +1224,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                                AND state = 'running'
                            )",
                             &[
-                                SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                                SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                                 SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
                                 SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
                             ],
@@ -1228,7 +1267,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                            AND state = 'running'",
                             &[
                                 SqlArg::I64(operation_id as i64),
-                                SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                                SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                             ],
                         )
                         .await?;
@@ -1340,7 +1379,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                  ORDER BY sort_order ASC, target_id ASC",
                 &[
                     SqlArg::I64(operation_id as i64),
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                 ],
             )
             .await?;
@@ -1399,7 +1438,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                     SqlArg::Text(state.as_str().to_string()),
                     SqlArg::OptText(error_message.clone()),
                     SqlArg::I64(operation_id as i64),
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                 ];
                 args.extend(id_args(chunk));
                 SqlRuntime::execute(datastore.write_exec(), &sql, &args).await?;
@@ -1427,7 +1466,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                 &[
                     SqlArg::Text(error_message),
                     SqlArg::I64(operation_id as i64),
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                 ],
             )
             .await?;
@@ -1450,7 +1489,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                    AND state = 'failed'",
                 &[
                     SqlArg::I64(operation_id as i64),
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                 ],
             )
             .await?
@@ -1518,10 +1557,10 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
             let mut args = vec![
                 SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
                 SqlArg::Text(HistoryOperationAction::Archive.kind().to_string()),
-                SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
             ];
             args.extend(id_args(&ids));
-            args.push(SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()));
+            args.push(SqlArg::Text(OperationTargetKind::HistoryJob.to_string()));
             args.push(SqlArg::Text(
                 HistoryOperationAction::Delete.kind().to_string(),
             ));
@@ -1571,7 +1610,7 @@ impl<D: HistoryDatabase> OperationsAsyncOpsQueries for D {
                 datastore.read_exec(),
                 &sql,
                 &[
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                     SqlArg::Text(HistoryOperationAction::Delete.kind().to_string()),
                 ],
             )
@@ -1654,9 +1693,9 @@ impl<D: HistoryDatabase> OperationsAsyncOpsInternalQueries for D {
             let mut queue = Vec::new();
             for chunk in probe.chunks(chunk_size) {
                 let mut args = vec![
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_owned()),
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_owned()),
-                    SqlArg::Text(HISTORY_JOB_TARGET_KIND.to_owned()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
+                    SqlArg::Text(OperationTargetKind::HistoryJob.to_string()),
                 ];
                 args.extend(id_args(chunk));
                 let rows = SqlRuntime::fetch_all(
@@ -1725,7 +1764,8 @@ fn history_delete_row_state_from_row(row: SqlRow) -> Result<HistoryDeleteRowStat
         archive_outcome: row
             .opt_text("outcome")?
             .as_deref()
-            .and_then(weaver_server_jobs::jobs::control::ArchiveHistoryOutcome::parse),
+            .and_then(TargetOutcome::parse)
+            .and_then(TargetOutcome::archived),
     })
 }
 

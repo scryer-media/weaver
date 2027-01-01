@@ -567,8 +567,7 @@ impl ArchiveHistoryOutcome {
         }
     }
 
-    // The outcome a kept code names; `None` for any other code, such as a
-    // archive a delete superseded.
+    // The outcome a kept code names; `None` for any other code.
     pub fn parse(code: &str) -> Option<Self> {
         Some(match code {
             "archived" => Self::Archived,
