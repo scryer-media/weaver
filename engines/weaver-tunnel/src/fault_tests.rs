@@ -387,7 +387,7 @@ fn a_key_of_another_algorithm_is_named() {
     assert_eq!(
         classify(&error, WAIT),
         ProxyFault::SshKeyNotEd25519 {
-            algorithm: Some("ssh-rsa".into())
+            algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Rsa)
         }
     );
     assert_eq!(
@@ -676,6 +676,20 @@ fn params_carry_the_names_the_sentences_use() {
     );
     assert_eq!(
         ProxyFault::SshKeyNotEd25519 { algorithm: None }.params(),
+        Vec::new()
+    );
+    assert_eq!(
+        ProxyFault::SshKeyNotEd25519 {
+            algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Rsa)
+        }
+        .params(),
+        vec![("algorithm", Param::Text("ssh-rsa".into()))]
+    );
+    assert_eq!(
+        ProxyFault::SshKeyNotEd25519 {
+            algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Other)
+        }
+        .params(),
         Vec::new()
     );
     assert_eq!(

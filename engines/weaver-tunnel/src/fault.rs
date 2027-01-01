@@ -13,6 +13,8 @@
 // through the error number it appends.
 use std::{fmt, io, time::Duration};
 
+use proxy_tunnels::SshKeyAlgorithm;
+
 use crate::{
     HopFault, TunnelError,
     error::{
@@ -243,7 +245,7 @@ pub enum ProxyFault {
     SshKeyPassphrase,
     // Neither Ed25519 nor ssh-mldsa44-ed25519. The name predates ML-DSA and
     // stays, as its code is released.
-    SshKeyNotEd25519 { algorithm: Option<String> },
+    SshKeyNotEd25519 { algorithm: Option<SshKeyAlgorithm> },
     SshKeyUnreadable { detail: String },
     SshHostKeyChanged { expected: String, actual: String },
     SshKeyRejected { username: String },
@@ -357,10 +359,12 @@ impl ProxyFault {
             Self::DestinationUnreachable { target, reply } => {
                 vec![("target", text(target)), ("reply", text(reply))]
             }
-            Self::SshKeyNotEd25519 { algorithm } => algorithm
-                .iter()
-                .map(|algorithm| ("algorithm", text(algorithm)))
-                .collect(),
+            // The name SSH gives the algorithm. One the key library knows
+            // only by name has none to show.
+            Self::SshKeyNotEd25519 { algorithm } => match algorithm {
+                None | Some(SshKeyAlgorithm::Other) => Vec::new(),
+                Some(named) => vec![("algorithm", text(&named.to_string()))],
+            },
             Self::SshHostKeyChanged { expected, actual } => {
                 vec![("expected", text(expected)), ("actual", text(actual))]
             }
@@ -847,21 +851,12 @@ fn connect(cause: &ConnectCause, wait: Duration) -> ProxyFault {
     }
 }
 
-// The name SSH gives a key's algorithm, as the operator sees it. One the key
-// library knows only by name has none to show.
-fn algorithm_name(algorithm: proxy_tunnels::SshKeyAlgorithm) -> Option<String> {
-    match algorithm {
-        proxy_tunnels::SshKeyAlgorithm::Other => None,
-        named => Some(named.to_string()),
-    }
-}
-
 fn configuration(fault: &ConfigFault, wait: Duration) -> ProxyFault {
     match fault {
         ConfigFault::SshKeyMissing => ProxyFault::SshKeyMissing,
         ConfigFault::SshKeyPassphrase => ProxyFault::SshKeyPassphrase,
         ConfigFault::SshKeyUnsupported { algorithm } => ProxyFault::SshKeyNotEd25519 {
-            algorithm: algorithm.and_then(algorithm_name),
+            algorithm: *algorithm,
         },
         ConfigFault::SshKeyUnreadable { fault } => ProxyFault::SshKeyUnreadable {
             detail: fault.to_string(),
