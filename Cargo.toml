@@ -183,7 +183,7 @@ rmcp = { version = "3.15", default-features = false, features = ["server", "tran
 socket2 = { version = "0.6.7", features = ["all"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "chrono", "json", "macros", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "json", "macros", "migrate"] }
 tempfile = { version = "3", default-features = false, features = ["getrandom"] }
 memmap2 = { version = "0.9", default-features = false }
 zstd = { version = "0.14", default-features = false }

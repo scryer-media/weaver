@@ -11,7 +11,6 @@ use std::future::Future;
 use std::pin::Pin;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
 use sqlx::postgres::{PgArguments, PgPool, PgRow};
 use sqlx::query::Query;
 use sqlx::sqlite::{SqliteArguments, SqlitePool, SqliteRow};
@@ -114,8 +113,6 @@ pub enum SqlArg {
     OptF64(Option<f64>),
     Bool(bool),
     OptBool(Option<bool>),
-    Timestamp(DateTime<Utc>),
-    OptTimestamp(Option<DateTime<Utc>>),
     Json(weaver_json::Value),
     Bytes(Vec<u8>),
     OptBytes(Option<Vec<u8>>),
@@ -1027,29 +1024,6 @@ impl SqlRow {
         }
     }
 
-    pub fn timestamp(&self, column: &str) -> SqlResult<DateTime<Utc>> {
-        match self {
-            SqlRow::Sqlite(row) => {
-                let raw: String = row.try_get(column).map_err(db_err)?;
-                parse_utc_datetime(&raw)
-            }
-            SqlRow::Postgres(row) => row.try_get(column).map_err(db_err),
-        }
-    }
-
-    pub fn opt_timestamp(&self, column: &str) -> SqlResult<Option<DateTime<Utc>>> {
-        match self {
-            SqlRow::Sqlite(row) => {
-                let raw: Option<String> = row.try_get(column).map_err(db_err)?;
-                match raw {
-                    Some(raw) if !raw.trim().is_empty() => parse_utc_datetime(&raw).map(Some),
-                    Some(_) | None => Ok(None),
-                }
-            }
-            SqlRow::Postgres(row) => row.try_get(column).map_err(db_err),
-        }
-    }
-
     pub fn opt_bytes(&self, column: &str) -> SqlResult<Option<Vec<u8>>> {
         match self {
             SqlRow::Sqlite(row) => row.try_get(column).map_err(db_err),
@@ -1083,8 +1057,6 @@ fn bind_sqlite<'q>(mut query: SqliteQuery<'q>, values: &'q [SqlArg]) -> SqliteQu
             SqlArg::OptBool(value) => {
                 query.bind(value.map(|value| if value { 1_i64 } else { 0_i64 }))
             }
-            SqlArg::Timestamp(value) => query.bind(value.to_rfc3339()),
-            SqlArg::OptTimestamp(value) => query.bind(value.map(|value| value.to_rfc3339())),
             SqlArg::Json(value) => query.bind(value.to_string()),
             SqlArg::Bytes(value) => query.bind(value),
             SqlArg::OptBytes(value) => query.bind(value),
@@ -1106,8 +1078,6 @@ fn bind_postgres<'q>(mut query: PostgresQuery<'q>, values: &'q [SqlArg]) -> Post
             SqlArg::OptF64(value) => query.bind(*value),
             SqlArg::Bool(value) => query.bind(*value),
             SqlArg::OptBool(value) => query.bind(*value),
-            SqlArg::Timestamp(value) => query.bind(*value),
-            SqlArg::OptTimestamp(value) => query.bind(*value),
             SqlArg::Json(value) => query.bind(value.to_string()),
             SqlArg::Bytes(value) => query.bind(value),
             SqlArg::OptBytes(value) => query.bind(value),
@@ -1555,12 +1525,6 @@ where
             Err(error) => return Err(error),
         }
     }
-}
-
-fn parse_utc_datetime(raw: &str) -> SqlResult<DateTime<Utc>> {
-    DateTime::parse_from_rfc3339(raw)
-        .map(|value| value.with_timezone(&Utc))
-        .map_err(db_err)
 }
 
 pub fn db_err(error: impl Into<StoreFault>) -> StateError {
