@@ -490,6 +490,17 @@ fn open_input(path: &Path) -> Result<File, IntakeError> {
         .map_err(|error| transient_io(error.into()))
 }
 
+// The same, and how long the file opened is.
+fn open_volume(path: &Path) -> Result<(File, u64), IntakeError> {
+    Disk::local()
+        .open_blocking(&Location::local(path), OpenMode::Read)
+        .and_then(|file| {
+            let len = file.len()?;
+            Ok((file.into_local()?, len))
+        })
+        .map_err(|error| transient_io(error.into()))
+}
+
 fn read_file_limited(path: &Path, limit: u64) -> Result<Vec<u8>, IntakeError> {
     let file = open_input(path)?;
     read_limited(file, limit).map_err(transient_io)
@@ -757,8 +768,7 @@ fn take_7z_nzbs<R: Read + Seek>(
 }
 
 fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput, IntakeError> {
-    let first = open_input(path)?;
-    let mut archive_bytes = first.metadata().map_err(transient_io)?.len();
+    let (first, mut archive_bytes) = open_volume(path)?;
     let mut archive = unrar_rs::RarArchive::open(first)
         .map_err(|error| IntakeError::Permanent(PermanentFault::Rar(Box::new(error))))?;
     archive.set_limits(rar_limits(limit));
@@ -773,8 +783,8 @@ fn extract_rar_nzbs(path: &Path, name: &str, limit: u64) -> Result<IntakeOutput,
         let FileRole::RarVolume { volume_number } = FileRole::from_filename(part_name) else {
             continue;
         };
-        let file = open_input(&part)?;
-        archive_bytes = archive_bytes.saturating_add(file.metadata().map_err(transient_io)?.len());
+        let (file, bytes) = open_volume(&part)?;
+        archive_bytes = archive_bytes.saturating_add(bytes);
         archive
             .add_volume(volume_number as usize, Box::new(file))
             .map_err(|error| IntakeError::Permanent(PermanentFault::RarVolume(Box::new(error))))?;
