@@ -191,6 +191,26 @@ impl Stretches {
         self.by_start.insert(start, stretch);
     }
 
+    // The bytes in hand from `at` on, side by side, and none of what lies
+    // before them any more: a reader that reached `at` has no more use for it.
+    // `None` when the byte at `at` is not in hand.
+    pub(crate) fn take_from(&mut self, at: u64) -> Option<Vec<u8>> {
+        while let Some(first) = self.by_start.first_entry() {
+            if *first.key() > at {
+                break;
+            }
+            let (start, stretch) = first.remove_entry();
+            let reached = usize::try_from(at - start)
+                .ok()
+                .and_then(|from| stretch.bytes().get(from..))
+                .filter(|bytes| !bytes.is_empty());
+            if let Some(bytes) = reached {
+                return Some(bytes.to_vec());
+            }
+        }
+        None
+    }
+
     // Everything other stretches, apart from these, hold.
     fn take_in(&mut self, other: Self) {
         for (start, stretch) in other.by_start {
