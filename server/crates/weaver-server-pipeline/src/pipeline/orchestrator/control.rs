@@ -840,7 +840,7 @@ impl Pipeline {
     // sized on the storage class are sized again.
     pub(in crate::pipeline) fn apply_storage_classification(
         &mut self,
-        storage_class: weaver_server_base::runtime::system_profile::StorageClass,
+        storage_class: weaver_server_base::runtime::system_profile::StorageKind,
         filesystem: weaver_server_base::runtime::system_profile::FilesystemType,
     ) {
         self.applied_storage_classification = Some((storage_class.clone(), filesystem.clone()));
@@ -856,7 +856,7 @@ impl Pipeline {
         self.uu_spool_max_bytes =
             super::runtime::compute_uu_spool_max_bytes(self.write_backlog_budget_bytes);
         info!(
-            storage = ?profile.disk.storage_class,
+            storage = profile.disk.storage_class.profile_name(),
             filesystem = ?profile.disk.filesystem,
             decode_backlog_budget_mb = self.decode_backlog_budget_bytes / (1024 * 1024),
             write_backlog_budget_mb = self.write_backlog_budget_bytes / (1024 * 1024),

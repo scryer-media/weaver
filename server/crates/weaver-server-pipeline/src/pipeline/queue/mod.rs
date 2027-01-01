@@ -245,7 +245,7 @@ pub struct Globals {
     pub webrtc: bool,
     pub random_read_iops: Option<f64>,
     pub storage_classification: Option<(
-        weaver_server_base::runtime::system_profile::StorageClass,
+        weaver_server_base::runtime::system_profile::StorageKind,
         weaver_server_base::runtime::system_profile::FilesystemType,
     )>,
     pub runtime_paths: Option<RuntimePaths>,

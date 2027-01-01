@@ -2190,7 +2190,7 @@ impl SchedulerHandle {
     // known when start-up could not learn them in time.
     pub fn update_storage_classification(
         &self,
-        storage_class: weaver_server_base::runtime::system_profile::StorageClass,
+        storage_class: weaver_server_base::runtime::system_profile::StorageKind,
         filesystem: weaver_server_base::runtime::system_profile::FilesystemType,
     ) {
         self.state.queue.write_intent(|inner| {

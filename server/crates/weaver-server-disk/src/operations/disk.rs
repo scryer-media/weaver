@@ -12,7 +12,7 @@ use tracing::{debug, info, warn};
 
 use crate::operations::instrumentation::DiskSpaceSnapshot;
 use crate::runtime::StartupDiskGate;
-use crate::runtime::system_profile::{FilesystemType, StorageClass};
+use crate::runtime::system_profile::FilesystemType;
 pub use crate::store::DiskProbeError;
 use crate::store::{Disk, Location, LocationRef, Stat};
 
@@ -157,7 +157,7 @@ fn read_storage_kind(at: &Location) -> StorageKind {
 // is not looked at.
 fn read_classification(at: &Location) -> Classification {
     let Some(path) = at.local_path() else {
-        return (StorageClass::Network, FilesystemType::Smb);
+        return (StorageKind::Network, FilesystemType::Smb);
     };
     #[cfg(any(test, feature = "test-support"))]
     count_disk_look();
@@ -1485,7 +1485,7 @@ impl Clock {
     }
 }
 
-type Classification = (StorageClass, FilesystemType);
+type Classification = (StorageKind, FilesystemType);
 
 type LookWatch = tokio::sync::watch::Receiver<LookProgress>;
 type ClassWatch = tokio::sync::watch::Receiver<Option<Arc<ClassLook>>>;
@@ -1545,7 +1545,7 @@ struct ClassLook {
 impl ClassLook {
     // Nothing at all could be read.
     fn failed(&self) -> bool {
-        self.class.0 == StorageClass::Unknown
+        self.class.0 == StorageKind::Unknown
             && self.class.1 == FilesystemType::Unknown(String::new())
     }
 }
@@ -4596,7 +4596,7 @@ mod tests {
         let storage = StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space));
         let paths = [Location::local(dir.path())];
         let direct = crate::runtime::system_probe::classify_storage(dir.path());
-        let kept = !(direct.0 == StorageClass::Unknown
+        let kept = !(direct.0 == StorageKind::Unknown
             && direct.1 == FilesystemType::Unknown(String::new()));
         let looks = DISK_LOOKS.load(Ordering::Relaxed);
         assert_eq!(
@@ -4639,13 +4639,13 @@ mod tests {
     async fn a_classification_look_that_never_returns_answers_none_at_the_deadline() {
         let (_still_out, never) = tokio::sync::watch::channel(None);
         let held = Arc::new(ClassLook {
-            class: (StorageClass::Ssd, FilesystemType::Apfs),
+            class: (StorageKind::Solid, FilesystemType::Apfs),
             at: Instant::now(),
         });
         let deadline = tokio::time::Instant::now() + on_demand_wait();
         assert_eq!(
             settle_classes(vec![Err(never), Ok(held)], deadline).await,
-            vec![None, Some((StorageClass::Ssd, FilesystemType::Apfs))]
+            vec![None, Some((StorageKind::Solid, FilesystemType::Apfs))]
         );
     }
 
@@ -4664,10 +4664,7 @@ mod tests {
     }
 
     fn failed_class() -> Classification {
-        (
-            StorageClass::Unknown,
-            FilesystemType::Unknown(String::new()),
-        )
+        (StorageKind::Unknown, FilesystemType::Unknown(String::new()))
     }
 
     // The start-up look that had not answered by its deadline is the one
@@ -4700,7 +4697,7 @@ mod tests {
             panic!("nothing is held yet");
         };
 
-        let answer = (StorageClass::Hdd, FilesystemType::Ext4);
+        let answer = (StorageKind::Rotational, FilesystemType::Ext4);
         out.send_replace(Some(Arc::new(ClassLook {
             class: answer.clone(),
             at: owner.clock.now(),
@@ -4743,7 +4740,7 @@ mod tests {
         assert!(late.flight.is_none(), "a finished look is not handed on");
 
         let interval = Duration::from_secs(5);
-        let answer = (StorageClass::Ssd, FilesystemType::Apfs);
+        let answer = (StorageKind::Solid, FilesystemType::Apfs);
         let (classify, looks) = counted_classify(vec![failed_class(), answer.clone()]);
         let owner = Arc::new(
             StorageCapacity::with_probe(roots(), interval, Arc::new(probe_disk_space))
@@ -4777,7 +4774,7 @@ mod tests {
         else {
             panic!("a lost look is late");
         };
-        let answer = (StorageClass::Network, FilesystemType::Nfs);
+        let answer = (StorageKind::Network, FilesystemType::Nfs);
         let (classify, looks) = counted_classify(vec![answer.clone()]);
         let owner = Arc::new(
             StorageCapacity::with_probe(roots(), NEVER, Arc::new(probe_disk_space))

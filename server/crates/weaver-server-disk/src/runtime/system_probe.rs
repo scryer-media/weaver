@@ -44,7 +44,7 @@ pub async fn detect(output_dir: &Location) -> (SystemProfile, Option<LateClassif
 // it runs the platform's filesystem lookup and nothing else. Only the disk
 // owner, [`crate::operations::StorageCapacity`], calls it, off the async
 // runtime and within its time limit; everything else asks the owner.
-pub(crate) fn classify_storage(path: &Path) -> (StorageClass, FilesystemType) {
+pub(crate) fn classify_storage(path: &Path) -> (StorageKind, FilesystemType) {
     detect_disk_info(path)
 }
 
@@ -76,10 +76,7 @@ pub async fn detect_startup_profile(
         match StorageCapacity::startup_classification(output_dir.clone()).await {
             Ok(class) => (class, None),
             Err(late) => (
-                (
-                    StorageClass::Unknown,
-                    FilesystemType::Unknown(String::new()),
-                ),
+                (StorageKind::Unknown, FilesystemType::Unknown(String::new())),
                 Some(late),
             ),
         };
@@ -1188,23 +1185,9 @@ impl Drop for StartupDiskGateOpener {
 
 // The kind of storage and the filesystem, each from the one place that reads
 // it for everyone.
-fn detect_disk_info(output_dir: &Path) -> (StorageClass, FilesystemType) {
+fn detect_disk_info(output_dir: &Path) -> (StorageKind, FilesystemType) {
     use crate::operations::disk::{filesystem, storage_kind};
-    (
-        storage_class_of(storage_kind(output_dir)),
-        filesystem(output_dir),
-    )
-}
-
-// The report's name for a kind of storage.
-fn storage_class_of(kind: crate::operations::disk::StorageKind) -> StorageClass {
-    use crate::operations::disk::StorageKind;
-    match kind {
-        StorageKind::Solid => StorageClass::Ssd,
-        StorageKind::Rotational => StorageClass::Hdd,
-        StorageKind::Network => StorageClass::Network,
-        StorageKind::Unknown => StorageClass::Unknown,
-    }
+    (storage_kind(output_dir), filesystem(output_dir))
 }
 
 #[cfg(test)]

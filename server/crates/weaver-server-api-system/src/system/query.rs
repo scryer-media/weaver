@@ -173,7 +173,7 @@ impl SystemQuery {
                 effective_limit_bytes,
             },
             primary_storage: SystemStorageProfile {
-                storage_class: (&profile.disk.storage_class).into(),
+                storage_class: profile.disk.storage_class.into(),
                 filesystem: profile.disk.filesystem.label().to_owned(),
                 startup_random_read_iops: profile.disk.random_read_iops,
             },

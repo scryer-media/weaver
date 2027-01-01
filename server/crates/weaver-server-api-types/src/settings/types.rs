@@ -2099,7 +2099,7 @@ mod schedule_input_tests {
 
     fn probe() -> SystemProfile {
         use weaver_server_core::runtime::system_profile::{
-            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageKind,
         };
         SystemProfile {
             cpu: CpuProfile {
@@ -2115,7 +2115,7 @@ mod schedule_input_tests {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Unknown,
+                storage_class: StorageKind::Unknown,
                 filesystem: FilesystemType::Unknown("test".into()),
                 sequential_write_mbps: 0.0,
                 random_read_iops: 0.0,

@@ -2794,7 +2794,7 @@ mod android_limit_tests {
     use super::*;
     use crate::runtime::HardwareProfile;
     use crate::runtime::system_profile::{
-        CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+        CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageKind,
     };
 
     // On Android the write backlog, the decode backlog and the volume
@@ -2805,10 +2805,10 @@ mod android_limit_tests {
         const MIB: u64 = 1024 * 1024;
         for (memory_mib, share_mib) in [(1024, 24), (2048, 32), (4096, 64), (8192, 128)] {
             for storage_class in [
-                StorageClass::Ssd,
-                StorageClass::Hdd,
-                StorageClass::Network,
-                StorageClass::Unknown,
+                StorageKind::Solid,
+                StorageKind::Rotational,
+                StorageKind::Network,
+                StorageKind::Unknown,
             ] {
                 let machine = SystemProfile {
                     cpu: CpuProfile {

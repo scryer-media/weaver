@@ -27,8 +27,7 @@ use weaver_server_core::ingest::{
 };
 use weaver_server_core::jobs::working_dir::compute_working_dir;
 use weaver_server_core::runtime::system_profile::{
-    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageClass,
-    SystemProfile,
+    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageKind, SystemProfile,
 };
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::watch_folder::WatchFolderConfig;
@@ -104,7 +103,7 @@ impl Harness {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Ssd,
+                storage_class: StorageKind::Solid,
                 filesystem: FilesystemType::Apfs,
                 sequential_write_mbps: 1000.0,
                 random_read_iops: 50_000.0,

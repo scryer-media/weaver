@@ -16,6 +16,26 @@ closed_words! {
 }
 serialize_as_word!(StorageKind);
 
+impl<'de> serde::Deserialize<'de> for StorageKind {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let word = String::deserialize(deserializer)?;
+        Self::parse(&word).ok_or_else(|| serde::de::Error::custom("not a kind of storage"))
+    }
+}
+
+impl StorageKind {
+    // What the start-up profile's log lines and the diagnostics bundle
+    // call it.
+    pub const fn profile_name(self) -> &'static str {
+        match self {
+            Self::Solid => "Ssd",
+            Self::Rotational => "Hdd",
+            Self::Network => "Network",
+            Self::Unknown => "Unknown",
+        }
+    }
+}
+
 // The configured storage roots whose free space the runtime tracks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum StorageRoot {

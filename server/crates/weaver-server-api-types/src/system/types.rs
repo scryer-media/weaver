@@ -14,7 +14,6 @@ use weaver_server_core::operations::{
     DirectoryBrowseListing as CoreDirectoryBrowseListing,
 };
 use weaver_server_core::persistence::sql_runtime::SqlEngine;
-use weaver_server_core::runtime::system_profile::StorageClass;
 use weaver_server_core::servers::latency_band::LatencyBand;
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -1438,13 +1437,13 @@ pub enum StorageClassGql {
     Unknown,
 }
 
-impl From<&StorageClass> for StorageClassGql {
-    fn from(class: &StorageClass) -> Self {
-        match class {
-            StorageClass::Ssd => Self::Ssd,
-            StorageClass::Hdd => Self::Hdd,
-            StorageClass::Network => Self::Network,
-            StorageClass::Unknown => Self::Unknown,
+impl From<StorageKind> for StorageClassGql {
+    fn from(kind: StorageKind) -> Self {
+        match kind {
+            StorageKind::Solid => Self::Ssd,
+            StorageKind::Rotational => Self::Hdd,
+            StorageKind::Network => Self::Network,
+            StorageKind::Unknown => Self::Unknown,
         }
     }
 }

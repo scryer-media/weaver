@@ -850,7 +850,7 @@ fn collect_host_facts(
     spaces: Vec<OnDemandSpace>,
     classes: Vec<
         Option<(
-            weaver_server_core::runtime::system_profile::StorageClass,
+            weaver_server_core::runtime::system_profile::StorageKind,
             weaver_server_core::runtime::system_profile::FilesystemType,
         )>,
     >,
@@ -878,7 +878,7 @@ fn collect_host_facts(
             path: path.display().to_string(),
             storage_class: class
                 .as_ref()
-                .map(|(storage_class, _)| format!("{storage_class:?}")),
+                .map(|(storage_class, _)| storage_class.profile_name().to_string()),
             filesystem: class
                 .as_ref()
                 .map(|(_, filesystem)| format!("{filesystem:?}")),

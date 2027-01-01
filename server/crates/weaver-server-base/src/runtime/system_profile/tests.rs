@@ -30,7 +30,7 @@ fn serde_roundtrip() {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Apfs,
             sequential_write_mbps: 2000.0,
             random_read_iops: 50000.0,
@@ -41,5 +41,5 @@ fn serde_roundtrip() {
     let json = weaver_json::to_string(&profile).unwrap();
     let back: SystemProfile = weaver_json::from_str(&json).unwrap();
     assert_eq!(back.cpu.physical_cores, 8);
-    assert_eq!(back.disk.storage_class, StorageClass::Ssd);
+    assert_eq!(back.disk.storage_class, StorageKind::Solid);
 }

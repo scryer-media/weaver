@@ -2243,7 +2243,7 @@ pub struct Pipeline {
     // settings last read said.
     pub(super) lists_cross_seed_sources: bool,
     pub(super) applied_storage_classification: Option<(
-        weaver_server_base::runtime::system_profile::StorageClass,
+        weaver_server_base::runtime::system_profile::StorageKind,
         weaver_server_base::runtime::system_profile::FilesystemType,
     )>,
     // The memory tier's base size the backlog limits are sized on, kept to
