@@ -80,7 +80,7 @@ pub enum SignInStep {
     VerificationRequired {
         url: String,
         token: String,
-        methods: Vec<String>,
+        methods: Vec<VerificationMethod>,
     },
 }
 

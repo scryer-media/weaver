@@ -30,6 +30,9 @@ import {
   toggleServer,
   tunnelInputFromConfig,
   type VpnAccount,
+  type VpnVerificationAnswerKind,
+  VPN_VERIFICATION_WORDS,
+  answerableVerifications,
   type VpnFlagFilter,
   type VpnPickerFilter,
   type VpnProvider,
@@ -360,8 +363,8 @@ export function LinkAccountDialog({
   const [verification, setVerification] = useState<{
     url: string;
     token: string;
-    kind: string;
-    methods: string[];
+    kind: VpnVerificationAnswerKind | null;
+    methods: VpnVerificationAnswerKind[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -414,11 +417,12 @@ export function LinkAccountDialog({
       setError(t("next.vpn.totpNeeded"));
       return;
     }
+    const methods = answerableVerifications(result.verificationMethods);
     setVerification({
       url: result.verificationUrl ?? "",
       token: result.verificationToken ?? "",
-      kind: result.verificationMethods[0] ?? "",
-      methods: result.verificationMethods,
+      kind: methods[0] ?? null,
+      methods,
     });
     setError(t("next.vpn.verificationNeeded"));
   };
@@ -442,7 +446,7 @@ export function LinkAccountDialog({
           password,
           totp: totp.trim() || null,
           verificationToken: verification?.token || null,
-          verificationKind: verification ? verification.kind || null : null,
+          verificationKind: verification?.kind ?? null,
         }
       : null;
     setBusy(true);
@@ -652,14 +656,21 @@ export function LinkAccountDialog({
                 label: t("next.vpn.verificationKind"),
                 control: {
                   kind: "select" as const,
-                  value: verification.kind,
+                  value: verification.kind ?? "",
                   options: verification.methods.map((method) => ({
                     value: method,
-                    label: method,
+                    label: VPN_VERIFICATION_WORDS[method],
                   })),
                   onChange: (next: string) =>
                     setVerification((current) =>
-                      current ? { ...current, kind: next } : current,
+                      current
+                        ? {
+                            ...current,
+                            kind:
+                              current.methods.find((kind) => kind === next) ??
+                              null,
+                          }
+                        : current,
                     ),
                 },
               },

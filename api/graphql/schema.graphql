@@ -16145,7 +16145,7 @@ input VpnSignInInput {
 	check it was, when the provider asked for a verification.
 	"""
 	verificationToken: String
-	verificationKind: String
+	verificationKind: VpnVerificationKind
 }
 
 enum VpnSignInKind {
@@ -16158,7 +16158,7 @@ type VpnSignInResult {
 	account: VpnProviderAccount
 	verificationUrl: String
 	verificationToken: String
-	verificationMethods: [String!]!
+	verificationMethods: [VpnVerificationKind!]!
 }
 
 enum VpnSignInStatus {
@@ -16181,6 +16181,24 @@ input VpnTunnelInput {
 	The configuration asked the gateway to forward a port over NAT-PMP.
 	"""
 	natpmp: Boolean! = false
+}
+
+enum VpnVerificationKind {
+	CAPTCHA
+	EMAIL
+	SMS
+	"""
+	A code sent to the email address already on the account.
+	"""
+	OWNERSHIP_EMAIL
+	"""
+	A code sent to the phone number already on the account.
+	"""
+	OWNERSHIP_SMS
+	"""
+	A check this build cannot answer. Refused in an answer.
+	"""
+	UNKNOWN
 }
 
 type WatchFolderMarkerRename {

@@ -73,12 +73,30 @@ impl std::fmt::Debug for SignInRequest {
     }
 }
 
+// A check that a person is signing in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationKind {
+    Captcha,
+    Email,
+    Sms,
+    // A code sent to the address or number already on the account.
+    OwnershipEmail,
+    OwnershipSms,
+}
+
+// A check the provider offers: one Weaver can answer, or one it cannot name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationMethod {
+    Known(VerificationKind),
+    Unknown,
+}
+
 // The answer to a verification the provider asked for: the token the page
 // the operator opened produced, and the kind of check it was.
 #[derive(Clone, PartialEq, Eq)]
 pub struct VerificationAnswer {
     pub token: String,
-    pub kind: String,
+    pub kind: VerificationKind,
 }
 
 // How far a sign-in got.
@@ -92,7 +110,7 @@ pub enum SignInOutcome {
     VerificationRequired {
         url: String,
         token: String,
-        methods: Vec<String>,
+        methods: Vec<VerificationMethod>,
     },
 }
 

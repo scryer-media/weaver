@@ -76,7 +76,7 @@ fn verification_challenge(
             "Error": "Human verification required",
             "Details": {
                 "HumanVerificationToken": token,
-                "HumanVerificationMethods": ["captcha", "email"],
+                "HumanVerificationMethods": ["captcha", "email", "palm-reading"],
                 "WebUrl": "https://verify.example.invalid/?token=x",
             },
         })
@@ -302,11 +302,18 @@ async fn a_verification_is_handed_back_and_continued() {
     };
     assert_eq!(url, "https://verify.example.invalid/?token=x");
     assert_eq!(token, "hv-token");
-    assert_eq!(methods, vec!["captcha".to_owned(), "email".to_owned()]);
+    assert_eq!(
+        methods,
+        [
+            VerificationMethod::Known(VerificationKind::Captcha),
+            VerificationMethod::Known(VerificationKind::Email),
+            VerificationMethod::Unknown,
+        ]
+    );
     let answered = SignInRequest {
         verification: Some(crate::vpn_providers::VerificationAnswer {
             token,
-            kind: "captcha".into(),
+            kind: VerificationKind::Captcha,
         }),
         ..request(PASSWORD)
     };
