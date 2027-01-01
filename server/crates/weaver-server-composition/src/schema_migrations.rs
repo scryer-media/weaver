@@ -49,6 +49,8 @@ pub(crate) mod nzb_tables_v85;
 pub(crate) mod proxy_dns_v125;
 pub(crate) mod proxy_resolver_v64;
 #[cfg(test)]
+pub(crate) mod rss_feed_fault_backfill_v213;
+#[cfg(test)]
 pub(crate) mod rss_feed_faults_v207;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
@@ -1992,7 +1994,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 212);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 213);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)

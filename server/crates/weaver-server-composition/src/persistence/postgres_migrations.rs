@@ -699,12 +699,12 @@ mod tests {
         .await;
     }
 
-    // 0207: a feed that had failed keeps its text, and has no cause.
+    // 0207: a feed that had failed keeps its text.
     #[tokio::test]
     async fn postgres_0207_a_failed_feed_keeps_its_text_when_configured() {
         use crate::persistence::sql_runtime::StoreDatastore;
         use crate::schema_migrations::rss_feed_faults_v207::{
-            A_FAILED_FEED, the_feed_keeps_its_text_and_has_no_cause,
+            A_FAILED_FEED, the_feed_keeps_its_text,
         };
 
         in_scoped_schema(|pool| async move {
@@ -712,7 +712,7 @@ mod tests {
                 sqlx::raw_sql(A_FAILED_FEED).execute(&pool).await.unwrap();
             })
             .await;
-            the_feed_keeps_its_text_and_has_no_cause(&StoreDatastore::Postgres { pool }).await;
+            the_feed_keeps_its_text(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
     }
@@ -776,6 +776,25 @@ mod tests {
         in_scoped_schema(|pool| async move {
             upgrade_from(&pool, 210, |_| async {}).await;
             the_site_set_longest_ago_goes_first(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0213: a failed poll stored without its cause takes the code of one not
+    // known.
+    #[tokio::test]
+    async fn postgres_0213_a_failure_without_a_cause_takes_one_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rss_feed_fault_backfill_v213::{
+            FEEDS, only_a_failure_without_a_cause_takes_one,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 212, |pool| async move {
+                sqlx::raw_sql(FEEDS).execute(&pool).await.unwrap();
+            })
+            .await;
+            only_a_failure_without_a_cause_takes_one(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
     }
