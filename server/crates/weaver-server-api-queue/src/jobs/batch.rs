@@ -12,7 +12,7 @@ use weaver_server_core::{JobId, JobUpdate, SchedulerError, SchedulerHandle, Shar
 
 use super::paging::{QueueSelection, QueueWalk};
 use weaver_server_api_core::auth::graphql_error;
-use weaver_server_api_core::refusal_code::RefusalCode;
+use weaver_server_api_core::refusal_code::{RefusalCode, RefusalWord};
 use weaver_server_api_shared::queue::MAX_QUEUE_BATCH_IDS;
 use weaver_server_api_types::jobs::types::{QueueBatchRefusal, QueueBatchResult, QueueBatchTarget};
 
@@ -154,14 +154,14 @@ pub(crate) fn batch_result(outcome: BatchOutcome) -> QueueBatchResult {
                 SchedulerError::State(weaver_server_core::StateError::Refused(refusal)) => {
                     QueueBatchRefusal {
                         id: id.0,
-                        code: refusal.code.as_str().to_string(),
+                        code: RefusalWord(refusal.code),
                         reason: refusal.reason.map(Into::into),
                         message: refusal.message,
                     }
                 }
                 error => QueueBatchRefusal {
                     id: id.0,
-                    code: queue_code(&error).as_str().to_string(),
+                    code: RefusalWord(queue_code(&error)),
                     message: error.to_string(),
                     reason: None,
                 },

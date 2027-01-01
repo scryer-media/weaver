@@ -12,7 +12,7 @@ use weaver_server_core::torrents::service::{ActionError, AddRequest, AddSource, 
 use super::changed_torrent;
 use super::cross_seed::{SubmitCrossSeedInputGql, SubmitCrossSeedResultGql};
 use weaver_server_api_core::auth::{ControlGuard, graphql_error, invalid_input};
-use weaver_server_api_core::refusal_code::RefusalCode;
+use weaver_server_api_core::refusal_code::{RefusalCode, RefusalWord};
 use weaver_server_api_shared::queue::MAX_QUEUE_BATCH_IDS;
 use weaver_server_api_shared::uploads::{classify_upload, upload_refusal};
 use weaver_server_api_types::jobs::types::{
@@ -698,7 +698,7 @@ fn torrent_batch_result(
             };
             Some(QueueBatchRefusal {
                 id: id.0,
-                code: code.as_str().to_owned(),
+                code: RefusalWord(code),
                 message,
                 reason: None,
             })
@@ -753,7 +753,7 @@ mod tests {
         let batch: Vec<(String, String)> = result
             .refused
             .iter()
-            .map(|refused| (refused.code.clone(), refused.message.clone()))
+            .map(|refused| (refused.code.0.as_str().to_owned(), refused.message.clone()))
             .collect();
         assert_eq!(batch[..5], single[..]);
         assert_eq!(

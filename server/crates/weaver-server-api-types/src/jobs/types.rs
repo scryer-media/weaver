@@ -854,10 +854,10 @@ pub struct QueueBatchTarget {
 /// does not hold, `CONFLICT` for a job that refuses the change now,
 /// `INVALID_INPUT` for a change past a job's attribute bounds, `INTERNAL`
 /// otherwise.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct QueueBatchRefusal {
     pub id: u64,
-    pub code: String,
+    pub code: RefusalWord,
     pub message: String,
     /// What an `INVALID_INPUT` refusal names, as the error extension
     /// `reason` names it. Null for any other refusal.
@@ -891,7 +891,7 @@ impl From<RefusalReason> for RefusalReasonGql {
 
 /// What a batch did: how many jobs it named, how many took the change, and
 /// each one that did not.
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, SimpleObject)]
+#[derive(Debug, Clone, PartialEq, Eq, SimpleObject)]
 pub struct QueueBatchResult {
     pub matched: u32,
     pub applied: u32,
