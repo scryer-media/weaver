@@ -7715,7 +7715,6 @@ dependencies = [
 name = "weaver-server-base"
 version = "0.18.3"
 dependencies = [
- "chrono",
  "crc-turbo",
  "flate2",
  "http",

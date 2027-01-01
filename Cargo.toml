@@ -90,7 +90,7 @@ http = { version = "1", default-features = false }
 # Its JSON engine follows `weaver-json`: each crate that depends on it turns on
 # `sonic-rs` on 64-bit x86 and ARM, and `serde_json` elsewhere. Without
 # `tempfile`, uploaded files are held in memory.
-graphql-turbo = { version = "2.1.0", default-features = false, features = ["chrono", "jiff", "multipart", "resolvers", "tokio"] }
+graphql-turbo = { version = "2.1.0", default-features = false, features = ["jiff", "multipart", "resolvers", "tokio"] }
 crc-turbo = { version = "2.0.0", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
@@ -187,7 +187,6 @@ sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio
 tempfile = { version = "3", default-features = false, features = ["getrandom"] }
 memmap2 = { version = "0.9", default-features = false }
 zstd = { version = "0.14", default-features = false }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
 # The host's zone data first, and the bundled copy where it has none: the
 # shipped containers must know `TZ` without a tzdata package.
 jiff = { version = "1.2.0", default-features = false, features = ["std", "serde", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always"] }

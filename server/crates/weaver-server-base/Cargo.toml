@@ -26,7 +26,6 @@ http = { workspace = true, features = ["std"] }
 tokio = { workspace = true }
 rayon = { workspace = true, default-features = false }
 libc = { workspace = true }
-chrono = { workspace = true }
 jiff = { workspace = true }
 weaver-json = { workspace = true }
 tracing = { workspace = true }

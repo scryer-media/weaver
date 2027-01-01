@@ -22,7 +22,6 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Utc};
 use jiff::{Timestamp, ZonedDateTime};
 
 use crate::clock::Clock;
@@ -91,22 +90,6 @@ pub fn now() -> Timestamp {
 /// [`now`] in the process's local time.
 pub fn zoned_now() -> ZonedDateTime {
     local_zone::to_local(now())
-}
-
-pub fn local_now() -> DateTime<Local> {
-    match clock_config() {
-        ClockConfig::System => Local::now(),
-        ClockConfig::File(_) => {
-            let now = now();
-            DateTime::from_timestamp(now.as_second(), now.subsec_nanosecond().unsigned_abs())
-                .unwrap_or_default()
-                .with_timezone(&Local)
-        }
-    }
-}
-
-pub fn utc_now() -> DateTime<Utc> {
-    local_now().with_timezone(&Utc)
 }
 
 // Seconds since the Unix epoch on the same clock as [`zoned_now`], without
