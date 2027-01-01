@@ -847,15 +847,24 @@ fn connect(cause: &ConnectCause, wait: Duration) -> ProxyFault {
     }
 }
 
+// The name SSH gives a key's algorithm, as the operator sees it. One the key
+// library knows only by name has none to show.
+fn algorithm_name(algorithm: proxy_tunnels::SshKeyAlgorithm) -> Option<String> {
+    match algorithm {
+        proxy_tunnels::SshKeyAlgorithm::Other => None,
+        named => Some(named.to_string()),
+    }
+}
+
 fn configuration(fault: &ConfigFault, wait: Duration) -> ProxyFault {
     match fault {
         ConfigFault::SshKeyMissing => ProxyFault::SshKeyMissing,
         ConfigFault::SshKeyPassphrase => ProxyFault::SshKeyPassphrase,
         ConfigFault::SshKeyUnsupported { algorithm } => ProxyFault::SshKeyNotEd25519 {
-            algorithm: algorithm.clone(),
+            algorithm: algorithm.and_then(algorithm_name),
         },
-        ConfigFault::SshKeyUnreadable { detail } => ProxyFault::SshKeyUnreadable {
-            detail: detail.clone(),
+        ConfigFault::SshKeyUnreadable { fault } => ProxyFault::SshKeyUnreadable {
+            detail: fault.to_string(),
         },
         ConfigFault::Key { .. } => ProxyFault::WireGuardKeyInvalid,
         ConfigFault::PeerIsSelf => ProxyFault::WireGuardPeerIsSelf,
@@ -873,6 +882,7 @@ fn configuration(fault: &ConfigFault, wait: Duration) -> ProxyFault {
         | ConfigFault::NoPeerKey
         | ConfigFault::PowerShell { .. }
         | ConfigFault::CommandEmpty
+        | ConfigFault::SignalUnnamed
         | ConfigFault::CommandNul
         | ConfigFault::ProgramQuote
         | ConfigFault::CommandLineBreak

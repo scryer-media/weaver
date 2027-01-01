@@ -382,7 +382,7 @@ fn an_mldsa_key_is_accepted_where_an_ed25519_key_is() {
 #[test]
 fn a_key_of_another_algorithm_is_named() {
     let error = TunnelError::Configuration(ConfigFault::SshKeyUnsupported {
-        algorithm: Some("ssh-rsa".into()),
+        algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Rsa),
     });
     assert_eq!(
         classify(&error, WAIT),

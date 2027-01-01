@@ -302,7 +302,7 @@ impl Socks5Front {
 
     fn report_failure(&self, error: &TunnelError) {
         self.observer
-            .tunnel_dial_failed(&self.proxy_config_id, &error.to_string());
+            .tunnel_dial_failed(&self.proxy_config_id, error);
     }
 
     async fn pump(
@@ -543,7 +543,7 @@ mod tests {
     }
 
     impl TunnelObserver for RecordingObserver {
-        fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &str) {
+        fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &TunnelError) {
             self.failures
                 .lock()
                 .expect("failures")

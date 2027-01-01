@@ -11,8 +11,8 @@ pub(crate) struct Observer(
 );
 
 impl proxy_tunnels::TunnelObserver for Observer {
-    fn tunnel_dial_failed(&self, id: &str, message: &str) {
-        self.0.tunnel_dial_failed(id, message);
+    fn tunnel_dial_failed(&self, id: &str, error: &TunnelError) {
+        self.0.tunnel_dial_failed(id, error);
     }
     fn tunnel_dial_succeeded(&self, id: &str) {
         self.0.tunnel_dial_succeeded(id);
@@ -116,7 +116,7 @@ mod tests {
         revoked: AtomicBool,
     }
     impl TunnelObserver for Trust {
-        fn tunnel_dial_failed(&self, _: &str, _: &str) {}
+        fn tunnel_dial_failed(&self, _: &str, _: &TunnelError) {}
         fn tunnel_dial_succeeded(&self, _: &str) {}
         fn host_key_pinned(&self, _: &str, _: &str) {}
         fn persisted_host_key(&self, _: &str) -> Result<Option<String>, TunnelError> {
@@ -156,7 +156,10 @@ mod tests {
                 .is_err()
         );
         assert_eq!(server.forwarded_targets().len(), 1);
-        assert_eq!(server.accepted_auth(), vec!["publickey"]);
+        assert_eq!(
+            server.accepted_auth(),
+            vec![proxy_tunnels::test_support::AuthMethod::PublicKey]
+        );
         provider.shutdown().await;
         assert!(
             provider
@@ -199,7 +202,10 @@ mod tests {
             .await
             .expect("an ML-DSA client key signs in");
         drop(stream);
-        assert_eq!(server.accepted_auth(), vec!["publickey"]);
+        assert_eq!(
+            server.accepted_auth(),
+            vec![proxy_tunnels::test_support::AuthMethod::PublicKey]
+        );
         assert_eq!(
             server.forwarded_targets(),
             vec![("127.0.0.1".to_string(), origin.addr().port())]

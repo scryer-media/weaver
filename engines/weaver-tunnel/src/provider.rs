@@ -105,7 +105,7 @@ pub trait TunnelProvider: Send + Sync {
 pub trait TunnelObserver: Send + Sync {
     // A connection through the tunnel failed. `message` is already
     // operator-facing and free of secrets.
-    fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &str);
+    fn tunnel_dial_failed(&self, proxy_config_id: &str, error: &TunnelError);
 
     // A connection through the tunnel succeeded.
     fn tunnel_dial_succeeded(&self, proxy_config_id: &str);
@@ -133,7 +133,7 @@ pub trait TunnelObserver: Send + Sync {
 pub struct NoopTunnelObserver;
 
 impl TunnelObserver for NoopTunnelObserver {
-    fn tunnel_dial_failed(&self, _proxy_config_id: &str, _message: &str) {}
+    fn tunnel_dial_failed(&self, _proxy_config_id: &str, _error: &TunnelError) {}
     fn tunnel_dial_succeeded(&self, _proxy_config_id: &str) {}
     fn host_key_pinned(&self, _proxy_config_id: &str, _fingerprint: &str) {}
 }

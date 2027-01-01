@@ -29,7 +29,7 @@ pub(super) struct Observer {
     pub(super) revision: u64,
 }
 impl TunnelObserver for Observer {
-    fn tunnel_dial_failed(&self, _: &str, _: &str) {}
+    fn tunnel_dial_failed(&self, _: &str, _: &TunnelError) {}
     fn tunnel_dial_succeeded(&self, _: &str) {}
     fn host_key_pinned(&self, _: &str, _: &str) {}
     fn persisted_host_key(&self, _: &str) -> Result<Option<String>, TunnelError> {
