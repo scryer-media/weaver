@@ -385,7 +385,7 @@ fn a_refused_delete_names_what_holds_the_item() {
         assert_eq!(
             refused_message(db.delete_proxy_profile(1)),
             format!(
-                "proxy is used by pool {}; replace it there or take it out first",
+                "proxy is used by pool {}, {named}; replace it there or take it out first",
                 pool.id
             )
         );
@@ -482,7 +482,8 @@ fn proxy_in_use_everywhere() -> (Database, ProxyPool) {
     (db, pool)
 }
 
-// A refused delete names everything that uses the proxy, not the first of it.
+// A refused delete names everything that uses the proxy, not the first of it,
+// and a route that reaches it only through a pool.
 #[test]
 fn a_refused_proxy_delete_names_every_pool_and_route() {
     let (db, pool) = proxy_in_use_everywhere();
@@ -495,7 +496,7 @@ fn a_refused_proxy_delete_names_every_pool_and_route() {
         weaver_json::json!({
             "poolId": pool.id,
             "pools": [pool.id],
-            "routes": ["outbound", "rss:1", "torrent:default"],
+            "routes": ["outbound", "rss:1", "rss:2", "torrent:default"],
         })
     );
 }

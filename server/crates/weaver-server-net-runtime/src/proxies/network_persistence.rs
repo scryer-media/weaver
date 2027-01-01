@@ -184,11 +184,12 @@ pub(super) async fn release_proxy(
         .filter(|pool| pool.member_ids.contains(&id))
         .map(|pool| pool.id)
         .collect();
-    let in_routes: Vec<Consumer> = routes
-        .iter()
-        .filter(|(_, route)| route.names_proxy(id))
-        .map(|(holder, _)| *holder)
-        .collect();
+    // Those that reach it through a pool as well: the removal rewrites them,
+    // since a route's row lists its pools' members.
+    routes.retain(|(_, route)| {
+        route.names_proxy(id) || in_pools.iter().any(|&pool| route.names_pool(pool))
+    });
+    let in_routes: Vec<Consumer> = routes.iter().map(|(holder, _)| *holder).collect();
     let with = match removal {
         _ if in_pools.is_empty() && in_routes.is_empty() => return Ok(HashSet::new()),
         ProxyRemoval::Refused if in_pools.is_empty() => {
@@ -223,11 +224,6 @@ pub(super) async fn release_proxy(
             weaver_json::to_string(&pool.member_ids).map_err(error)?,
         ));
     }
-    // A route over a changed pool is written too: its row lists the pool's
-    // members.
-    routes.retain(|(_, route)| {
-        route.names_proxy(id) || in_pools.iter().any(|&pool| route.names_pool(pool))
-    });
     let mut bare = Vec::new();
     for (holder, route) in &mut routes {
         let kept = match with {
