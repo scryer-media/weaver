@@ -149,11 +149,16 @@ pub enum SignInProof {
         password_hash: String,
     },
     Passkey,
-    // The word of the provider at `issuer`, for the client `client_id`.
+    // The word of the provider at `issuer`, for the client `client_id`, and
+    // who it was asked to let in: the account, the group, or both, and the
+    // claim the group was read from.
     Oidc {
         issuer: String,
         client_id: String,
         subject: String,
+        allowed_subject: Option<String>,
+        required_group: Option<String>,
+        groups_claim: String,
     },
 }
 
@@ -190,15 +195,25 @@ impl SignInProof {
             }
             Self::Passkey => return Ok(true),
             Self::Oidc {
-                issuer, client_id, ..
+                issuer,
+                client_id,
+                subject: _,
+                allowed_subject,
+                required_group,
+                groups_claim,
             } => {
                 tx.execute(
                     "UPDATE oidc_provider SET enabled = enabled
-                     WHERE id = 1 AND enabled = {} AND issuer = {} AND client_id = {}",
+                     WHERE id = 1 AND enabled = {} AND issuer = {} AND client_id = {}
+                       AND allowed_subject IS NOT DISTINCT FROM {}
+                       AND required_group IS NOT DISTINCT FROM {} AND groups_claim = {}",
                     &[
                         SqlArg::Bool(true),
                         SqlArg::Text(issuer.clone()),
                         SqlArg::Text(client_id.clone()),
+                        SqlArg::OptText(allowed_subject.clone()),
+                        SqlArg::OptText(required_group.clone()),
+                        SqlArg::Text(groups_claim.clone()),
                     ],
                 )
                 .await?

@@ -33,12 +33,17 @@ fn provider(subject: &str) -> SignInMethod {
     }
 }
 
-fn signed_in(subject: &str) -> Completed {
+// `subject`, let in by a provider that lets in the account `allowed`, whom the
+// group `required` holds, or both.
+fn signed_in(subject: &str, allowed: Option<&str>, required: Option<&str>) -> Completed {
     Completed::SignedIn {
         proof: SignInProof::Oidc {
             issuer: "https://idp.example.test/app/".into(),
             client_id: CLIENT_ID.into(),
             subject: subject.into(),
+            allowed_subject: allowed.map(Into::into),
+            required_group: required.map(Into::into),
+            groups_claim: "groups".into(),
         },
     }
 }
@@ -223,7 +228,12 @@ async fn each_refusal_at_the_gate_has_its_code() {
     type Edit<'a> = &'a dyn Fn(&mut ProviderDraft);
     let many: Vec<String> = (0..16_385).map(|n| format!("g{n}")).collect();
     let cases: [(Edit, Value, Value, Result<Completed, &str>); 11] = [
-        (&only, json!(SUBJECT), Value::Null, Ok(signed_in(SUBJECT))),
+        (
+            &only,
+            json!(SUBJECT),
+            Value::Null,
+            Ok(signed_in(SUBJECT, Some(SUBJECT), None)),
+        ),
         (
             &only,
             json!("other"),
@@ -234,13 +244,13 @@ async fn each_refusal_at_the_gate_has_its_code() {
             &in_group,
             json!("anyone"),
             json!(["a", "weaver"]),
-            Ok(signed_in("anyone")),
+            Ok(signed_in("anyone", None, Some("weaver"))),
         ),
         (
             &in_group,
             json!("anyone"),
             json!("weaver"),
-            Ok(signed_in("anyone")),
+            Ok(signed_in("anyone", None, Some("weaver"))),
         ),
         (
             &in_group,
@@ -270,7 +280,7 @@ async fn each_refusal_at_the_gate_has_its_code() {
             &both,
             json!(SUBJECT),
             json!(["weaver"]),
-            Ok(signed_in(SUBJECT)),
+            Ok(signed_in(SUBJECT, Some(SUBJECT), Some("weaver"))),
         ),
         (
             &both,
