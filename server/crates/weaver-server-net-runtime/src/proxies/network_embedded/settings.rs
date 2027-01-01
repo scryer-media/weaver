@@ -145,7 +145,7 @@ impl NetworkRuntime {
         let config = self.configuration.read().expect("network configuration");
         config
             .policies
-            .get(&super::super::Consumer::Torrent(scope).key())
+            .get(&super::super::Consumer::Torrent(scope))
             .is_some_and(|policy| {
                 Self::ends_in_i2p_in(&config, policy, |p| p.enabled && mode(p.i2p_mode))
             })
@@ -194,7 +194,7 @@ impl NetworkRuntime {
     ) -> Result<RouteKey, I2pRouteMismatch> {
         use I2pRouteMismatch::*;
         let mut path = None;
-        for policy in config.policies.values() {
+        for policy in config.saved_policies() {
             for (_, egress, ids) in test_via::paths(&policy.route(), &config.pools) {
                 let Some((last, prefix)) = ids.split_last() else {
                     continue;
@@ -306,7 +306,8 @@ mod tests {
     use super::super::super::{Configuration, NetworkRuntime};
     use super::{I2pRouteMismatch, path_key};
     use crate::proxies::{
-        EgressInterface, LegPath, ProxyProfile, RouteLeg, RoutingPolicy, Rung, SYSTEM_EGRESS_ID,
+        Consumer, EgressInterface, LegPath, ProxyProfile, RouteLeg, RoutingPolicy, Rung,
+        SYSTEM_EGRESS_ID, TorrentScope,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -325,7 +326,7 @@ mod tests {
             profiles: HashMap::from([(10, proxy)]),
             pools: HashMap::new(),
             policies: HashMap::from([(
-                "torrent".to_owned(),
+                Consumer::Torrent(TorrentScope::Default),
                 RoutingPolicy {
                     legs: vec![RouteLeg {
                         egress_id: SYSTEM_EGRESS_ID,
@@ -338,6 +339,7 @@ mod tests {
                     ..Default::default()
                 },
             )]),
+            ownerless: Vec::new(),
             warnings: HashMap::new(),
             before_budget: HashMap::new(),
             webrtc_ports: false,
@@ -375,6 +377,14 @@ mod tests {
         assert_eq!(
             NetworkRuntime::i2p_path_in(&off, Some((public, None)), false),
             Err(PathDisabled)
+        );
+
+        // A saved route no consumer owns still gives the path it takes.
+        let mut ownerless = configuration();
+        ownerless.ownerless = ownerless.policies.drain().map(|(_, route)| route).collect();
+        assert_eq!(
+            NetworkRuntime::i2p_path_in(&ownerless, None, false),
+            Ok(key)
         );
 
         let mut none = configuration();

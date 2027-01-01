@@ -141,16 +141,16 @@ impl Configuration {
     // must be one, with the DNS profile of the first route that takes it. Of
     // several proxies on it, that with the lowest id is named.
     fn browsing_route(&self) -> Result<RoutingPolicy, BrowsingUnrouted> {
-        let key = Consumer::I2pBrowsing.key();
         let mut policies: Vec<_> = self
             .policies
             .iter()
-            .filter(|(consumer, _)| **consumer != key)
+            .filter(|(consumer, _)| **consumer != Consumer::I2pBrowsing)
             .collect();
-        policies.sort_unstable_by_key(|(a, _)| *a);
+        policies.sort_by_cached_key(|(consumer, _)| consumer.key());
+        let policies = policies.into_iter().map(|(_, policy)| policy);
         let mut path = None;
         let mut found: Option<(u32, u32, Vec<u32>, u32)> = None;
-        for (_, policy) in policies {
+        for policy in policies.chain(&self.ownerless) {
             for (_, egress, ids) in test_via::paths(&policy.route(), &self.pools) {
                 let Some((proxy, beneath)) = ids.split_last() else {
                     continue;
@@ -181,11 +181,11 @@ impl Configuration {
     // Give browsing its route while it is on and there is one. A row stored
     // under its key is no one's: the route is not the operator's to edit.
     pub(super) fn route_browsing(&mut self, enabled: bool) {
-        let key = Consumer::I2pBrowsing.key();
+        let key = Consumer::I2pBrowsing;
         self.policies.remove(&key);
         self.consumers.remove(&key);
         if enabled && let Ok(route) = self.browsing_route() {
-            self.policies.insert(key.clone(), route);
+            self.policies.insert(key, route);
             self.consumers.insert(key);
         }
     }

@@ -140,7 +140,7 @@ async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
     Ok(servers
         .into_iter()
         .map(|(_, id, host, may_post)| {
-            let posting = saved.remove(&Consumer::Post(id).key());
+            let posting = saved.remove(&Consumer::Post(id));
             let route_kind = if posting.is_some() {
                 PostingRouteKindGql::PostingRoute
             } else {
@@ -150,7 +150,7 @@ async fn load(ctx: &Context<'_>) -> Result<Vec<PostingServerRouteGql>> {
             // as `Server.route` reads it.
             let route = with_route.then(|| {
                 posting
-                    .or_else(|| saved.remove(&Consumer::Server(id).key()))
+                    .or_else(|| saved.remove(&Consumer::Server(id)))
                     .unwrap_or_default()
                     .into()
             });

@@ -18,7 +18,7 @@ pub use network_persistence::ProxiesNetworkPersistenceQueries;
 pub use network_persistence::lock_network;
 pub mod network_runtime;
 pub mod persistence;
-pub use persistence::ProxiesPersistenceQueries;
+pub use persistence::{ProxiesPersistenceQueries, SavedRoutes};
 pub use weaver_server_net::proxies::pool_stage;
 pub use weaver_server_net::proxies::refusal;
 pub use weaver_server_net::proxies::route_health;

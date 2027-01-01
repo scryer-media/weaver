@@ -56,8 +56,8 @@ fn runtime_with(
         .pools
         .extend(pools.into_iter().map(|pool| (pool.id, pool)));
     for (consumer, policy) in policies {
-        config.consumers.insert(consumer.key());
-        config.policies.insert(consumer.key(), policy);
+        config.consumers.insert(consumer);
+        config.policies.insert(consumer, policy);
     }
     runtime.apply_configuration(config).unwrap();
     runtime

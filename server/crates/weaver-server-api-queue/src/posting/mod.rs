@@ -893,8 +893,8 @@ async fn i2p_creation_needs_the_torrent_route_to_end_in_i2p() {
             0,
         )
         .unwrap();
-    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rule.id)).key();
-    config.consumers.insert(consumer.clone());
+    let consumer = Consumer::Torrent(TorrentScope::TrackerRule(rule.id));
+    config.consumers.insert(consumer);
     config.policies.insert(consumer, through_i2p());
     network.apply_configuration(config.clone()).unwrap();
     assert!(!network.torrent_route_reaches_i2p(TorrentScope::Default));
@@ -919,13 +919,13 @@ async fn i2p_creation_needs_the_torrent_route_to_end_in_i2p() {
     network.apply_configuration(config.clone()).unwrap();
     config
         .policies
-        .remove(&Consumer::Torrent(TorrentScope::TrackerRule(rule.id)).key());
+        .remove(&Consumer::Torrent(TorrentScope::TrackerRule(rule.id)));
     network.apply_configuration(config.clone()).unwrap();
     assert!(!available().await);
     assert!(!reaches(&[vec!["http://tracker.i2p/a".into()]]));
 
-    let consumer = Consumer::Torrent(TorrentScope::Default).key();
-    config.consumers.insert(consumer.clone());
+    let consumer = Consumer::Torrent(TorrentScope::Default);
+    config.consumers.insert(consumer);
     config.policies.insert(consumer, through_i2p());
     network.apply_configuration(config.clone()).unwrap();
     assert!(available().await);

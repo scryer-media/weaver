@@ -778,12 +778,13 @@ impl NetworkingQuery {
         Ok(
             spawn_blocking_db("network.routes", move || db.list_proxy_routes())
                 .await?
+                .routes
                 .into_iter()
                 .map(|(consumer, p)| {
                     let dns_profile_id = p.dns_profile();
                     let r = p.route();
                     NetworkRoute {
-                        consumer,
+                        consumer: consumer.key(),
                         legs: r.legs.into_iter().map(Into::into).collect(),
                         failover: r.failover.into(),
                         dns_profile_id,

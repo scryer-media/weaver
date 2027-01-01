@@ -208,7 +208,7 @@ fn may_dial(
     names: &Route,
     profile: &crate::proxies::DnsProfile,
 ) -> Result<(), NetworkRefusal> {
-    let mut routes: Vec<Route> = config.policies.values().map(RoutingPolicy::route).collect();
+    let mut routes: Vec<Route> = config.saved_policies().map(RoutingPolicy::route).collect();
     routes.push(ridden.clone());
     validate_wireguard_paths(&routes, &config.profiles, &config.pools)?;
     crate::proxies::dns_persistence::validate_draft_route_dns(

@@ -254,7 +254,7 @@ impl ProxyRuntime {
         allowance: I2pAllowance,
     ) -> Result<Arc<Self>, ReloadError> {
         let db = db.into();
-        let policies = policies_by_consumer(db.list_proxy_routes()?);
+        let policies = db.list_proxy_routes()?.routes.into_iter().collect();
         let consumers = Self::load_consumers(&db)?;
         let runtime = Arc::new(Self {
             network: NetworkRuntime::with_limits(db.clone(), handle, quota_policy, allowance)?,
@@ -524,7 +524,7 @@ impl ProxyRuntime {
         let db = self.db.clone();
         let (policies, consumers) = tokio::task::spawn_blocking(move || {
             Ok::<_, weaver_server_db::persistence::StateError>((
-                db.list_proxy_routes()?,
+                db.list_proxy_routes()?.routes,
                 Self::load_consumers(&db)?,
             ))
         })
@@ -537,7 +537,7 @@ impl ProxyRuntime {
                 let _ = release.await;
             }
         }
-        let policies = policies_by_consumer(policies);
+        let policies: HashMap<Consumer, RoutingPolicy> = policies.into_iter().collect();
         let (obsolete, new_feeds) = {
             let mut routes = self.routes.lock().expect("proxy routes");
             let keys: Vec<_> = routes
@@ -594,15 +594,6 @@ impl ProxyRuntime {
             route.revoke().await;
         }
     }
-}
-
-// The saved policies by consumer. A stored key no consumer has names a route
-// nothing asks for, so it is left out.
-fn policies_by_consumer(saved: Vec<(String, RoutingPolicy)>) -> HashMap<Consumer, RoutingPolicy> {
-    saved
-        .into_iter()
-        .filter_map(|(key, policy)| Consumer::from_key(&key).map(|consumer| (consumer, policy)))
-        .collect()
 }
 
 // The refusal a consumer meets while the routes are mid-reload. It is a short

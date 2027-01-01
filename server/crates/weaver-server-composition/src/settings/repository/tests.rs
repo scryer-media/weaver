@@ -1908,8 +1908,9 @@ fn route_rows(db: &Database) -> Vec<String> {
     let mut keys: Vec<_> = db
         .list_proxy_routes()
         .unwrap()
+        .routes
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|(consumer, _)| consumer.key())
         .collect();
     keys.sort();
     keys

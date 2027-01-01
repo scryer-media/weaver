@@ -119,8 +119,8 @@ async fn fixture(rung: Rung, profiles: Vec<ProxyProfile>) -> Fixture {
         config.profiles.insert(profile.id, profile);
     }
     let torrent = Consumer::Torrent(SCOPE);
-    config.consumers.insert(torrent.key());
-    config.policies.insert(torrent.key(), torrent_route(rung));
+    config.consumers.insert(torrent);
+    config.policies.insert(torrent, torrent_route(rung));
     runtime.apply_configuration(config).unwrap();
     Fixture {
         runtime,
@@ -857,8 +857,8 @@ async fn local_router() -> (Database, Arc<NetworkRuntime>) {
             ..proxy()
         },
     );
-    let consumer = Consumer::Torrent(SCOPE).key();
-    config.consumers.insert(consumer.clone());
+    let consumer = Consumer::Torrent(SCOPE);
+    config.consumers.insert(consumer);
     let mut policy = torrent_route(Rung::Chain {
         ids: vec![SOCKS, I2P],
     });
@@ -1014,9 +1014,9 @@ async fn built_in_restart_retires_a_leg_joined_during_the_final_checkpoint() {
     let (db, runtime) = local_router().await;
     let joining = TorrentScope::Category(2);
     let mut saved = runtime.configuration.read().unwrap().clone();
-    let policy = saved.policies[&Consumer::Torrent(SCOPE).key()].clone();
-    let key = Consumer::Torrent(joining).key();
-    saved.consumers.insert(key.clone());
+    let policy = saved.policies[&Consumer::Torrent(SCOPE)].clone();
+    let key = Consumer::Torrent(joining);
+    saved.consumers.insert(key);
     saved.policies.insert(key, policy);
     runtime.apply_configuration(saved.clone()).unwrap();
     runtime
@@ -1741,7 +1741,7 @@ async fn built_in_relay_requires_the_saved_path_and_matching_public_port() {
     );
     settings.reachability = Reachability::Auto;
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.policies.remove(&Consumer::Torrent(SCOPE).key());
+    config.policies.remove(&Consumer::Torrent(SCOPE));
     runtime.apply_configuration(config).unwrap();
     assert_eq!(
         runtime.validate_i2p_settings(&settings),
@@ -1985,10 +1985,10 @@ async fn each_tenant_of_a_router_has_a_destination_of_its_own() {
     let mut config = fixture.runtime.configuration.read().unwrap().clone();
     let [search, feed] = FETCHING;
     for consumer in [search, feed, Consumer::I2pBrowsing] {
-        config.consumers.insert(consumer.key());
+        config.consumers.insert(consumer);
         config
             .policies
-            .insert(consumer.key(), torrent_route(Rung::Proxy { id: I2P }));
+            .insert(consumer, torrent_route(Rung::Proxy { id: I2P }));
     }
     fixture.runtime.apply_configuration(config).unwrap();
     let (peer, listening) = peer_at(&fixture.bridge, "site.i2p").await;
@@ -2032,14 +2032,14 @@ async fn browsing_has_a_route_only_over_the_one_path_to_the_built_in_router() {
         tokio::runtime::Handle::current(),
     )
     .unwrap();
-    let torrent = Consumer::Torrent(SCOPE).key();
-    let feed = Consumer::Rss(FEED).key();
-    let configure = |routes: &[(&String, Rung)], i2p: ProxyProfile| {
+    let torrent = Consumer::Torrent(SCOPE);
+    let feed = Consumer::Rss(FEED);
+    let configure = |routes: &[(&Consumer, Rung)], i2p: ProxyProfile| {
         let mut config = runtime.configuration.write().unwrap();
         config.profiles = HashMap::from([(SOCKS, proxy()), (I2P, i2p)]);
         config.policies = routes
             .iter()
-            .map(|(consumer, rung)| ((*consumer).clone(), torrent_route(rung.clone())))
+            .map(|(consumer, rung)| (**consumer, torrent_route(rung.clone())))
             .collect();
     };
     let (alone, beneath) = (
@@ -2142,7 +2142,7 @@ async fn the_browsing_listener_follows_its_settings_and_the_routes() {
     let failed = BrowsingListener::Failed(BrowsingBindFault::PortInUse);
     listener.wait_for(|now| *now == failed).await.unwrap();
     // Its route ends in the built-in router and nowhere else.
-    let policy = network.configuration.read().unwrap().policies[&Consumer::I2pBrowsing.key()]
+    let policy = network.configuration.read().unwrap().policies[&Consumer::I2pBrowsing]
         .route()
         .legs;
     let [leg] = &policy[..] else {

@@ -77,15 +77,19 @@ fn insert_route(db: &Database, route: Route) {
 }
 
 fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
+    insert_route_under(db, consumer.key(), route);
+}
+
+fn insert_route_under(db: &Database, key: String, route: Route) {
     let store = db.datastore();
     db.run_sql_blocking(async move {
         SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
-            let route = route.clone();
+            let (key, route) = (key.clone(), route.clone());
             Box::pin(async move {
                 tx.execute(
                     "INSERT INTO proxy_routes (consumer, policy) VALUES ({}, {})",
                     &[
-                        SqlArg::Text(consumer.key()),
+                        SqlArg::Text(key),
                         SqlArg::Text(weaver_json::to_string(&route).unwrap()),
                     ],
                 )
@@ -96,6 +100,27 @@ fn insert_route_for(db: &Database, consumer: Consumer, route: Route) {
         .await
     })
     .unwrap();
+}
+
+// A route saved under a key that names no consumer, or names one in other
+// words than its own, belongs to none; its policy is read all the same.
+#[test]
+fn a_route_whose_key_names_no_consumer_is_read_without_an_owner() {
+    let db = Database::open_in_memory().unwrap();
+    let route = RoutingPolicy::default().route();
+    insert_route(&db, route.clone());
+    insert_route_under(&db, "gone:1".into(), route.clone());
+    insert_route_under(&db, "server:01".into(), route);
+    let saved = db.list_proxy_routes().unwrap();
+    assert_eq!(
+        saved
+            .routes
+            .iter()
+            .map(|(consumer, _)| *consumer)
+            .collect::<Vec<_>>(),
+        [Consumer::Server(1)]
+    );
+    assert_eq!(saved.ownerless.len(), 2);
 }
 
 #[test]

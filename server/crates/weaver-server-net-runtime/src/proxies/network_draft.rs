@@ -321,7 +321,7 @@ impl NetworkRuntime {
                 .unwrap_or_else(|| config.dns_profile_of(consumer));
             config
                 .policies
-                .entry(consumer.key())
+                .entry(consumer)
                 .or_insert_with(|| RoutingPolicy::unsaved(consumer))
                 .dns_profile_id = Some(profile);
             profile
