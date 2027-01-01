@@ -39,6 +39,7 @@ import {
   type VpnSignInResult,
   type VpnTextFilter,
 } from "@/lib/vpn-accounts";
+import { refusalCodeOf } from "@/lib/refusal";
 import { parseWireguardConfig } from "@/lib/wireguard-config";
 import { testIds } from "@/next/testids";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
@@ -474,9 +475,7 @@ export function LinkAccountDialog({
     if (result.error) {
       // The refusal's own sentence names an email.
       const refusedUsername =
-        byUsername &&
-        result.error.graphQLErrors[0]?.extensions?.code ===
-          "VPN_SIGN_IN_REFUSED";
+        byUsername && refusalCodeOf(result.error) === "VPN_SIGN_IN_REFUSED";
       setError(
         refusedUsername
           ? t("next.login.invalid")
