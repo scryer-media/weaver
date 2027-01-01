@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { useQuery } from "urql";
 import { MONITORING_COMPUTE_QUERY } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import type { DecoderTier } from "@/lib/decoder-tier";
 import type { MetricsHistoryRange } from "@/lib/metrics";
 import {
   Bar,
@@ -75,7 +76,7 @@ const RANGES: { value: RangeId; label: string; range: MetricsHistoryRange }[] =
 
 interface SystemInfoResponse {
   systemInfo: {
-    compute: { decoderTier: string; logicalCores: number } | null;
+    compute: { decoderTier: DecoderTier; logicalCores: number } | null;
   } | null;
 }
 
@@ -168,7 +169,7 @@ const MonitoringScreen = memo(function MonitoringScreen({
   rangeId: RangeId;
   onRangeChange: (rangeId: RangeId) => void;
   series: MetricsSeries;
-  compute: { decoderTier: string; logicalCores: number } | null;
+  compute: { decoderTier: DecoderTier; logicalCores: number } | null;
 }) {
   const t = useTranslate();
   const labels = useMemo(
@@ -354,7 +355,7 @@ function connectionTotals(providers: readonly ProviderHealth[]) {
 const MonitoringStrip = memo(function MonitoringStrip({
   compute,
 }: {
-  compute: { decoderTier: string; logicalCores: number } | null;
+  compute: { decoderTier: DecoderTier; logicalCores: number } | null;
 }) {
   const t = useTranslate();
   const metrics = useContext(MetricsSnapshotContext);

@@ -7,6 +7,7 @@ import { authHeaders } from "@/graphql/client";
 import { SYSTEM_INFO_QUERY } from "@/graphql/queries";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
+import type { DecoderTier } from "@/lib/decoder-tier";
 import {
   readDownloadErrorMessage,
   saveResponseAsDownload,
@@ -130,7 +131,7 @@ interface SystemInfo {
     physicalCores: number;
     logicalCores: number;
     cgroupLimit: number | null;
-    decoderTier: string;
+    decoderTier: DecoderTier;
     simdFeatures: string[];
     kernels: KernelSelection[];
   };

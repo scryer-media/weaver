@@ -501,7 +501,7 @@ const answers: Record<string, unknown> = {
         physicalCores: 4,
         logicalCores: 4,
         cgroupLimit: null,
-        decoderTier: "neon",
+        decoderTier: "NEON",
         simdFeatures: [],
         kernels: [],
       },
