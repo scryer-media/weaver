@@ -6,7 +6,6 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
-    fs::OpenOptions,
     io::IoSlice,
     path::{Path, PathBuf},
 };
@@ -25,6 +24,7 @@ use crate::{
 
 use crate::storage::{FileStamp, StorageFactory, TorrentStorage};
 
+use super::confined;
 use super::opened_file::OpenedFile;
 
 #[derive(Default, Clone, Copy)]
@@ -148,7 +148,7 @@ impl TorrentStorage for FilesystemStorage {
     }
 
     fn remove_file(&self, _file_id: usize, filename: &Path) -> anyhow::Result<()> {
-        Ok(std::fs::remove_file(self.output_folder.join(filename))?)
+        Ok(confined::remove_file(&self.output_folder, filename)?)
     }
 
     fn ensure_file_length(&self, file_id: usize, len: u64) -> anyhow::Result<()> {
@@ -185,15 +185,12 @@ impl TorrentStorage for FilesystemStorage {
     }
 
     fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()> {
-        let path = self.output_folder.join(path);
-        if !path.is_dir() {
-            anyhow::bail!("cannot remove dir: {path:?} is not a directory")
-        }
-        if std::fs::read_dir(&path)?.count() == 0 {
-            std::fs::remove_dir(&path).with_context(|| format!("error removing {path:?}"))
-        } else {
-            warn!("did not remove {path:?} as it was not empty");
-            Ok(())
+        match confined::remove_dir(&self.output_folder, path) {
+            Err(error) if error.kind() == std::io::ErrorKind::DirectoryNotEmpty => {
+                warn!("did not remove {path:?} as it was not empty");
+                Ok(())
+            }
+            removed => removed.with_context(|| format!("error removing {path:?}")),
         }
     }
 
@@ -212,29 +209,15 @@ impl TorrentStorage for FilesystemStorage {
                 files.push(OpenedFile::new_dummy());
                 continue;
             };
-            std::fs::create_dir_all(full_path.parent().context("bug: no parent")?)?;
-            let f = if shared.options.allow_overwrite {
-                OpenOptions::new()
-                    .create(true)
-                    .truncate(false)
-                    .read(true)
-                    .write(true)
-                    .open(&full_path)
-                    .with_context(|| format!("error opening {full_path:?} in read/write mode"))?
-            } else {
-                // create_new does not seem to work with read(true), so calling this twice.
-                OpenOptions::new()
-                    .create_new(true)
-                    .write(true)
-                    .open(&full_path)
-                    .with_context(|| {
-                        format!(
-                            "error creating a new file (because allow_overwrite = false) {:?}",
-                            full_path
-                        )
-                    })?;
-                OpenOptions::new().read(true).write(true).open(&full_path)?
-            };
+            let new_only = !shared.options.allow_overwrite;
+            let f = confined::open(&self.output_folder, relative_path, new_only).with_context(
+                || match new_only {
+                    true => format!(
+                        "error creating a new file (because allow_overwrite = false) {full_path:?}"
+                    ),
+                    false => format!("error opening {full_path:?} in read/write mode"),
+                },
+            )?;
             files.push(OpenedFile::new(full_path.clone(), f));
         }
 
