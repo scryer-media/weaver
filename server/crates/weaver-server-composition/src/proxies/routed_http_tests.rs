@@ -2547,6 +2547,10 @@ async fn certified_as(name: &str) -> (&'static [u8], SocketAddr, tokio::task::Jo
             }
             let line = String::from_utf8_lossy(&request);
             let target = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            // Asked, and never answered.
+            if target.starts_with("/cut") {
+                continue;
+            }
             let answer = format!(
                 "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{target}",
                 target.len()
@@ -2599,4 +2603,96 @@ async fn a_pinned_provider_server_answers_for_its_certified_name_only() {
     runtime.stop_all().await;
     task.abort();
     other_task.abort();
+}
+
+// Each field of every line this crate's own code logs on the thread.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<String>>);
+
+impl tracing::field::Visit for Logged {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        writeln!(self.0.lock().unwrap(), "{field}={value:?}").unwrap();
+    }
+}
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("weaver")
+    }
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        attributes.record(&mut self.clone());
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut self.clone());
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut self.clone());
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+// A provider may take its token in the address. A request that fails names
+// the host alone, in its refusal and in the log, whether the public roots or
+// the provider's own authority vouch for the server, and whether it failed
+// before the request was sent or after.
+#[tokio::test]
+async fn a_failed_provider_request_tells_nothing_of_its_query() {
+    use weaver_server_net_runtime::vpn_providers::{
+        PinnedCertificate, ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    const TOKEN: &str = "vpn_token_recognisable";
+    let (authority, addr, task) = certified_as("Server-1-0a").await;
+    // Takes the connection and drops it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dropping = listener.local_addr().unwrap();
+    let drops = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    let host = || "127.0.0.1".to_owned();
+    let tls = VpnProviderRefusal::TlsFailed { host: host() };
+    let dropped = VpnProviderRefusal::ConnectionFailed { host: host() };
+    for (at, path, certified, expected) in [
+        (addr, "addKey", None, &tls),
+        (addr, "addKey", Some("Server-2-0a"), &tls),
+        (addr, "cut", Some("Server-1-0a"), &dropped),
+        (dropping, "addKey", None, &dropped),
+        (dropping, "addKey", Some("Server-1-0a"), &dropped),
+    ] {
+        let logged = Logged::default();
+        let refusal = {
+            let _here = tracing::subscriber::set_default(logged.clone());
+            let url = format!("https://{at}/{path}?pt={TOKEN}&pubkey=recognisable%2Bkey");
+            let mut request = provider_request(url, false);
+            request.certificate = certified.map(|name| PinnedCertificate {
+                authority,
+                name: name.into(),
+            });
+            assert!(!format!("{request:?}").contains("recognisable"));
+            http.send(request).await.unwrap_err()
+        };
+        assert_eq!(&refusal, expected, "{at} {path} {certified:?}");
+        let logged = logged.0.lock().unwrap().clone();
+        assert!(logged.contains("VPN provider request failed"), "{logged}");
+        assert!(logged.contains("error="), "{logged}");
+        let told = format!("{refusal} {refusal:?} {:?}", refusal.params());
+        for text in [&logged, &told] {
+            for part in ["recognisable", "pt=", "pubkey"] {
+                assert!(!text.contains(part), "{part} in {text}");
+            }
+        }
+    }
+    runtime.stop_all().await;
+    task.abort();
+    drops.abort();
 }
