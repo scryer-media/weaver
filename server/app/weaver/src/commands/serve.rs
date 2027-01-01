@@ -25,6 +25,10 @@ use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, Pipeline, SchedulerHandle};
 use weaver_server_disk::store::Location;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one thing the server is started with"
+)]
 pub(crate) async fn run(
     config: Config,
     db: Database,
