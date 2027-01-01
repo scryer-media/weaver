@@ -6,27 +6,30 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 use weaver_server_composition::post_processing::events::EventContext;
 use weaver_server_composition::post_processing::instances::PostProcessingInstancesQueries;
 use weaver_server_composition::post_processing::rule::{RuleRun, run_rule_instance};
 use weaver_server_composition::{Database, StateError};
 use weaver_server_jobs::jobs::JobId;
 use weaver_server_pipeline::SharedPipelineState;
-use weaver_server_rules_store::{ActionResult, RuleId, RulesStore, RulesStoreError};
+use weaver_server_rules_store::{ActionResult, RuleId, RulesStore, RulesStoreError, ScriptRun};
 use weaver_server_settings::settings::model::SharedConfig;
 use weaver_server_torrents::torrents::service::TorrentService;
 
-use crate::places::{Places, Taken};
-use crate::{RuleScripts, ScriptRun, Uploads, queue_id};
+use crate::places::{MAX_TAKEN, Places, Taken};
+use crate::{RuleScripts, Uploads, queue_id};
 
 /// Runs the operator's scripts for rules, a few at a time.
 ///
 /// A run is answered for when it is accepted, not when its script ends, so
 /// `Applied` in a rule's action log says that the run was started. How the
 /// script ended is in the record of script runs, as for any other trigger.
+///
+/// An accepted run is stored before it is answered for, and until its script
+/// begins, so one still waiting when the server ends is made by the next one.
 #[derive(Clone)]
 pub struct Scripts(Arc<Inner>);
 
@@ -42,6 +45,8 @@ struct Inner {
     // What runs a script; none for the server's own binary.
     supervisor: Option<PathBuf>,
     places: Places,
+    // The runs taken on whose scripts have not begun.
+    waiting: Mutex<BTreeSet<ScriptRun>>,
 }
 
 impl Scripts {
@@ -72,13 +77,88 @@ impl Scripts {
             config,
             supervisor,
             places: Places::default(),
+            waiting: Mutex::default(),
         }))
     }
 
-    /// Cancels the scripts that run, drops the runs that wait, and returns
-    /// once all have ended. No run is accepted after it.
+    /// Takes on the runs an earlier server accepted and did not begin, in the
+    /// order it accepted them. Those whose job or script is gone are dropped.
+    /// Called once the jobs a restart found are in the queue, and before any
+    /// other run is asked for.
+    pub async fn recover(&self) {
+        let rules = self.0.rules.clone();
+        let held = blocking(move || rules.script_runs(MAX_TAKEN).map_err(fault)).await;
+        let runs = match held {
+            Ok(runs) => runs,
+            Err(error) => {
+                tracing::error!(%error, "the scripts rules had waiting could not be read");
+                return;
+            }
+        };
+        if runs.is_empty() {
+            return;
+        }
+        let admissions = self.0.admit(&runs).await;
+        let mut dropped = Vec::new();
+        for (run, admission) in runs.into_iter().zip(admissions) {
+            match admission {
+                // Stored already. Its task is gone only if the scripts were
+                // stopped meanwhile, and then the run stays stored.
+                Admission::Taken(begin) => {
+                    let _ = begin.send(());
+                }
+                Admission::Waiting => {}
+                Admission::JobGone | Admission::NotPermitted => {
+                    tracing::info!(
+                        rule = run.rule.0,
+                        job = run.job.0,
+                        instance = &*run.instance_id,
+                        "a script was not run: its job or the script was gone after a restart"
+                    );
+                    dropped.push(run);
+                }
+                Admission::Failed => tracing::warn!(
+                    rule = run.rule.0,
+                    job = run.job.0,
+                    instance = &*run.instance_id,
+                    "a rule's script waits for the next start"
+                ),
+            }
+        }
+        if let Err(error) = self.0.forget(dropped).await {
+            tracing::warn!(%error, "the scripts rules no longer have waiting could not be removed");
+        }
+    }
+
+    /// Cancels the scripts that run, leaves the runs that wait to the next
+    /// start, and returns once all have ended. No run is accepted after it.
     pub async fn stop(&self) {
         self.0.places.stop().await;
+    }
+}
+
+// Whether a run was taken on.
+enum Admission {
+    // It begins once told to, and is given up when this is dropped instead.
+    Taken(oneshot::Sender<()>),
+    // The same run waits already, and will do for both.
+    Waiting,
+    JobGone,
+    NotPermitted,
+    // What it needs could not be read, as many wait as may, or the scripts are
+    // stopped.
+    Failed,
+}
+
+// A run among those waiting, until this is dropped.
+struct Wait {
+    inner: Arc<Inner>,
+    run: ScriptRun,
+}
+
+impl Drop for Wait {
+    fn drop(&mut self) {
+        self.inner.waiting().remove(&self.run);
     }
 }
 
@@ -146,27 +226,94 @@ impl Inner {
         blocking(move || db.rule_script_instances(&asked)).await
     }
 
+    fn waiting(&self) -> MutexGuard<'_, BTreeSet<ScriptRun>> {
+        self.waiting.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    // Whether each of `runs` is taken on.
+    async fn admit(self: &Arc<Self>, runs: &[ScriptRun]) -> Vec<Admission> {
+        let jobs = self.jobs(runs).await;
+        let instances = match self.instances(runs).await {
+            Ok(instances) => Some(instances),
+            Err(error) => {
+                tracing::warn!(%error, "the scripts of rules could not be looked up");
+                None
+            }
+        };
+        runs.iter()
+            .map(|run| {
+                let id = queue_id(run.job);
+                let Some(context) = jobs.found.get(&id) else {
+                    return if jobs.unread.contains(&id) {
+                        Admission::Failed
+                    } else {
+                        Admission::JobGone
+                    };
+                };
+                match &instances {
+                    Some(instances) if instances.contains(&*run.instance_id) => {}
+                    Some(_) => return Admission::NotPermitted,
+                    None => return Admission::Failed,
+                }
+                self.take(run.clone(), context.clone())
+            })
+            .collect()
+    }
+
+    fn take(self: &Arc<Self>, run: ScriptRun, context: EventContext) -> Admission {
+        if !self.waiting().insert(run.clone()) {
+            return Admission::Waiting;
+        }
+        let wait = Wait {
+            inner: Arc::clone(self),
+            run,
+        };
+        let (begin, begun) = oneshot::channel();
+        let taken = self.places.take(move |stopped| async move {
+            // It is dropped when the run could not be stored.
+            if begun.await.is_ok() {
+                let inner = Arc::clone(&wait.inner);
+                inner.turn(wait, context, stopped).await;
+            }
+        });
+        match taken {
+            Taken::Accepted => Admission::Taken(begin),
+            Taken::Full | Taken::Stopped => Admission::Failed,
+        }
+    }
+
+    // Stores `runs`, those of a rule that is gone left out. The rules there
+    // are.
+    async fn keep(&self, runs: Vec<ScriptRun>) -> Result<BTreeSet<RuleId>, StateError> {
+        let rules = self.rules.clone();
+        blocking(move || rules.add_script_runs(&runs).map_err(fault)).await
+    }
+
+    async fn forget(&self, runs: Vec<ScriptRun>) -> Result<(), StateError> {
+        let rules = self.rules.clone();
+        blocking(move || rules.remove_script_runs(&runs).map_err(fault)).await
+    }
+
     // None when the rule was deleted meanwhile.
     async fn rule_name(&self, rule: RuleId) -> Result<Option<String>, StateError> {
         let rules = self.rules.clone();
         blocking(move || match rules.rule(rule) {
             Ok(row) => Ok(Some(row.name)),
             Err(RulesStoreError::NotFound) => Ok(None),
-            Err(RulesStoreError::State(error)) => Err(error),
-            Err(error) => Err(StateError::Database(
-                weaver_server_composition::persistence::StoreFault::Rules(error.into()),
-            )),
+            Err(error) => Err(fault(error)),
         })
         .await
     }
 
-    async fn run(
-        &self,
-        job: EventContext,
-        rule: RuleId,
-        instance_id: Arc<str>,
-        stopped: watch::Receiver<bool>,
-    ) {
+    // Runs the script of a run whose turn came. The run is stored until then
+    // and no longer, so a script that began is not begun again by a restart.
+    async fn turn(&self, wait: Wait, job: EventContext, stopped: watch::Receiver<bool>) {
+        if *stopped.borrow() {
+            return;
+        }
+        let ScriptRun {
+            rule, instance_id, ..
+        } = wait.run.clone();
         let name = match self.rule_name(rule).await {
             Ok(Some(name)) => name,
             Ok(None) => {
@@ -182,6 +329,11 @@ impl Inner {
                 return;
             }
         };
+        if let Err(error) = self.forget(vec![wait.run.clone()]).await {
+            tracing::warn!(rule = rule.0, instance = &*instance_id, %error, "a rule's script waits for the next start");
+            return;
+        }
+        drop(wait);
         let run = RuleRun {
             rule_id: rule.0,
             rule_name: name,
@@ -206,6 +358,15 @@ impl Inner {
     }
 }
 
+fn fault(error: RulesStoreError) -> StateError {
+    match error {
+        RulesStoreError::State(error) => error,
+        error => StateError::Database(weaver_server_composition::persistence::StoreFault::Rules(
+            error.into(),
+        )),
+    }
+}
+
 async fn blocking<T: Send + 'static>(
     call: impl FnOnce() -> Result<T, StateError> + Send + 'static,
 ) -> Result<T, StateError> {
@@ -216,37 +377,38 @@ async fn blocking<T: Send + 'static>(
 
 impl RuleScripts for Scripts {
     async fn run(&self, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
-        let jobs = self.0.jobs(&runs).await;
-        let instances = match self.0.instances(&runs).await {
-            Ok(instances) => Some(instances),
-            Err(error) => {
-                tracing::warn!(%error, "the scripts of rules could not be looked up");
-                None
-            }
+        let admissions = self.0.admit(&runs).await;
+        let taken: Vec<ScriptRun> = runs
+            .iter()
+            .zip(&admissions)
+            .filter(|(_, admission)| matches!(admission, Admission::Taken(_)))
+            .map(|(run, _)| run.clone())
+            .collect();
+        let stored = if taken.is_empty() {
+            Ok(BTreeSet::new())
+        } else {
+            self.0.keep(taken).await
         };
-        runs.into_iter()
-            .map(|run| {
-                let id = queue_id(run.job);
-                let Some(context) = jobs.found.get(&id).cloned() else {
-                    return if jobs.unread.contains(&id) {
-                        ActionResult::Failed
-                    } else {
-                        ActionResult::JobGone
-                    };
-                };
-                match &instances {
-                    Some(instances) if instances.contains(&*run.instance_id) => {}
-                    Some(_) => return ActionResult::NotApplicable,
-                    None => return ActionResult::Failed,
-                }
-                let inner = Arc::clone(&self.0);
-                let taken = self.0.places.take(move |stopped| async move {
-                    inner.run(context, run.rule, run.instance_id, stopped).await
-                });
-                match taken {
-                    Taken::Accepted => ActionResult::Applied,
-                    Taken::Full | Taken::Stopped => ActionResult::Failed,
-                }
+        if let Err(error) = &stored {
+            tracing::warn!(%error, "the scripts of rules could not be stored");
+        }
+        runs.iter()
+            .zip(admissions)
+            .map(|(run, admission)| match admission {
+                Admission::Taken(begin) => match &stored {
+                    Ok(rules) if rules.contains(&run.rule) => {
+                        // Its task is gone only if the scripts were stopped
+                        // meanwhile, and then the run stays stored.
+                        let _ = begin.send(());
+                        ActionResult::Applied
+                    }
+                    Ok(_) => ActionResult::NotApplicable,
+                    Err(_) => ActionResult::Failed,
+                },
+                Admission::Waiting => ActionResult::Applied,
+                Admission::JobGone => ActionResult::JobGone,
+                Admission::NotPermitted => ActionResult::NotApplicable,
+                Admission::Failed => ActionResult::Failed,
             })
             .collect()
     }

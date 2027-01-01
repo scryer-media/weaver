@@ -263,6 +263,7 @@ pub(crate) const BACKUP_TABLE_CATALOG: &[BackupTableCatalogEntry] = &[
     table!("rule_sources", Export, Replace),
     table!("rule_candidates", ResetOnRestore, Replace),
     table!("rule_actions", ResetOnRestore, Replace),
+    table!("rule_script_runs", ResetOnRestore, Replace),
     // The hosts torrents have announced to outlive the torrents, and a
     // restore brings them back with the tracker rules picked from them.
     table!("tracker_hosts", Export, Replace),

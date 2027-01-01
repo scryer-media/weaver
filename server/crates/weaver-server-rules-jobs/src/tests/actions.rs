@@ -19,7 +19,7 @@ use weaver_server_posting::{
 };
 use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId, ScriptRun};
 use weaver_server_settings::settings::model::CrossSeeding;
 use weaver_server_settings::tags::TagsQueries;
 use weaver_server_torrent_create::{
@@ -32,7 +32,7 @@ use weaver_server_torrents::torrents::service::{ActionError, AddError, TorrentSe
 
 use super::{Rig, known_to_tags, queue_of, rig, uploads};
 use crate::actions::{of_action, of_creation, of_posting, of_scheduler, of_state};
-use crate::{Actions, RuleScripts, RuleSearches, ScriptRun, rule_id};
+use crate::{Actions, RuleScripts, RuleSearches, rule_id};
 
 const RULE: RuleId = RuleId(9);
 

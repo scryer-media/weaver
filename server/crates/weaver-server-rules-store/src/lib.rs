@@ -14,6 +14,6 @@ pub use model::{
     CandidateState, Confirmed, DryRunReason, JobId, KEPT_REVISIONS, LoadedSource,
     MAX_BUILDER_MODEL_BYTES, MAX_NAME_BYTES, MAX_PAGE, MAX_REGO_BYTES, MAX_RULES,
     MAX_VALUE_TEXT_BYTES, NewAction, PRUNE_BATCH, Revision, RuleFamily, RuleId, RuleMode, RuleRow,
-    RuleSource, RulesStoreError, StoredColumn, StoredValue,
+    RuleSource, RulesStoreError, ScriptRun, StoredColumn, StoredValue,
 };
 pub use store::{RulesStore, stop_restored_rules};

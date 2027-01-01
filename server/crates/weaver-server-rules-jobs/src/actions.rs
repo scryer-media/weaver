@@ -17,7 +17,7 @@ use weaver_server_pipeline::SchedulerHandle;
 use weaver_server_posting::PostingError;
 use weaver_server_posting_store::{UploadKind, check_tags};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_rules_store::{ActionResult, ScriptRun};
 use weaver_server_settings::tags::{TagsQueries, clean_tag};
 use weaver_server_torrent_create::TorrentCreateError;
 use weaver_server_torrents::torrents::model::CrossSeedSourceKind;
@@ -56,15 +56,6 @@ impl RuleSearches for RssService {
             }
         }
     }
-}
-
-/// A script of the operator's to run for a job.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ScriptRun {
-    pub job: RuleJobId,
-    /// The rule that decided it.
-    pub rule: RuleId,
-    pub instance_id: Arc<str>,
 }
 
 /// Runs scripts of the operator's for jobs, for the rules that decided it.

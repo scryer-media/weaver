@@ -3414,3 +3414,20 @@ kind = "sql"
 file = "migrations/0214_rss_feed_fault_backfill/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 215
+description = "The script runs of rules that have not begun"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0215_rule_script_runs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0215_rule_script_runs/postgres.sql"
+engine = "postgres"
+scope = "all"

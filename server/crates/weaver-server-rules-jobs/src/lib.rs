@@ -23,7 +23,7 @@ mod uploads;
 #[cfg(test)]
 mod tests;
 
-pub use actions::{Actions, RuleScripts, RuleSearches, ScriptRun};
+pub use actions::{Actions, RuleScripts, RuleSearches};
 pub use clock::SystemClock;
 pub use queue::QueueSource;
 pub use scripts::Scripts;

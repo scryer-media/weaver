@@ -547,8 +547,8 @@ impl TestHarness {
             ),
             None => None,
         };
-        let rules = with_rules.then(|| {
-            weaver_server_rules_jobs::RulesServer::start(
+        let rules = if with_rules {
+            let rules = weaver_server_rules_jobs::RulesServer::start(
                 db.clone(),
                 handle.clone(),
                 None,
@@ -561,8 +561,11 @@ impl TestHarness {
                 Some(rss.clone()),
                 shared_config.clone(),
             )
-            .expect("rules")
-        });
+            .await;
+            Some(rules.expect("rules"))
+        } else {
+            None
+        };
         let webhooks = Arc::new(
             weaver_server_core::webhooks::WebhookService::start(db.clone(), proxies.clone())
                 .unwrap(),

@@ -52,6 +52,8 @@ pub(crate) mod proxy_resolver_v64;
 pub(crate) mod rss_feed_fault_backfill_v214;
 #[cfg(test)]
 pub(crate) mod rss_feed_faults_v207;
+#[cfg(test)]
+pub(crate) mod rule_script_runs_v215;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
 #[cfg(test)]
@@ -1996,7 +1998,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 214);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 215);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -5858,7 +5860,7 @@ mod tests {
                AND m.name NOT LIKE 'cross_seed_excluded%'
                AND m.name NOT IN ('search_source_secrets', 'rss_feed_secrets',
                                   'script_instance_input_secrets', 'dns_server_list_secrets',
-                                  'setting_secrets') ORDER BY 1";
+                                  'setting_secrets', 'rule_script_runs') ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

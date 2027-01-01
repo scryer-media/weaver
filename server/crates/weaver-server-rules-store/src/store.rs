@@ -30,7 +30,7 @@ use crate::model::{
     CandidateState, Confirmed, DryRunReason, JobId, KEPT_REVISIONS, LoadedSource,
     MAX_BUILDER_MODEL_BYTES, MAX_NAME_BYTES, MAX_PAGE, MAX_REGO_BYTES, MAX_RULES,
     MAX_VALUE_TEXT_BYTES, NewAction, PRUNE_BATCH, Revision, RuleFamily, RuleId, RuleMode, RuleRow,
-    RuleSource, RulesStoreError, StoredColumn, StoredValue,
+    RuleSource, RulesStoreError, ScriptRun, StoredColumn, StoredValue,
 };
 
 type Settled<T> = Result<T, RulesStoreError>;
@@ -42,6 +42,7 @@ const RULE_COLUMNS: &str = "id, name, family, mode, dry_run_reason, revision, po
 const SOURCE_COLUMNS: &str =
     "s.rule_id, s.revision, s.rego, s.source_hash, s.builder_model, s.created_at_ms";
 const CANDIDATE_COLUMNS: &str = "rule_id, job_id, revision, state, first_match_ms, due_ms";
+const SCRIPT_RUN_COLUMNS: &str = "rule_id, job_id, instance_id";
 const ACTION_COLUMNS: &str =
     "id, rule_id, revision, job_id, kind, value_uint, value_text, result, at_ms";
 
@@ -213,6 +214,22 @@ fn candidate_from_row(row: &SqlRow) -> Settled<Candidate> {
         first_match_ms: row.i64("first_match_ms")?,
         due_ms: row.opt_i64("due_ms")?,
     })
+}
+
+fn script_run_from_row(row: &SqlRow) -> Settled<ScriptRun> {
+    Ok(ScriptRun {
+        job: JobId(number(row, StoredColumn::ScriptRunJobId)?),
+        rule: RuleId(number(row, StoredColumn::ScriptRunRuleId)?),
+        instance_id: row.text("instance_id")?.into(),
+    })
+}
+
+fn script_run_args(run: &ScriptRun) -> Settled<[SqlArg; 3]> {
+    Ok([
+        int(run.rule.0),
+        SqlArg::I64(stored(StoredColumn::ScriptRunJobId, run.job.0)?),
+        SqlArg::Text(run.instance_id.as_ref().to_owned()),
+    ])
 }
 
 fn action_from_row(row: &SqlRow) -> Settled<Action> {
@@ -1177,6 +1194,97 @@ where
             vec![SqlArg::I64(stored(StoredColumn::CandidateJobId, job_id.0)?)],
             candidate_from_row,
         )
+    }
+
+    // Hold `runs` until each begins, after those held already. One held
+    // already keeps its place, and those of a rule that is gone are left out.
+    // The rules of `runs` there are.
+    pub fn add_script_runs(&self, runs: &[ScriptRun]) -> Settled<BTreeSet<RuleId>> {
+        if runs.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let rows = runs
+            .iter()
+            .map(|run| Ok((run.rule, script_run_args(run)?)))
+            .collect::<Settled<Vec<_>>>()?;
+        let rows = Arc::new(rows);
+        self.write(WriteLabel::RulesAddScriptRuns, move |tx| {
+            let rows = Arc::clone(&rows);
+            Box::pin(async move {
+                hold_revisions_tx(tx).await?;
+                let mut there = BTreeSet::new();
+                for chunk in rows.chunks(max_rows_for_tx(tx, 3)) {
+                    let asked: BTreeSet<RuleId> = chunk.iter().map(|(rule, _)| *rule).collect();
+                    let placeholders = vec!["{}"; asked.len()].join(", ");
+                    let args: Vec<SqlArg> = asked.iter().map(|rule| int(rule.0)).collect();
+                    for row in tx
+                        .fetch_all(
+                            &format!("SELECT id FROM rules WHERE id IN ({placeholders})"),
+                            &args,
+                        )
+                        .await?
+                    {
+                        there.insert(RuleId(number(&row, StoredColumn::RuleId)?));
+                    }
+                    let args: Vec<SqlArg> = chunk
+                        .iter()
+                        .filter(|(rule, _)| there.contains(rule))
+                        .flat_map(|(_, args)| args.iter().cloned())
+                        .collect();
+                    if args.is_empty() {
+                        continue;
+                    }
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO rule_script_runs ({SCRIPT_RUN_COLUMNS}) VALUES {} \
+                             ON CONFLICT(rule_id, job_id, instance_id) DO NOTHING",
+                            value_rows(args.len() / 3, 3)
+                        ),
+                        &args,
+                    )
+                    .await?;
+                }
+                Ok(there)
+            })
+        })
+    }
+
+    // The first `limit` runs held, in the order they were added.
+    pub fn script_runs(&self, limit: u32) -> Settled<Vec<ScriptRun>> {
+        self.read(
+            format!("SELECT {SCRIPT_RUN_COLUMNS} FROM rule_script_runs ORDER BY id LIMIT {{}}"),
+            vec![page_limit(limit)?],
+            script_run_from_row,
+        )
+    }
+
+    // Hold `runs` no longer: they begin, or cannot be made.
+    pub fn remove_script_runs(&self, runs: &[ScriptRun]) -> Settled<()> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let rows = runs
+            .iter()
+            .map(script_run_args)
+            .collect::<Settled<Vec<_>>>()?;
+        let rows = Arc::new(rows);
+        self.write(WriteLabel::RulesRemoveScriptRuns, move |tx| {
+            let rows = Arc::clone(&rows);
+            Box::pin(async move {
+                for chunk in rows.chunks(max_rows_for_tx(tx, 3)) {
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM rule_script_runs \
+                             WHERE ({SCRIPT_RUN_COLUMNS}) IN (VALUES {})",
+                            value_rows(chunk.len(), 3)
+                        ),
+                        &chunk.concat(),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+        })
     }
 
     // Add to the record of what was done. How many rows were added.
