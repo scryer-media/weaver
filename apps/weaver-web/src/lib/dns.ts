@@ -7,6 +7,18 @@ import type { ProxyKind } from "./proxies.ts";
 import type { FailedRequest } from "./refusal.ts";
 import { fillSecrets } from "./secret-text.ts";
 
+/** Why a lookup found no address. */
+export type LookupErrorCode =
+  | "NO_SUCH_NAME"
+  | "NO_ADDRESS"
+  | "TIMED_OUT"
+  | "SERVER_FAILURE"
+  | "NO_REPLY"
+  | "BOGUS"
+  | "DNSSEC_UNAVAILABLE"
+  | "TLS_FAILED"
+  | "OTHER";
+
 /** Who answers the names a route dials: the host's resolver, the leg's proxy, or Weaver asking listed servers. */
 export type DnsWho = "SYSTEM" | "PROXY" | "WEAVER";
 /** Where Weaver asks its listed servers from: the leg's egress, or the last hop of its proxy. */
@@ -697,7 +709,7 @@ export function dnsRouteProblem(
 export type DnsProbe = {
   supported: boolean;
   millis: number;
-  error: { code: string; detail: string } | null;
+  error: { code: LookupErrorCode; detail: string } | null;
 };
 export type DnsServerCapability = {
   index: number;
@@ -778,7 +790,7 @@ export function refusedRow(
 export type DnsCapabilityCell = {
   supported: boolean | null;
   millis: number | null;
-  error: { code: string; detail: string } | null;
+  error: { code: LookupErrorCode; detail: string } | null;
   /** The probe for the wire the row is set to. */
   own: boolean;
 };

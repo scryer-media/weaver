@@ -9,6 +9,23 @@ use std::sync::{
 };
 
 use super::fault::KeyStoreFault;
+use weaver_server_base::closed_words::closed_words;
+
+closed_words! {
+    // Where the master key comes from, as the operator and a backup's
+    // secrets name it.
+    KeySource {
+        // The environment variable.
+        Variable => "WEAVER_ENCRYPTION_KEY",
+        DockerSecret => "Docker secret",
+        KeyFile => "key file",
+        MacosKeychain => "macOS Keychain",
+        WindowsCredentials => "Windows Credential Manager (weaver)",
+        WindowsDesktopCredentials => "Windows Credential Manager (ScryerMedia.Weaver.Desktop.v1)",
+        // No store holds it: it was made for this run.
+        Ephemeral => "ephemeral",
+    }
+}
 
 #[cfg(any(target_os = "macos", target_os = "windows", test))]
 const DISABLE_PLATFORM_KEYSTORE_ENV: &str = "WEAVER_DISABLE_PLATFORM_KEYSTORE";
@@ -33,7 +50,7 @@ pub trait KeyStore: Send + Sync {
     }
     #[allow(dead_code)]
     fn delete_key(&self) -> Result<(), KeyStoreFault>;
-    fn name(&self) -> &'static str;
+    fn name(&self) -> KeySource;
 }
 
 // Make platform keystores unreachable for the rest of this process and any
@@ -219,7 +236,7 @@ mod tests {
         assert!(
             platform_keystores(None)
                 .iter()
-                .all(|store| store.name() != "macOS Keychain")
+                .all(|store| store.name() != KeySource::MacosKeychain)
         );
 
         match original {
@@ -255,7 +272,7 @@ mod tests {
         assert!(
             platform_keystores(None)
                 .iter()
-                .all(|store| store.name() != "macOS Keychain")
+                .all(|store| store.name() != KeySource::MacosKeychain)
         );
     }
 

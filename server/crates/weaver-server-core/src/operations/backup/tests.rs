@@ -71,7 +71,7 @@ fn sample_config() -> Config {
                 limit_bytes: 10_000_000,
                 period: crate::servers::ServerDownloadQuotaPeriod::Daily,
                 reset_time_minutes_local: 60,
-                weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Mon,
+                weekly_reset_weekday: crate::bandwidth::Weekday::Mon,
                 monthly_reset_day: 1,
             },
             tls_ca_cert: None,

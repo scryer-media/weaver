@@ -5,6 +5,7 @@ import { useRef, useState } from "react";
 import { CombinedError } from "urql";
 import { authHeaders, fetchWithSessionRetry } from "@/graphql/client";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { refusalCode } from "@/lib/refusal";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 
 class BackupReauthenticationRequired extends Error {}
@@ -23,7 +24,10 @@ export async function createStoredBackup(
       code?: string;
       error?: string;
     } | null;
-    if (response.status === 428 && payload?.code === "REAUTH_REQUIRED")
+    if (
+      response.status === 428 &&
+      refusalCode(payload?.code) === "REAUTH_REQUIRED"
+    )
       throw new BackupReauthenticationRequired();
     throw new Error(
       payload?.error ??
@@ -97,7 +101,7 @@ export function useBackupAdminAction(onSuccess?: () => void) {
         failure instanceof BackupReauthenticationRequired ||
         (failure instanceof CombinedError &&
           failure.graphQLErrors.some(
-            (item) => item.extensions?.code === "REAUTH_REQUIRED",
+            (item) => refusalCode(item.extensions?.code) === "REAUTH_REQUIRED",
           ))
       ) {
         pendingAction.current = action;

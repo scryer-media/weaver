@@ -26,6 +26,7 @@ use windows_sys::Win32::System::JobObjects::{
     SetInformationJobObject,
 };
 
+use super::error::{OsStep, TrayError};
 use super::shared;
 
 // `AF_INET` and `AF_INET6`, which `GetExtendedTcpTable` takes as a plain
@@ -51,15 +52,12 @@ const AF_INET6: u32 = 23;
 pub(crate) struct KillOnCloseJob(HANDLE);
 
 impl KillOnCloseJob {
-    pub(crate) fn create() -> Result<Self, String> {
+    pub(crate) fn create() -> Result<Self, TrayError> {
         // SAFETY: Null attributes give a non-inheritable handle; null name an
         // anonymous job.
         let handle = unsafe { CreateJobObjectW(ptr::null(), ptr::null()) };
         if handle.is_null() {
-            return Err(format!(
-                "failed to create the server's job object: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::CreateJob));
         }
         let job = Self(handle);
         let mut limits = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
@@ -77,10 +75,7 @@ impl KillOnCloseJob {
             )
         };
         if set == 0 {
-            return Err(format!(
-                "failed to make the server's job kill on close: {}",
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::LimitJob));
         }
         Ok(job)
     }
@@ -88,15 +83,11 @@ impl KillOnCloseJob {
     // Put a freshly spawned child in the job. Called straight after the spawn:
     // the server starts nothing of its own before it is serving, and whatever
     // it does start breaks away from the job anyway.
-    pub(crate) fn assign(&self, child: &Child) -> Result<(), String> {
+    pub(crate) fn assign(&self, child: &Child) -> Result<(), TrayError> {
         // SAFETY: The job handle is owned by `self`, and the child's process
         // handle stays open for as long as `child` is borrowed.
         if unsafe { AssignProcessToJobObject(self.0, child.as_raw_handle() as HANDLE) } == 0 {
-            return Err(format!(
-                "failed to put the server (pid {}) in the tray's job: {}",
-                child.id(),
-                std::io::Error::last_os_error()
-            ));
+            return Err(TrayError::last_os(OsStep::JoinJob(child.id())));
         }
         Ok(())
     }

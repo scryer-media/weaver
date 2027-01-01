@@ -570,7 +570,7 @@ test("a job a rule runs is sent with no event, category or schedule", () => {
     trigger: "RULE",
     queueEvent: "NZB_DELETED",
     categories: ["tv"],
-    schedule: { times: "04:00", days: ["mon"], startup: true },
+    schedule: { times: "04:00", days: ["MON"], startup: true },
   });
   assert.equal(sent.trigger, "RULE");
   assert.equal(sent.queueEvent, null);
@@ -704,10 +704,10 @@ test("a schedule job's run times are its times, its days and whether it runs at 
     runAtStartup: false,
   });
   assert.deepEqual(
-    jobSchedule({ times: "03:30", days: ["sat", "sun"], startup: true }),
+    jobSchedule({ times: "03:30", days: ["SAT", "SUN"], startup: true }),
     {
       times: ["03:30"],
-      days: ["sat", "sun"],
+      days: ["SAT", "SUN"],
       runAtStartup: true,
     },
   );
@@ -771,11 +771,11 @@ test("a schedule job is saved with its run times and a job of any other trigger 
   const saved = instance("job", {
     script: "nightly.py",
     trigger: "SCHEDULER",
-    schedule: { days: ["mon"], times: ["*:15", "23:00"], runAtStartup: false },
+    schedule: { days: ["MON"], times: ["*:15", "23:00"], runAtStartup: false },
   });
   assert.deepEqual(formFromInstance(saved, nightly).schedule, {
     times: "*:15, 23:00",
-    days: ["mon"],
+    days: ["MON"],
     startup: false,
   });
   assert.deepEqual(inputFromInstance(saved).schedule, saved.schedule);

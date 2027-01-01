@@ -96,6 +96,7 @@ impl Server {
         security.apply_stored_access_policy_revision(None, None, false);
         let auth_cache = LoginAuthCache::default();
         let password = hash_password(&test_password()).unwrap();
+        db.set_auth_credentials("admin", &password).unwrap();
         auth_cache.replace(Some(CachedLoginAuth::new(
             "admin",
             password,
@@ -590,7 +591,13 @@ async fn provider_only_sign_in_refuses_the_password_until_a_reset() {
     let session = server.sign_in().await;
     assert!(server.authenticated(&session).await);
 
+    // A reset, and the same login set up again.
+    let login = server.db.get_auth_credentials().unwrap().unwrap();
     server.db.clear_auth_credentials().unwrap();
+    server
+        .db
+        .set_auth_credentials(&login.username, &login.password_hash)
+        .unwrap();
     assert_eq!(server.password_login().await.status, StatusCode::OK);
     let status = server.get("/api/auth/status", &[]).await.body;
     assert_eq!(status["passwordLogin"], json!(true));

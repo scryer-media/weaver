@@ -13,6 +13,7 @@ mod client_import;
 mod directory_browser;
 mod events_and_timeline;
 mod facade_schema;
+mod i2p_schema;
 mod job_queries;
 mod job_tags;
 mod metrics_and_status;

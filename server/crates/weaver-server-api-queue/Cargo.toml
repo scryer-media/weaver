@@ -1,0 +1,45 @@
+[package]
+name = "weaver-server-api-queue"
+description = "The queue, history and posting area of the GraphQL API"
+version.workspace = true
+edition.workspace = true
+license-file.workspace = true
+repository.workspace = true
+
+[dependencies]
+weaver-server-api-core = { path = "../weaver-server-api-core" }
+weaver-server-api-shared = { path = "../weaver-server-api-shared" }
+weaver-server-api-types = { path = "../weaver-server-api-types" }
+weaver-server-core = { path = "../weaver-server-core", default-features = false }
+weaver-server-db = { path = "../weaver-server-db" }
+weaver-server-disk = { path = "../weaver-server-disk" }
+weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
+weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
+async-stream = { version = "0.3", default-features = false }
+base64 = { workspace = true }
+chrono = { workspace = true }
+graphql-turbo = { workspace = true }
+hex = { workspace = true }
+reqwest = { workspace = true }
+serde = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-stream = { version = "0.1", default-features = false, features = ["sync", "time"] }
+tracing = { workspace = true }
+weaver-json = { workspace = true }
+zstd = { workspace = true }
+
+# The GraphQL library's JSON engine, by the conditions of `weaver-json`.
+[target.'cfg(any(target_arch = "x86_64", target_arch = "aarch64"))'.dependencies]
+graphql-turbo = { workspace = true, features = ["sonic-rs"] }
+
+[target.'cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))'.dependencies]
+graphql-turbo = { workspace = true, features = ["serde_json"] }
+
+[dev-dependencies]
+lzma-turbo = { workspace = true, features = ["enc"] }
+serde_json = { workspace = true }
+tempfile = { workspace = true }
+tokio = { workspace = true, features = ["test-util"] }
+# The idle pipeline the history and bulk tests run against.
+weaver-server-core = { path = "../weaver-server-core", default-features = false, features = ["test-support"] }

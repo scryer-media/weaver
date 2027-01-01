@@ -21,8 +21,9 @@ use crate::common::TestHarness;
 use base64::Engine;
 use graphql_turbo::{Request, Response};
 use serde_json::Value;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
-use weaver_server_api::networking::ResolvedBy as ResolvedByGql;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::networking::ResolvedBy as ResolvedByGql;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::post_processing::model::PostProcessingSettings;
@@ -2643,7 +2644,8 @@ async fn the_torrent_routes_are_listed_with_their_scopes_and_reasons() {
 // and the address the internet sees.
 #[test]
 fn an_open_route_shows_where_it_listens_and_its_mappings() {
-    use weaver_server_api::torrents::types::{TorrentPortMappingStateGql, TorrentRouteGql};
+    use weaver_server_api::torrents::types::TorrentRouteGql;
+    use weaver_server_api_types::torrents::types::TorrentPortMappingStateGql;
     use weaver_server_core::torrents::service::TorrentRoute;
     use weaver_server_core::torrents::sessions::{
         MappingRefused, PortMapped, PortmapProtocol, PortmapTransport, SessionView, Unmapped,
@@ -2783,7 +2785,8 @@ fn the_speed_test_shows_exposure_as_the_route_view_does() {
 // A route whose leg is up and that nothing has asked to open says so.
 #[test]
 fn a_route_nothing_asked_to_open_says_so() {
-    use weaver_server_api::torrents::types::{TorrentRouteGql, TorrentRouteReasonGql};
+    use weaver_server_api::torrents::types::TorrentRouteGql;
+    use weaver_server_api_types::torrents::types::TorrentRouteReasonGql;
     use weaver_server_core::torrents::service::TorrentRoute;
 
     let key = RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct);
@@ -3367,7 +3370,7 @@ async fn the_torrents_list_pages_with_a_default_and_a_most() {
             .await),
         every[..500]
     );
-    let cursor = weaver_server_api::jobs::types::encode_offset_cursor(480);
+    let cursor = weaver_server_api_types::jobs::types::encode_offset_cursor(480);
     assert_eq!(
         ids(rig
             .execute(&format!(

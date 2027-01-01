@@ -357,9 +357,9 @@ fn ladder_runtime(who: crate::proxies::DnsWho) -> (Arc<NetworkRuntime>, Configur
         },
     );
     config.dns = Arc::new(dns_with(who));
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: SYSTEM_EGRESS_ID,

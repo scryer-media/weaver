@@ -1050,16 +1050,19 @@ mod tests {
             pool(),
         )
         .unwrap();
+        let outside = |error: &io::Error| {
+            matches!(
+                BeneathError::carried(error),
+                Some(BeneathError::Outside { .. })
+            )
+        };
         for file in 0..3 {
             let mut out = [0; 6];
             let read = files.read(file, 0, &mut out).unwrap_err();
-            assert!(read.to_string().contains("leads outside"), "{file}: {read}");
+            assert!(outside(&read), "{file}: {read}");
             let mut outs = [&mut out[..]];
             let readv = files.readv(file, 0, &mut outs).unwrap_err();
-            assert!(
-                readv.to_string().contains("leads outside"),
-                "{file}: {readv}"
-            );
+            assert!(outside(&readv), "{file}: {readv}");
             assert_eq!(files.held(file), Some(0), "{file}");
             files.will_read(file, 0, 6);
             assert_eq!(out, [0; 6]);

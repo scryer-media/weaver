@@ -55,13 +55,13 @@ export function knownLabel(
 
 /** How the pool holds a news server. */
 export type ProviderState =
-  "healthy" | "degraded" | "cooling_down" | "disabled";
+  "HEALTHY" | "DEGRADED" | "COOLING_DOWN" | "DISABLED";
 
 const PROVIDER_STATE_LABELS: Record<ProviderState, string> = {
-  healthy: "next.provider.state.healthy",
-  degraded: "next.provider.state.degraded",
-  cooling_down: "next.provider.state.cooling_down",
-  disabled: "next.provider.state.disabled",
+  HEALTHY: "next.provider.state.healthy",
+  DEGRADED: "next.provider.state.degraded",
+  COOLING_DOWN: "next.provider.state.cooling_down",
+  DISABLED: "next.provider.state.disabled",
 };
 
 export function providerStateLabel(t: Translate, state: ProviderState): string {

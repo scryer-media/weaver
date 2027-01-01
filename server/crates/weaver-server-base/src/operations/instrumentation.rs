@@ -24,6 +24,11 @@ use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::closed_words::serialize_as_word;
+use crate::jobs::submission_origin::SubmissionOrigin;
+use crate::operations::storage::{StorageKind, StorageRoot};
+use crate::sql_engine::SqlEngine;
+
 // ---------------------------------------------------------------------------
 // Histograms
 // ---------------------------------------------------------------------------
@@ -543,6 +548,8 @@ pub enum ServerAttemptOutcomeKind {
     QuotaBlocked,
 }
 
+serialize_as_word!(ServerAttemptOutcomeKind);
+
 impl ServerAttemptOutcomeKind {
     // Every outcome, in label order. Exporters emit a row per
     // `(outcome, recovery)` pair so the series pre-exist at zero.
@@ -649,7 +656,7 @@ impl ServerCounters {
         for outcome in ServerAttemptOutcomeKind::ALL {
             for recovery in [false, true] {
                 attempts.push(ServerAttemptCount {
-                    outcome: outcome.as_str(),
+                    outcome,
                     recovery,
                     count: self.attempts[outcome.index()][usize::from(recovery)]
                         .load(Ordering::Relaxed),
@@ -680,7 +687,7 @@ pub struct ServerArticleOutcomes {
 pub struct ServerAttemptCount {
     // One of `success`, `not_found`, `auth_failure`, `transient_failure`,
     // `permanent_failure`, `quota_blocked`.
-    pub outcome: &'static str,
+    pub outcome: ServerAttemptOutcomeKind,
     // Whether the attempt came from the recovery (PAR2 top-up) queue.
     pub recovery: bool,
     pub count: u64,
@@ -778,12 +785,14 @@ impl ServerMetricsRegistry {
 // ---------------------------------------------------------------------------
 
 // Terminal disposition of a job.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum JobResultKind {
     Complete,
     Failed,
     Cancelled,
 }
+
+serialize_as_word!(JobResultKind);
 
 impl JobResultKind {
     pub const ALL: [Self; 3] = [Self::Complete, Self::Failed, Self::Cancelled];
@@ -815,6 +824,8 @@ pub enum JobStageKind {
     Move,
     PostProcess,
 }
+
+serialize_as_word!(JobStageKind);
 
 impl JobStageKind {
     pub const ALL: [Self; 6] = [
@@ -858,6 +869,8 @@ pub enum VerificationOutcomeKind {
     Unverifiable,
 }
 
+serialize_as_word!(VerificationOutcomeKind);
+
 impl VerificationOutcomeKind {
     pub const ALL: [Self; 4] = [
         Self::Intact,
@@ -892,6 +905,8 @@ pub enum StageOutcomeKind {
     Failed,
 }
 
+serialize_as_word!(StageOutcomeKind);
+
 impl StageOutcomeKind {
     pub const ALL: [Self; 2] = [Self::Complete, Self::Failed];
 
@@ -913,8 +928,7 @@ impl StageOutcomeKind {
 // A `(origin, category)` submission tally.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JobSubmissionCount {
-    // [`crate::SubmissionOrigin::as_str`], e.g. `api`, `rss`, `nzbget`.
-    pub origin: &'static str,
+    pub origin: SubmissionOrigin,
     // The job's category, or `""` when it has none.
     pub category: String,
     pub count: u64,
@@ -923,8 +937,7 @@ pub struct JobSubmissionCount {
 // A `(result, category)` terminal tally.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct JobFinishCount {
-    // `complete`, `failed` or `cancelled`.
-    pub result: &'static str,
+    pub result: JobResultKind,
     // The job's category, or `""` when it has none.
     pub category: String,
     pub count: u64,
@@ -935,19 +948,14 @@ pub struct JobFinishCount {
 pub struct JobLifecycleMetricsSnapshot {
     pub submitted: Vec<JobSubmissionCount>,
     pub finished: Vec<JobFinishCount>,
-    // Keyed by [`JobResultKind::as_str`].
-    pub job_duration: Vec<(&'static str, HistogramSnapshot)>,
-    // Keyed by [`JobStageKind::as_str`].
-    pub stage_duration: Vec<(&'static str, HistogramSnapshot)>,
-    // Keyed by [`VerificationOutcomeKind::as_str`].
-    pub verifications: Vec<(&'static str, u64)>,
-    // Keyed by [`StageOutcomeKind::as_str`].
-    pub repairs: Vec<(&'static str, u64)>,
+    pub job_duration: Vec<(JobResultKind, HistogramSnapshot)>,
+    pub stage_duration: Vec<(JobStageKind, HistogramSnapshot)>,
+    pub verifications: Vec<(VerificationOutcomeKind, u64)>,
+    pub repairs: Vec<(StageOutcomeKind, u64)>,
     pub repair_slices_repaired_total: u64,
     // Jobs that finished complete, partial or failed with a repair applied.
     pub jobs_repaired_total: u64,
-    // Keyed by [`StageOutcomeKind::as_str`].
-    pub extractions: Vec<(&'static str, u64)>,
+    pub extractions: Vec<(StageOutcomeKind, u64)>,
     pub files_missing_total: u64,
     pub missing_segments_total: u64,
     // Decoded bytes attributed to each category (`""` when none).
@@ -969,8 +977,8 @@ pub struct JobLifecycleMetricsSnapshot {
 // resolved pointer.
 #[derive(Debug)]
 pub struct JobLifecycleMetrics {
-    submitted: Mutex<HashMap<(&'static str, String), u64>>,
-    finished: Mutex<HashMap<(&'static str, String), u64>>,
+    submitted: Mutex<HashMap<(SubmissionOrigin, String), u64>>,
+    finished: Mutex<HashMap<(JobResultKind, String), u64>>,
     job_duration: [AtomicHistogram; 3],
     stage_duration: [AtomicHistogram; 6],
     verifications: [AtomicU64; 4],
@@ -1008,7 +1016,7 @@ impl JobLifecycleMetrics {
     }
 
     // One job accepted for download. Low-frequency: per submission.
-    pub fn note_submitted(&self, origin: &'static str, category: &str) {
+    pub fn note_submitted(&self, origin: SubmissionOrigin, category: &str) {
         let mut submitted = self
             .submitted
             .lock()
@@ -1027,7 +1035,7 @@ impl JobLifecycleMetrics {
                 .finished
                 .lock()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            let key = (result.as_str(), category.to_string());
+            let key = (result, category.to_string());
             if let Some(count) = finished.get_mut(&key) {
                 *count += 1;
             } else {
@@ -1096,14 +1104,15 @@ impl JobLifecycleMetrics {
             let mut rows = submitted
                 .iter()
                 .map(|((origin, category), count)| JobSubmissionCount {
-                    origin,
+                    origin: *origin,
                     category: category.clone(),
                     count: *count,
                 })
                 .collect::<Vec<_>>();
             rows.sort_by(|left, right| {
                 left.origin
-                    .cmp(right.origin)
+                    .as_str()
+                    .cmp(right.origin.as_str())
                     .then_with(|| left.category.cmp(&right.category))
             });
             rows
@@ -1116,14 +1125,15 @@ impl JobLifecycleMetrics {
             let mut rows = finished
                 .iter()
                 .map(|((result, category), count)| JobFinishCount {
-                    result,
+                    result: *result,
                     category: category.clone(),
                     count: *count,
                 })
                 .collect::<Vec<_>>();
             rows.sort_by(|left, right| {
                 left.result
-                    .cmp(right.result)
+                    .as_str()
+                    .cmp(right.result.as_str())
                     .then_with(|| left.category.cmp(&right.category))
             });
             rows
@@ -1146,27 +1156,17 @@ impl JobLifecycleMetrics {
             finished,
             job_duration: JobResultKind::ALL
                 .iter()
-                .map(|result| {
-                    (
-                        result.as_str(),
-                        self.job_duration[result.index()].snapshot(),
-                    )
-                })
+                .map(|result| (*result, self.job_duration[result.index()].snapshot()))
                 .collect(),
             stage_duration: JobStageKind::ALL
                 .iter()
-                .map(|stage| {
-                    (
-                        stage.as_str(),
-                        self.stage_duration[stage.index()].snapshot(),
-                    )
-                })
+                .map(|stage| (*stage, self.stage_duration[stage.index()].snapshot()))
                 .collect(),
             verifications: VerificationOutcomeKind::ALL
                 .iter()
                 .map(|outcome| {
                     (
-                        outcome.as_str(),
+                        *outcome,
                         self.verifications[outcome.index()].load(Ordering::Relaxed),
                     )
                 })
@@ -1175,7 +1175,7 @@ impl JobLifecycleMetrics {
                 .iter()
                 .map(|outcome| {
                     (
-                        outcome.as_str(),
+                        *outcome,
                         self.repairs[outcome.index()].load(Ordering::Relaxed),
                     )
                 })
@@ -1186,7 +1186,7 @@ impl JobLifecycleMetrics {
                 .iter()
                 .map(|outcome| {
                     (
-                        outcome.as_str(),
+                        *outcome,
                         self.extractions[outcome.index()].load(Ordering::Relaxed),
                     )
                 })
@@ -1276,7 +1276,7 @@ pub struct PipelineHistogramsSnapshot {
 // for the existing `perf_probe` record.
 #[derive(Debug)]
 pub struct DbRuntimeMetrics {
-    engine: &'static str,
+    engine: SqlEngine,
     concurrency: u64,
     in_flight: AtomicU64,
     blocked_submissions_total: AtomicU64,
@@ -1284,7 +1284,7 @@ pub struct DbRuntimeMetrics {
 }
 
 impl DbRuntimeMetrics {
-    pub fn new(engine: &'static str, concurrency: u64) -> Self {
+    pub fn new(engine: SqlEngine, concurrency: u64) -> Self {
         Self {
             engine,
             concurrency,
@@ -1294,7 +1294,7 @@ impl DbRuntimeMetrics {
         }
     }
 
-    pub const fn engine(&self) -> &'static str {
+    pub const fn engine(&self) -> SqlEngine {
         self.engine
     }
 
@@ -1351,7 +1351,7 @@ impl Drop for DbInFlightGuard<'_> {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct DbRuntimeMetricsSnapshot {
     // `sqlite` or `postgres`.
-    pub engine: &'static str,
+    pub engine: SqlEngine,
     // Configured executor concurrency (always 1 for the serialized sqlite worker).
     pub concurrency: u64,
     // Operations currently submitted and not yet answered.
@@ -1405,8 +1405,7 @@ pub struct ProcessMetricsSnapshot {
 // Free/total capacity for one configured directory role.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct DiskSpaceSnapshot {
-    // `data`, `intermediate` or `complete`.
-    pub role: &'static str,
+    pub role: StorageRoot,
     pub path: String,
     pub total_bytes: u64,
     pub available_bytes: u64,
@@ -1429,8 +1428,7 @@ pub struct HoldsMetricsSnapshot {
 pub struct VolumeSnapshot {
     // The mount path or drive root.
     pub label: String,
-    // `ssd`, `platter`, `network` or `unknown`.
-    pub kind: &'static str,
+    pub kind: StorageKind,
     pub device: Option<u64>,
     pub written_bytes: u64,
     // Time spent inside write calls.

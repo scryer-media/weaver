@@ -89,6 +89,9 @@ import {
  * same context instead of opening a second subscription for the same data.
  */
 
+/** How long a news server takes to answer. */
+export type LatencyBand = "GOOD" | "MODERATE" | "SLOW";
+
 export interface ProviderHealth {
   host: string;
   port: number;
@@ -103,13 +106,13 @@ export interface ProviderHealth {
    * as a fault whenever the daemon is deliberately holding back.
    */
   activity:
-    | "downloading"
-    | "idle"
-    | "preparing"
-    | "over_limit"
-    | "cooling_down"
-    | "degraded"
-    | "disabled";
+    | "DOWNLOADING"
+    | "IDLE"
+    | "PREPARING"
+    | "OVER_LIMIT"
+    | "COOLING_DOWN"
+    | "DEGRADED"
+    | "DISABLED";
   /** When the current activity is expected to end, when the daemon knows. */
   activityUntilEpochMs: number | null;
   connectionsOpen: number;
@@ -122,7 +125,7 @@ export interface ProviderHealth {
   measuredLatencyMs: number | null;
   bodyLatencyMs: number | null;
   bodyTransferMs: number | null;
-  bodyLatencyBand: string | null;
+  bodyLatencyBand: LatencyBand | null;
   /** How many BODYs the lanes keep in flight on this server; 1 is sequential. */
   bodyPipelineDepth: number;
   /** The lanes proved pipelining does not pay here, whatever the depth says. */

@@ -83,14 +83,20 @@ interface ScriptTestRun {
 type AnsweredTest = Omit<ScriptTestRun, "outcome" | "trigger" | "adapter"> & {
   status: string | null;
   kind: string;
+  queueEvent: string | null;
   adapter: string;
 };
 
-function readTest({ status, kind, ...run }: AnsweredTest): ScriptTestRun {
+function readTest({
+  status,
+  kind,
+  queueEvent,
+  ...run
+}: AnsweredTest): ScriptTestRun {
   return {
     ...run,
     outcome: status === null ? null : readOutcome(status),
-    trigger: readTrigger({ kind, event: run.event }),
+    trigger: readTrigger({ kind, queueEvent, event: run.event }),
     adapter: readAdapter(run.adapter),
   };
 }

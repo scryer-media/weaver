@@ -27,8 +27,7 @@ use weaver_server_core::ingest::{
 };
 use weaver_server_core::jobs::working_dir::compute_working_dir;
 use weaver_server_core::runtime::system_profile::{
-    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageClass,
-    SystemProfile,
+    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageKind, SystemProfile,
 };
 use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::watch_folder::WatchFolderConfig;
@@ -36,8 +35,8 @@ use weaver_server_core::{
     Database, DuplicateAdmission, DuplicateAdmissionRequest, DuplicateMode, DuplicatePolicy,
     FileSpec, FingerprintEvidence, JobId, JobSpec, Pipeline, PipelineMetrics, SchedulerError,
     SchedulerHandle, SegmentSpec, SemanticCandidateSource, SemanticCandidateState,
-    SemanticDuplicate, SemanticPromotionState, SharedPipelineState, SubmissionOrigin,
-    semantic_duplicate_lifecycle_metrics_snapshot,
+    SemanticDuplicate, SemanticDuplicateLifecycleEvent, SemanticPromotionState,
+    SharedPipelineState, SubmissionOrigin, semantic_duplicate_lifecycle_metrics_snapshot,
 };
 
 struct Harness {
@@ -104,7 +103,7 @@ impl Harness {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Ssd,
+                storage_class: StorageKind::Solid,
                 filesystem: FilesystemType::Apfs,
                 sequential_write_mbps: 1000.0,
                 random_read_iops: 50_000.0,
@@ -257,9 +256,9 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
             .find(|metric| metric.event == event)
             .map_or_default(|metric| metric.count)
     };
-    let before_recovery = metric_count("promotion_recovery");
-    let before_failure = metric_count("promotion_failure");
-    let before_promote = metric_count("promote");
+    let before_recovery = metric_count(SemanticDuplicateLifecycleEvent::PromotionRecovery);
+    let before_failure = metric_count(SemanticDuplicateLifecycleEvent::PromotionFailure);
+    let before_promote = metric_count(SemanticDuplicateLifecycleEvent::Promote);
     let incumbent = score_spec("lease-incumbent", "lease-incumbent@example.com");
     let fallback = score_spec("lease-fallback", "lease-fallback@example.com");
     let incumbent_job = admission_job_id(
@@ -355,7 +354,7 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
             .job_lifecycle_metrics_snapshot()
             .submitted
             .into_iter()
-            .filter(|row| row.origin == "internal-redownload")
+            .filter(|row| row.origin == SubmissionOrigin::InternalRedownload)
             .map(|row| row.count)
             .sum::<u64>()
     };
@@ -381,8 +380,8 @@ async fn expired_promotion_owner_cannot_materialize_after_reclaim() {
             .promotion_state,
         SemanticPromotionState::None
     );
-    assert!(metric_count("promotion_recovery") > before_recovery);
-    assert!(metric_count("promotion_failure") > before_failure);
-    assert!(metric_count("promote") > before_promote);
+    assert!(metric_count(SemanticDuplicateLifecycleEvent::PromotionRecovery) > before_recovery);
+    assert!(metric_count(SemanticDuplicateLifecycleEvent::PromotionFailure) > before_failure);
+    assert!(metric_count(SemanticDuplicateLifecycleEvent::Promote) > before_promote);
     harness.shutdown().await;
 }

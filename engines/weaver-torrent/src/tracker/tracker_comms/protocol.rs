@@ -12,6 +12,7 @@ use std::sync::Arc;
 use futures::future::BoxFuture;
 use parking_lot::{Mutex, RwLock};
 use url::Url;
+use weaver_model::UrlScheme;
 use weaver_tunnel::i2p::session::Caller;
 
 use crate::Identity;
@@ -299,15 +300,15 @@ enum Spoken {
 /// The schemes the session announces over, each with the protocol that
 /// speaks it: the one list [`TrackerProtocols::new`] and a torrent's
 /// analysis ([`crate::analysis::Scheme::announces`]) read.
-const SCHEMES: [(&str, Spoken); 5] = [
-    ("http", Spoken::Http),
-    ("https", Spoken::Http),
-    ("udp", Spoken::Udp),
-    ("ws", Spoken::WebSocket),
-    ("wss", Spoken::WebSocket),
+const SCHEMES: [(UrlScheme, Spoken); 5] = [
+    (UrlScheme::Http, Spoken::Http),
+    (UrlScheme::Https, Spoken::Http),
+    (UrlScheme::Udp, Spoken::Udp),
+    (UrlScheme::Ws, Spoken::WebSocket),
+    (UrlScheme::Wss, Spoken::WebSocket),
 ];
 
-pub(super) fn websocket(scheme: &str) -> bool {
+pub(super) fn websocket(scheme: UrlScheme) -> bool {
     SCHEMES
         .iter()
         .any(|(name, spoken)| *name == scheme && matches!(spoken, Spoken::WebSocket))
@@ -315,12 +316,12 @@ pub(super) fn websocket(scheme: &str) -> bool {
 
 impl crate::tracker::Tracker {
     pub(crate) fn is_websocket(&self) -> bool {
-        websocket(self.url.scheme())
+        websocket(UrlScheme::of(self.url.scheme()))
     }
 }
 
 /// Analysis without a live route uses the default transport setting.
-pub(crate) fn announces_over(scheme: &str) -> bool {
+pub(crate) fn announces_over(scheme: UrlScheme) -> bool {
     SCHEMES.iter().any(|(named, spoken)| {
         *named == scheme
             && (!matches!(spoken, Spoken::WebSocket) || AnnounceContributions::DEFAULT_RTC.is_ok())
@@ -331,7 +332,7 @@ pub(crate) fn announces_over(scheme: &str) -> bool {
 /// Clones share the protocols.
 #[derive(Clone)]
 pub struct TrackerProtocols {
-    rows: Arc<[(&'static str, Arc<dyn TrackerProtocol>)]>,
+    rows: Arc<[(UrlScheme, Arc<dyn TrackerProtocol>)]>,
     /// What its HTTP trackers are asked over, when it speaks HTTP.
     http_clients: Option<HttpClientsSlot>,
     /// Whom its HTTP announces on I2P are for, when it speaks HTTP.
@@ -383,7 +384,7 @@ impl TrackerProtocols {
         }
     }
 
-    pub(super) fn from_rows(rows: Vec<(&'static str, Arc<dyn TrackerProtocol>)>) -> Self {
+    pub(super) fn from_rows(rows: Vec<(UrlScheme, Arc<dyn TrackerProtocol>)>) -> Self {
         Self {
             rows: rows.into(),
             http_clients: None,
@@ -420,7 +421,7 @@ impl TrackerProtocols {
     /// Keep the row, with its reason, without making it a candidate.
     /// A route temporarily without UDP still has an endpoint and can wake.
     pub(super) fn not_used(&self, url: &Url) -> Option<crate::rtc::Unavailable> {
-        if !websocket(url.scheme()) {
+        if !websocket(UrlScheme::of(url.scheme())) {
             return None;
         }
         if on_i2p(url) {
@@ -449,8 +450,8 @@ impl TrackerProtocols {
     /// WebSocket tracker on I2P keeps its row, which [`Self::not_used`]
     /// marks as never used.
     pub(super) fn of(&self, tracker: &Url) -> Option<&Arc<dyn TrackerProtocol>> {
-        let scheme = tracker.scheme();
-        if on_i2p(tracker) && scheme == "https" {
+        let scheme = UrlScheme::of(tracker.scheme());
+        if on_i2p(tracker) && scheme == UrlScheme::Https {
             return None;
         }
         self.rows
@@ -489,12 +490,12 @@ mod tests {
         ] {
             assert_eq!(
                 scheme.announces(),
-                announces_over(scheme.as_str()),
+                announces_over(UrlScheme::of(scheme.as_str())),
                 "{scheme:?}"
             );
         }
         assert_eq!(
-            SCHEMES.map(|(scheme, _)| scheme),
+            SCHEMES.map(|(scheme, _)| scheme.as_str()),
             ["http", "https", "udp", "ws", "wss"]
         );
     }

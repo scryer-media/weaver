@@ -1011,7 +1011,10 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
                                 "the SYN datagram was not fully accepted",
                             ),
                         };
-                        let _ = entry.requester.tx.send(Err(Error::ErrorSendingSyn(error)));
+                        let _ = entry
+                            .requester
+                            .tx
+                            .send(Err(Error::ErrorSendingSyn(error.into())));
                     }
                 }
             }
@@ -1306,7 +1309,7 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
             }
             // Only a socket that has closed ends the dispatcher.
             Err(error) if crate::udp_error::is_closed_receive_error(&error) => {
-                return Err(Error::Recv(error));
+                return Err(Error::Recv(error.into()));
             }
             Err(error) if crate::udp_error::is_recoverable_receive_error(&error) => {
                 *receive_errors += 1;
@@ -2057,9 +2060,8 @@ impl<T: Transport, Env: UtpEnvironment> UtpSocket<T, Env> {
                     let result = dispatcher.run_forever().await;
                     if let Some(runtime) = runtime.upgrade() {
                         if let Err(error) = &result {
-                            runtime.request_shutdown_with_error(std::io::Error::other(
-                                error.to_string(),
-                            ));
+                            runtime
+                                .request_shutdown_with_error(std::io::Error::other(error.clone()));
                         } else {
                             runtime.request_shutdown();
                         }
@@ -2099,7 +2101,9 @@ impl<T: Transport, Env: UtpEnvironment> UtpSocket<T, Env> {
         {
             let io = opts.shards.as_ref().and_then(crate::Shards::io);
             let _entered = io.as_ref().map(tokio::runtime::Handle::enter);
-            transport.register_io().map_err(Error::Register)?;
+            transport
+                .register_io()
+                .map_err(|error| Error::Register(error.into()))?;
         }
         let transport = Arc::new(transport);
         let runtime = Runtime::new(transport, &opts.cancellation_token, opts.shards.clone());

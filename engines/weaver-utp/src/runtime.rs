@@ -9,26 +9,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Error, traits::Transport};
 
+// Every caller that waits for the shutdown is given the one failure.
 #[derive(Clone)]
-struct Failure {
-    kind: io::ErrorKind,
-    raw: Option<i32>,
-    message: String,
-}
+struct Failure(Arc<io::Error>);
 
 impl Failure {
     fn new(error: io::Error) -> Self {
-        Self {
-            kind: error.kind(),
-            raw: error.raw_os_error(),
-            message: error.to_string(),
-        }
+        Self(Arc::new(error))
     }
 
     fn error(&self) -> io::Error {
-        match self.raw {
+        match self.0.raw_os_error() {
             Some(raw) => io::Error::from_raw_os_error(raw),
-            None => io::Error::new(self.kind, self.message.clone()),
+            None => io::Error::new(self.0.kind(), Arc::clone(&self.0)),
         }
     }
 }
@@ -136,7 +129,7 @@ impl<T: Transport> Runtime<T> {
         while let Some(result) = state.tasks.try_join_next() {
             if let Err(error) = result {
                 drop(state);
-                self.request_shutdown_with_error(io::Error::other(error.to_string()));
+                self.request_shutdown_with_error(io::Error::other(error));
                 return Err(Error::DispatcherDead);
             }
         }
@@ -213,7 +206,7 @@ impl<T: Transport> Runtime<T> {
             drop(transport);
             drop(shards);
             completed.send_replace(Some(Err(Failure::new(io::Error::other(
-                "runtime unavailable during shutdown",
+                Error::ShutdownWithoutRuntime,
             )))));
             return;
         };
@@ -222,8 +215,7 @@ impl<T: Transport> Runtime<T> {
         handle.spawn(async move {
             while let Some(result) = tasks.join_next().await {
                 if let Err(error) = result {
-                    failure
-                        .get_or_insert_with(|| Failure::new(io::Error::other(error.to_string())));
+                    failure.get_or_insert_with(|| Failure::new(io::Error::other(error)));
                 }
             }
             if let Some(transport) = transport {
@@ -239,9 +231,7 @@ impl<T: Transport> Runtime<T> {
                         failure.get_or_insert(error);
                     }
                     Err(error) => {
-                        failure.get_or_insert_with(|| {
-                            Failure::new(io::Error::other(error.to_string()))
-                        });
+                        failure.get_or_insert_with(|| Failure::new(io::Error::other(error)));
                     }
                 }
             }
@@ -261,7 +251,7 @@ impl<T: Transport> Runtime<T> {
             completed
                 .changed()
                 .await
-                .map_err(|_| io::Error::other("shutdown owner disappeared"))?;
+                .map_err(|_| io::Error::other(Error::ShutdownOwnerGone))?;
         }
     }
 }

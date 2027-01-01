@@ -57,7 +57,7 @@ pub(super) fn request(adapter: ScriptAdapter) -> ScriptExecutionRequest {
             run_id: "run-1".into(),
             instance_id: "instance-1".into(),
             instance_name: "Example instance".into(),
-            trigger: "post_processing".into(),
+            trigger: Some(super::instances::InstanceTrigger::PostProcessing),
             api_url: None,
             token: None,
             output: Default::default(),

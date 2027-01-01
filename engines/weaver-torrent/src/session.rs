@@ -94,7 +94,24 @@ pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 use external_ip::ExternalIps;
 use options::AddressFilter;
 
-pub const SUPPORTED_SCHEMES: [&str; 3] = ["http:", "https:", "magnet:"];
+/// The schemes an add's text may name what it adds by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddScheme {
+    Http,
+    Https,
+    Magnet,
+}
+
+impl AddScheme {
+    fn of(text: &str) -> Option<Self> {
+        match text.split_once(':')?.0 {
+            "http" => Some(Self::Http),
+            "https" => Some(Self::Https),
+            "magnet" => Some(Self::Magnet),
+            _ => None,
+        }
+    }
+}
 
 pub type TorrentId = usize;
 

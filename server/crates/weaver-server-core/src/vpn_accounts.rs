@@ -80,7 +80,7 @@ pub enum SignInStep {
     VerificationRequired {
         url: String,
         token: String,
-        methods: Vec<String>,
+        methods: Vec<VerificationMethod>,
     },
 }
 
@@ -193,7 +193,7 @@ impl VpnAccountsService {
     // anything is stored, so an account that cannot list is not kept.
     pub async fn link(
         &self,
-        provider: &str,
+        provider: BuiltinProvider,
         label: &str,
         tunnel: AccountTunnel,
         sign_in: Option<SignInRequest>,
@@ -263,7 +263,7 @@ impl VpnAccountsService {
         let provider = self
             .inner
             .registry
-            .require(&account.provider)
+            .require(account.provider)
             .map_err(refused)?
             .clone();
         if provider.descriptor().sign_in == SignInKind::None {
@@ -308,7 +308,7 @@ impl VpnAccountsService {
         let provider = self
             .inner
             .registry
-            .require(&account.provider)
+            .require(account.provider)
             .map_err(refused)?
             .clone();
         let db = self.inner.db.clone();
@@ -469,7 +469,7 @@ impl VpnAccountsService {
         let descriptor = self
             .inner
             .registry
-            .require(&account.provider)
+            .require(account.provider)
             .map_err(refused)?
             .descriptor();
         let _guard = self.inner.proxies.mutations.lock().await;
@@ -590,7 +590,7 @@ impl VpnAccountsService {
             if let Err(error) = self.refresh(account.id).await {
                 // A failed read waits a day, as a successful one does; the
                 // operator can refresh at once.
-                tracing::warn!(account = account.id, provider = %account.provider, %error, "VPN provider list refresh failed");
+                tracing::warn!(account = account.id, provider = account.provider.as_str(), %error, "VPN provider list refresh failed");
                 self.mark_checked(account.id);
             }
         }

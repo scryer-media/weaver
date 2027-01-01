@@ -89,8 +89,9 @@ tokio = { workspace = true, features = ["test-util"] }
 toml = { workspace = true }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
 weaver-nntp = { path = "../../../engines/weaver-nntp", default-features = false, features = ["test-support"] }
-weaver-server-pipeline = { path = "../weaver-server-pipeline", features = ["test-support"] }
+weaver-server-pipeline = { path = "../weaver-server-pipeline", features = ["pipeline-test-fixtures"] }
 weaver-server-orchestration = { path = "../weaver-server-orchestration", features = ["test-support"] }
+weaver-server-torrents = { path = "../weaver-server-torrents", features = ["test-support"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }
 
 # The manifest-fetch-order tests drive the shared fetch against a local server

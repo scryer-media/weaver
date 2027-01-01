@@ -81,10 +81,11 @@ const consumers = [
     route: index === 0 ? split : direct,
   })),
 ];
-const flowLegs = consumers.flatMap(({ key, route }) =>
+const flowLegs = consumers.flatMap(({ key, kind, route }) =>
   route.legs.map((leg, position) => ({
     ...leg,
     consumer: key,
+    consumerKind: kind,
     position,
     target: 10,
     open: 8,
@@ -97,7 +98,7 @@ const flowLegs = consumers.flatMap(({ key, route }) =>
     bytesPerSecond: 6_000_000,
     selectedRung: leg.path.rungs.length > 0 ? 0 : null,
     selectedProxyId: leg.path.rungs.length > 0 ? 1 : null,
-    rungStates: leg.path.rungs.length > 0 ? ["UP", "STANDBY"] : [],
+    rungStates: leg.path.rungs.length > 0 ? ["STANDBY", "STANDBY"] : [],
     failingHops: [],
   })),
 );

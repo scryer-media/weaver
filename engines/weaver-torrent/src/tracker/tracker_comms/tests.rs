@@ -40,6 +40,7 @@ use crate::tests::test_util::LogLines as Lines;
 use crate::tracker::tracker_comms_http::{MAX_INTERVAL, TrackerRequestEvent};
 use crate::tracker::tracker_comms_udp::{UdpTrackerClient, UdpTrackerFault};
 use crate::tracker::{AnnounceTiers, TierRule};
+use weaver_model::UrlScheme;
 
 pub(super) fn http(name: &str) -> SupportedTracker {
     let url = Url::parse(&format!("http://{name}/announce")).unwrap();
@@ -105,9 +106,9 @@ impl TrackerProtocol for Inert {
 pub(super) fn inert() -> TrackerProtocols {
     let http: Arc<dyn TrackerProtocol> = Arc::new(Inert(TrackerKind::Http));
     TrackerProtocols::from_rows(vec![
-        ("http", http.clone()),
-        ("https", http),
-        ("udp", Arc::new(Inert(TrackerKind::Udp))),
+        (UrlScheme::Http, http.clone()),
+        (UrlScheme::Https, http),
+        (UrlScheme::Udp, Arc::new(Inert(TrackerKind::Udp))),
     ])
 }
 
@@ -146,8 +147,10 @@ fn leaks(text: &str, url: &Url) -> bool {
 fn tracker_privacy_debug_omits_url_secrets_and_status_text() {
     let url = Url::parse(&PRIVATE.replace("https:", "wss:")).unwrap();
     let tracker = Tracker::operator(url.clone());
-    let protocols =
-        TrackerProtocols::from_rows(vec![("wss", Arc::new(Inert(TrackerKind::WebSocket)))]);
+    let protocols = TrackerProtocols::from_rows(vec![(
+        UrlScheme::Wss,
+        Arc::new(Inert(TrackerKind::WebSocket)),
+    )]);
     let supported = SupportedTracker::new(tracker.clone(), &protocols).unwrap();
     let status = super::TrackerStatus::new([&supported], &[], protocols, Default::default());
     let mut row = status.announces().remove(0);
@@ -3295,7 +3298,7 @@ impl TrackerProtocol for Recording {
 async fn the_tracker_task_announces_through_the_scheme_table() {
     let recording = Arc::new(Recording::default());
     let table = TrackerProtocols::from_rows(vec![(
-        "fake",
+        UrlScheme::Other,
         recording.clone() as Arc<dyn TrackerProtocol>,
     )]);
     let url = |host: &str| Url::parse(&format!("fake://{host}:1/0123passkey/announce")).unwrap();

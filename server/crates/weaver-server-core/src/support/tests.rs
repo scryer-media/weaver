@@ -20,7 +20,7 @@ const SENTINEL: &str = "qvzsentinel";
 
 const ENVIRONMENT: ReportEnvironment = ReportEnvironment {
     weaver_version: "9.9.9",
-    datastore: "sqlite",
+    datastore: SqlEngine::Sqlite,
     os: "testos",
     arch: "testarch",
     hardware_profile: Some("balanced"),
@@ -371,8 +371,12 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     let db = Database::open_in_memory().unwrap();
     db.create_active_job(&active_job(11)).unwrap();
     let mut facts = JobSupportFacts::default();
-    facts.note_demotion("member_checksum_mismatch", "downloading", NOW - 7_200);
-    facts.note_demotion("par2_damaged", "repairing", NOW - 60);
+    facts.note_demotion(
+        GiveUpReason::Unrepairable,
+        ActiveStatus::Downloading,
+        NOW - 7_200,
+    );
+    facts.note_demotion(GiveUpReason::Encrypted, ActiveStatus::Repairing, NOW - 60);
     facts.note_gap(GapKind::Failed, GapPosition(0, 0));
     facts.note_gap_servers([7]);
     for segment in 0..20 {
@@ -388,7 +392,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     assert_redacted(&live);
     assert!(
         live.text
-            .contains("demoted member_checksum_mismatch  in downloading  sets 2  2h ago"),
+            .contains("demoted unrepairable  in downloading  sets 2  2h ago"),
         "{}",
         live.text
     );
@@ -401,7 +405,7 @@ fn demotion_and_gaps_reach_the_report_and_survive_the_archive() {
     let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
     let job = &json["job"];
     assert_eq!(job["source"], "history");
-    assert_eq!(job["demotion"]["reason"], "member_checksum_mismatch");
+    assert_eq!(job["demotion"]["reason"], "unrepairable");
     assert_eq!(job["demotion"]["stage"], "downloading");
     assert_eq!(job["demotion"]["sets"], 2);
     assert_eq!(job["demotion"]["age_secs"], 7_200);
@@ -455,6 +459,63 @@ fn a_hand_edited_row_cannot_carry_names_into_the_report() {
     assert_redacted(&report);
     assert!(
         report.text.contains("demoted unknown  in other"),
+        "{}",
+        report.text
+    );
+}
+
+// The reason goes from the run that gave the archive back to the report.
+#[tokio::test]
+async fn a_job_whose_archive_is_given_back_reports_it() {
+    use weaver_server_pipeline::pipeline::tests::engines::harness::{
+        JOB, Post, Scenario, run_then,
+    };
+    use weaver_server_pipeline::pipeline::tests::engines::stream_fixtures::{prose, tar};
+
+    // The tar's header checksum does not match, so its walk is refused.
+    let mut bytes = tar(&[("lantern.mkv", prose())]);
+    bytes[0] ^= 0x5a;
+    let mut reported = None;
+    run_then(
+        &Scenario::new(vec![Post::plain("lantern.tar", bytes)]),
+        async |pipeline, _| {
+            reported = Some(
+                build_job_support_report(&pipeline.db, None, None, JOB.0, &ENVIRONMENT, NOW)
+                    .unwrap(),
+            );
+        },
+    )
+    .await;
+    let report = reported.unwrap();
+    let json: weaver_json::Value = weaver_json::from_str(&report.json).unwrap();
+    assert_eq!(json["job"]["source"], "history");
+    assert_eq!(
+        json["job"]["demotion"]["reason"], "unrepairable",
+        "{}",
+        report.text
+    );
+    assert_eq!(json["job"]["demotion"]["sets"], 1);
+    assert!(
+        report.text.contains("  demoted unrepairable  in "),
+        "{}",
+        report.text
+    );
+}
+
+// A row the engine before the graph wrote keeps its own reason.
+#[test]
+fn a_reason_of_the_removed_engine_is_reported_as_stored() {
+    let db = Database::open_in_memory().unwrap();
+    db.create_active_job(&active_job(15)).unwrap();
+    let raw = r#"{"d":{"r":"par2_damaged","s":"repairing","t":1767225540,"n":1}}"#;
+    db.save_active_support_facts(vec![(JobId(15), Some(raw.into()))])
+        .unwrap();
+    let report =
+        build_job_support_report(&db, Some(live_info(15)), None, 15, &ENVIRONMENT, NOW).unwrap();
+    assert!(
+        report
+            .text
+            .contains("  demoted par2_damaged  in repairing  sets 1"),
         "{}",
         report.text
     );
@@ -875,7 +936,10 @@ fn published_metrics() -> crate::torrents::metrics::TorrentMetrics {
         peers_established: 3,
         peers_connecting: 2,
         peer_seeders: 1,
-        leg: Some(("torrent:category:4".into(), 1)),
+        leg: Some((
+            crate::proxies::Consumer::Torrent(crate::proxies::TorrentScope::Category(4)),
+            1,
+        )),
         fetch: None,
         seeding: SeedingSeries {
             goals: vec![(SeedingGoal::Ratio, 2.0, 1.5)],

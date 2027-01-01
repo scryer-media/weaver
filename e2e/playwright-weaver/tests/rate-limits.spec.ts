@@ -222,7 +222,7 @@ async function createSchedule(
         label: scheduleLabel,
         days: [],
         time: "03:14",
-        actionType: "speed_limit",
+        actionType: "SPEED_LIMIT",
         speedLimitBytes: scheduledLimit,
       },
     },

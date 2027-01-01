@@ -302,7 +302,7 @@ fn server_crud() {
             limit_bytes: 50_000_000,
             period: crate::servers::ServerDownloadQuotaPeriod::Weekly,
             reset_time_minutes_local: 7 * 60,
-            weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Wed,
+            weekly_reset_weekday: crate::bandwidth::Weekday::Wed,
             monthly_reset_day: 15,
         },
         tls_ca_cert: None,
@@ -492,7 +492,7 @@ fn config_roundtrip() {
                 limit_bytes: 80_000_000,
                 period: crate::servers::ServerDownloadQuotaPeriod::Monthly,
                 reset_time_minutes_local: 90,
-                weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Fri,
+                weekly_reset_weekday: crate::bandwidth::Weekday::Fri,
                 monthly_reset_day: 31,
             },
             tls_ca_cert: None,
@@ -1908,8 +1908,9 @@ fn route_rows(db: &Database) -> Vec<String> {
     let mut keys: Vec<_> = db
         .list_proxy_routes()
         .unwrap()
+        .routes
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|(consumer, _)| consumer.key())
         .collect();
     keys.sort();
     keys

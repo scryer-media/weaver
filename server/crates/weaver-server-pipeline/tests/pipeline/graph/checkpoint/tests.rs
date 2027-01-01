@@ -2033,6 +2033,10 @@ fn every_reason_a_row_keeps_reads_back_with_its_sizes() {
             needed: 1 << 41,
             memory: 8 << 30,
         },
+        Why::TooMany {
+            entries: 1_000_001,
+            limit: 1_000_000,
+        },
         Why::Unfound { volume: 2 },
         Why::Unfound { volume: u32::MAX },
     ]);
@@ -2061,6 +2065,8 @@ fn every_reason_a_row_keeps_reads_back_with_its_sizes() {
         "unfound:1:2",
         "too_large",
         "too_large:1",
+        "too_many",
+        "too_many:-:1",
         "unsupported:1:2",
         "too_large:x:-",
         "nothing",

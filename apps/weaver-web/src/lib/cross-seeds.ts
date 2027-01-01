@@ -2,7 +2,12 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
-import { refusalKey, refusalMessage, type FailedRequest } from "./refusal.ts";
+import {
+  refusalKey,
+  refusalMessage,
+  type FailedRequest,
+  type RefusalCode,
+} from "./refusal.ts";
 import { statusI18nKey } from "./status-tokens.ts";
 import { torrentStateLabelKey, type TorrentState } from "./torrents.ts";
 
@@ -64,9 +69,18 @@ export interface CrossSeedRow {
 }
 
 /** The label key of a state in a source's list, as the queue names it. */
-export const crossSeedStateKey = (state: TorrentState): string =>
-  torrentStateLabelKey(state) ??
-  (state === "STOPPED" ? "next.quota.stopped" : statusI18nKey(state));
+export const crossSeedStateKey = (state: TorrentState): string => {
+  switch (state) {
+    case "NEEDS_CERTIFICATE":
+    case "CHECKING_RESUME_DATA":
+    case "FILES_MISSING":
+      return torrentStateLabelKey(state) ?? "status.queued";
+    case "STOPPED":
+      return "next.quota.stopped";
+    default:
+      return statusI18nKey(state);
+  }
+};
 
 export interface CrossSeedPage {
   items: CrossSeedRow[];
@@ -337,7 +351,7 @@ export function searchSourceRefusalText(
   const named = typeof name === "string" ? name : null;
   // Deleted since its name was read, a secret is told without one.
   if (reason === "SECRET_UNKNOWN" && named === null)
-    return t(refusalKey("WEBHOOK_SECRET_UNKNOWN"));
+    return t(refusalKey("WEBHOOK_SECRET_UNKNOWN" satisfies RefusalCode));
   return t(SOURCE_REASON_LABELS[reason], {
     ...PLACEHOLDERS,
     name: named ?? "",

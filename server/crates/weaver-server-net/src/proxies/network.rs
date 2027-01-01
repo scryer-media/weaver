@@ -243,6 +243,34 @@ pub enum EgressBinding {
     SourceAddress { address: IpAddr },
 }
 
+// How an egress binding is stored, beside the value it binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressBindingKind {
+    System,
+    Interface,
+    SourceAddress,
+}
+
+impl EgressBindingKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Interface => "interface",
+            Self::SourceAddress => "sourceAddress",
+        }
+    }
+
+    // None for a stored word that names no kind.
+    pub fn parse(stored: &str) -> Option<Self> {
+        match stored {
+            "system" => Some(Self::System),
+            "interface" => Some(Self::Interface),
+            "sourceAddress" => Some(Self::SourceAddress),
+            _ => None,
+        }
+    }
+}
+
 // The largest byte count or rate the database can hold.
 pub const MAX_STORED_BANDWIDTH: u64 = i64::MAX as u64;
 
@@ -321,7 +349,7 @@ pub struct EgressQuota {
     pub upload_hard_bytes: Option<u64>,
     pub period: crate::servers::ServerDownloadQuotaPeriod,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: crate::bandwidth::QuotaWeekday,
+    pub weekly_reset_weekday: crate::bandwidth::Weekday,
     pub monthly_reset_day: u8,
 }
 
@@ -334,7 +362,7 @@ impl Default for EgressQuota {
             upload_hard_bytes: None,
             period: crate::servers::ServerDownloadQuotaPeriod::OneTime,
             reset_time_minutes_local: 0,
-            weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Mon,
+            weekly_reset_weekday: crate::bandwidth::Weekday::Mon,
             monthly_reset_day: 1,
         }
     }

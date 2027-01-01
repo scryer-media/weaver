@@ -22,7 +22,7 @@ pub(crate) struct RuntimeContext {
 pub(crate) fn build_runtime_context(profile: SystemProfile) -> RuntimeContext {
     info!(
         cores = profile.cpu.physical_cores,
-        storage = ?profile.disk.storage_class,
+        storage = profile.disk.storage_class.profile_name(),
         iops = format!("{:.0}", profile.disk.random_read_iops),
         "system profile"
     );
@@ -67,7 +67,7 @@ pub(crate) fn settle_late_classification(
             let mut profile = profile
                 .write()
                 .unwrap_or_else(|poisoned| poisoned.into_inner());
-            profile.disk.storage_class = storage_class.clone();
+            profile.disk.storage_class = storage_class;
             profile.disk.filesystem = filesystem.clone();
         }
         handle.update_storage_classification(storage_class, filesystem);
@@ -336,7 +336,7 @@ mod tests {
 
     fn test_profile() -> SystemProfile {
         use weaver_server_core::runtime::system_profile::{
-            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageClass,
+            CpuProfile, DiskProfile, FilesystemType, MemoryProfile, StorageKind,
         };
         SystemProfile {
             cpu: CpuProfile {
@@ -352,7 +352,7 @@ mod tests {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Unknown,
+                storage_class: StorageKind::Unknown,
                 filesystem: FilesystemType::Unknown("test".into()),
                 sequential_write_mbps: 0.0,
                 random_read_iops: 0.0,
@@ -504,7 +504,7 @@ mod tests {
             job_id: JobId(7),
             member: "lantern.tar".to_string(),
             container: "tar".to_string(),
-            reason: "unrepairable".to_string(),
+            reason: weaver_server_core::jobs::give_up_reason::GiveUpReason::Unrepairable,
         })
         .unwrap();
         drop(tx);

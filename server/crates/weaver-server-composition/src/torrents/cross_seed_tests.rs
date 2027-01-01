@@ -4,6 +4,7 @@
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::matcher::{Decision, Mode, Refusal};
 use weaver_server_cross_seed::torrent::Torrent;
+use weaver_server_jobs::jobs::stored_word::StoredWord;
 use weaver_server_torrent_store::torrents::cross_place::Owners;
 use weaver_server_torrent_store::torrents::model::{
     CrossSeed, CrossSeedOrigin, CrossSeedSourceKind, LinkKind, WritePolicy,
@@ -732,7 +733,7 @@ fn the_pages_of_snatches_are_the_ordered_list() {
                 for row in rows {
                     places.push(SnatchPlace {
                         at: row.i64("at")?,
-                        origin: row.text("origin")?,
+                        origin: StoredWord::read(row.text("origin")?),
                         origin_id: row.i64("origin_id")?,
                         guid_hash: row.bytes("guid_hash")?,
                     });

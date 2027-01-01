@@ -350,7 +350,7 @@ pub(crate) fn path_failure(error: &NntpError) -> bool {
         | NntpError::TruncatedMultilineBody
         | NntpError::ServerDisconnectedMidBody
         | NntpError::MalformedMultilineTerminator
-        | NntpError::SoftTimeout(_) => true,
+        | NntpError::SoftTimeout { .. } => true,
         NntpError::Route(route) => route.is_evidence(),
         _ => false,
     }

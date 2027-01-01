@@ -10,7 +10,7 @@
 use std::borrow::Cow;
 use std::ffi::{OsStr, OsString};
 use std::fs::{File, Permissions};
-use std::io::{IoSlice, IoSliceMut};
+use std::io::{self, IoSlice, IoSliceMut};
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 
@@ -75,6 +75,14 @@ impl Stat {
     pub fn is_link(&self) -> bool {
         self.kind == EntryKind::Link
     }
+}
+
+// What an entry of a held folder is, a link not followed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct EntryLook {
+    pub kind: EntryKind,
+    // None where the storage does not say.
+    pub id: Option<FileId>,
 }
 
 // What a look at a file by its name under a folder found, through the links
@@ -296,6 +304,17 @@ pub(crate) trait Handle: Send + Sync {
     // until either is written. Never the bytes copied: `Cause::Unsupported`
     // or `Cause::CrossDevice` where there is no such call, nothing made.
     fn clone_to(&self, to: &Location) -> Result<()>;
+    // `clone_to` the entry `name` directly in `folder`.
+    fn clone_into(&self, _folder: &dyn Folder, _name: &Path) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
+    // The file's bytes and permissions as the entry `name` directly in
+    // `folder`, which must be free, by the system's own copy and never
+    // through a buffer here: `Cause::Unsupported` where there is none between
+    // the two, nothing made.
+    fn copy_into(&self, _folder: &dyn Folder, _name: &Path) -> Result<()> {
+        Err(io::Error::from(io::ErrorKind::Unsupported).into())
+    }
     fn set_permissions(&self, permissions: Permissions) -> Result<()>;
     // A region never written takes no space from here on.
     fn mark_sparse(&self) -> Result<()>;
@@ -333,7 +352,7 @@ pub(crate) trait Folder: Send + Sync {
     fn identity(&self) -> Result<Option<FileId>>;
     // From here on `name` is of an entry directly in the folder, and a link
     // in its place is not followed.
-    fn entry_kind(&self, name: &Path) -> Result<EntryKind>;
+    fn entry(&self, name: &Path) -> Result<EntryLook>;
     fn names(&self) -> Result<Names>;
     fn entry_folder(&self, name: &Path) -> Result<Box<dyn Folder>>;
     // To read, never waiting for the other end of a pipe.
@@ -344,10 +363,25 @@ pub(crate) trait Folder: Send + Sync {
     fn remove_file(&self, name: &Path) -> Result<()>;
     fn remove_dir(&self, name: &Path) -> Result<()>;
     fn remove_dir_all(&self, name: &Path) -> Result<()>;
-    // Replaces a file at `to`.
-    fn rename(&self, from: &Path, to: &Path) -> Result<()>;
+    // To the entry `name` directly in `to`, replacing a file there. Between
+    // two storages it is `Cause::CrossDevice`, as the two below are.
+    fn rename(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()>;
+    // `rename` that never replaces: `Cause::Unsupported` where the filesystem
+    // cannot refuse an existing target in the call itself.
+    fn rename_no_replace(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()>;
+    fn hard_link(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()>;
+    fn read_link(&self, name: &Path) -> Result<PathBuf>;
+    fn symlink(&self, target: &Path, name: &Path, to: LinkTo) -> Result<()>;
+    // Which storage holds it, for a call between two folders.
+    fn held_by(&self) -> HeldBy<'_>;
     // The folder itself, by the handle it is held by.
     fn remove_with_contents(self: Box<Self>) -> Result<()>;
+}
+
+// A held folder as its own storage knows it.
+pub(crate) enum HeldBy<'a> {
+    Local(&'a super::local::LocalFolder),
+    Share(&'a super::smb::ShareFolder),
 }
 
 // Why a name under a folder was not reached.

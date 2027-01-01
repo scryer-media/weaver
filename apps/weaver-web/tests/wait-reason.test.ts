@@ -3,38 +3,60 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { waitReasonDetail } from "../src/next/data/wait-reason.ts";
+import type { DownloadWait } from "../src/lib/job-types.ts";
+import {
+  downloadWaitDetail,
+  stageWaitDetail,
+} from "../src/next/data/wait-reason.ts";
 import { englishTranslate as t } from "./english-translate.ts";
 
-test("a download waiting on a server refusing the login names the server", () => {
-  assert.equal(
-    waitReasonDetail(t, "login_refused:news.example.com:563"),
-    "Waiting: login refused by news.example.com:563",
-  );
-  assert.equal(
-    waitReasonDetail(t, "login_refused:a.example.com:563, b.example.com:119"),
-    "Waiting: login refused by a.example.com:563, b.example.com:119",
-  );
-  assert.equal(
-    waitReasonDetail(t, "login_refused:[2001:db8::1]:563"),
-    "Waiting: login refused by [2001:db8::1]:563",
-  );
+test("a download waiting on servers refusing the login names them", () => {
+  for (const [downloadWaitServers, named] of [
+    [["news.example.com:563"], "news.example.com:563"],
+    [
+      ["a.example.com:563", "b.example.com:119"],
+      "a.example.com:563, b.example.com:119",
+    ],
+    [["[2001:db8::1]:563"], "[2001:db8::1]:563"],
+  ] as const) {
+    assert.equal(
+      downloadWaitDetail(t, {
+        downloadWait: "LOGIN_REFUSED",
+        downloadWaitServers: [...downloadWaitServers],
+      }),
+      `Waiting: login refused by ${named}`,
+    );
+  }
 });
 
-test("the other wait reasons read as before", () => {
-  assert.equal(waitReasonDetail(t, "disk_space"), "Low disk space");
-  assert.equal(waitReasonDetail(t, "nzb_slot"), "Waiting for an NZB slot");
+test("the other download waits read as before", () => {
+  const said = (downloadWait: DownloadWait, downloadWaitReason?: string) =>
+    downloadWaitDetail(t, { downloadWait, downloadWaitReason });
+  assert.equal(said("DISK_SPACE"), "Low disk space");
+  assert.equal(said("NZB_SLOT"), "Waiting for an NZB slot");
+  // A wait the daemon words itself is shown as it came.
   assert.equal(
-    waitReasonDetail(t, "SHARE_UNREACHABLE"),
-    "Waiting for the share",
-  );
-  assert.equal(waitReasonDetail(t, "SHARE_FULL"), "Share is full");
-  assert.equal(waitReasonDetail(t, "SHARE_BUSY"), "Share is busy");
-  // A code this page has no words for is told as unknown.
-  assert.equal(waitReasonDetail(t, "future_wait"), "Unknown: future_wait");
-  // A reason that is no code is the daemon's own sentence, shown as it came.
-  assert.equal(
-    waitReasonDetail(t, "NNTP authentication blocked"),
+    said("LOGIN_BLOCKED", "NNTP authentication blocked"),
     "NNTP authentication blocked",
   );
+  assert.equal(
+    downloadWaitDetail(t, {
+      downloadWait: "TORRENT_DETAIL",
+      downloadWaitDetail: "Not seeding: route down",
+    }),
+    "Not seeding: route down",
+  );
+  // One this page has no words for is told as unknown.
+  assert.equal(said("COPY_FAILED"), "Unknown: copy_failed");
+  assert.equal(said("FUTURE_WAIT" as DownloadWait), "Unknown: future_wait");
+  assert.equal(downloadWaitDetail(t, { downloadWait: null }), null);
+});
+
+test("a wait for a share says what the share lacks", () => {
+  assert.equal(
+    stageWaitDetail(t, "SHARE_UNREACHABLE"),
+    "Waiting for the share",
+  );
+  assert.equal(stageWaitDetail(t, "SHARE_FULL"), "Share is full");
+  assert.equal(stageWaitDetail(t, "SHARE_BUSY"), "Share is busy");
 });

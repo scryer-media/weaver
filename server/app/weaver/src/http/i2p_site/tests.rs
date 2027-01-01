@@ -8,9 +8,9 @@ use async_trait::async_trait;
 use axum::body::to_bytes;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tower::ServiceExt;
-use weaver_server_api::auth::CallerIdentity;
-use weaver_server_api::auth::types::NetworkRequestSecurityContext;
 use weaver_server_api::proxies::{I2pSitePage, SiteTab};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::auth::types::NetworkRequestSecurityContext;
 use weaver_server_core::Database;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{

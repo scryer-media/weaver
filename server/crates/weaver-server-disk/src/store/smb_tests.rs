@@ -831,7 +831,7 @@ fn a_name_under_an_open_folder_stays_in_it() {
     }
     let shelf = root.entry_folder("shelf".as_ref()).unwrap();
     assert_eq!(
-        shelf.entry_kind("inner".as_ref()).unwrap(),
+        shelf.entry("inner".as_ref()).unwrap().kind,
         EntryKind::Folder
     );
     let inner = held.folder.join("shelf");

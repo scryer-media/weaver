@@ -3,9 +3,11 @@
 
 use super::*;
 use crate::jobs::persistence::JobsPersistenceInternalQueries;
+use crate::jobs::stored_word::closed_word;
 use crate::jobs::wait_reason::{WaitCode, WaitReason};
 use crate::pipeline::download::LoginRefusalView;
 use crate::pipeline::queue::Change;
+use weaver_server_base::closed_words::closed_words;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_disk::operations::room_wait::StartBooking;
 pub(crate) use weaver_server_disk::operations::start_rule::{
@@ -59,20 +61,40 @@ pub(crate) enum SlotStanding {
     Waiting,
 }
 
+closed_words! {
+    // A slot standing without its figures.
+    SlotCode {
+        Held => "held",
+        WriteOut => "slot_write_out",
+        Leaving => "leaving",
+        Paused => "paused",
+        Propagating => "propagating",
+        // The disk has room, and too little of it.
+        DiskShort => "disk_short",
+        // The disk's room could not be read.
+        DiskUnread => "disk_unread",
+        DiskTooSmall => "disk_too_small",
+        Restoring => "restoring",
+        Waiting => "waiting",
+    }
+}
+
+closed_word!(SlotCode);
+
 impl SlotStanding {
     // A fixed code for a log line or a diagnostics packet.
-    pub(crate) fn code(self) -> &'static str {
+    pub(crate) fn code(self) -> SlotCode {
         match self {
-            Self::Held => "held",
-            Self::WriteOut => "slot_write_out",
-            Self::Leaving => "leaving",
-            Self::Paused => "paused",
-            Self::Propagating => "propagating",
-            Self::Disk(DiskUnadmitted::Short { room: Some(_), .. }) => "disk_short",
-            Self::Disk(DiskUnadmitted::Short { room: None, .. }) => "disk_unread",
-            Self::Disk(DiskUnadmitted::TooSmall { .. }) => "disk_too_small",
-            Self::Restoring => "restoring",
-            Self::Waiting => "waiting",
+            Self::Held => SlotCode::Held,
+            Self::WriteOut => SlotCode::WriteOut,
+            Self::Leaving => SlotCode::Leaving,
+            Self::Paused => SlotCode::Paused,
+            Self::Propagating => SlotCode::Propagating,
+            Self::Disk(DiskUnadmitted::Short { room: Some(_), .. }) => SlotCode::DiskShort,
+            Self::Disk(DiskUnadmitted::Short { room: None, .. }) => SlotCode::DiskUnread,
+            Self::Disk(DiskUnadmitted::TooSmall { .. }) => SlotCode::DiskTooSmall,
+            Self::Restoring => SlotCode::Restoring,
+            Self::Waiting => SlotCode::Waiting,
         }
     }
 
@@ -691,7 +713,7 @@ impl Pipeline {
         let (need_bytes, room_bytes) = refused.figures();
         info!(
             job_id = id.0,
-            reason = SlotStanding::Disk(refused).code(),
+            reason = SlotStanding::Disk(refused).code().as_str(),
             need_bytes,
             room_bytes,
             suppressed_since_last,

@@ -318,10 +318,10 @@ impl NetworkRuntime {
             // route's, and says so wherever the probe asks.
             let profile = policy
                 .dns_profile_id
-                .unwrap_or_else(|| config.dns_profile_of(&consumer.key()));
+                .unwrap_or_else(|| config.dns_profile_of(consumer));
             config
                 .policies
-                .entry(consumer.key())
+                .entry(consumer)
                 .or_insert_with(|| RoutingPolicy::unsaved(consumer))
                 .dns_profile_id = Some(profile);
             profile

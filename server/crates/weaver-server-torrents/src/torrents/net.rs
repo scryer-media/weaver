@@ -1398,11 +1398,12 @@ impl Carried {
             loop {
                 let result = completion.borrow_and_update().clone();
                 if let Some(result) = result {
-                    return result.map_err(|error| io::Error::other(error.to_string()));
+                    return result.map_err(io::Error::other);
                 }
-                completion.changed().await.map_err(|_| {
-                    io::Error::other("the tunnel datagram shutdown coordinator stopped")
-                })?;
+                completion
+                    .changed()
+                    .await
+                    .map_err(|_| io::Error::other(CoordinatorStopped))?;
             }
         })
     }
@@ -1551,6 +1552,17 @@ impl DatagramSend for CarriedSender {
     }
 }
 
+// Why a session's name did not resolve, kept whole. Nothing it came from is
+// its source: what reads a failed announce's chain sees this alone.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotResolved(DialError);
+
+// The task that ends a tunnel's datagram worker went away before it did.
+#[derive(Debug, thiserror::Error)]
+#[error("the tunnel datagram shutdown coordinator stopped")]
+struct CoordinatorStopped;
+
 /// The names a session resolves on its leg: who resolves each is the leg's
 /// naming, as for every other dial on the leg. A name the leg hands to its
 /// proxy resolves at the exit, and no lookup is made here. The naming that
@@ -1564,7 +1576,7 @@ impl Resolver for LegNames {
         shared(async move {
             let resolved = self.0.resolve(host).await;
             Ok(
-                match resolved.map_err(|error| io::Error::other(error.to_string()))? {
+                match resolved.map_err(|error| io::Error::other(NotResolved(error)))? {
                     Resolution::Addresses(addresses) => Resolved::Addresses(
                         addresses
                             .into_iter()
@@ -1960,9 +1972,13 @@ where
                     plain_builder(&self.kind)
                 }
             };
+            // A gateway is asked at the address it was found at and no other:
+            // what it answers names no host, so a redirect is its answer and
+            // is not followed.
             return shape.apply(
                 builder
                     .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
                     .dns_resolver(Arc::new(NoLookups { _keep: None })),
             );
         }
@@ -2403,6 +2419,52 @@ mod tests {
         assert!(format!("{error:#}").contains("no such device"), "{error:#}");
         let system = LegClients::new(failing, None, LegKind::System, system_dialer());
         assert!(system.client(None, &ClientShape::GATEWAY).is_ok());
+    }
+
+    // A gateway that redirects its description or a SOAP call is not followed
+    // to another service: the redirect is the answer.
+    #[tokio::test]
+    async fn a_gateways_redirect_is_not_followed() {
+        use axum::http::{StatusCode, header};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn serve(app: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (addr, task)
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let (other, other_task) = serve(axum::Router::new().fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                "another service"
+            }
+        }))
+        .await;
+        let (gateway, gateway_task) = serve(axum::Router::new().fallback(
+            move |method: axum::http::Method| async move {
+                let status = if method == axum::http::Method::POST {
+                    StatusCode::TEMPORARY_REDIRECT
+                } else {
+                    StatusCode::FOUND
+                };
+                (status, [(header::LOCATION, format!("http://{other}/"))])
+            },
+        ))
+        .await;
+        let clients = tracker_client(&LegKind::System, system_dialer(), None, None).unwrap();
+        let client = clients.client(None, &ClientShape::GATEWAY).unwrap();
+        let url = format!("http://{gateway}/");
+        let described = client.get(&url).send().await.unwrap();
+        assert_eq!(described.status().as_u16(), 302);
+        let posted = client.post(&url).body("soap").send().await.unwrap();
+        assert_eq!(posted.status().as_u16(), 307);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        gateway_task.abort();
+        other_task.abort();
     }
 
     #[test]

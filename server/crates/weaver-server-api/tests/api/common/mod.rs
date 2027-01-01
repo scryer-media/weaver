@@ -14,13 +14,14 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 use tokio::task::JoinHandle;
 
-use weaver_server_api::auth::{CallerIdentity, CallerScope, LoginAuthCache};
 use weaver_server_api::{
-    RssService, SchemaContext, SystemRuntimeContext, TestDbTaskHookGuard, WeaverSchema,
-    build_schema, install_test_db_task_hook,
+    RssService, SchemaContext, SystemRuntimeContext, WeaverSchema, build_schema,
 };
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_core::observability::{TestDbTaskHookGuard, install_test_db_task_hook};
 use weaver_server_core::SchedulerHandle;
 use weaver_server_core::auth::ApiKeyCache;
+use weaver_server_core::auth::{CallerScope, LoginAuthCache};
 use weaver_server_core::jobs::handle::SharedPipelineState;
 use weaver_server_core::operations::metrics::PipelineMetrics;
 use weaver_server_core::settings::model::{CrossSeeding, I2pBrowsing, RssFeeds, SearchSources};
@@ -602,7 +603,7 @@ impl TestHarness {
                         },
                         disk: weaver_server_core::runtime::system_profile::DiskProfile {
                             storage_class:
-                                weaver_server_core::runtime::system_profile::StorageClass::Unknown,
+                                weaver_server_core::runtime::system_profile::StorageKind::Unknown,
                             filesystem:
                                 weaver_server_core::runtime::system_profile::FilesystemType::Unknown(
                                     String::new(),

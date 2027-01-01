@@ -530,7 +530,7 @@ fn piece_hashes_that_do_not_match_the_lengths_are_flagged() {
         listed: 40
     }));
     assert!(report.red_flags.contains(&RedFlag::DoesNotLoad {
-        reason: "piece_hash_count"
+        reason: LoadError::PieceHashCount
     }));
     assert!(!report.shape.unwrap().loads);
 }

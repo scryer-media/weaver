@@ -84,6 +84,14 @@ export const nextUk: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} збоїв поспіль",
   "next.attention.quotaReached": "Досягнуто квоти постачальника",
   "next.attention.scheduleHold": "Завантаження утримує розклад",
+  "next.attention.hold.initial_replay":
+    "Завантаження утримуються, доки не застосовано розклади",
+  "next.attention.hold.state_unavailable":
+    "Завантаження утримуються: не вдалося прочитати розклади",
+  "next.attention.hold.action_failed":
+    "Завантаження утримуються: дія розкладу не виконалася",
+  "next.attention.hold.evaluation_failed":
+    "Завантаження утримуються: не вдалося обчислити розклади",
   "next.attention.waitingForWifi": "Очікування Wi-Fi",
   "next.attention.resumes": "продовження {{time}}",
   "next.provider.state.healthy": "справний",
@@ -263,6 +271,7 @@ export const nextUk: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Перетягніть сюди файли NZB або клацніть, щоб вибрати",
   "next.addNzb.unsupportedFile": "Непідтримуване розширення файлу.",
+  "next.addNzb.tooManyWaiting": "Забагато файлів уже очікує на додавання.",
   "next.addNzb.status.queued": "у черзі",
   "next.addNzb.status.staging": "підготовка",
   "next.addNzb.status.staged": "підготовлено",
@@ -495,6 +504,10 @@ export const nextUk: LocaleDictionary = {
   "next.download.reason.too_large": "Потребує забагато пам'яті",
   "next.download.reason.over_machine":
     "Потребує більше пам'яті, ніж має цей комп'ютер",
+  "next.download.reason.unfound": "Бракує тому",
+  "next.download.reason.scattered": "Томи в різних теках",
+  "next.download.reason.packed": "Доставлено як архів",
+  "next.download.reason.too_many": "Містить забагато файлів",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Готово",
   "next.completed.freeOn": "Вільно {{size}} на {{volume}}",
@@ -1073,6 +1086,32 @@ export const nextUk: LocaleDictionary = {
   "next.watchFolder.problems": "Проблеми",
   "next.watchFolder.scanning": "Сканування…",
   "next.watchFolder.scanNow": "Сканувати зараз",
+  "next.watchFolder.reason.unknown_category": "Підтека не є категорією",
+  "next.watchFolder.reason.marked": "Позначено під час попереднього сканування",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Очікування першого тому архіву",
+  "next.watchFolder.reason.unsupported": "Непідтримуваний файл",
+  "next.watchFolder.reason.not_utf8": "Назва файлу не є коректним UTF-8",
+  "next.watchFolder.reason.not_stable": "Ще записується",
+  "next.watchFolder.reason.claim_failed": "Не вдалося зайняти для читання",
+  "next.watchFolder.reason.intake_failed": "Читання несподівано перервано",
+  "next.watchFolder.reason.not_readable": "Не вдалося прочитати",
+  "next.watchFolder.reason.no_nzbs": "Усередині немає NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Усередині забагато NZB",
+  "next.watchFolder.reason.too_large": "Перевищено граничний розмір",
+  "next.watchFolder.reason.damaged": "Пошкоджений архів",
+  "next.watchFolder.reason.unsafe_path": "Небезпечний шлях в архіві",
+  "next.watchFolder.reason.all_refused": "Усі NZB відхилено",
+  "next.watchFolder.reason.entry_refused": "Не додано до черги",
+  "next.watchFolder.reason.all_put_off": "Поки нічого не вдалося додати",
+  "next.watchFolder.reason.put_off_too_long": "Відкладалося надто довго",
+  "next.watchFolder.reason.restore_failed":
+    "Не вдалося повернути початкову назву",
+  "next.watchFolder.reason.mark_failed": "Не вдалося позначити як оброблене",
+  "next.watchFolder.reason.folder_not_readable":
+    "Не вдалося прочитати елемент теки",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Не вдалося відновити залишок попереднього запуску",
   "next.proxies.needsPrivateKey": "WireGuard потребує приватного ключа.",
   "next.proxies.malformedPrivateKey":
     "Приватний ключ не схожий на ключ WireGuard: 32 байти в base64, точно так, як їх виводить wg genkey.",
@@ -2325,6 +2364,11 @@ export const nextUk: LocaleDictionary = {
   "next.networking.state.unmeasured": "Не виміряно",
   "next.networking.state.disabled": "Вимкнено",
   "next.networking.state.unreached": "Недосяжний",
+  "next.networking.state.opening": "Відкривається",
+  "next.networking.state.holdoff": "Утримується",
+  "next.networking.state.hold": "Призупинено",
+  "next.networking.state.leader": "Лідер",
+  "next.networking.state.healthy": "Справно",
   "next.networking.binding.system": "Системна маршрутизація",
   "next.networking.binding.interface": "Мережевий інтерфейс",
   "next.networking.binding.sourceAddress": "Адреса джерела",

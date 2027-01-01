@@ -21,6 +21,24 @@ const es: LocaleDictionary = {
   "applicationUpgrade.install": "Instalar v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver no puede actualizar esta instalación desde la aplicación ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "las actualizaciones en la aplicación están desactivadas",
+  "applicationUpgrade.eligibility.managed_by_docker": "se ejecuta en Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "la gestiona Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "la gestiona un supervisor de Windows",
+  "applicationUpgrade.eligibility.managed_by_winget": "la gestiona WinGet",
+  "applicationUpgrade.eligibility.eligible": "se puede actualizar",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "la estructura de su carpeta no es compatible",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "no se puede escribir en su carpeta",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS ejecuta la aplicación desde una copia temporal",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "la aplicación está en un volumen de solo lectura",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "la aplicación no se inició desde su icono de la barra de menús",
   "applicationUpgrade.failed":
     "La actualización a v{{version}} falló: {{error}}",
   "applicationUpgrade.githubUnavailable":

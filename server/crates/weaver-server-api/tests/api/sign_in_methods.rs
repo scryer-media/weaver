@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerIdentity;
-use weaver_server_api::auth::types::BrowserOrigin;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::auth::types::BrowserOrigin;
 use weaver_server_core::auth::repository::{AuthRepositoryQueries, BrowserSession};
 use weaver_server_core::auth::test_support::{
     CountingRandom, ManualClock, SoftwareAuthenticator, authenticator_code,

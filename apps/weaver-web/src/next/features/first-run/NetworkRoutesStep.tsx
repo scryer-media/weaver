@@ -100,7 +100,7 @@ function RoutesForm({ routesFor, onBack, onContinue }: RoutesStepProps) {
       }
       const failure = await saveRoute(action, row, route);
       if (failure !== null) {
-        failed.push(`${consumerName(t, row.key, row.name)}: ${failure}`);
+        failed.push(`${consumerName(t, row.kind, row.name)}: ${failure}`);
       }
     }
     setSaving(false);
@@ -139,7 +139,7 @@ function RoutesForm({ routesFor, onBack, onContinue }: RoutesStepProps) {
       }
     >
       {rows.map(({ row, choice, known, route, dnsProblem }) => {
-        const name = consumerName(t, row.key, row.name);
+        const name = consumerName(t, row.kind, row.name);
         const dnsLabel = t("next.dns.routeProfile");
         return (
           <div key={row.key} className="flex min-w-0 flex-col gap-2">

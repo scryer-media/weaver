@@ -6,8 +6,8 @@ use std::path::{MAIN_SEPARATOR, Path};
 use base64::Engine as _;
 use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerScope;
 use weaver_server_api::client_import::HomeFolder;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget, Weekday};
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries,
@@ -257,9 +257,9 @@ async fn client_import_previews_a_sabnzbd_config() {
                 Some("10485760"),
                 "CAN_ADD"
             ),
-            scheduled(&["mon"], "06:30", true, "RESUME_ALL", None, "CAN_ADD"),
+            scheduled(&["MON"], "06:30", true, "RESUME_ALL", None, "CAN_ADD"),
             scheduled(
-                &["sat", "sun"],
+                &["SAT", "SUN"],
                 "22:00",
                 false,
                 "SERVER_OFF",
@@ -406,16 +406,16 @@ async fn client_import_previews_a_qbittorrent_config() {
         answer["schedules"],
         json!([
             scheduled(
-                &["fri"],
+                &["FRI"],
                 "22:00",
                 true,
                 "DOWNLOAD_LIMIT",
                 Some("1048576"),
                 "CAN_ADD"
             ),
-            scheduled(&["fri"], "22:00", true, "UPLOAD_LIMIT", None, "CAN_ADD"),
+            scheduled(&["FRI"], "22:00", true, "UPLOAD_LIMIT", None, "CAN_ADD"),
             scheduled(
-                &["sat"],
+                &["SAT"],
                 "06:30",
                 true,
                 "DOWNLOAD_LIMIT",
@@ -423,7 +423,7 @@ async fn client_import_previews_a_qbittorrent_config() {
                 "CAN_ADD"
             ),
             scheduled(
-                &["sat"],
+                &["SAT"],
                 "06:30",
                 true,
                 "UPLOAD_LIMIT",

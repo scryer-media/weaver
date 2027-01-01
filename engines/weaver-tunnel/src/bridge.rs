@@ -2,7 +2,9 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // An explicitly owned, revocable loopback bridge for socket-based consumers.
-use crate::{NoopTunnelObserver, TunnelError, TunnelProvider, socks5::Socks5Front};
+use crate::{
+    NoopTunnelObserver, TunnelError, TunnelProvider, error::NotHandedOut, socks5::Socks5Front,
+};
 use std::mem::DropGuard;
 use std::{
     collections::HashMap,
@@ -346,7 +348,7 @@ impl Bridge {
             .direct_slots
             .clone()
             .try_acquire_owned()
-            .map_err(|_| std::io::Error::other("too many direct tunnel connections"))?;
+            .map_err(|_| std::io::Error::other(NotHandedOut::TooManyStreams))?;
         let provider = self.provider.clone();
         let streams = self.streams.clone();
         let host = host.to_owned();
@@ -358,9 +360,9 @@ impl Bridge {
             let outcome = Arc::new(ConnectionOutcome::default());
             let stream = tokio::select! {
                 biased;
-                () = streams.cancelled() => return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, "proxy route was revoked")),
+                () = streams.cancelled() => return Err(std::io::Error::new(std::io::ErrorKind::ConnectionAborted, NotHandedOut::RouteRevoked)),
                 result = tokio::time::timeout(timeout, provider.dial_observed(&host, port, outcome.clone())) => {
-                    result.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "proxy connection timed out"))?
+                    result.map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, NotHandedOut::TimedOut))?
                         .map_err(std::io::Error::other)?
                 }
             };
@@ -375,7 +377,7 @@ impl Bridge {
     }
     pub fn addr(&self) -> Result<SocketAddr, std::io::Error> {
         if self.revoked.load(Ordering::Acquire) {
-            return Err(std::io::Error::other("proxy route was revoked"));
+            return Err(std::io::Error::other(NotHandedOut::RouteRevoked));
         }
         Ok(self.addr)
     }
@@ -391,7 +393,7 @@ impl Bridge {
         let mut outcomes = self.outcomes.lock().expect("bridge outcomes");
         outcomes.retain(|_, value| value.strong_count() > 0);
         if outcomes.len() >= 1024 {
-            return Err(std::io::Error::other("too many bridge connections"));
+            return Err(std::io::Error::other(NotHandedOut::TooManyBridged));
         }
         outcomes.insert(local_addr, Arc::downgrade(&outcome));
         Ok(outcome)

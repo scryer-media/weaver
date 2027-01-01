@@ -1103,7 +1103,7 @@ test("a provider's figures are all on the screen, with nothing to read across to
       rangeEnd: today,
       consumers: [
         {
-          kind: "server",
+          kind: "SERVER",
           id: "1",
           removedHost: "news.fixture.invalid",
           today: totals,

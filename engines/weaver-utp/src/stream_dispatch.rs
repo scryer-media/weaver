@@ -275,7 +275,7 @@ struct VirtualSocket<T, Env> {
     // How the stream ended, for the line logged when it is dropped: a
     // stream still open when its socket shuts down has neither.
     closed: bool,
-    close_error: Option<String>,
+    close_error: Option<crate::Error>,
     // What this stream sent, logged when it is dropped.
     totals: SendTotals,
 
@@ -533,7 +533,7 @@ macro_rules! send_data {
                         None
                     }
                     Err(source) if crate::is_message_size_error(&source) => Some(source),
-                    Err(source) => return Err(Error::Send(source)),
+                    Err(source) => return Err(Error::Send(source.into())),
                 }
             };
 
@@ -559,7 +559,7 @@ macro_rules! send_data {
                 $self.segment_sizes.on_send_too_large(payload_size);
                 if $segment_iter_item.send_count() == 0 {
                     $self.this_poll.refused_unsent = Some($segment_iter_item.seq_nr());
-                    return Err(Error::Send(source));
+                    return Err(Error::Send(source.into()));
                 }
             }
 
@@ -1426,7 +1426,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 self.segment_sizes.on_send_too_large(payload_size);
                 Ok(())
             }
-            Some(crate::ingress::SendFault::Failed(source)) => Err(Error::Send(source)),
+            Some(crate::ingress::SendFault::Failed(source)) => Err(Error::Send(source.into())),
         }
     }
 
@@ -1507,7 +1507,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 &self.this_poll.tmp_buf[..len],
                 self.remote,
             )
-            .map_err(Error::Send)?;
+            .map_err(|source| Error::Send(source.into()))?;
 
         let sent = !self.this_poll.transport_pending;
 
@@ -1901,10 +1901,10 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             trace!("just_before_death: no error");
         }
         self.closed = true;
-        self.close_error = error.map(|e| e.to_string());
+        self.close_error = error.cloned();
 
         if let Some(e) = error {
-            self.user_rx.enqueue_error(format!("{e:#}"));
+            self.user_rx.enqueue_error(e.clone());
         }
 
         // This will close the reader.
@@ -2984,7 +2984,7 @@ impl<T, E> Drop for VirtualSocket<T, E> {
             tail_probes = totals.tail_probes,
             timer_expiries = totals.timer_expiries,
             open = !self.closed,
-            error = self.close_error.as_deref().map(tracing::field::display),
+            error = self.close_error.as_ref().map(tracing::field::display),
             "stream closed"
         );
         self.socket.stats.live_virtual_sockets.decrement(1);

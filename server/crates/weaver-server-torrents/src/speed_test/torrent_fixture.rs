@@ -29,10 +29,33 @@ pub const PIECE_LEN: u32 = 16 * 1024;
 // Three pieces, the last one short.
 pub const CONTENT_LEN: usize = 2 * PIECE_LEN as usize + 7000;
 
+// The event an announce names.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AnnounceEvent {
+    Started,
+    Stopped,
+    Completed,
+    Paused,
+    // One no tracker knows.
+    Unknown,
+}
+
+impl AnnounceEvent {
+    fn of(word: &str) -> Self {
+        match word {
+            "started" => Self::Started,
+            "stopped" => Self::Stopped,
+            "completed" => Self::Completed,
+            "paused" => Self::Paused,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 // One announce the tracker was sent.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Announce {
-    pub event: Option<String>,
+    pub event: Option<AnnounceEvent>,
     pub port: u16,
 }
 
@@ -332,13 +355,15 @@ async fn announce(query: &str, shared: &Shared) -> Vec<u8> {
             .map(|(_, value)| value.to_owned())
     };
     let announce = Announce {
-        event: field("event").filter(|event| !event.is_empty()),
+        event: field("event")
+            .filter(|event| !event.is_empty())
+            .map(|event| AnnounceEvent::of(&event)),
         port: field("port")
             .and_then(|port| port.parse().ok())
             .unwrap_or(0),
     };
     let answer = shared.answer.lock().unwrap().clone();
-    if answer.connect_in && announce.event.as_deref() == Some("started") {
+    if answer.connect_in && announce.event == Some(AnnounceEvent::Started) {
         let info_hash = *shared.info_hash.lock().unwrap();
         let _ = trade_handshakes(shared.direct.as_ref(), announce.port, info_hash).await;
     }

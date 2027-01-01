@@ -4,12 +4,14 @@
 import type { Translate } from "@/lib/context/translate-context";
 import {
   codedSentence,
+  refusalCodeOf,
   refusalMessage,
   type FailedRequest,
 } from "../../lib/refusal.ts";
 import { toBase64 } from "../../lib/utils.ts";
 import type { Interests } from "./first-run-steps.ts";
 import { formatRate } from "./format.ts";
+import type { Weekday } from "./schedule-options.ts";
 import {
   pairProblemKey,
   type PairSide,
@@ -158,7 +160,7 @@ export interface ImportScript {
 
 export interface ImportSchedule {
   /** None is every day. */
-  days: string[];
+  days: Weekday[];
   time: string;
   enabled: boolean;
   action: ImportScheduleAction;
@@ -942,8 +944,11 @@ export const importRefusalText = (
 /** Why the daemon refused the file: for one it cannot read, what is wrong and at which line. */
 export function configRefusal(t: Translate, error: FailedRequest): string {
   const sentence = refusalMessage(t, error);
-  const { code, reason, line } = error.graphQLErrors[0]?.extensions ?? {};
-  if (code !== "CLIENT_CONFIG_INVALID" || typeof reason !== "string") {
+  const { reason, line } = error.graphQLErrors[0]?.extensions ?? {};
+  if (
+    refusalCodeOf(error) !== "CLIENT_CONFIG_INVALID" ||
+    typeof reason !== "string"
+  ) {
     return sentence;
   }
   const said = codedSentence(

@@ -204,8 +204,9 @@ fn disabled_servers_go_before_lower_priority_ones_and_leave_no_rows() {
     let routes: BTreeSet<String> = db
         .list_proxy_routes()
         .unwrap()
+        .routes
         .into_iter()
-        .map(|(consumer, _)| consumer)
+        .map(|(consumer, _)| consumer.key())
         .collect();
     assert_eq!(
         routes,

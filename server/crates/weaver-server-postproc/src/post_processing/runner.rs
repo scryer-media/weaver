@@ -262,7 +262,8 @@ pub struct RunIdentity {
     pub run_id: String,
     pub instance_id: String,
     pub instance_name: String,
-    pub trigger: String,
+    // What started it; nothing, for a run that is no instance's.
+    pub trigger: Option<super::instances::InstanceTrigger>,
     // Where the script can call weaver back, and the token that lets it for
     // as long as this run lasts.
     pub api_url: Option<String>,
@@ -296,7 +297,7 @@ impl RunIdentity {
             run_id: hex::encode(entropy),
             instance_id: instance.id.clone(),
             instance_name: instance.name.clone(),
-            trigger: instance.trigger.to_string(),
+            trigger: Some(instance.trigger),
             api_url: None,
             token: None,
             output: OutputInjector::default(),
@@ -1349,6 +1350,9 @@ fn insert_weaver_env(
     facts: &CompatibilityFacts,
     options: &[ResolvedOption],
 ) -> Result<(), RunnerError> {
+    let trigger = identity
+        .trigger
+        .map_or_else(String::new, |trigger| trigger.to_string());
     for (name, value) in [
         ("WEAVER_RUN_ID", Some(identity.run_id.as_str())),
         ("WEAVER_INSTANCE_ID", Some(identity.instance_id.as_str())),
@@ -1356,7 +1360,7 @@ fn insert_weaver_env(
             "WEAVER_INSTANCE_NAME",
             Some(identity.instance_name.as_str()),
         ),
-        ("WEAVER_TRIGGER", Some(identity.trigger.as_str())),
+        ("WEAVER_TRIGGER", Some(trigger.as_str())),
         ("WEAVER_API_URL", identity.api_url.as_deref()),
         ("WEAVER_RUN_TOKEN", identity.token.as_deref()),
     ] {
@@ -1627,7 +1631,7 @@ fn append_source_url_secrets(secrets: &mut Vec<Vec<u8>>, source_url: &str) {
     let Ok(url) = url::Url::parse(source_url) else {
         return;
     };
-    if !matches!(url.scheme(), "http" | "https") {
+    if !weaver_server_base::UrlScheme::of(url.scheme()).is_http() {
         return;
     }
     let mut components = Vec::new();

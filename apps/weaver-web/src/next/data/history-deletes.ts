@@ -33,7 +33,7 @@ export interface DeleteLock {
 }
 
 export interface RowDeleteOperation {
-  state: string;
+  state: "QUEUED" | "RUNNING" | "FAILED";
   locked: boolean;
   /** A row's operation may be an archive, which is no delete. */
   action: "DELETE" | "ARCHIVE";

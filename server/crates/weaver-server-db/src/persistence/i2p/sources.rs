@@ -220,7 +220,8 @@ impl Source {
                 let url = Url::parse(raw).map_err(|_| refused())?;
                 let (_, suffix) = raw.split_once("://").ok_or_else(refused)?;
                 let authority = suffix.split('/').next().ok_or_else(refused)?;
-                if url.scheme() != "https"
+                if weaver_server_base::UrlScheme::of(url.scheme())
+                    != weaver_server_base::UrlScheme::Https
                     || !url.has_host()
                     || url.port() == Some(0)
                     || authority.is_empty()

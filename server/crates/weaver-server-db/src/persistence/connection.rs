@@ -4,7 +4,7 @@
 use super::StateError;
 use super::database_target::DatabaseTarget;
 use super::executor::DatabaseRuntimeWorker;
-use super::sql_runtime::{StoreDatastore, db_err};
+use super::sql_runtime::{SqlEngine, StoreDatastore, db_err};
 use super::sql_services::{DatabaseServices, MigrationRunner};
 use crate::persistence::store_fault::StoreFault;
 use std::path::Path;
@@ -131,8 +131,8 @@ impl Database {
     }
 
     // Stable, non-sensitive name of the configured persistence engine.
-    pub fn engine_name(&self) -> &'static str {
-        self.datastore().engine().as_str()
+    pub fn engine(&self) -> SqlEngine {
+        self.datastore().engine()
     }
 
     // Highest migration version this database's ledger held when this handle

@@ -5,6 +5,7 @@ mod announce;
 mod assets;
 mod auth;
 mod backup;
+mod desktop_proof;
 mod diagnostics;
 mod facade_shared;
 mod graphql;
@@ -108,6 +109,9 @@ pub struct ServerRuntime {
     // The in-memory service log the schema serves, which the MCP log search
     // reads with each line's number.
     pub log_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer,
+    // What this server proves itself to the desktop app with, when the app
+    // started it.
+    pub(crate) desktop_secret: Option<crate::desktop_proof::ProofSecret>,
 }
 
 impl ServerRuntime {

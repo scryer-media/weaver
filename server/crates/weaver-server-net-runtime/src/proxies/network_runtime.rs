@@ -87,15 +87,18 @@ const DNS_SERVER_DIAL_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Clone)]
 pub struct Configuration {
-    pub consumers: std::collections::HashSet<String>,
+    pub consumers: HashSet<Consumer>,
     pub consumer_labels: Vec<(Consumer, String, u16)>,
     pub egresses: HashMap<u32, EgressInterface>,
     pub profiles: HashMap<u32, ProxyProfile>,
     pub pools: HashMap<u32, ProxyPool>,
-    pub policies: HashMap<String, RoutingPolicy>,
-    pub warnings: HashMap<(String, usize), LegWarnings>,
+    pub policies: HashMap<Consumer, RoutingPolicy>,
+    // The saved routes no consumer owns. Nothing dials one, but its paths
+    // still count where every saved route's do.
+    pub ownerless: Vec<RoutingPolicy>,
+    pub warnings: HashMap<(Consumer, usize), LegWarnings>,
     // Preserve unrelated DNS and egress warnings when the socket allowance changes.
-    before_budget: HashMap<(String, usize), Option<LegWarnings>>,
+    before_budget: HashMap<(Consumer, usize), Option<LegWarnings>>,
     webrtc_ports: bool,
     // How the routes share each WireGuard session's bytes.
     pub socket_ledger: HashMap<SessionPath, TunnelSockets>,
@@ -104,16 +107,20 @@ pub struct Configuration {
 }
 impl Configuration {
     fn load(db: &NetDb) -> Result<Self, ReloadError> {
+        let saved = db.list_proxy_routes()?;
+        if !saved.ownerless.is_empty() {
+            tracing::warn!(
+                routes = saved.ownerless.len(),
+                "saved routes name no known consumer; none of them is dialled"
+            );
+        }
         let mut configuration = Self {
             warnings: HashMap::new(),
             before_budget: HashMap::new(),
             webrtc_ports: false,
             socket_ledger: HashMap::new(),
             consumer_labels: ProxyRuntime::consumer_labels(db)?,
-            consumers: ProxyRuntime::load_consumers(db)?
-                .into_iter()
-                .map(Consumer::key)
-                .collect(),
+            consumers: ProxyRuntime::load_consumers(db)?,
             egresses: db
                 .list_egress_interfaces()?
                 .into_iter()
@@ -129,7 +136,8 @@ impl Configuration {
                 .into_iter()
                 .map(|p| (p.id, p))
                 .collect(),
-            policies: db.list_proxy_routes()?.into_iter().collect(),
+            policies: saved.routes.into_iter().collect(),
+            ownerless: saved.ownerless,
             dns: Arc::new(db.load_dns()?),
         };
         configuration.route_browsing(browsing::wanted(db)?);
@@ -168,13 +176,13 @@ impl Configuration {
             for (position, leg) in policy.legs.iter().enumerate() {
                 if !configuration.egresses.contains_key(&leg.egress_id) {
                     missing.push((
-                        (consumer.clone(), position),
+                        (*consumer, position),
                         LegWarning::RestoredEgressMissing(leg.egress_id),
                     ));
                 }
                 if let Some(reason) = &dns {
                     missing.push((
-                        (consumer.clone(), position),
+                        (*consumer, position),
                         LegWarning::DnsUnusable(reason.clone()),
                     ));
                 }
@@ -185,6 +193,10 @@ impl Configuration {
         }
         configuration.warn_over_budget();
         Ok(configuration)
+    }
+    // Every saved route, those no consumer owns after the rest.
+    fn saved_policies(&self) -> impl Iterator<Item = &RoutingPolicy> {
+        self.policies.values().chain(&self.ownerless)
     }
     // Profile `id`, refused as a route's save refuses it unless a route may
     // name by it.
@@ -197,9 +209,9 @@ impl Configuration {
         Ok(profile)
     }
     // The DNS profile `consumer`'s route names.
-    fn dns_profile_of(&self, consumer: &str) -> u32 {
+    fn dns_profile_of(&self, consumer: Consumer) -> u32 {
         self.policies
-            .get(consumer)
+            .get(&consumer)
             .map_or(super::SYSTEM_DNS_PROFILE_ID, RoutingPolicy::dns_profile)
     }
     // The DNS profile a torrent leg on egress `egress_id` and `path` names
@@ -208,19 +220,15 @@ impl Configuration {
     fn torrent_leg_profile(&self, egress_id: u32, path: &LegPath) -> u32 {
         self.policies
             .iter()
-            .filter_map(|(key, policy)| match Consumer::from_key(key) {
-                Some(consumer @ Consumer::Torrent(_)) => Some((key, policy, consumer)),
-                _ => None,
-            })
-            .filter(|(_, policy, consumer)| {
+            .filter(|(consumer, _)| matches!(consumer, Consumer::Torrent(_)))
+            .filter(|(consumer, policy)| {
                 consumer
                     .exits(&policy.route())
                     .legs
                     .iter()
                     .any(|leg| leg.egress_id == egress_id && leg.path == *path)
             })
-            .map(|(key, policy, _)| (key, policy))
-            .min_by(|(a, _), (b, _)| a.cmp(b))
+            .min_by_key(|(consumer, _)| consumer.key())
             .map_or(super::SYSTEM_DNS_PROFILE_ID, |(_, policy)| {
                 policy.dns_profile()
             })
@@ -240,12 +248,12 @@ impl Configuration {
             &self.pools,
             self.policies
                 .iter()
-                .filter(|(key, _)| self.consumers.contains(*key))
+                .filter(|(consumer, _)| self.consumers.contains(consumer))
                 .map(|(_, policy)| policy.route()),
         );
     }
     // Add `warning` to the leg's, after any it already carries.
-    fn warn(&mut self, slot: (String, usize), warning: LegWarning) {
+    fn warn(&mut self, slot: (Consumer, usize), warning: LegWarning) {
         match self.warnings.entry(slot) {
             Entry::Occupied(mut held) => held.get_mut().add(warning),
             Entry::Vacant(none) => {
@@ -253,23 +261,24 @@ impl Configuration {
             }
         }
     }
-    // The WireGuard sessions under each leg of a ladder.
-    fn leg_sessions(&self) -> Vec<((String, usize), SessionPath)> {
+    // The WireGuard sessions under each leg of a ladder, in order within it.
+    fn leg_sessions(&self) -> Vec<((Consumer, usize), SessionPath)> {
         let mut sessions = Vec::new();
-        for (key, policy) in &self.policies {
+        for (consumer, policy) in &self.policies {
             for (position, leg) in policy.route().legs.iter().enumerate() {
                 let LegPath::Ladder { rungs, .. } = &leg.path else {
                     continue;
                 };
-                for rung in rungs {
-                    for path in rung_carriers(rung, &self.profiles, &self.pools) {
-                        sessions.push(((key.clone(), position), (leg.egress_id, path)));
-                    }
-                }
+                let mut paths: Vec<SessionPath> = rungs
+                    .iter()
+                    .flat_map(|rung| rung_carriers(rung, &self.profiles, &self.pools))
+                    .map(|path| (leg.egress_id, path))
+                    .collect();
+                paths.sort();
+                paths.dedup();
+                sessions.extend(paths.into_iter().map(|path| ((*consumer, position), path)));
             }
         }
-        sessions.sort();
-        sessions.dedup();
         sessions
     }
     // A leg over a tunnel its usenet servers ask more of than it holds, as
@@ -296,7 +305,7 @@ impl Configuration {
         }
         for (slot, warning) in over {
             self.before_budget
-                .entry(slot.clone())
+                .entry(slot)
                 .or_insert_with(|| self.warnings.get(&slot).cloned());
             self.warn(slot, warning);
         }
@@ -324,7 +333,7 @@ impl Configuration {
         let routes: Vec<_> = self
             .policies
             .iter()
-            .filter_map(|(key, policy)| Consumer::from_key(key).map(|c| (c, policy.route())))
+            .map(|(consumer, policy)| (*consumer, policy.route()))
             .filter(|(consumer, _)| match consumer {
                 Consumer::Post(id) => posts(*id),
                 _ => true,
@@ -354,10 +363,10 @@ impl Configuration {
     // `torrents::sessions::leg_key` and `member_key` key them.
     fn torrent_routes(&self) -> HashMap<SessionPath, Vec<TorrentRouteKey>> {
         let mut routes: HashMap<SessionPath, Vec<TorrentRouteKey>> = HashMap::new();
-        for (key, policy) in &self.policies {
-            let Some(consumer @ Consumer::Torrent(_)) = Consumer::from_key(key) else {
+        for (consumer, policy) in &self.policies {
+            if !matches!(consumer, Consumer::Torrent(_)) {
                 continue;
-            };
+            }
             // A session runs on each exit of the route.
             for leg in &consumer.exits(&policy.route()).legs {
                 let LegPath::Ladder { rungs, .. } = &leg.path else {
@@ -416,7 +425,7 @@ impl Configuration {
     // The slot of the saved leg that live leg `position` of `consumer`'s
     // route runs: its own, but a torrent route's every exit runs its one
     // saved leg.
-    fn saved_slot(consumer: Consumer, position: usize) -> (String, usize) {
+    fn saved_slot(consumer: Consumer, position: usize) -> (Consumer, usize) {
         let position = match consumer {
             Consumer::Torrent(_) => 0,
             Consumer::Server(_)
@@ -429,7 +438,7 @@ impl Configuration {
             | Consumer::Share(_)
             | Consumer::ShareDiscovery => position,
         };
-        (consumer.key(), position)
+        (consumer, position)
     }
     // The warnings of the saved leg live leg `position` of `consumer`'s
     // route runs.
@@ -599,19 +608,24 @@ impl PoolKey {
 }
 pub(super) type RunningPools = Arc<Mutex<HashMap<PoolKey, Arc<PoolStage>>>>;
 
-// The owner of the slot a proxy's hop looks its own address up with: this
-// and the proxy's id. The slot holds the names of the DNS profile the proxy
-// selects, never a route's.
-const PROXY_NAME_OWNER: &str = "proxy-name:";
-// A shared generation can outlive the first proxy that opened it.
-const I2P_NAME_OWNER: &str = "i2p-bootstrap";
-
-pub fn proxy_name_owner(proxy: u32) -> String {
-    format!("{PROXY_NAME_OWNER}{proxy}")
+// Who dials with a slot of names.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub enum NamesOwner {
+    // A route's own legs, and a torrent route's own lookups.
+    Route(Consumer),
+    // A torrent leg, by its path.
+    TorrentLeg(LegPath),
+    // A proxy's hop, which looks its own address up. The slot holds the names
+    // of the DNS profile the proxy selects, never a route's.
+    Proxy(u32),
+    // The built-in I2P router. A shared generation can outlive the first
+    // proxy that opened it.
+    I2pBootstrap,
+    // A route test's paths.
+    RouteTest,
+    // A test of a DNS server.
+    DnsServerTest,
 }
-
-// The owner of the slot a torrent leg dials with: this and the leg's path.
-const TORRENT_LEG_OWNER: &str = "torrent-leg:";
 
 // The names of one DNS profile on one egress, and the setting they answer
 // for. They hold that setting's answers and DNSSEC state.
@@ -635,7 +649,7 @@ pub struct RouteNames {
     // shared by every torrent route on it, whatever its profile, and is
     // owned by its path: it names as the first of those routes by key does.
     // Each torrent route's own lookups name by a slot the route owns.
-    pub slots: HashMap<(String, u32), Arc<NamesSlot>>,
+    pub slots: HashMap<(NamesOwner, u32), Arc<NamesSlot>>,
 }
 pub(super) type SharedRouteNames = Arc<Mutex<RouteNames>>;
 
@@ -668,14 +682,11 @@ impl RouteNames {
         }
     }
     // The owner of the slot `consumer`'s leg on `path` dials with.
-    fn owner(consumer: Consumer, path: &LegPath) -> String {
+    fn owner(consumer: Consumer, path: &LegPath) -> NamesOwner {
         if consumer.shares_legs() {
-            format!(
-                "{TORRENT_LEG_OWNER}{}",
-                weaver_json::to_string(path).unwrap_or_default()
-            )
+            NamesOwner::TorrentLeg(path.clone())
         } else {
-            consumer.key()
+            NamesOwner::Route(consumer)
         }
     }
     // Puts in every slot still held the names `config` gives it, and lets go
@@ -692,25 +703,20 @@ impl RouteNames {
             let Some(egress) = config.egresses.get(&egress) else {
                 continue;
             };
-            let profile = if let Some(path) = owner.strip_prefix(TORRENT_LEG_OWNER) {
-                match weaver_json::from_str(path) {
-                    Ok(path) => config.torrent_leg_profile(egress.id, &path),
-                    Err(_) => continue,
-                }
-            } else if owner == I2P_NAME_OWNER {
-                let Some(profile) = bootstrap_dns else {
-                    continue;
-                };
-                profile
-            } else if let Some(id) = owner.strip_prefix(PROXY_NAME_OWNER) {
+            let profile = match owner {
+                NamesOwner::Route(consumer) => config.dns_profile_of(consumer),
+                NamesOwner::TorrentLeg(path) => config.torrent_leg_profile(egress.id, &path),
                 // A proxy that is gone leaves its slot as it is: nothing
                 // builds a hop on it again.
-                match id.parse().ok().and_then(|id| config.profiles.get(&id)) {
+                NamesOwner::Proxy(id) => match config.profiles.get(&id) {
                     Some(proxy) => proxy.dns_profile_id,
                     None => continue,
-                }
-            } else {
-                config.dns_profile_of(&owner)
+                },
+                NamesOwner::I2pBootstrap => match bootstrap_dns {
+                    Some(profile) => profile,
+                    None => continue,
+                },
+                NamesOwner::RouteTest | NamesOwner::DnsServerTest => super::SYSTEM_DNS_PROFILE_ID,
             };
             used.insert((profile, egress.id));
             slot.set(self.names(config, profile, egress));
@@ -836,7 +842,7 @@ pub struct NetworkRuntime {
     // Shared with the torrent legs that hold a pool member, which look a
     // member up again in whichever pool on their egress still has it.
     pub pools: RunningPools,
-    routes: Mutex<HashMap<String, Arc<LiveNetworkRoute>>>,
+    routes: Mutex<HashMap<Consumer, Arc<LiveNetworkRoute>>>,
     interfaces: Arc<InterfaceMonitor>,
     compiling: bool,
     pool_updates: Mutex<StagedPoolMembers>,
@@ -1050,7 +1056,7 @@ impl NetworkRuntime {
         let config = self.configuration.read().expect("network configuration");
         let route = config
             .policies
-            .get(&consumer.key())
+            .get(&consumer)
             .cloned()
             .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
             .route();
@@ -1058,7 +1064,7 @@ impl NetworkRuntime {
             .routes
             .lock()
             .expect("network routes")
-            .get(&consumer.key())
+            .get(&consumer)
             .map(|live| live.cap.load(std::sync::atomic::Ordering::Acquire));
         (route, cap)
     }
@@ -1110,7 +1116,7 @@ impl NetworkRuntime {
             Some(id) => Some(config.profiles.get(&id)?),
             None => None,
         };
-        let profile = config.dns.profile(config.dns_profile_of(&consumer.key()))?;
+        let profile = config.dns.profile(config.dns_profile_of(consumer))?;
         profile.resolved_by(
             exit.map(|proxy| proxy.kind),
             exit.is_some_and(|proxy| !proxy.dns_servers.is_empty()),
@@ -1121,7 +1127,7 @@ impl NetworkRuntime {
         self.configuration
             .read()
             .expect("network configuration")
-            .dns_profile_of(&consumer.key())
+            .dns_profile_of(consumer)
     }
     /// Egress `id` alone, with no proxy above it: what a direct leg of
     /// `consumer`'s route dials out of with its own sockets, looking names up
@@ -1152,7 +1158,7 @@ impl NetworkRuntime {
             if consumer.shares_legs() {
                 config.torrent_leg_profile(egress_id, path)
             } else {
-                config.dns_profile_of(&consumer.key())
+                config.dns_profile_of(consumer)
             }
         });
         self.names_slot(
@@ -1167,16 +1173,16 @@ impl NetworkRuntime {
     /// DNS profile there, and a save puts the new ones in it.
     pub fn torrent_names(&self, scope: TorrentScope, egress_id: u32) -> Arc<NamesSlot> {
         let config = self.configuration.read().expect("network configuration");
-        let consumer = Consumer::Torrent(scope).key();
-        let profile = config.dns_profile_of(&consumer);
-        self.names_slot(&config, consumer, profile, egress_id)
+        let consumer = Consumer::Torrent(scope);
+        let profile = config.dns_profile_of(consumer);
+        self.names_slot(&config, NamesOwner::Route(consumer), profile, egress_id)
     }
     // The slot `owner`'s dials on egress `egress_id` use, holding the names
     // of DNS profile `profile` there.
     fn names_slot(
         &self,
         config: &Configuration,
-        owner: String,
+        owner: NamesOwner,
         profile: u32,
         egress_id: u32,
     ) -> Arc<NamesSlot> {
@@ -1226,7 +1232,7 @@ impl NetworkRuntime {
                     *cap,
                     config
                         .policies
-                        .get(&consumer.key())
+                        .get(consumer)
                         .cloned()
                         .unwrap_or_else(|| RoutingPolicy::unsaved(*consumer)),
                 )
@@ -1249,13 +1255,12 @@ impl NetworkRuntime {
         let routes = self.routes.lock().expect("network routes");
         let mut legs = Vec::new();
         for (consumer, _, _) in &config.consumer_labels {
-            let key = consumer.key();
-            if routes.contains_key(&key) {
+            if routes.contains_key(consumer) {
                 continue;
             }
             let definition = config
                 .policies
-                .get(&key)
+                .get(consumer)
                 .cloned()
                 .unwrap_or_else(|| RoutingPolicy::unsaved(*consumer))
                 .route();
@@ -1494,9 +1499,9 @@ impl NetworkRuntime {
         let names = self.names_slot(
             config,
             if profile.i2p_mode == I2pMode::BuiltIn {
-                I2P_NAME_OWNER.to_owned()
+                NamesOwner::I2pBootstrap
             } else {
-                proxy_name_owner(id)
+                NamesOwner::Proxy(id)
             },
             profile.dns_profile_id,
             bottom.id(),
@@ -1953,12 +1958,12 @@ impl NetworkRuntime {
     ) -> Result<Arc<LiveNetworkRoute>, RouteError> {
         let config = self.configuration.read().expect("network configuration");
         let mut routes = self.routes.lock().expect("network routes");
-        if !config.consumers.contains(&consumer.key()) {
+        if !config.consumers.contains(&consumer) {
             return Err(RouteError::ConsumerGone);
         }
         let saved = config
             .policies
-            .get(&consumer.key())
+            .get(&consumer)
             .cloned()
             .unwrap_or_else(|| RoutingPolicy::unsaved(consumer))
             .route();
@@ -1966,7 +1971,7 @@ impl NetworkRuntime {
         consumer.validate_route(&saved)?;
         // A torrent route runs a leg of its own for each of its exits.
         let definition = consumer.exits(&saved);
-        if let Some(route) = routes.get(&consumer.key()) {
+        if let Some(route) = routes.get(&consumer) {
             route.weighted.reweight(definition, cap)?;
             route.cap.store(cap, std::sync::atomic::Ordering::Release);
             return Ok(route.clone());
@@ -2014,7 +2019,7 @@ impl NetworkRuntime {
             cap: std::sync::atomic::AtomicU16::new(cap),
             timeout,
         });
-        routes.insert(consumer.key(), route.clone());
+        routes.insert(consumer, route.clone());
         Ok(route)
     }
     pub fn nntp_dialer(
@@ -2053,7 +2058,7 @@ impl NetworkRuntime {
             .read()
             .expect("network configuration")
             .policies
-            .contains_key(&Consumer::Post(id).key());
+            .contains_key(&Consumer::Post(id));
         if !saved {
             return Ok(None);
         }
@@ -2129,7 +2134,7 @@ impl NetworkRuntime {
             .consumer_labels
             .iter()
             .filter(|(consumer, ..)| matches!(consumer, Consumer::Server(_) | Consumer::Post(_)))
-            .filter_map(|(consumer, ..)| config.policies.get(&consumer.key()))
+            .filter_map(|(consumer, ..)| config.policies.get(consumer))
             .any(|policy| {
                 policy.route().legs.iter().any(|leg| match &leg.path {
                     LegPath::Direct => false,
@@ -2217,11 +2222,11 @@ impl NetworkRuntime {
         for route in routes {
             let saved = next
                 .policies
-                .get(&route.consumer.key())
+                .get(&route.consumer)
                 .cloned()
                 .unwrap_or_else(|| RoutingPolicy::unsaved(route.consumer))
                 .route();
-            if !next.consumers.contains(&route.consumer.key())
+            if !next.consumers.contains(&route.consumer)
                 || route.consumer.validate_route(&saved).is_err()
             {
                 removed.push(route);
@@ -2358,7 +2363,7 @@ impl NetworkRuntime {
             self.routes
                 .lock()
                 .expect("network routes")
-                .remove(&route.consumer.key());
+                .remove(&route.consumer);
         }
         for stage in retired {
             if !held.iter().any(|kept| Arc::ptr_eq(kept, &stage)) {

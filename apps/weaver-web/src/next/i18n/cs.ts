@@ -84,6 +84,14 @@ export const nextCs: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} selhání za sebou",
   "next.attention.quotaReached": "Kvóta poskytovatele je vyčerpána",
   "next.attention.scheduleHold": "Stahování zadržuje plán",
+  "next.attention.hold.initial_replay":
+    "Stahování je pozastaveno, dokud se nepoužijí plány",
+  "next.attention.hold.state_unavailable":
+    "Stahování pozastaveno: plány se nepodařilo načíst",
+  "next.attention.hold.action_failed":
+    "Stahování pozastaveno: akce plánu selhala",
+  "next.attention.hold.evaluation_failed":
+    "Stahování pozastaveno: plány se nepodařilo vyhodnotit",
   "next.attention.waitingForWifi": "Čeká se na Wi-Fi",
   "next.attention.resumes": "pokračuje {{time}}",
   "next.provider.state.healthy": "v pořádku",
@@ -252,6 +260,7 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Přetáhněte sem soubory NZB, nebo klikněte a vyberte",
   "next.addNzb.unsupportedFile": "Nepodporovaná přípona souboru.",
+  "next.addNzb.tooManyWaiting": "Na přidání už čeká příliš mnoho souborů.",
   "next.addNzb.status.queued": "ve frontě",
   "next.addNzb.status.staging": "připravuje se",
   "next.addNzb.status.staged": "připraveno",
@@ -458,6 +467,10 @@ export const nextCs: LocaleDictionary = {
   "next.download.reason.too_large": "Vyžaduje příliš mnoho paměti",
   "next.download.reason.over_machine":
     "Vyžaduje více paměti, než má tento počítač",
+  "next.download.reason.unfound": "Chybí svazek",
+  "next.download.reason.scattered": "Svazky v různých složkách",
+  "next.download.reason.packed": "Doručeno jako archiv",
+  "next.download.reason.too_many": "Obsahuje příliš mnoho souborů",
   "next.completed.outcome": "Výsledek",
   "next.completed.done": "Hotovo",
   "next.completed.freeOn": "{{size}} volno na {{volume}}",
@@ -1014,6 +1027,32 @@ export const nextCs: LocaleDictionary = {
   "next.watchFolder.problems": "Problémy",
   "next.watchFolder.scanning": "Prohledávání…",
   "next.watchFolder.scanNow": "Prohledat hned",
+  "next.watchFolder.reason.unknown_category": "Podsložka není kategorie",
+  "next.watchFolder.reason.marked": "Označeno dřívější kontrolou",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Čeká se na první svazek archivu",
+  "next.watchFolder.reason.unsupported": "Nepodporovaný soubor",
+  "next.watchFolder.reason.not_utf8": "Název souboru není platné UTF-8",
+  "next.watchFolder.reason.not_stable": "Stále se zapisuje",
+  "next.watchFolder.reason.claim_failed": "Nepodařilo se vyhradit ke čtení",
+  "next.watchFolder.reason.intake_failed": "Čtení se neočekávaně zastavilo",
+  "next.watchFolder.reason.not_readable": "Nepodařilo se přečíst",
+  "next.watchFolder.reason.no_nzbs": "Neobsahuje žádné NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Obsahuje příliš mnoho NZB",
+  "next.watchFolder.reason.too_large": "Překračuje limit velikosti",
+  "next.watchFolder.reason.damaged": "Poškozený archiv",
+  "next.watchFolder.reason.unsafe_path": "Nebezpečná cesta v archivu",
+  "next.watchFolder.reason.all_refused": "Všechna NZB byla odmítnuta",
+  "next.watchFolder.reason.entry_refused": "Nepřidáno do fronty",
+  "next.watchFolder.reason.all_put_off": "Zatím se nepodařilo nic přidat",
+  "next.watchFolder.reason.put_off_too_long": "Odkládáno příliš dlouho",
+  "next.watchFolder.reason.restore_failed":
+    "Nepodařilo se vrátit původní název",
+  "next.watchFolder.reason.mark_failed": "Nepodařilo se označit jako hotové",
+  "next.watchFolder.reason.folder_not_readable":
+    "Položku složky se nepodařilo přečíst",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Pozůstatek dřívějšího běhu se nepodařilo obnovit",
   "next.proxies.needsPrivateKey": "WireGuard potřebuje soukromý klíč.",
   "next.proxies.malformedPrivateKey":
     "Soukromý klíč nevypadá jako klíč WireGuard: 32 bajtů v base64, přesně jak je vypíše wg genkey.",
@@ -2234,6 +2273,11 @@ export const nextCs: LocaleDictionary = {
   "next.networking.state.unmeasured": "Neměřeno",
   "next.networking.state.disabled": "Vypnuto",
   "next.networking.state.unreached": "Nedosaženo",
+  "next.networking.state.opening": "Otevírá se",
+  "next.networking.state.holdoff": "Pozdrženo",
+  "next.networking.state.hold": "Pozastaveno",
+  "next.networking.state.leader": "Vedoucí",
+  "next.networking.state.healthy": "V pořádku",
   "next.networking.binding.system": "Směrování systému",
   "next.networking.binding.interface": "Síťové rozhraní",
   "next.networking.binding.sourceAddress": "Zdrojová adresa",

@@ -699,12 +699,12 @@ mod tests {
         .await;
     }
 
-    // 0207: a feed that had failed keeps its text, and has no cause.
+    // 0207: a feed that had failed keeps its text.
     #[tokio::test]
     async fn postgres_0207_a_failed_feed_keeps_its_text_when_configured() {
         use crate::persistence::sql_runtime::StoreDatastore;
         use crate::schema_migrations::rss_feed_faults_v207::{
-            A_FAILED_FEED, the_feed_keeps_its_text_and_has_no_cause,
+            A_FAILED_FEED, the_feed_keeps_its_text,
         };
 
         in_scoped_schema(|pool| async move {
@@ -712,7 +712,7 @@ mod tests {
                 sqlx::raw_sql(A_FAILED_FEED).execute(&pool).await.unwrap();
             })
             .await;
-            the_feed_keeps_its_text_and_has_no_cause(&StoreDatastore::Postgres { pool }).await;
+            the_feed_keeps_its_text(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
     }
@@ -780,6 +780,25 @@ mod tests {
         .await;
     }
 
+    // 0214: a failed poll stored without its cause takes the code of one not
+    // known.
+    #[tokio::test]
+    async fn postgres_0214_a_failure_without_a_cause_takes_one_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rss_feed_fault_backfill_v214::{
+            FEEDS, only_a_failure_without_a_cause_takes_one,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 213, |pool| async move {
+                sqlx::raw_sql(FEEDS).execute(&pool).await.unwrap();
+            })
+            .await;
+            only_a_failure_without_a_cause_takes_one(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0212: the icon of a site shown is held as last saved, and the oldest goes
     // first.
     #[tokio::test]
@@ -805,6 +824,30 @@ mod tests {
             an_own_site_takes_its_icon_with_it(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
+    }
+
+    // 0213: a failed upgrade run stored without its cause takes the one its
+    // text says.
+    #[tokio::test]
+    async fn postgres_0213_a_failed_upgrade_takes_its_cause_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::upgrade_run_failure_v213::{
+            RUNS, held, the_run_has_the_cause,
+        };
+
+        for (status, error, cause) in RUNS {
+            in_scoped_schema(|pool| async move {
+                upgrade_from(&pool, 212, |pool| async move {
+                    sqlx::raw_sql(AssertSqlSafe(held(status, error)))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                the_run_has_the_cause(&StoreDatastore::Postgres { pool }, cause).await;
+            })
+            .await;
+        }
     }
 
     // 0200: a tracker rule's client is one a torrent may go as.

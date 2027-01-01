@@ -9,6 +9,7 @@ import {
   isOneShot,
   speedKey,
   speedProblem,
+  type ScheduleActionKey,
   type ScheduleOptionsForm,
   type ScheduleTargets,
   type SpeedEntry,
@@ -43,7 +44,7 @@ export function useScheduleTargets() {
 
 interface ScheduleOptionFields {
   t: Translate;
-  action: string;
+  action: ScheduleActionKey;
   value: ScheduleOptionsForm;
   onChange: (value: ScheduleOptionsForm) => void;
 }
@@ -56,7 +57,7 @@ export function scheduleTimingFields({
   onChange,
 }: ScheduleOptionFields): FieldSpec[] {
   // A speed rule takes the one time of day.
-  if (action === "speed_limit") return [];
+  if (action === "SPEED_LIMIT") return [];
   const set = (patch: Partial<ScheduleOptionsForm>) =>
     onChange({ ...value, ...patch });
   const hourly = isOneShot(action) && value.everyHourAtMinute !== null;
@@ -132,7 +133,7 @@ export function scheduleActionFields({
 }): FieldSpec[] {
   const set = (patch: Partial<ScheduleOptionsForm>) =>
     onChange({ ...value, ...patch });
-  if (action === "set_server_active") {
+  if (action === "SET_SERVER_ACTIVE") {
     return [
       {
         id: "serverId",
@@ -163,7 +164,7 @@ export function scheduleActionFields({
       },
     ];
   }
-  if (action === "set_quota_metering") {
+  if (action === "SET_QUOTA_METERING") {
     return [
       {
         id: "quotaMeteringEnabled",
@@ -200,7 +201,7 @@ export function scheduleActionFields({
       },
     ];
   }
-  if (action === "bandwidth_split") {
+  if (action === "BANDWIDTH_SPLIT") {
     const rows: FieldSpec[] = [
       {
         id: "splitLift",
@@ -229,7 +230,7 @@ export function scheduleActionFields({
     }
     return rows;
   }
-  if (action === "prune_history") {
+  if (action === "PRUNE_HISTORY") {
     return (
       ["pruneFailed", "pruneCompleted", "pruneCancelled"] as const
     ).flatMap((key) => {

@@ -405,11 +405,15 @@ mod sys {
         set_to(socket, family, 0)
     }
 
+    #[derive(Debug, thiserror::Error)]
+    #[error("a socket handle wider than a pointer")]
+    struct HandleTooWide;
+
     // The socket's handle, which is pointer sized: a `SOCKET` is a `UINT_PTR`.
     fn handle(socket: &impl super::AsSocket) -> io::Result<SOCKET> {
         usize::try_from(socket.as_raw_socket())
             .map(SOCKET)
-            .map_err(|_| io::Error::other("a socket handle wider than a pointer"))
+            .map_err(|_| io::Error::other(HandleTooWide))
     }
 
     fn set_to(socket: &impl super::AsSocket, family: Family, value: i32) -> io::Result<()> {

@@ -3,7 +3,13 @@
 
 import type { Translate } from "./context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID } from "./dns.ts";
-import { codedSentence, refusalKey, type FailedRequest } from "./refusal.ts";
+import {
+  codedSentence,
+  refusalCode,
+  refusalCodeOf,
+  refusalKey,
+  type FailedRequest,
+} from "./refusal.ts";
 import {
   I2P_BOUNDS,
   type I2pMode,
@@ -88,12 +94,9 @@ export function compatibleDns(
   );
 }
 
-/** What the daemon answers when the built-in router is first enabled with no route and DNS confirmed. */
-const I2P_UNCONFIRMED = "I2P_ROUTE_AND_DNS_UNCONFIRMED";
-
 /** Whether a proxy was refused because its route and DNS are still to be confirmed. */
 export function needsI2pFirstEnable(error: FailedRequest): boolean {
-  return error.graphQLErrors[0]?.extensions?.code === I2P_UNCONFIRMED;
+  return refusalCodeOf(error) === "I2P_ROUTE_AND_DNS_UNCONFIRMED";
 }
 
 /** The route and DNS profile confirmed when the built-in router is first enabled. */
@@ -442,8 +445,10 @@ const I2P_SCRIPTS_NOT_CHOSEN = "I2P_SITE_SCRIPTS_NOT_CHOSEN";
 
 /** Whether a site was not opened because its scripts are still to be chosen. */
 export function needsI2pScriptsChoice(error: FailedRequest): boolean {
-  const { code, reason } = error.graphQLErrors[0]?.extensions ?? {};
-  return code === "CONFLICT" && reason === I2P_SCRIPTS_NOT_CHOSEN;
+  return (
+    refusalCodeOf(error) === "CONFLICT" &&
+    error.graphQLErrors[0]?.extensions?.reason === I2P_SCRIPTS_NOT_CHOSEN
+  );
 }
 
 /** What the browser proxy's port is doing. */
@@ -843,7 +848,7 @@ export type I2pHeldFailure =
   | "OTHER";
 
 export function i2pHeldFailure(error: FailedRequest): I2pHeldFailure {
-  switch (error.graphQLErrors[0]?.extensions?.code) {
+  switch (refusalCodeOf(error)) {
     case "NOT_FOUND":
       return "GONE";
     default:
@@ -988,10 +993,11 @@ export function i2pChangeFailure(
 ): string {
   const refusal = error?.graphQLErrors[0];
   const { code, reason } = refusal?.extensions ?? {};
+  const known = refusalCode(code);
   const key =
-    code === "CONFLICT"
+    known === "CONFLICT"
       ? keyFor(i2pConflictKey, reason)
-      : code === "INVALID_INPUT"
+      : known === "INVALID_INPUT"
         ? (keyFor(i2pRouteKey, reason) ??
           keyFor(i2pListFaultKey, reason) ??
           keyFor(i2pBrowsingRefusalKey, reason))

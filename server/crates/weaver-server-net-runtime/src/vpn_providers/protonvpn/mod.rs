@@ -11,8 +11,9 @@ mod modulus;
 mod srp;
 
 use super::{
-    ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest, ProviderResponse,
-    ProviderServer, ServerFilterKind, SessionBlob, SignInKind, SignInOutcome, SignInRequest,
+    BuiltinProvider, ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest,
+    ProviderResponse, ProviderServer, ServerFilterKind, SessionBlob, SessionFormat, SignInKind,
+    SignInOutcome, SignInRequest, VerificationKind, VerificationMethod, VerificationMethodId,
     VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded, country_name,
     finish_list, parse_off_runtime,
 };
@@ -26,7 +27,7 @@ use std::time::{Duration, Instant};
 const DNS: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1))];
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "protonvpn",
+    id: BuiltinProvider::ProtonVpn,
     name: "Proton VPN",
     sign_in: SignInKind::EmailPassword,
     filters: &[
@@ -48,7 +49,6 @@ pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     },
 };
 
-const SESSION_FORMAT: &str = "protonvpn-session-v1";
 // Answers to the sign-in steps are small.
 const AUTH_BODY_LIMIT: u64 = 256 * 1024;
 const LOGICALS_BODY_LIMIT: u64 = 64 * 1024 * 1024;
@@ -86,14 +86,14 @@ struct Session {
 impl Session {
     fn blob(&self) -> SessionBlob {
         SessionBlob {
-            format: SESSION_FORMAT.to_owned(),
+            format: SessionFormat::ProtonVpnV1,
             data: serde_json::to_value(self).expect("a session serializes"),
         }
     }
     fn from_blob(blob: &SessionBlob) -> Option<Self> {
-        (blob.format == SESSION_FORMAT)
-            .then(|| serde_json::from_value(blob.data.clone()).ok())
-            .flatten()
+        match blob.format {
+            SessionFormat::ProtonVpnV1 => serde_json::from_value(blob.data.clone()).ok(),
+        }
     }
 }
 
@@ -116,6 +116,15 @@ struct Verification {
     url: String,
 }
 
+// What the check Proton names asks for. The one place its words are read.
+fn verification_kind(method: &VerificationMethodId) -> VerificationKind {
+    match method.as_str() {
+        "captcha" => VerificationKind::Captcha,
+        "email" => VerificationKind::Email,
+        _ => VerificationKind::Other,
+    }
+}
+
 fn error_body(response: &ProviderResponse) -> ErrorBody {
     weaver_json::from_slice(&response.body).unwrap_or_default()
 }
@@ -131,7 +140,17 @@ fn verification(response: &ProviderResponse) -> Option<SignInOutcome> {
         SignInOutcome::VerificationRequired {
             url: details.url,
             token: details.token,
-            methods: details.methods,
+            methods: details
+                .methods
+                .into_iter()
+                .map(|word| {
+                    let id = VerificationMethodId::new(word);
+                    VerificationMethod {
+                        kind: verification_kind(&id),
+                        id,
+                    }
+                })
+                .collect(),
         },
     )
 }
@@ -210,7 +229,10 @@ impl ProtonVpn {
         let mut headers = identity::headers(version);
         if let Some(answer) = verification {
             headers.push(("x-pm-human-verification-token", answer.token.clone()));
-            headers.push(("x-pm-human-verification-token-type", answer.kind.clone()));
+            headers.push((
+                "x-pm-human-verification-token-type",
+                answer.method.as_str().to_owned(),
+            ));
         }
         ProviderRequest {
             label: "Proton VPN",

@@ -17,7 +17,47 @@ export type StatusToken =
   | "completed"
   | "failed";
 
-const STATUS_TO_TOKEN: Record<string, StatusToken> = {
+/** Every state a queue or history item can be in, as the server names it. */
+export const QUEUE_ITEM_STATES = [
+  "AWAITING_QUEUE_SCRIPTS",
+  "QUEUED",
+  "DOWNLOADING",
+  "FETCHING_REPAIR_DATA",
+  "FINALIZING_DOWNLOAD",
+  "CHECKING",
+  "VERIFYING",
+  "REPAIRING",
+  "EXTRACTING",
+  "FINALIZING",
+  "POST_PROCESSING",
+  "COMPLETED",
+  "FAILED",
+  "PAUSED",
+  "FETCHING_METADATA",
+  "CHECKING_FILES",
+  "SEEDING",
+  "STALLED",
+] as const;
+
+export type QueueItemState = (typeof QUEUE_ITEM_STATES)[number];
+
+/**
+ * What a screen labels a job with: an item state, a stage told apart from one
+ * (`PROPAGATING`, `MOVING`, `SENDING`), or a status only a timeline or a
+ * finished row carries.
+ */
+export type JobStatus =
+  | QueueItemState
+  | "PROPAGATING"
+  | "QUEUED_REPAIR"
+  | "QUEUED_EXTRACT"
+  | "MOVING"
+  | "SENDING"
+  | "COMPLETE"
+  | "CANCELLED"
+  | "INTERRUPTED";
+
+const STATUS_TO_TOKEN: Record<JobStatus, StatusToken> = {
   QUEUED: "queued",
   PROPAGATING: "queued",
   QUEUED_REPAIR: "queued",
@@ -47,7 +87,7 @@ const STATUS_TO_TOKEN: Record<string, StatusToken> = {
 };
 
 /** i18n keys for status labels (see `lib/i18n/locales`). */
-const STATUS_TO_I18N_KEY: Record<string, string> = {
+const STATUS_TO_I18N_KEY: Record<JobStatus, string> = {
   QUEUED: "status.queued",
   PROPAGATING: "status.propagating",
   QUEUED_REPAIR: "status.queued",
@@ -78,7 +118,7 @@ const STATUS_TO_I18N_KEY: Record<string, string> = {
 
 // A stalled torrent is downloading with nothing arriving, so it is not active;
 // a seeding one is complete and still uploading, so it is.
-const ACTIVE_STATUSES = new Set([
+const ACTIVE_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
   "DOWNLOADING",
   "FETCHING_METADATA",
   "CHECKING_FILES",
@@ -96,7 +136,7 @@ const ACTIVE_STATUSES = new Set([
   "FINALIZING",
 ]);
 
-const INDETERMINATE_STATUSES = new Set([
+const INDETERMINATE_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
   "AWAITING_QUEUE_SCRIPTS",
   "CHECKING",
   "CHECKING_FILES",
@@ -108,20 +148,17 @@ const INDETERMINATE_STATUSES = new Set([
   "QUEUED_EXTRACT",
 ]);
 
-function normalizeStatus(status: string | null | undefined): string {
-  return (status ?? "").toUpperCase();
+// A newer server can name a status this page does not know: it reads as queued.
+export function statusToken(status: JobStatus | null | undefined): StatusToken {
+  return (status && STATUS_TO_TOKEN[status]) || "queued";
 }
 
-export function statusToken(status: string | null | undefined): StatusToken {
-  return STATUS_TO_TOKEN[normalizeStatus(status)] ?? "queued";
+export function statusI18nKey(status: JobStatus | null | undefined): string {
+  return (status && STATUS_TO_I18N_KEY[status]) || "status.queued";
 }
 
-export function statusI18nKey(status: string | null | undefined): string {
-  return STATUS_TO_I18N_KEY[normalizeStatus(status)] ?? "status.queued";
-}
-
-export function isActiveStatus(status: string | null | undefined): boolean {
-  return ACTIVE_STATUSES.has(normalizeStatus(status));
+export function isActiveStatus(status: JobStatus | null | undefined): boolean {
+  return status != null && ACTIVE_STATUSES.has(status);
 }
 
 /**
@@ -135,14 +172,13 @@ export type ProgressKind =
   "determinate" | "indeterminate" | "empty" | "complete";
 
 export function progressDisplayKind(
-  status: string | null | undefined,
+  status: JobStatus | null | undefined,
   progressFraction: number,
 ): ProgressKind {
-  const value = normalizeStatus(status);
-  if (value === "COMPLETE" || value === "COMPLETED" || value === "SEEDING")
+  if (status === "COMPLETE" || status === "COMPLETED" || status === "SEEDING")
     return "complete";
-  if (value === "QUEUED" || value === "PROPAGATING") return "empty";
-  if (INDETERMINATE_STATUSES.has(value) && progressFraction <= 0)
+  if (status === "QUEUED" || status === "PROPAGATING") return "empty";
+  if (status && INDETERMINATE_STATUSES.has(status) && progressFraction <= 0)
     return "indeterminate";
   return "determinate";
 }

@@ -30,6 +30,7 @@ import {
   toggleServer,
   tunnelInputFromConfig,
   type VpnAccount,
+  type VpnVerificationOption,
   type VpnFlagFilter,
   type VpnPickerFilter,
   type VpnProvider,
@@ -360,8 +361,8 @@ export function LinkAccountDialog({
   const [verification, setVerification] = useState<{
     url: string;
     token: string;
-    kind: string;
-    methods: string[];
+    method: string;
+    options: VpnVerificationOption[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -417,8 +418,8 @@ export function LinkAccountDialog({
     setVerification({
       url: result.verificationUrl ?? "",
       token: result.verificationToken ?? "",
-      kind: result.verificationMethods[0] ?? "",
-      methods: result.verificationMethods,
+      method: result.verificationOptions[0]?.method ?? "",
+      options: result.verificationOptions,
     });
     setError(t("next.vpn.verificationNeeded"));
   };
@@ -442,7 +443,7 @@ export function LinkAccountDialog({
           password,
           totp: totp.trim() || null,
           verificationToken: verification?.token || null,
-          verificationKind: verification ? verification.kind || null : null,
+          verificationKind: verification?.method || null,
         }
       : null;
     setBusy(true);
@@ -652,14 +653,14 @@ export function LinkAccountDialog({
                 label: t("next.vpn.verificationKind"),
                 control: {
                   kind: "select" as const,
-                  value: verification.kind,
-                  options: verification.methods.map((method) => ({
+                  value: verification.method,
+                  options: verification.options.map(({ method }) => ({
                     value: method,
                     label: method,
                   })),
                   onChange: (next: string) =>
                     setVerification((current) =>
-                      current ? { ...current, kind: next } : current,
+                      current ? { ...current, method: next } : current,
                     ),
                 },
               },

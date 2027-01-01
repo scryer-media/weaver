@@ -3,7 +3,7 @@
 
 // Two facts about a job that a support reader needs and nothing else keeps.
 //
-// A direct-store demotion and a job's article gaps are both logged as they
+// An archive given up on and a job's article gaps are both logged as they
 // happen, and both are gone once the log rotates: the per-article events
 // that describe gaps are deliberately never recorded as job events, because
 // a job can raise thousands of them. This is the bounded summary that stands
@@ -17,6 +17,10 @@
 // message-id; a position is a file's index in the NZB and a segment number.
 
 use serde::{Deserialize, Serialize};
+use weaver_server_base::jobs::give_up_reason::GiveUpReason;
+
+use super::model::ActiveStatus;
+use super::stored_word::{ClosedWord, StoredWord};
 
 // How many gap positions the summary keeps: the first ones booked.
 pub const MAX_GAP_SAMPLE: usize = 16;
@@ -26,7 +30,7 @@ pub const MAX_GAP_SAMPLE: usize = 16;
 pub const MAX_GAP_SERVERS: usize = 32;
 
 // The longest identifier a stored record may carry. Every identifier written
-// is a short static label; anything longer was not written by this code.
+// is a short static label; anything longer was not written by Weaver.
 const MAX_IDENTIFIER_LEN: usize = 48;
 
 // Why a gap became terminal.
@@ -38,15 +42,16 @@ pub enum GapKind {
     Failed,
 }
 
-// The first direct-store demotion a job took, and how many sets followed.
+// The first of a job's archives that was given up on, and how many followed.
+// A row may hold a reason of the engine before the graph, which is kept as
+// the word it is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DemotionFact {
-    // The demotion reason's stable label, such as `par2_damaged`.
     #[serde(rename = "r")]
-    pub reason: String,
-    // The job's status when it happened, such as `downloading`.
+    pub reason: StoredWord<GiveUpReason>,
+    // The job's status when it happened.
     #[serde(rename = "s")]
-    pub stage: String,
+    pub stage: StoredWord<ActiveStatus>,
     // When it happened, in seconds since the Unix epoch.
     #[serde(rename = "t")]
     pub at_epoch_secs: u64,
@@ -125,13 +130,13 @@ impl JobSupportFacts {
 
     // Record a set's demotion. The first one is kept, since it is the one
     // that explains the job; later ones only add to the count.
-    pub fn note_demotion(&mut self, reason: &str, stage: &str, at_epoch_secs: u64) {
+    pub fn note_demotion(&mut self, reason: GiveUpReason, stage: ActiveStatus, at_epoch_secs: u64) {
         match &mut self.demotion {
             Some(existing) => existing.sets = existing.sets.saturating_add(1),
             None => {
                 self.demotion = Some(DemotionFact {
-                    reason: identifier(reason),
-                    stage: identifier(stage),
+                    reason: reason.into(),
+                    stage: stage.into(),
                     at_epoch_secs,
                     sets: 1,
                 });
@@ -204,8 +209,8 @@ impl JobSupportFacts {
     pub fn from_storage_json(raw: &str) -> Self {
         let mut facts: Self = weaver_json::from_str(raw).unwrap_or_default();
         if let Some(demotion) = &mut facts.demotion {
-            demotion.reason = identifier(&demotion.reason);
-            demotion.stage = identifier(&demotion.stage);
+            label(&mut demotion.reason);
+            label(&mut demotion.stage);
         }
         facts.gaps.servers.truncate(MAX_GAP_SERVERS);
         facts.gaps.sample.truncate(MAX_GAP_SAMPLE);
@@ -219,19 +224,20 @@ impl JobSupportFacts {
     }
 }
 
-// Keep a label only when it is made of what a label is made of. Anything
-// else reads as `unknown`, so a row edited by hand cannot carry text into a
-// report.
-fn identifier(raw: &str) -> String {
+// Keep a word this version does not know only when it is made of what a
+// label is made of. Anything else reads as `unknown`, so a row edited by hand
+// cannot carry text into a report.
+fn label<T: ClosedWord>(stored: &mut StoredWord<T>) {
+    let StoredWord::Unknown(raw) = stored else {
+        return;
+    };
     let is_label = !raw.is_empty()
         && raw.len() <= MAX_IDENTIFIER_LEN
         && raw
             .bytes()
             .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
-    if is_label {
-        raw.to_string()
-    } else {
-        "unknown".to_string()
+    if !is_label {
+        *raw = "unknown".to_string();
     }
 }
 
@@ -241,8 +247,15 @@ mod tests {
 
     #[test]
     fn the_facts_are_stored_as_the_text_they_were_before() {
-        let mut facts = JobSupportFacts::default();
-        facts.note_demotion("par2 \"damaged\"\n", "d\u{e9}livr\u{e9}", 100);
+        let mut facts = JobSupportFacts {
+            demotion: Some(DemotionFact {
+                reason: StoredWord::Unknown("par2 \"damaged\"\n".into()),
+                stage: StoredWord::Unknown("d\u{e9}livr\u{e9}".into()),
+                at_epoch_secs: 100,
+                sets: 1,
+            }),
+            ..JobSupportFacts::default()
+        };
         for segment in 1..=40 {
             facts.note_gap(GapKind::Missing, GapPosition(2, segment));
         }
@@ -252,13 +265,13 @@ mod tests {
     #[test]
     fn the_first_demotion_is_kept_and_later_ones_are_counted() {
         let mut facts = JobSupportFacts::default();
-        facts.note_demotion("par2_damaged", "downloading", 100);
-        facts.note_demotion("holds_budget", "repairing", 200);
+        facts.note_demotion(GiveUpReason::Encrypted, ActiveStatus::Downloading, 100);
+        facts.note_demotion(GiveUpReason::HoldsBreached, ActiveStatus::Repairing, 200);
         assert_eq!(
             facts.demotion,
             Some(DemotionFact {
-                reason: "par2_damaged".into(),
-                stage: "downloading".into(),
+                reason: GiveUpReason::Encrypted.into(),
+                stage: ActiveStatus::Downloading.into(),
                 at_epoch_secs: 100,
                 sets: 2,
             })
@@ -304,23 +317,43 @@ mod tests {
     fn storage_round_trips_in_the_compact_shape() {
         let mut facts = JobSupportFacts::default();
         assert!(facts.to_storage_json().is_none());
-        facts.note_demotion("member_checksum_mismatch", "downloading", 1_790_000_000);
+        facts.note_demotion(
+            GiveUpReason::Unrepairable,
+            ActiveStatus::Downloading,
+            1_790_000_000,
+        );
         facts.note_gap(GapKind::Missing, GapPosition(3, 17));
         facts.note_gap_servers([4]);
         let stored = facts.to_storage_json().unwrap();
         assert_eq!(
             stored,
-            r#"{"d":{"r":"member_checksum_mismatch","s":"downloading","t":1790000000,"n":1},"g":{"m":1,"f":0,"s":[[4,1]],"i":[[3,17]]}}"#
+            r#"{"d":{"r":"unrepairable","s":"downloading","t":1790000000,"n":1},"g":{"m":1,"f":0,"s":[[4,1]],"i":[[3,17]]}}"#
         );
         let read = JobSupportFacts::from_storage_json(&stored);
         assert_eq!(read.demotion, facts.demotion);
         assert_eq!(read.gaps, facts.gaps);
     }
 
+    // What the engine before the graph wrote reads as it was written, and is
+    // written back so.
+    #[test]
+    fn a_reason_of_the_removed_engine_still_reads() {
+        for word in ["par2_damaged", "member_checksum_mismatch", "holds_budget"] {
+            let raw = format!(
+                r#"{{"d":{{"r":"{word}","s":"downloading","t":5,"n":2}},"g":{{"m":0,"f":0}}}}"#
+            );
+            let read = JobSupportFacts::from_storage_json(&raw);
+            let demotion = read.demotion.as_ref().unwrap();
+            assert_eq!(demotion.reason, StoredWord::Unknown(word.into()));
+            assert_eq!(demotion.stage.known(), Some(ActiveStatus::Downloading));
+            assert!(read.to_storage_json().unwrap().contains(word));
+        }
+    }
+
     #[test]
     fn a_restarted_download_rebooks_gaps_instead_of_doubling_them() {
         let mut before = JobSupportFacts::default();
-        before.note_demotion("par2_damaged", "downloading", 1);
+        before.note_demotion(GiveUpReason::Unrepairable, ActiveStatus::Downloading, 1);
         before.note_gap(GapKind::Missing, GapPosition(0, 1));
         before.note_gap(GapKind::Missing, GapPosition(0, 2));
         let mut restored = JobSupportFacts::from_storage(before.to_storage_json().as_deref());
@@ -340,8 +373,8 @@ mod tests {
         );
         let read = JobSupportFacts::from_storage_json(&raw);
         let demotion = read.demotion.unwrap();
-        assert_eq!(demotion.reason, "unknown");
-        assert_eq!(demotion.stage, "unknown");
+        assert_eq!(demotion.reason.as_str(), "unknown");
+        assert_eq!(demotion.stage.as_str(), "unknown");
         assert_eq!(demotion.sets, 1);
         assert_eq!(read.gaps.sample.len(), MAX_GAP_SAMPLE);
         assert_eq!(

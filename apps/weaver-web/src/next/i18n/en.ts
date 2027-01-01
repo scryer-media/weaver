@@ -90,6 +90,14 @@ export const nextEn: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} consecutive failures",
   "next.attention.quotaReached": "Provider quota reached",
   "next.attention.scheduleHold": "Downloads are held by a schedule",
+  "next.attention.hold.initial_replay":
+    "Downloads are held until the schedules have been applied",
+  "next.attention.hold.state_unavailable":
+    "Downloads are held: the schedules could not be read",
+  "next.attention.hold.action_failed":
+    "Downloads are held: a schedule action failed",
+  "next.attention.hold.evaluation_failed":
+    "Downloads are held: the schedules could not be evaluated",
   "next.attention.waitingForWifi": "Waiting for Wi-Fi",
   "next.attention.resumes": "resumes {{time}}",
   "next.provider.state.healthy": "healthy",
@@ -250,6 +258,8 @@ export const nextEn: LocaleDictionary = {
   "next.addNzb.dropZone": "Drop NZB or torrent files here, or click to choose",
   "next.addNzb.dropZoneNzb": "Drop NZB files here, or click to choose",
   "next.addNzb.unsupportedFile": "Unsupported file extension.",
+  "next.addNzb.tooManyWaiting":
+    "Too many files are already waiting to be added.",
   "next.addNzb.status.queued": "queued",
   "next.addNzb.status.staging": "staging",
   "next.addNzb.status.staged": "staged",
@@ -443,6 +453,10 @@ export const nextEn: LocaleDictionary = {
   "next.download.reason.too_large": "Needs too much memory",
   "next.download.reason.over_machine":
     "Needs more memory than this machine has",
+  "next.download.reason.unfound": "Volume missing",
+  "next.download.reason.scattered": "Volumes in different folders",
+  "next.download.reason.packed": "Delivered as an archive",
+  "next.download.reason.too_many": "Contains too many files",
   "next.completed.outcome": "Outcome",
   "next.completed.done": "Done",
   "next.completed.freeOn": "{{size}} free on {{volume}}",
@@ -985,6 +999,31 @@ export const nextEn: LocaleDictionary = {
   "next.watchFolder.problems": "Problems",
   "next.watchFolder.scanning": "Scanning…",
   "next.watchFolder.scanNow": "Scan now",
+  "next.watchFolder.reason.unknown_category": "Subfolder is not a category",
+  "next.watchFolder.reason.marked": "Marked by an earlier scan",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Waiting for the first archive volume",
+  "next.watchFolder.reason.unsupported": "Unsupported file",
+  "next.watchFolder.reason.not_utf8": "File name is not valid UTF-8",
+  "next.watchFolder.reason.not_stable": "Still being written",
+  "next.watchFolder.reason.claim_failed": "Could not be claimed for reading",
+  "next.watchFolder.reason.intake_failed": "Reading stopped unexpectedly",
+  "next.watchFolder.reason.not_readable": "Could not be read",
+  "next.watchFolder.reason.no_nzbs": "No NZB inside",
+  "next.watchFolder.reason.too_many_nzbs": "Too many NZBs inside",
+  "next.watchFolder.reason.too_large": "Over the size limit",
+  "next.watchFolder.reason.damaged": "Damaged archive",
+  "next.watchFolder.reason.unsafe_path": "Unsafe path inside the archive",
+  "next.watchFolder.reason.all_refused": "Every NZB was refused",
+  "next.watchFolder.reason.entry_refused": "Not added to the queue",
+  "next.watchFolder.reason.all_put_off": "Nothing could be added yet",
+  "next.watchFolder.reason.put_off_too_long": "Put off for too long",
+  "next.watchFolder.reason.restore_failed": "Could not be given its name back",
+  "next.watchFolder.reason.mark_failed": "Could not be marked as done",
+  "next.watchFolder.reason.folder_not_readable":
+    "Folder entry could not be read",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Leftover of an earlier run could not be recovered",
   "next.proxies.needsPrivateKey": "WireGuard needs a private key.",
   "next.proxies.malformedPrivateKey":
     "The private key does not look like a WireGuard key: 32 bytes of base64, exactly as wg genkey prints them.",
@@ -2178,6 +2217,11 @@ export const nextEn: LocaleDictionary = {
   "next.networking.state.unmeasured": "Unmeasured",
   "next.networking.state.disabled": "Disabled",
   "next.networking.state.unreached": "Unreached",
+  "next.networking.state.opening": "Opening",
+  "next.networking.state.holdoff": "Held off",
+  "next.networking.state.hold": "On hold",
+  "next.networking.state.leader": "Leader",
+  "next.networking.state.healthy": "Healthy",
   "next.networking.binding.system": "System routing",
   "next.networking.binding.interface": "Network interface",
   "next.networking.binding.sourceAddress": "Source address",

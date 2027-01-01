@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import { statusToken, type StatusToken } from "@/lib/status-tokens";
+import {
+  statusToken,
+  type StatusToken,
+  type JobStatus,
+} from "@/lib/status-tokens";
 
 /**
  * The design's colour vocabulary, resolved in JS.
@@ -72,7 +76,7 @@ const STATUS_COLORS: Record<StatusToken, string> = {
 };
 
 /** Colour for a backend job state, via the shared status-token mapping. */
-export function statusColor(status: string): string {
+export function statusColor(status: JobStatus): string {
   return STATUS_COLORS[statusToken(status)];
 }
 

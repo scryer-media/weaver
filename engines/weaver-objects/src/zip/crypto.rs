@@ -567,14 +567,16 @@ impl super::Zip {
             return;
         };
         let mut again = Vec::new();
-        let mut locked = false;
-        // Only an entry with a cipher has keys to open; every other one was
-        // passed over, so the pass looks at those alone, in the same order.
-        map.file_sealed();
+        // Only an entry something moved for since it was last looked at can
+        // be found otherwise than it was.
+        let to_open = map.take_to_open();
         #[cfg(test)]
-        super::looked::opened(map.sealed.len());
-        for &index in &map.sealed {
-            let entry = &mut map.entries[index];
+        super::looked::opened(to_open.len());
+        for index in to_open {
+            map.locked.remove(&index);
+            let Some(entry) = map.entries.get_mut(index) else {
+                continue;
+            };
             let (Some(cipher), Some(data), Some(member)) =
                 (&mut entry.cipher, entry.data, entry.member)
             else {
@@ -606,7 +608,7 @@ impl super::Zip {
                     // posted as plaintext. The engine reads it through them
                     // before opening the repaired header, after a restore too.
                     if !cipher.unlock(&self.candidates, Provenance::Fresh) {
-                        locked = true;
+                        map.locked.insert(index);
                         continue;
                     }
                     self.map = Some(map);
@@ -618,7 +620,7 @@ impl super::Zip {
             }
             let was_open = cipher.open.is_some();
             if !cipher.unlock(&self.candidates, Provenance::Fresh) {
-                locked |= cipher.header.is_some();
+                map.locked.insert(index);
                 continue;
             }
             let announced = cipher.announce;
@@ -657,6 +659,7 @@ impl super::Zip {
                 out.push(Emit::MemberClosed(MemberId(member.0)));
             }
         }
+        let locked = !map.locked.is_empty();
         self.map = Some(map);
         for range in again {
             let mut pieces = Vec::new();
@@ -684,6 +687,7 @@ impl super::Zip {
             return;
         };
         let index = map.members[member.0 as usize];
+        map.to_open.insert(index);
         let entry = &mut map.entries[index];
         let (Some(data), Some(cipher)) = (entry.data, &mut entry.cipher) else {
             return;

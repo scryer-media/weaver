@@ -84,6 +84,53 @@ fn sfv_text_delivered_out_of_order_is_read_whole() {
     assert_eq!(entries(&job.object.text).len(), 2);
 }
 
+fn give(sfv: &mut Sfv, offset: usize, bytes: &[u8]) {
+    sfv.deliver(
+        Delivery {
+            volume: VolumeIndex(0),
+            offset: offset as u64,
+            bytes: &Bytes::copy_from_slice(bytes).into(),
+            provenance: weaver_graph::Provenance::Fresh,
+        },
+        &mut |_, _| false,
+        &mut Vec::new(),
+    );
+}
+
+// Pieces behind a gap that overlap are held once for each offset, however
+// many of them come, and the text is what came last at each.
+#[test]
+fn overlapping_pieces_behind_a_gap_are_held_once() {
+    let text = sfv_text(&[("one.bin", 1), ("two.bin", 2), ("three.bin", 3)]);
+    let mut sfv = Sfv::new(OWN);
+    for offset in 1..text.len() {
+        give(&mut sfv, offset, &vec![b'x'; text.len() - offset]);
+        give(&mut sfv, offset, &text[offset..]);
+    }
+    assert_eq!(sfv.held.held().0, text.len() - 1);
+    give(&mut sfv, 0, &text[..1]);
+    assert!(sfv.text == text);
+    assert_eq!(sfv.held.held(), (0, 0));
+    assert_eq!(sfv.listing().len(), 3);
+}
+
+// The text is parsed when its entries are read, not as each piece of it
+// comes, and again once it changed.
+#[test]
+fn a_listing_in_many_pieces_is_parsed_only_when_it_is_read() {
+    let text = sfv_text(&[("one.bin", 1), ("two.bin", 2)]);
+    let mut sfv = Sfv::new(OWN);
+    for (offset, byte) in text.iter().enumerate() {
+        give(&mut sfv, offset, &[*byte]);
+        assert!(sfv.listed.get().is_none());
+    }
+    assert_eq!(sfv.listing().len(), 2);
+    assert!(sfv.listed.get().is_some());
+    give(&mut sfv, text.len(), b"three.bin 00000003\n");
+    assert!(sfv.listed.get().is_none());
+    assert_eq!(sfv.listing().len(), 3);
+}
+
 // A member as the namespace holds it once nothing more will arrive.
 fn whole(job: &mut Job<Sfv>, name: &str, bytes: &[u8]) -> MemberId {
     let member = job.member(name, bytes);

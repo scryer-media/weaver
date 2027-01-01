@@ -142,6 +142,7 @@ type AnsweredRun = Omit<
 > & {
   status: string;
   kind: string;
+  queueEvent: string | null;
   adapter: string | null;
   unconfinedCause: string | null;
 };
@@ -155,10 +156,10 @@ type AnsweredPage = Omit<ScriptRunPage, "runs" | "statusCounts"> & {
 function readPage(answered: AnsweredPage): ScriptRunPage {
   return {
     ...answered,
-    runs: answered.runs.map(({ status, kind, ...run }) => ({
+    runs: answered.runs.map(({ status, kind, queueEvent, ...run }) => ({
       ...run,
       outcome: readOutcome(status),
-      trigger: readTrigger({ kind, event: run.event }),
+      trigger: readTrigger({ kind, queueEvent, event: run.event }),
       adapter: run.adapter === null ? null : readAdapter(run.adapter),
       unconfinedCause: readUnconfinedCause(run.unconfinedCause),
     })),

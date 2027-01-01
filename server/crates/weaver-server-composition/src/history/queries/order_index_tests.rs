@@ -53,7 +53,7 @@ fn the_retention_read_is_served_by_the_completed_index() {
 #[test]
 fn the_status_retention_read_is_served_by_the_status_index() {
     let db = Database::open_in_memory().unwrap();
-    for status in ["failed", "complete"] {
+    for status in [HistoryStatus::Failed, HistoryStatus::Complete] {
         for after in [None, Some((1_700_000_000, 9))] {
             let (sql, args) = history_status_ids_sql(status, after, 1000);
             let sql = format!("EXPLAIN QUERY PLAN {sql}");
@@ -67,7 +67,7 @@ fn the_status_retention_read_is_served_by_the_status_index() {
                 })
                 .unwrap()
                 .join("; ");
-            println!("status retention plan, {status}, cursor {after:?}: {detail}");
+            println!("status retention plan, {status:?}, cursor {after:?}: {detail}");
             assert!(
                 detail.contains("USING COVERING INDEX idx_job_history_status_completed_job"),
                 "{detail}"

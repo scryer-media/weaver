@@ -23,8 +23,7 @@ use tokio::sync::RwLock;
 use weaver_model::files::FileRole;
 use weaver_nntp::client::{NntpClient, NntpClientConfig};
 use weaver_server_base::runtime::system_profile::{
-    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageClass,
-    SystemProfile,
+    CpuProfile, DiskProfile, FilesystemType, MemoryProfile, SimdSupport, StorageKind, SystemProfile,
 };
 
 macro_rules! segment_spec {
@@ -215,7 +214,7 @@ impl TestHarness {
                 guessed: false,
             },
             disk: DiskProfile {
-                storage_class: StorageClass::Ssd,
+                storage_class: StorageKind::Solid,
                 filesystem: FilesystemType::Apfs,
                 sequential_write_mbps: 1000.0,
                 random_read_iops: 50_000.0,
@@ -674,7 +673,7 @@ fn four_core_machine() -> SystemProfile {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Apfs,
             sequential_write_mbps: 1000.0,
             random_read_iops: 50_000.0,

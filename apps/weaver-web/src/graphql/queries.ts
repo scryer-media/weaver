@@ -13,7 +13,10 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     status: state
     deliveryStage
     waitReason
+    downloadWait
     downloadWaitReason
+    downloadWaitServers
+    downloadWaitDetail
     downloadRetryAtEpochMs
     progressPercent
     totalBytes
@@ -59,7 +62,10 @@ const QUEUE_TABLE_ITEM_FIELDS = `
       file
     }
     waitReason
+    downloadWait
     downloadWaitReason
+    downloadWaitServers
+    downloadWaitDetail
     downloadRetryAtEpochMs
     diskNeedBytes
     diskFreeBytes
@@ -414,6 +420,7 @@ const APPLICATION_UPGRADE_FIELDS = `
     targetTag
     fromVersion
     error
+    failure
     startedAtEpochMs
     completedAtEpochMs
   }
@@ -427,6 +434,7 @@ const APPLICATION_UPGRADE_FIELDS = `
     targetTag
     fromVersion
     error
+    failure
     startedAtEpochMs
     completedAtEpochMs
   }
@@ -461,6 +469,7 @@ export const START_APPLICATION_UPGRADE_MUTATION = gql`
         targetTag
         fromVersion
         error
+        failure
         startedAtEpochMs
         completedAtEpochMs
       }
@@ -2351,7 +2360,8 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
         reason
       }
       routeKey
-      routeConsumer
+      routeConsumerKind
+      routeConsumerId
       sequential
       firstLastPieceFirst
       crossSeedOf
@@ -3056,7 +3066,7 @@ export const ACCESS_POLICY_QUERY = gql`
 `;
 
 export const SET_ACCESS_POLICY_MUTATION = gql`
-  mutation SetAccessPolicy($mode: String!, $trustedNetworks: [String!]) {
+  mutation SetAccessPolicy($mode: AccessMode!, $trustedNetworks: [String!]) {
     setAccessPolicy(mode: $mode, trustedNetworks: $trustedNetworks)
   }
 `;
@@ -3543,14 +3553,17 @@ export const SCAN_WATCH_FOLDER_MUTATION = gql`
       skippedInputs {
         path
         reason
+        detail
       }
       permanentErrors {
         path
         reason
+        detail
       }
       transientErrors {
         path
         reason
+        detail
       }
       markerRenamedSources {
         from
@@ -3815,6 +3828,7 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
     script
     event
     kind
+    queueEvent
     adapter
     startedAtEpochMs
     timeoutSeconds
@@ -4232,6 +4246,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         instanceName
         event
         kind
+        queueEvent
         background
         adapter
         status

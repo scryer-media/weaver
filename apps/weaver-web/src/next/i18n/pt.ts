@@ -84,6 +84,14 @@ export const nextPt: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} falhas consecutivas",
   "next.attention.quotaReached": "Cota do provedor atingida",
   "next.attention.scheduleHold": "Downloads retidos por um agendamento",
+  "next.attention.hold.initial_replay":
+    "As transferências estão retidas até as programações serem aplicadas",
+  "next.attention.hold.state_unavailable":
+    "Transferências retidas: não foi possível ler as programações",
+  "next.attention.hold.action_failed":
+    "Transferências retidas: uma ação programada falhou",
+  "next.attention.hold.evaluation_failed":
+    "Transferências retidas: não foi possível avaliar as programações",
   "next.attention.waitingForWifi": "À espera do Wi-Fi",
   "next.attention.resumes": "retoma às {{time}}",
   "next.provider.state.healthy": "saudável",
@@ -249,6 +257,8 @@ export const nextPt: LocaleDictionary = {
   "next.addNzb.submitOne": "Adicionar download",
   "next.addNzb.submitMany": "Adicionar {{count}} downloads",
   "next.addNzb.unsupportedFile": "Extensão de arquivo não suportada.",
+  "next.addNzb.tooManyWaiting":
+    "Já há arquivos demais esperando para serem adicionados.",
   "next.addNzb.dropZone":
     "Solte arquivos NZB ou torrent aqui ou clique para escolher",
   "next.addNzb.dropZoneNzb": "Solte arquivos NZB aqui ou clique para escolher",
@@ -448,6 +458,10 @@ export const nextPt: LocaleDictionary = {
   "next.download.reason.too_large": "Precisa de memória demais",
   "next.download.reason.over_machine":
     "Precisa de mais memória do que esta máquina tem",
+  "next.download.reason.unfound": "Volume em falta",
+  "next.download.reason.scattered": "Volumes em pastas diferentes",
+  "next.download.reason.packed": "Entregue como arquivo compactado",
+  "next.download.reason.too_many": "Contém arquivos demais",
   "next.completed.outcome": "Resultado",
   "next.completed.done": "Concluído",
   "next.completed.freeOn": "{{size}} livres em {{volume}}",
@@ -1011,6 +1025,35 @@ export const nextPt: LocaleDictionary = {
   "next.watchFolder.problems": "Problemas",
   "next.watchFolder.scanning": "Verificando…",
   "next.watchFolder.scanNow": "Verificar agora",
+  "next.watchFolder.reason.unknown_category": "A subpasta não é uma categoria",
+  "next.watchFolder.reason.marked": "Marcado por uma verificação anterior",
+  "next.watchFolder.reason.awaits_first_volume":
+    "À espera do primeiro volume do arquivo",
+  "next.watchFolder.reason.unsupported": "Ficheiro não suportado",
+  "next.watchFolder.reason.not_utf8": "O nome do ficheiro não é UTF-8 válido",
+  "next.watchFolder.reason.not_stable": "Ainda está a ser escrito",
+  "next.watchFolder.reason.claim_failed":
+    "Não foi possível reservá-lo para leitura",
+  "next.watchFolder.reason.intake_failed": "A leitura parou inesperadamente",
+  "next.watchFolder.reason.not_readable": "Não foi possível ler",
+  "next.watchFolder.reason.no_nzbs": "Nenhum NZB no interior",
+  "next.watchFolder.reason.too_many_nzbs": "Demasiados NZB no interior",
+  "next.watchFolder.reason.too_large": "Acima do limite de tamanho",
+  "next.watchFolder.reason.damaged": "Arquivo danificado",
+  "next.watchFolder.reason.unsafe_path": "Caminho inseguro dentro do arquivo",
+  "next.watchFolder.reason.all_refused": "Todos os NZB foram recusados",
+  "next.watchFolder.reason.entry_refused": "Não adicionado à fila",
+  "next.watchFolder.reason.all_put_off":
+    "Ainda não foi possível adicionar nada",
+  "next.watchFolder.reason.put_off_too_long": "Adiado durante demasiado tempo",
+  "next.watchFolder.reason.restore_failed":
+    "Não foi possível devolver-lhe o nome",
+  "next.watchFolder.reason.mark_failed":
+    "Não foi possível marcá-lo como concluído",
+  "next.watchFolder.reason.folder_not_readable":
+    "Não foi possível ler uma entrada da pasta",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Não foi possível recuperar o resto de uma execução anterior",
   "next.proxies.needsPrivateKey": "O WireGuard precisa de uma chave privada.",
   "next.proxies.malformedPrivateKey":
     "A chave privada não parece uma chave WireGuard: 32 bytes em base64, exatamente como o wg genkey os imprime.",
@@ -2242,6 +2285,11 @@ export const nextPt: LocaleDictionary = {
   "next.networking.state.unmeasured": "Não medido",
   "next.networking.state.disabled": "Desativado",
   "next.networking.state.unreached": "Não alcançado",
+  "next.networking.state.opening": "Abrindo",
+  "next.networking.state.holdoff": "Retido",
+  "next.networking.state.hold": "Em espera",
+  "next.networking.state.leader": "Líder",
+  "next.networking.state.healthy": "Íntegro",
   "next.networking.binding.system": "Roteamento do sistema",
   "next.networking.binding.interface": "Interface de rede",
   "next.networking.binding.sourceAddress": "Endereço de origem",

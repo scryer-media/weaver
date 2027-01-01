@@ -32,7 +32,7 @@ use crate::{
 
 use super::{
     choker::CHOKED_REQUEST_GRACE,
-    peer::{Close, PeerState, Refused, UploadLedger, empty_bitfield, ingest_bitfield},
+    peer::{Close, PeerState, Refused, UploadLedger, ingest_bitfield},
     peers::holepunch::is_local,
 };
 
@@ -531,20 +531,28 @@ impl PeerHandler {
             trace!(index, "allowed fast names no piece of the torrent");
             return Ok(());
         };
-        if self
-            .state
-            .lock_read("on_allowed_fast")
-            .get_chunks()?
-            .is_piece_have(piece)
-        {
-            return Ok(());
+        // Read under the peer's entry, which the piece leaves once we have
+        // it: it is had before and not named, or named before and taken out.
+        let asks = self
+            .live_mut("on_allowed_fast", |live| {
+                let had = self
+                    .state
+                    .lock_read("on_allowed_fast")
+                    .get_chunks()?
+                    .is_piece_have(piece);
+                // Only a piece the peer has, while it chokes us, is one more
+                // to ask it for; the first one opens the peer to requests.
+                let first = live.allowed_fast_from_peer.is_empty();
+                crate::Result::Ok(
+                    !had && live.allowed_fast_from_peer.insert(piece)
+                        && live.choked_by_peer
+                        && (first || live.pieces.has(piece.get_usize())),
+                )
+            })
+            .transpose()?;
+        if asks == Some(true) {
+            self.notify_request_slots_changed();
         }
-        self.live_mut("on_allowed_fast", |live| {
-            if !live.allowed_fast_from_peer.contains(&piece) {
-                live.allowed_fast_from_peer.push(piece);
-            }
-        });
-        self.notify_request_slots_changed();
         Ok(())
     }
 
@@ -625,11 +633,12 @@ impl PeerHandler {
 
     /// Have All and Have None stand for a bitfield of every bit set or none
     /// (libtorrent `peer_connection::incoming_have_all`,
-    /// `incoming_have_none`), and replace any the peer sent before.
-    pub(super) fn on_have_all_or_none(&self, byte: u8) -> anyhow::Result<()> {
-        let total_pieces = self.state.lengths.total_pieces();
-        let len = empty_bitfield(total_pieces).as_raw_slice().len();
-        self.on_bitfield(&vec![byte; len])
+    /// `incoming_have_none`), and replace any the peer sent before. None is
+    /// built: the message is five bytes, whatever the torrent holds.
+    pub(super) fn on_have_all_or_none(&self, all: bool) -> anyhow::Result<()> {
+        self.state.peers.has_all_or_none(self.addr, all);
+        self.on_bitfield_notify.notify_waiters();
+        Ok(())
     }
 
     /// Whether the connection speaks the fast extension.

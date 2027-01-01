@@ -8,18 +8,25 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::operations::disk::beneath::{self, Between, Holding, Under};
 use crate::runtime::file_cache;
 #[cfg(unix)]
 use crate::store::Owner;
 use crate::store::{
-    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode, Synced,
+    Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, EntryLook, FileId, LinkTo, Location,
+    LocationRef, OpenMode, Synced,
 };
 
 // The bytes of a whole `copy` are on the disk before it takes the name of
 // what it stands for, where the filesystem or the share can say so. One that
 // cannot is placed all the same.
 pub fn sync_copy(copy: &Location) -> io::Result<Synced> {
-    match Disk::local().sync_blocking(copy) {
+    confirmed(copy, Disk::local().sync_blocking(copy))
+}
+
+// What a sync of the copy at `copy` came to.
+fn confirmed(copy: &Location, synced: crate::store::Result<Synced>) -> io::Result<Synced> {
+    match synced {
         // A share whose server gives no flush.
         Err(error) if error.cause() == Cause::Unsupported => Ok(Synced::Unconfirmed),
         // Windows and a share sync only through a handle that may write,
@@ -101,10 +108,11 @@ pub fn rename_exclusive(disk: &Disk, src: &Location, dst: &Location) -> crate::s
     Ok(rename_exclusive_on(disk, src, dst, Unlinkable::Copied)?)
 }
 
-// `rename_path_exclusive` that never copies: a move of names alone, however
-// large the file. The same exclusive rename, then the same link and unlink.
-// A symbolic link that neither took is made again at the target, which
-// never replaces, and removed at the source.
+// `rename_path_exclusive` that never copies, between two folders held open
+// (`beneath::Between::rename_new`): a move of names alone, however large the
+// file. The same exclusive rename, then the same link and unlink. A symbolic
+// link that neither took is made again at the target, which never replaces,
+// and removed at the source.
 //
 // Anything else is looked for at the target and then renamed, as
 // libtorrent moves a torrent's files (`storage_utils.cpp` `move_storage`:
@@ -118,8 +126,173 @@ pub fn rename_exclusive(disk: &Disk, src: &Location, dst: &Location) -> crate::s
 //
 // An entry made at the target between that look and that rename is
 // replaced by a file: no move left there refuses it.
-pub fn rename_path_exclusive_in_place(src: &Location, dst: &Location) -> io::Result<()> {
-    rename_exclusive_on(Disk::local(), src, dst, Unlinkable::Renamed)
+pub(crate) fn rename_held_exclusive(
+    (from, src): (HeldEnd<'_>, &Location),
+    (to, dst): (HeldEnd<'_>, &Location),
+) -> io::Result<()> {
+    Ends {
+        disk: Disk::local(),
+        src,
+        dst,
+        held: Some((from, to)),
+    }
+    .rename_exclusive(Unlinkable::Renamed)
+}
+
+// An entry of a folder held open.
+#[derive(Clone, Copy)]
+pub(crate) struct HeldEnd<'a> {
+    pub(crate) folder: &'a DiskFolder,
+    pub(crate) name: &'a Path,
+}
+
+// The two ends of a move. Held, each call is made on the entries of the two
+// folders, whatever their paths lead to since; the paths are then only names
+// for what is told.
+#[derive(Clone, Copy)]
+struct Ends<'a> {
+    disk: &'a Disk,
+    src: &'a Location,
+    dst: &'a Location,
+    held: Option<(HeldEnd<'a>, HeldEnd<'a>)>,
+}
+
+impl<'a> Ends<'a> {
+    fn by_path(disk: &'a Disk, src: &'a Location, dst: &'a Location) -> Self {
+        Self {
+            disk,
+            src,
+            dst,
+            held: None,
+        }
+    }
+
+    fn rename_exclusive(self, unlinkable: Unlinkable) -> io::Result<()> {
+        if self.src == self.dst {
+            return Ok(());
+        }
+        #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+        {
+            rename_down_the_ladder(self, unlinkable)
+        }
+        // Elsewhere the exclusive rename is the whole move.
+        #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+        {
+            let _ = unlinkable;
+            Ok(self.rename_no_replace()?)
+        }
+    }
+
+    fn rename_no_replace(self) -> crate::store::Result<()> {
+        match self.held {
+            Some((from, to)) => from
+                .folder
+                .rename_no_replace_to(from.name, to.folder, to.name),
+            None => self.disk.rename_no_replace_blocking(self.src, self.dst),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn rename(self) -> crate::store::Result<()> {
+        match self.held {
+            Some((from, to)) => from.folder.rename_to(from.name, to.folder, to.name),
+            None => self.disk.rename_blocking(self.src, self.dst),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn hard_link(self) -> crate::store::Result<()> {
+        match self.held {
+            Some((from, to)) => from.folder.hard_link_to(from.name, to.folder, to.name),
+            None => self.disk.hard_link_blocking(self.src, self.dst),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn source(self) -> crate::store::Result<EntryLook> {
+        match self.held {
+            Some((from, _)) => from.folder.entry(from.name),
+            None => self.disk.stat_entry_blocking(self.src).map(look_of),
+        }
+    }
+
+    fn target(self) -> crate::store::Result<EntryLook> {
+        match self.held {
+            Some((_, to)) => to.folder.entry(to.name),
+            None => self.disk.stat_entry_blocking(self.dst).map(look_of),
+        }
+    }
+
+    fn remove_source(self) -> crate::store::Result<()> {
+        match self.held {
+            Some((from, _)) => from.folder.remove_file(from.name),
+            None => self.disk.remove_file_blocking(self.src),
+        }
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn remove_target(self) -> crate::store::Result<()> {
+        match self.held {
+            Some((_, to)) => to.folder.remove_file(to.name),
+            None => self.disk.remove_file_blocking(self.dst),
+        }
+    }
+
+    // Whether both ends are in one folder.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn in_one_folder(self) -> crate::store::Result<bool> {
+        Ok(match self.held {
+            Some((from, to)) => from.folder.identity()? == to.folder.identity()?,
+            None => {
+                let from = self.disk.stat_blocking(parent_of(self.src))?;
+                from.id == self.disk.stat_blocking(parent_of(self.dst))?.id
+            }
+        })
+    }
+
+    // Each entry of the source's folder, by its name and which file it is.
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    fn beside_source(
+        self,
+        mut each: impl FnMut(&std::ffi::OsStr, Option<FileId>),
+    ) -> crate::store::Result<()> {
+        match self.held {
+            Some((from, _)) => {
+                for name in from.folder.names()? {
+                    let name = name?;
+                    each(&name, from.folder.entry(&name)?.id);
+                }
+            }
+            None => {
+                for entry in self.disk.list_blocking(parent_of(self.src))? {
+                    let entry = entry?;
+                    each(&entry.name(), entry.stat_blocking()?.id);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn read_source_link(self) -> crate::store::Result<PathBuf> {
+        match self.held {
+            Some((from, _)) => from.folder.read_link(from.name),
+            None => self.disk.read_link_blocking(self.src),
+        }
+    }
+
+    fn make_target_link(self, target: &Path, to: LinkTo) -> crate::store::Result<()> {
+        match self.held {
+            Some((_, held)) => held.folder.symlink(target, held.name, to),
+            None => self.disk.symlink_blocking(target, self.dst, to),
+        }
+    }
+}
+
+fn look_of(found: crate::store::Stat) -> EntryLook {
+    EntryLook {
+        kind: found.kind,
+        id: found.id,
+    }
 }
 
 // What becomes of a file on a mount with neither an exclusive rename nor
@@ -139,25 +312,13 @@ fn rename_exclusive_on(
     dst: &Location,
     unlinkable: Unlinkable,
 ) -> io::Result<()> {
-    if src == dst {
-        return Ok(());
-    }
-    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-    {
-        rename_down_the_ladder(disk, src, dst, unlinkable)
-    }
-    // Elsewhere the exclusive rename is the whole move.
-    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
-    {
-        let _ = unlinkable;
-        Ok(disk.rename_no_replace_blocking(src, dst)?)
-    }
+    Ends::by_path(disk, src, dst).rename_exclusive(unlinkable)
 }
 
 // One job's file moves that never replace what is there, in one run of
 // placing or moving its files.
 //
-// `rename_path_exclusive_in_place` is the move: an entry at the target,
+// `beneath::Between::rename_new` is the move: an entry at the target,
 // whenever it came, is answered `AlreadyExists` and stays as it was (but on
 // a mount with no move that refuses, where it is looked for first). A file
 // is copied only across devices, never on its own. Across devices,
@@ -168,10 +329,15 @@ fn rename_exclusive_on(
 //
 // The hidden copy is named for the job (`move_copy_name`), one of
 // `MOVE_COPY_TRIES` names. A run that died mid-copy leaves one behind; the
-// job's next move into that folder removes it first (`sweep_move_copies`),
+// job's next move into that folder removes it first (`sweep_held`),
 // and so does a removal of the torrent with its files.
+//
+// Each end is given as its root and its place under it, and is reached
+// through no link that leads outside that root. The folders the last move
+// was in stay held open for the next one, until `let_go`.
 pub struct JobMoves {
     job: u64,
+    between: std::cell::RefCell<Between>,
     // The folders swept of the job's left copies in this run.
     swept: std::cell::RefCell<std::collections::HashSet<Location>>,
 }
@@ -219,26 +385,25 @@ impl Drop for UnderWay {
     }
 }
 
-// Removes from `folder` the hidden copies `job`'s moves left there: only a
-// regular file under one of that job's own names, never another job's, never
-// a folder or a link, and never a copy still under way.
-pub fn sweep_move_copies<'a>(job: u64, folder: impl Into<LocationRef<'a>>) {
-    let folder = folder.into();
-    let disk = Disk::local();
+// Removes from `held`, the folder at `folder`, the hidden copies `job`'s
+// moves left there: only a regular file under one of that job's own names,
+// never another job's, never a folder or a link, and never a copy still
+// under way.
+pub(crate) fn sweep_held(job: u64, held: &DiskFolder, folder: LocationRef<'_>) {
     let spelled = as_the_disk_spells(folder);
     for n in 0..MOVE_COPY_TRIES {
-        let copy = folder.join(move_copy_name(job, n));
+        let copy = move_copy_name(job, n);
         // Held over the removal: no copy takes the name meanwhile.
         let under_way = under_way();
-        if under_way.contains(&spelled.join(move_copy_name(job, n))) {
+        if under_way.contains(&spelled.join(&copy)) {
             continue;
         }
-        if disk
-            .stat_entry_blocking(&copy)
-            .is_ok_and(|found| found.is_plain_file())
-            && let Err(error) = disk.remove_file_blocking(&copy)
+        if held
+            .kind_of(&copy)
+            .is_ok_and(|kind| kind == EntryKind::File)
+            && let Err(error) = held.remove_file(&copy)
         {
-            tracing::warn!(path = %copy, error = %error, "a left copy of a moved file could not be removed");
+            tracing::warn!(path = %folder.join(&copy), error = %error, "a left copy of a moved file could not be removed");
         }
     }
 }
@@ -247,67 +412,96 @@ impl JobMoves {
     pub fn of(job: u64) -> Self {
         Self {
             job,
+            between: Default::default(),
             swept: Default::default(),
         }
     }
 
+    // Closes the folders the moves so far hold open: Windows removes and
+    // renames none that is.
+    pub fn let_go(&self) {
+        self.between.borrow_mut().let_go();
+    }
+
     // Moves the file `src` to `dst`, never over what is there.
-    pub fn move_file(&self, src: &Location, dst: &Location) -> io::Result<()> {
-        self.move_file_using(src, dst, rename_path_exclusive_in_place)
+    pub fn move_file(&self, src: Under<'_>, dst: Under<'_>) -> io::Result<()> {
+        self.move_file_using(src, dst, |between, src, dst| {
+            Ok(between.rename_new(src, dst)?)
+        })
     }
 
     // Copies the file `src` to `dst`, never over what is there, by way of
     // the hidden copy a move between disks makes. `src` stays.
-    pub fn copy_file(&self, src: &Location, dst: &Location) -> io::Result<()> {
-        self.copy_file_using(src, dst, rename_path_exclusive_in_place)
+    pub fn copy_file(&self, src: Under<'_>, dst: Under<'_>) -> io::Result<()> {
+        let between = &mut *self.between.borrow_mut();
+        self.copy_file_using(between, src, dst, |between, src, dst| {
+            Ok(between.rename_new(src, dst)?)
+        })
+    }
+
+    // Removes the file `at`, in the folder the last move came from or in
+    // another.
+    pub fn remove_file(&self, at: Under<'_>) -> io::Result<()> {
+        Ok(self.between.borrow_mut().from.remove_file(at.0, at.1)?)
     }
 
     pub(crate) fn move_file_using(
         &self,
-        src: &Location,
-        dst: &Location,
-        rename: impl Fn(&Location, &Location) -> io::Result<()>,
+        src: Under<'_>,
+        dst: Under<'_>,
+        rename: impl Fn(&mut Between, Under<'_>, Under<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
-        self.sweep(dst);
-        match rename(src, dst) {
+        let between = &mut *self.between.borrow_mut();
+        self.sweep(&mut between.to, dst);
+        match rename(between, src, dst) {
             Err(error) if error.kind() == io::ErrorKind::CrossesDevices => {}
             moved => return moved,
         }
-        self.copy_file_using(src, dst, rename)?;
+        self.copy_file_using(between, src, dst, rename)?;
         // The file is at `dst`, whole: a source that will not go is only
         // left behind.
-        if let Err(error) = Disk::local().remove_file_blocking(src)
+        if let Err(error) = between
+            .from
+            .remove_file(src.0, src.1)
+            .map_err(DiskError::from)
             && error.cause() != Cause::NotFound
         {
-            tracing::warn!(path = %src, error = %error, "a moved file was copied but could not be removed from where it was");
+            tracing::warn!(path = %src.1, error = %error, "a moved file was copied but could not be removed from where it was");
         }
         Ok(())
     }
 
     // The hidden copies earlier moves left in `dst`'s folder go, once.
-    fn sweep(&self, dst: &Location) {
+    fn sweep(&self, to: &mut Holding, (root, dst): Under<'_>) {
         let folder = parent_of(dst);
         if self.swept.borrow().contains(folder.key()) {
             return;
         }
         self.swept.borrow_mut().insert(folder.to_location());
-        sweep_move_copies(self.job, folder);
+        // One not there has no copy.
+        to.sweep(self.job, root, dst);
     }
 
     fn copy_file_using(
         &self,
-        src: &Location,
-        dst: &Location,
-        rename: impl Fn(&Location, &Location) -> io::Result<()>,
+        between: &mut Between,
+        src: Under<'_>,
+        dst: Under<'_>,
+        rename: impl Fn(&mut Between, Under<'_>, Under<'_>) -> io::Result<()>,
     ) -> io::Result<()> {
-        self.sweep(dst);
+        self.sweep(&mut between.to, dst);
         // No copy is made for a name that is taken already.
-        if Disk::local().stat_entry_blocking(dst).is_ok() {
+        if between.to.entry(dst.0, dst.1).is_ok() {
             return Err(io::Error::from(io::ErrorKind::AlreadyExists));
         }
-        let (copy, _under_way) =
-            self.hidden_copy(dst, |copy| file_cache::copy_large_file(src, copy).map(drop))?;
-        renamed_or_gone(&copy, rename(&copy, dst))
+        let (copy, _under_way, ()) = self.hidden_copy(&mut between.to, dst, |to, copy| {
+            let input = beneath::open_path(src.0, src.1, beneath::Access::Read)?;
+            copied_new((&input, src.1), (to, copy), |_| Ok(())).map(drop)
+        })?;
+        let copy = (dst.0, &copy);
+        rename(between, copy, dst).inspect_err(|_| {
+            let _ = between.to.remove_file(copy.0, copy.1);
+        })
     }
 
     // Puts a copy of the file `src` at `dst`, over what is there: by way of
@@ -323,77 +517,105 @@ impl JobMoves {
     // of `dst`: Windows may refuse to replace a file held open.
     pub fn copy_over(
         &self,
-        src: &Location,
-        dst: &Location,
+        src: Under<'_>,
+        dst: Under<'_>,
         mut go_on: impl FnMut() -> io::Result<()>,
         let_go: impl FnOnce(),
     ) -> io::Result<()> {
-        let disk = Disk::local();
-        self.sweep(dst);
-        let (copy, _under_way) = self.hidden_copy(dst, |copy| {
-            let source = disk.open_blocking(src, OpenMode::Read)?;
-            match clone_exclusive(&source, copy)? {
-                Linked::Made => Ok(()),
+        let to = &mut self.between.borrow_mut().to;
+        self.sweep(to, dst);
+        let source = beneath::open_path(src.0, src.1, beneath::Access::Read)?;
+        let (copy, _under_way, written) = self.hidden_copy(to, dst, |to, copy| {
+            match linked(source.clone_into(to.folder, to.name))? {
+                Linked::Made => Ok(None),
                 Linked::Unsupported => {
-                    file_cache::copy_large_file_with_progress(src, copy, |_| go_on()).map(drop)
+                    copied_new((&source, src.1), (to, copy), |_| go_on()).map(Some)
                 }
             }
         })?;
+        let mode = source.stat().map(|found| found.permissions);
+        drop(source);
         let over = || {
+            let (folder, name) = to.end(dst.0, &copy)?;
+            // The copy as it was made, by the handle that wrote it: a clone
+            // was written by none.
+            let copied = match written {
+                Some(written) => written,
+                None => folder.open(&name)?,
+            };
             // The bytes of the copy are on the disk.
-            sync_copy(&copy)?.noted(&copy);
+            confirmed(&copy, copied.sync())?.noted(&copy);
             go_on()?;
-            if let Some(mode) = disk.stat_blocking(src)?.permissions {
-                let kept = disk.set_permissions_blocking(&copy, mode);
-                apply_metadata_change(&copy, "copied mode", kept)?;
+            if let Some(mode) = mode? {
+                apply_metadata_change(&copy, "copied mode", copied.set_permissions(mode))?;
             }
+            drop(copied);
             let_go();
-            Ok(disk.rename_blocking(&copy, dst)?)
+            let over = dst.1.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+            Ok(folder.rename(&name, over)?)
         };
-        renamed_or_gone(&copy, over())
+        let over: io::Result<()> = over();
+        over.inspect_err(|_| {
+            let _ = to.remove_file(dst.0, &copy);
+        })
     }
 
     // A new hidden file of this job's in `dst`'s folder, which `make` makes
-    // at the path given it, or leaves nothing there. No sweep takes it while
+    // as the entry given it, or leaves nothing there. No sweep takes it while
     // what is returned with it is held.
-    fn hidden_copy(
+    fn hidden_copy<T>(
         &self,
-        dst: &Location,
-        mut make: impl FnMut(&Location) -> io::Result<()>,
-    ) -> io::Result<(Location, UnderWay)> {
+        to: &mut Holding,
+        (root, dst): Under<'_>,
+        mut make: impl FnMut(HeldEnd<'_>, &Location) -> io::Result<T>,
+    ) -> io::Result<(Location, UnderWay, T)> {
         let folder = parent_of(dst);
+        if to.end(root, dst).is_err() {
+            beneath::create_dir_all(root, &folder.to_location())?;
+        }
+        let (held, _) = to.end(root, dst)?;
         let spelled = as_the_disk_spells(folder);
         let mut taken = io::Error::from(io::ErrorKind::AlreadyExists);
         for n in 0..MOVE_COPY_TRIES {
-            let copy = folder.join(move_copy_name(self.job, n));
-            let Some(claimed) = UnderWay::claim(spelled.join(move_copy_name(self.job, n))) else {
+            let name = move_copy_name(self.job, n);
+            let copy = folder.join(&name);
+            let Some(claimed) = UnderWay::claim(spelled.join(&name)) else {
                 continue;
             };
+            let name = Path::new(&name);
             // Made new, so it is this move's own; a name something else
             // holds is passed over. The copy that failed removed what it
             // made, so a name still held is held by something else, which
             // Windows answers as denied when it is a folder.
-            match make(&copy) {
-                Ok(()) => return Ok((copy, claimed)),
+            match make(HeldEnd { folder: held, name }, &copy) {
+                Ok(made) => return Ok((copy, claimed, made)),
                 Err(error) if error.kind() == io::ErrorKind::AlreadyExists => taken = error,
-                Err(_) if Disk::local().stat_entry_blocking(&copy).is_ok() => {
+                Err(_) if held.entry(name).is_ok() => {
                     taken = io::Error::from(io::ErrorKind::AlreadyExists);
                 }
                 Err(error) => return Err(error),
             }
         }
-        // Every name was taken, or the folder itself cannot be made (a file
-        // holds its name): the last answer, never another try.
+        // Every name was taken: the last answer, never another try.
         Err(taken)
     }
 }
 
-// What a rename of the hidden `copy` came to: one that failed takes the
-// copy with it.
-fn renamed_or_gone(copy: &Location, renamed: io::Result<()>) -> io::Result<()> {
-    renamed.inspect_err(|_| {
-        let _ = Disk::local().remove_file_blocking(copy);
-    })
+// What `input`, the file at `src`, holds as the entry `to`, which lies at
+// `copy` and is made new; taken away again when it fails.
+fn copied_new(
+    input: (&DiskFile, &Location),
+    (to, copy): (HeldEnd<'_>, &Location),
+    on_copied: impl FnMut(u64) -> io::Result<()>,
+) -> io::Result<DiskFile> {
+    let output = to.folder.create_new(to.name)?;
+    match file_cache::copy_opened(input, (&output, copy), on_copied) {
+        Ok(_) => Ok(output),
+        Err(error) => {
+            file_cache::discard_in(to.folder, output, to.name);
+            Err(error)
+        }
+    }
 }
 
 // The exclusive rename, and what is done on a mount that cannot refuse an
@@ -404,12 +626,8 @@ fn renamed_or_gone(copy: &Location, renamed: io::Result<()>) -> io::Result<()> {
 // their inode for the working-directory ownership journal; plain rename
 // cannot replace a file or a nonempty directory with a directory.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn rename_down_the_ladder(
-    disk: &Disk,
-    src: &Location,
-    dst: &Location,
-    unlinkable: Unlinkable,
-) -> io::Result<()> {
+fn rename_down_the_ladder(ends: Ends<'_>, unlinkable: Unlinkable) -> io::Result<()> {
+    let Ends { disk, src, dst, .. } = ends;
     // Whether an answer of the first two rungs passes to the next one. In
     // place, only "the target exists" and "another device" end the move
     // there, and a name that is none at all: network and FUSE mounts answer
@@ -425,19 +643,19 @@ fn rename_down_the_ladder(
         ),
         Unlinkable::Copied => error.cause() == Cause::Unsupported,
     };
-    match disk.rename_no_replace_blocking(src, dst) {
+    match ends.rename_no_replace() {
         Err(error) if exclusive_passes(&error) => {}
         moved => return Ok(moved?),
     }
     // A directory has no hard links: link(2) answers it EPERM.
-    match disk.hard_link_blocking(src, dst) {
+    match ends.hard_link() {
         Ok(()) => {
-            return Ok(disk.remove_file_blocking(src).inspect_err(|_| {
-                let _ = disk.remove_file_blocking(dst);
+            return Ok(ends.remove_source().inspect_err(|_| {
+                let _ = ends.remove_target();
             })?);
         }
         Err(error) => match (error.cause(), unlinkable) {
-            (Cause::Exists, _) => return finish_or_refuse(disk, src, dst),
+            (Cause::Exists, _) => return finish_or_refuse(ends),
             // Another device: no move of names goes there, and the caller
             // that never copies in place is told so.
             (Cause::CrossDevice, Unlinkable::Renamed) => return Err(error.into()),
@@ -465,21 +683,21 @@ fn rename_down_the_ladder(
             ) => return Err(error.into()),
         },
     }
-    let source = disk.stat_entry_blocking(src)?;
-    if let Some(settled) = settled_before_copy(disk, src, dst) {
+    let source = ends.source()?.kind;
+    if let Some(settled) = settled_before_copy(ends) {
         return settled;
     }
     // A symbolic link is made again at the target, which never replaces:
     // neither a copy nor a rename that cannot refuse.
-    if source.is_link() {
-        return move_symlink_no_overwrite(disk, src, dst);
+    if source == EntryKind::Link {
+        return move_symlink_no_overwrite(ends);
     }
     if matches!(unlinkable, Unlinkable::Renamed) {
-        // The limit `rename_path_exclusive_in_place` names: the look
-        // above, then a rename that cannot refuse.
-        return Ok(disk.rename_blocking(src, dst)?);
+        // The limit `rename_held_exclusive` names: the look above, then a
+        // rename that cannot refuse.
+        return Ok(ends.rename()?);
     }
-    if source.is_plain_file() {
+    if source == EntryKind::File {
         if on_a_share(src, dst) {
             return copy_file_no_overwrite_then_remove_source(disk, src, dst);
         }
@@ -489,25 +707,26 @@ fn rename_down_the_ladder(
             Reservation::Refused(_) => copy_file_no_overwrite_then_remove_source(disk, src, dst),
         };
     }
-    if !source.is_folder() {
+    if source != EntryKind::Folder {
         return Err(MoveRefused::UnsupportedSource.into());
     }
-    Ok(disk.rename_blocking(src, dst)?)
+    Ok(ends.rename()?)
 }
 
 // The target exists. A file whose target is its own inode is a link and
 // unlink cut off between the two: the move finishes by unlinking the
 // source. Any other target is refused.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
-fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
-    let source = disk.stat_entry_blocking(src)?;
-    let target = disk.stat_entry_blocking(dst)?;
-    if !source.is_folder() && source.id.is_some_and(|id| id.file != 0) && source.id == target.id {
-        let src_parent = parent_of(src);
-        let from = disk.stat_blocking(src_parent)?;
-        let to = disk.stat_blocking(parent_of(dst))?;
-        if from.id == to.id {
-            if src.file_name() == dst.file_name() {
+fn finish_or_refuse(ends: Ends<'_>) -> io::Result<()> {
+    let source = ends.source()?;
+    let target = ends.target()?;
+    if source.kind != EntryKind::Folder
+        && source.id.is_some_and(|id| id.file != 0)
+        && source.id == target.id
+    {
+        if ends.in_one_folder()? {
+            let (src, dst) = (ends.src.file_name(), ends.dst.file_name());
+            if src == dst {
                 return Ok(());
             }
             // Case-folding and Unicode-normalizing mounts can resolve two
@@ -515,16 +734,13 @@ fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<(
             let mut links = 0;
             let mut source_named = false;
             let mut target_named = false;
-            for entry in disk.list_blocking(src_parent)? {
-                let entry = entry?;
-                let found = entry.stat_blocking()?;
-                if found.id == source.id {
+            ends.beside_source(|name, id| {
+                if id == source.id {
                     links += 1;
-                    let name = entry.name();
-                    source_named |= Some(&*name) == src.file_name();
-                    target_named |= Some(&*name) == dst.file_name();
+                    source_named |= Some(name) == src;
+                    target_named |= Some(name) == dst;
                 }
-            }
+            })?;
             if links == 1 {
                 return Ok(());
             }
@@ -532,7 +748,7 @@ fn finish_or_refuse(disk: &Disk, src: &Location, dst: &Location) -> io::Result<(
                 return Err(io::Error::from_raw_os_error(libc::EEXIST));
             }
         }
-        return Ok(disk.remove_file_blocking(src)?);
+        return Ok(ends.remove_source()?);
     }
     Err(io::Error::from_raw_os_error(libc::EEXIST))
 }
@@ -848,7 +1064,7 @@ fn place_on(
 
     let source = disk.stat_entry_blocking(src)?;
     if source.is_link() {
-        return move_symlink_no_overwrite(disk, src, dst)
+        return move_symlink_no_overwrite(Ends::by_path(disk, src, dst))
             .map(|()| Placement::Placed(PlacedBy::SymlinkMade));
     }
 
@@ -1007,7 +1223,7 @@ fn rename_over_reservation(
 
 // `settled_before_copy` as a placement.
 fn place_settled(disk: &Disk, src: &Location, dst: &Location) -> Option<io::Result<Placement>> {
-    settled_before_copy(disk, src, dst).map(|settled| match settled {
+    settled_before_copy(Ends::by_path(disk, src, dst)).map(|settled| match settled {
         Ok(()) => Ok(Placement::Placed(PlacedBy::SameEntry)),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(already_exists(dst)),
         Err(error) => Err(error),
@@ -1020,19 +1236,18 @@ fn place_settled(disk: &Disk, src: &Location, dst: &Location) -> Option<io::Resu
 // its only name, or another entry, which refuses it. None when the target
 // is free. The copy itself still creates exclusively against a later
 // collision.
-fn settled_before_copy(disk: &Disk, src: &Location, dst: &Location) -> Option<io::Result<()>> {
-    match disk.stat_entry_blocking(dst) {
+fn settled_before_copy(ends: Ends<'_>) -> Option<io::Result<()>> {
+    match ends.target() {
         Ok(_) => {}
         Err(error) if error.cause() == Cause::NotFound => return None,
         Err(error) => return Some(Err(error.into())),
     }
     #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
     {
-        Some(finish_or_refuse(disk, src, dst))
+        Some(finish_or_refuse(ends))
     }
     #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
     {
-        let _ = src;
         Some(Err(io::Error::from(io::ErrorKind::AlreadyExists)))
     }
 }
@@ -1067,23 +1282,25 @@ impl LinkRefused {
     }
 }
 
-fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io::Result<()> {
+fn move_symlink_no_overwrite(ends: Ends<'_>) -> io::Result<()> {
+    let Ends { disk, src, dst, .. } = ends;
     if src.share_key().is_some() || dst.share_key().is_some() {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
             LinkRefused { at: src.clone() },
         ));
     }
-    if let Some(parent) = dst.above() {
+    // A folder held is there.
+    if let Some(parent) = dst.above().filter(|_| ends.held.is_none()) {
         disk.create_dir_all_blocking(parent)?;
     }
-    let target = disk.read_link_blocking(src)?;
+    let target = ends.read_source_link()?;
     // Only Windows makes a link to a folder another way than one to a file.
     let to = match cfg!(windows) && disk.stat_blocking(src).is_ok_and(|found| found.is_folder()) {
         true => LinkTo::Folder,
         false => LinkTo::File,
     };
-    disk.symlink_blocking(&target, dst, to)
+    ends.make_target_link(&target, to)
         .map_err(|error| match error.cause() {
             Cause::Exists => already_exists(dst),
             Cause::NotFound
@@ -1096,7 +1313,7 @@ fn move_symlink_no_overwrite(disk: &Disk, src: &Location, dst: &Location) -> io:
             | Cause::Offline
             | Cause::Other(_) => error.into(),
         })?;
-    Ok(disk.remove_file_blocking(src)?)
+    Ok(ends.remove_source()?)
 }
 
 pub fn prepare_destination_parent(dst: &Location) -> io::Result<DirectoryFingerprint> {
@@ -1535,20 +1752,20 @@ mod tests {
         let there = |n: u32| dir.path().join(move_copy_name(7, n));
         JobMoves::of(7)
             .copy_over(
-                &Location::local(&file),
-                &Location::local(&file),
+                (&folder, &Location::local(&file)),
+                (&folder, &Location::local(&file)),
                 || Ok(()),
                 || {
                     assert!(there(0).exists());
                     std::fs::write(&left, b"left").unwrap();
-                    sweep_move_copies(7, &folder);
+                    Holding::default().sweep(7, &folder, &Location::local(&file));
                     assert!(there(0).exists());
                     assert!(!left.exists());
                     // By a run that has swept nothing yet.
                     JobMoves::of(7)
                         .copy_over(
-                            &Location::local(&moved),
-                            &Location::local(&moved),
+                            (&folder, &Location::local(&moved)),
+                            (&folder, &Location::local(&moved)),
                             || Ok(()),
                             || assert!(there(0).exists() && there(1).exists()),
                         )
@@ -1561,7 +1778,7 @@ mod tests {
         assert_eq!(std::fs::read(&moved).unwrap(), b"others");
         // Both names are free again.
         std::fs::write(there(0), b"left").unwrap();
-        sweep_move_copies(7, &folder);
+        Holding::default().sweep(7, &folder, &Location::local(&file));
         assert!(!there(0).exists() && !there(1).exists());
     }
 
@@ -1593,14 +1810,16 @@ mod tests {
             }
 
             JobMoves::of(7)
-                .copy_over(&Location::local(&src), &dst, || Ok(()), || {})
+                .copy_over(
+                    (&Location::local(dir.path()), &Location::local(&src)),
+                    (share.root(), &dst),
+                    || Ok(()),
+                    || {},
+                )
                 .unwrap_or_else(|error| panic!("{name}: {error}"));
 
-            let on_the_disk = if flushes && !read_only {
-                body.len() as u64
-            } else {
-                0
-            };
+            // By the handle that wrote it, so a read-only one too.
+            let on_the_disk = if flushes { body.len() as u64 } else { 0 };
             let placed = SharePath::parse(name, NamePolicy::Refuse).unwrap();
             assert_eq!(
                 share.memory().durable_bytes(&placed),
@@ -2184,9 +2403,9 @@ mod tests {
 
     // A rename that will not cross from one folder to another, as one
     // across devices will not.
-    fn across(src: &Location, dst: &Location) -> io::Result<()> {
-        if src.parent() == dst.parent() {
-            rename_path_exclusive(src, dst)
+    fn across(between: &mut Between, src: Under<'_>, dst: Under<'_>) -> io::Result<()> {
+        if src.1.parent() == dst.1.parent() {
+            Ok(between.rename_new(src, dst)?)
         } else {
             Err(io::Error::from(io::ErrorKind::CrossesDevices))
         }
@@ -2195,14 +2414,15 @@ mod tests {
     #[test]
     fn a_file_moved_across_devices_arrives_whole_and_leaves_no_copy() {
         let dir = tempfile::tempdir().unwrap();
+        let root = Location::local(dir.path());
         let (from, to) = (dir.path().join("from"), dir.path().join("to"));
         std::fs::create_dir(&from).unwrap();
         std::fs::create_dir(&to).unwrap();
         std::fs::write(from.join("a.bin"), b"moved").unwrap();
         JobMoves::of(7)
             .move_file_using(
-                &Location::local(from.join("a.bin")),
-                &Location::local(to.join("a.bin")),
+                (&root, &Location::local(from.join("a.bin"))),
+                (&root, &Location::local(to.join("a.bin"))),
                 across,
             )
             .unwrap();
@@ -2216,19 +2436,24 @@ mod tests {
     #[test]
     fn a_move_across_devices_never_replaces_and_leaves_no_copy_when_it_fails() {
         let dir = tempfile::tempdir().unwrap();
+        let root = Location::local(dir.path());
         let (from, to) = (dir.path().join("from"), dir.path().join("to"));
         std::fs::create_dir(&from).unwrap();
         std::fs::create_dir(&to).unwrap();
         let (src, dst) = (from.join("a.bin"), to.join("a.bin"));
         std::fs::write(&src, b"moved").unwrap();
-        let meets = |src: &Location, dst: &Location| {
-            if src.parent() == dst.parent() {
-                std::fs::write(dst, b"another's").unwrap();
+        let meets = |between: &mut Between, src: Under<'_>, dst: Under<'_>| {
+            if src.1.parent() == dst.1.parent() {
+                std::fs::write(dst.1, b"another's").unwrap();
             }
-            across(src, dst)
+            across(between, src, dst)
         };
         let error = JobMoves::of(7)
-            .move_file_using(&Location::local(&src), &Location::local(&dst), meets)
+            .move_file_using(
+                (&root, &Location::local(&src)),
+                (&root, &Location::local(&dst)),
+                meets,
+            )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(std::fs::read(&dst).unwrap(), b"another's");
@@ -2237,22 +2462,30 @@ mod tests {
 
         // A name taken before the move makes no copy at all.
         let error = JobMoves::of(7)
-            .move_file_using(&Location::local(&src), &Location::local(&dst), across)
+            .move_file_using(
+                (&root, &Location::local(&src)),
+                (&root, &Location::local(&dst)),
+                across,
+            )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(entries(&to), ["a.bin"]);
 
         // Any other failure of the last move removes the copy too.
         std::fs::remove_file(&dst).unwrap();
-        let refused = |src: &Location, dst: &Location| {
-            if src.parent() == dst.parent() {
+        let refused = |between: &mut Between, src: Under<'_>, dst: Under<'_>| {
+            if src.1.parent() == dst.1.parent() {
                 Err(io::Error::from(io::ErrorKind::PermissionDenied))
             } else {
-                across(src, dst)
+                across(between, src, dst)
             }
         };
         let error = JobMoves::of(7)
-            .move_file_using(&Location::local(&src), &Location::local(&dst), refused)
+            .move_file_using(
+                (&root, &Location::local(&src)),
+                (&root, &Location::local(&dst)),
+                refused,
+            )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         assert!(entries(&to).is_empty());
@@ -2265,6 +2498,7 @@ mod tests {
     #[test]
     fn a_move_across_devices_gives_up_when_no_copy_can_be_made() {
         let dir = tempfile::tempdir().unwrap();
+        let root = Location::local(dir.path());
         let from = dir.path().join("from");
         std::fs::create_dir(&from).unwrap();
         let src = from.join("a.bin");
@@ -2272,8 +2506,8 @@ mod tests {
         std::fs::write(dir.path().join("to"), b"a file, not a folder").unwrap();
         let error = JobMoves::of(7)
             .move_file_using(
-                &Location::local(&src),
-                &Location::local(dir.path().join("to/a.bin")),
+                (&root, &Location::local(&src)),
+                (&root, &Location::local(dir.path().join("to/a.bin"))),
                 across,
             )
             .unwrap_err();
@@ -2293,14 +2527,92 @@ mod tests {
         }
         let error = JobMoves::of(7)
             .move_file_using(
-                &Location::local(&src),
-                &Location::local(to.join("a.bin")),
+                (&root, &Location::local(&src)),
+                (&root, &Location::local(to.join("a.bin"))),
                 across,
             )
             .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(entries(&to).len(), MOVE_COPY_TRIES as usize);
         assert_eq!(std::fs::read(&src).unwrap(), b"moved");
+    }
+
+    // The folder of the target swapped for a link that leads outside once the
+    // copy is made, and the folder of the source before the move: outside,
+    // no copy is made or left, nothing is replaced, and nothing is removed.
+    #[cfg(unix)]
+    #[test]
+    fn a_jobs_move_goes_through_no_folder_swapped_for_a_link() {
+        let places = || {
+            let dir = tempfile::tempdir().unwrap();
+            for folder in ["save/from", "save/to", "away"] {
+                std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+            }
+            std::fs::write(dir.path().join("save/from/a.bin"), b"ours").unwrap();
+            std::fs::write(dir.path().join("away/a.bin"), b"theirs").unwrap();
+            let save = Location::local(dir.path().join("save"));
+            (dir, save)
+        };
+        let swap = |save: &Location, folder: &str| {
+            let at = save.join(folder);
+            std::fs::rename(&at, save.join("aside")).unwrap();
+            std::os::unix::fs::symlink("../away", &at).unwrap();
+        };
+        let untouched = |dir: &tempfile::TempDir, case: &str| {
+            let away = dir.path().join("away");
+            assert_eq!(entries(&away), ["a.bin"], "{case}");
+            assert_eq!(
+                std::fs::read(away.join("a.bin")).unwrap(),
+                b"theirs",
+                "{case}"
+            );
+        };
+
+        // While the move holds the target's folder.
+        let (dir, save) = places();
+        let (from, to) = (save.join("from/a.bin"), save.join("to/a.bin"));
+        let swapping = |between: &mut Between, src: Under<'_>, dst: Under<'_>| {
+            if src.1.parent() == dst.1.parent() {
+                swap(&save, "to");
+            }
+            across(between, src, dst)
+        };
+        JobMoves::of(7)
+            .move_file_using((&save, &from), (&save, &to), swapping)
+            .unwrap();
+        untouched(&dir, "held");
+        assert_eq!(entries(&dir.path().join("save/aside")), ["a.bin"]);
+
+        // Put over what is there, swapped right before the rename.
+        let (dir, save) = places();
+        let (from, to) = (save.join("from/a.bin"), save.join("to/a.bin"));
+        JobMoves::of(7)
+            .copy_over(
+                (&save, &from),
+                (&save, &to),
+                || Ok(()),
+                || swap(&save, "to"),
+            )
+            .unwrap();
+        untouched(&dir, "over");
+        assert_eq!(entries(&dir.path().join("save/aside")), ["a.bin"]);
+
+        // Before the move opens either folder.
+        for folder in ["from", "to"] {
+            let (dir, save) = places();
+            let (from, to) = (save.join("from/a.bin"), save.join("to/a.bin"));
+            swap(&save, folder);
+            let (from, to) = ((&save, &from), (&save, &to));
+            let moves = JobMoves::of(7);
+            assert!(moves.move_file(from, to).is_err(), "{folder}");
+            assert!(moves.copy_file(from, to).is_err(), "{folder}");
+            assert!(moves.move_file_using(from, to, across).is_err(), "{folder}");
+            assert!(
+                moves.copy_over(from, to, || Ok(()), || {}).is_err(),
+                "{folder}"
+            );
+            untouched(&dir, folder);
+        }
     }
 
     // A copy a dead run left is the job's own, by its exact name: the job's
@@ -2310,6 +2622,7 @@ mod tests {
     #[test]
     fn a_jobs_left_copies_are_swept_and_nothing_else() {
         let dir = tempfile::tempdir().unwrap();
+        let root = Location::local(dir.path());
         let (from, to) = (dir.path().join("from"), dir.path().join("to"));
         std::fs::create_dir(&from).unwrap();
         std::fs::create_dir(&to).unwrap();
@@ -2322,8 +2635,8 @@ mod tests {
         std::fs::create_dir(to.join(move_copy_name(7, 1))).unwrap();
         JobMoves::of(7)
             .move_file_using(
-                &Location::local(from.join("a.bin")),
-                &Location::local(to.join("a.bin")),
+                (&root, &Location::local(from.join("a.bin"))),
+                (&root, &Location::local(to.join("a.bin"))),
                 across,
             )
             .unwrap();

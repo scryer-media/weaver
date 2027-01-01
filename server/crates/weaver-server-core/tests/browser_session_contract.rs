@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 
 use weaver_server_core::Database;
-use weaver_server_core::auth::hash_api_key;
 use weaver_server_core::auth::repository::BrowserSession;
+use weaver_server_core::auth::{SignInProof, hash_api_key};
 
 fn session(label: &str, remembered: bool) -> BrowserSession {
     BrowserSession {
@@ -98,6 +98,34 @@ fn assert_session_lifecycle(db: &Database) {
     );
 }
 
+// A password checked before it was changed opens no session after.
+#[test]
+fn a_session_opens_only_while_the_password_it_was_given_is_the_password() {
+    let db = Database::open_in_memory().unwrap();
+    let proof = |hash: &str| SignInProof::Password {
+        password_hash: hash.into(),
+    };
+    let opens = |label: &str, hash: &str| {
+        let session = session(label, false);
+        let opened = db
+            .create_proven_browser_session(&session, &proof(hash))
+            .unwrap();
+        let live = db
+            .get_active_browser_session(&session.token_hash, 1_500)
+            .unwrap();
+        assert_eq!(live, opened.then_some(session));
+        opened
+    };
+    db.set_auth_credentials("operator", "old").unwrap();
+    assert!(opens("before", "old"));
+    db.change_auth_credentials_and_revoke_sessions("operator", "new", 1_400)
+        .unwrap();
+    assert!(!opens("stale", "old"));
+    assert!(opens("fresh", "new"));
+    db.clear_auth_credentials().unwrap();
+    assert!(!opens("off", "new"));
+}
+
 #[test]
 fn sqlite_browser_session_lifecycle() {
     let db = Database::open_in_memory().unwrap();
@@ -170,7 +198,10 @@ fn postgres_browser_session_lifecycle_and_reopening() {
     let directory = tempfile::tempdir().unwrap();
     let result = std::panic::catch_unwind(|| {
         let db = weaver_server_core::persistence::open_database(directory.path()).unwrap();
-        assert_eq!(db.engine_name(), "postgres");
+        assert_eq!(
+            db.engine(),
+            weaver_server_core::persistence::sql_runtime::SqlEngine::Postgres
+        );
         assert_session_lifecycle(&db);
         db.revoke_all_browser_sessions(1_506).unwrap();
         drop(db);

@@ -78,7 +78,7 @@ impl Decoder for Xz {
         let threads = budget.threads();
         if closed
             && threads > 1
-            && let DecoderKind::Parallel { worker, blocks } = decoder_kind(&mut input)
+            && let DecoderKind::Parallel { worker, blocks } = decoder_kind(&mut input, window)
             && workers(window, worker, threads.min(blocks)) > 1
         {
             return parallel(input, window, threads)
@@ -208,10 +208,12 @@ fn parallel<R: Read + Seek>(
 // How a closed volume decodes, read from its structure without decoding:
 // in parallel only as one stream of more than one block. Concatenated
 // streams, padding, and anything malformed or unclear go to the sequential
-// decoder, which checks the format whole. The reader is left where it was.
-fn decoder_kind<R: Read + Seek>(reader: &mut R) -> DecoderKind {
+// decoder, which checks the format whole; so does one whose index would
+// hold more than `memory_limit`, its bytes and its records, before any of it
+// is read. The reader is left where it was.
+fn decoder_kind<R: Read + Seek>(reader: &mut R, memory_limit: u64) -> DecoderKind {
     let position = reader.stream_position().ok();
-    let index = single_stream_index(reader);
+    let index = single_stream_index(reader, memory_limit);
     if let Some(position) = position {
         let _ = reader.seek(SeekFrom::Start(position));
     }
@@ -232,9 +234,9 @@ fn decoder_kind<R: Read + Seek>(reader: &mut R) -> DecoderKind {
 
 // The index of the one stream the reader holds, starting at its front with
 // nothing after it: as `single_stream_block_count` reads it.
-fn single_stream_index<R: Read + Seek>(reader: &mut R) -> Option<XzIndex> {
+fn single_stream_index<R: Read + Seek>(reader: &mut R, memory_limit: u64) -> Option<XzIndex> {
     let len = reader.seek(SeekFrom::End(0)).ok()?;
-    let found = read_stream_index_ending_at(reader, len, MAX_INDEX_SIZE).ok()?;
+    let found = read_stream_index_ending_at(reader, len, memory_limit.min(MAX_INDEX_SIZE)).ok()?;
     (found.stream_offset == 0).then_some(found.index)
 }
 
@@ -279,12 +281,30 @@ mod tests {
         input[index - 4] ^= 0x80;
     }
 
+    // An index the run's memory does not hold is not read: the stream is
+    // decoded from the front, which keeps no record of it.
+    #[test]
+    fn an_index_over_the_runs_memory_is_not_held() {
+        let input = compress_multiblock(&payload());
+        let DecoderKind::Parallel { blocks, .. } =
+            decoder_kind(&mut Cursor::new(&input), MEMORY_LIMIT)
+        else {
+            panic!("the stream has one block");
+        };
+        assert!(blocks > 1);
+        let records = blocks as u64 * size_of::<lzma_turbo::xz::XzIndexRecord>() as u64;
+        assert_eq!(
+            decoder_kind(&mut Cursor::new(&input), records),
+            DecoderKind::Sequential
+        );
+    }
+
     #[test]
     fn concatenated_streams_stay_on_the_sequential_decoder() {
         let mut input = compress(b"first ");
         input.extend(compress(b"second"));
         assert_eq!(
-            decoder_kind(&mut Cursor::new(input)),
+            decoder_kind(&mut Cursor::new(input), MEMORY_LIMIT),
             DecoderKind::Sequential
         );
     }
@@ -294,7 +314,7 @@ mod tests {
         let mut input = compress_multiblock(&payload());
         input.extend([0; 4]);
         assert_eq!(
-            decoder_kind(&mut Cursor::new(input)),
+            decoder_kind(&mut Cursor::new(input), MEMORY_LIMIT),
             DecoderKind::Sequential
         );
     }
@@ -302,7 +322,7 @@ mod tests {
     #[test]
     fn one_block_streams_stay_on_the_sequential_decoder() {
         assert_eq!(
-            decoder_kind(&mut Cursor::new(compress(b"payload"))),
+            decoder_kind(&mut Cursor::new(compress(b"payload")), MEMORY_LIMIT),
             DecoderKind::Sequential
         );
     }
@@ -311,7 +331,7 @@ mod tests {
     fn multiblock_single_stream_uses_the_parallel_decoder() {
         let payload = payload();
         let input = compress_multiblock(&payload);
-        let kind = decoder_kind(&mut Cursor::new(&input));
+        let kind = decoder_kind(&mut Cursor::new(&input), MEMORY_LIMIT);
         assert!(
             matches!(kind, DecoderKind::Parallel { worker, blocks: 4 } if worker > 256 << 10),
             "{kind:?}"
@@ -329,7 +349,7 @@ mod tests {
         let mut reader = Cursor::new(compress_multiblock(&payload()));
         reader.set_position(7);
         assert!(matches!(
-            decoder_kind(&mut reader),
+            decoder_kind(&mut reader, MEMORY_LIMIT),
             DecoderKind::Parallel { .. }
         ));
         assert_eq!(reader.position(), 7);
@@ -341,7 +361,7 @@ mod tests {
         let footer = input.len() - 12;
         input[footer + 4..footer + 8].copy_from_slice(&u32::MAX.to_le_bytes());
         assert_eq!(
-            decoder_kind(&mut Cursor::new(input)),
+            decoder_kind(&mut Cursor::new(input), MEMORY_LIMIT),
             DecoderKind::Sequential
         );
     }
@@ -466,7 +486,8 @@ mod tests {
         };
         assert_eq!(first.uncompressed_size, Some(4 << 10));
         let reserved = Xz::window(&input[..64], None, &granting(4));
-        let DecoderKind::Parallel { worker, blocks } = decoder_kind(&mut Cursor::new(&input))
+        let DecoderKind::Parallel { worker, blocks } =
+            decoder_kind(&mut Cursor::new(&input), MEMORY_LIMIT)
         else {
             panic!("not a side-by-side stream");
         };
@@ -494,7 +515,7 @@ mod tests {
         let known = Xz::window(&input[..64], Some(input.len() as u64), &budget);
         let unknown = Xz::window(&input[..64], None, &budget);
         let mut reader = Cursor::new(input);
-        let workers = match decoder_kind(&mut reader) {
+        let workers = match decoder_kind(&mut reader, MEMORY_LIMIT) {
             DecoderKind::Parallel { worker, blocks } => workers(known, worker, blocks.min(8)),
             DecoderKind::Sequential => 1,
         };

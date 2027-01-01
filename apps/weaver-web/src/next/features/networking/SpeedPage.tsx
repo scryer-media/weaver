@@ -23,6 +23,7 @@ import {
   type ProxyPool,
   type SpeedTestInput,
   type SpeedTestRun,
+  type SpeedTestNamedKind,
 } from "@/lib/networking";
 import type { ProxyProfile } from "@/lib/proxies";
 import { Chart } from "../../components/Chart";
@@ -47,6 +48,7 @@ import {
   StatusMark,
   stateColor,
   stateLabel,
+  type FlowState,
 } from "./presentation";
 import { RoutePlanView, type LiveLeg } from "./RouteView";
 import {
@@ -77,7 +79,7 @@ const rateLabel = (bytesPerSecond: number) => {
 };
 
 /** A run's status as the networking screens draw a state. */
-const RUN_STATE: Record<SpeedTestRun["status"], string> = {
+const RUN_STATE: Record<SpeedTestRun["status"], FlowState> = {
   RUNNING: "PROBING",
   COMPLETED: "UP",
   CANCELLED: "HOLD",
@@ -86,15 +88,15 @@ const RUN_STATE: Record<SpeedTestRun["status"], string> = {
 
 /** The egresses, proxies and pools a run took, under the names they had when it ran. */
 function namedAsTested(run: SpeedTestRun, data: NetworkingData) {
-  const names = (kind: string) =>
+  const names = (kind: SpeedTestNamedKind) =>
     new Map(
       run.tested.names
         .filter((entry) => entry.kind === kind)
         .map((entry) => [entry.id, entry.name]),
     );
-  const egressNames = names("egress");
-  const proxyNames = names("proxy");
-  const poolNames = names("pool");
+  const egressNames = names("EGRESS");
+  const proxyNames = names("PROXY");
+  const poolNames = names("POOL");
   const egresses: Egress[] = data.egressInterfaces.map((egress) => ({
     ...egress,
     name: egressNames.get(egress.id) ?? egress.name,
@@ -136,12 +138,12 @@ function namedAsTested(run: SpeedTestRun, data: NetworkingData) {
 function downSummary(
   t: Translate,
   overrides: PathOverride,
-  name: (kind: string, id: number) => string,
+  name: (kind: "EGRESS" | "PROXY", id: number) => string,
 ): ReactNode {
   const parts = [
     ...overrides.downEgresses.map((id) => ({
       key: `egress-${id}`,
-      text: name("egress", id),
+      text: name("EGRESS", id),
     })),
     ...overrides.downLegs.map((leg) => ({
       key: `leg-${leg}`,
@@ -156,7 +158,7 @@ function downSummary(
     })),
     ...overrides.downProxies.map((id) => ({
       key: `proxy-${id}`,
-      text: name("proxy", id),
+      text: name("PROXY", id),
     })),
   ];
   return parts.length
@@ -236,13 +238,13 @@ function runEndpoint(
   const { bandwidth, usenet, torrent } = run.request;
   if (usenet) {
     return {
-      title: consumerName(t, run.consumer, run.consumerName),
+      title: consumerName(t, run.consumerKind, run.consumerName),
       detail: `${t("next.networking.speed.usenet")} · ${nzbLabel(t, usenet)}`,
     };
   }
   if (torrent) {
     return {
-      title: consumerName(t, run.consumer, run.consumerName),
+      title: consumerName(t, run.consumerKind, run.consumerName),
       detail: t("next.networking.speed.kindTorrent", {
         seconds: torrent.maxDurationSeconds,
       }),
@@ -504,10 +506,11 @@ function RunDetail({
       key="flow"
       consumer={{
         key: run.consumer,
-        name: consumerName(t, run.consumer, run.consumerName),
+        name: consumerName(t, run.consumerKind, run.consumerName),
         cap: run.tested.legs.reduce((sum, leg) => sum + leg.target, 0),
-        kind,
+        kind: run.consumerKind,
       }}
+      cards={kind !== undefined}
       route={route}
       targets={run.tested.legs.map((leg) => leg.target)}
       legDown={run.tested.legs.map((leg) => leg.down)}
@@ -808,15 +811,15 @@ export function SpeedPage({
               state: "ACTIVE",
               label: `${stateLabel(t, "ACTIVE")} · ${rateLabel(lastSecond(measuring).total)}`,
             }
-          : { state: "PROBING", label: phaseLabel(t, measuring.phase) }),
+          : { state: "PROBING", label: phaseLabel(t, measuring) }),
       }
     : {
         ...formEndpoint(t, form, consumer, provider, servers),
         state: "IDLE",
         label: stateLabel(t, "IDLE"),
       };
-  const name = (kind: string, id: number) => {
-    if (kind === "egress")
+  const name = (kind: "EGRESS" | "PROXY", id: number) => {
+    if (kind === "EGRESS")
       return (
         data.egressInterfaces.find((egress) => egress.id === id)?.name ??
         String(id)
@@ -984,7 +987,7 @@ export function SpeedPage({
       rows: shown.map((run) => {
         const result = run.result;
         const startedAt = new Date(run.startedAt);
-        const owner = consumerName(t, run.consumer, run.consumerName);
+        const owner = consumerName(t, run.consumerKind, run.consumerName);
         return {
           id: String(run.id),
           searchText: `${owner} ${run.kind}`,

@@ -181,17 +181,15 @@ impl AsyncWrite for UtpStreamWriteHalf {
         let mut g = this.user_tx.locked.write();
 
         if g.vsock_closed {
-            return Poll::Ready(Err(std::io::Error::other("socket closed")));
+            return Poll::Ready(Err(std::io::Error::other(crate::Error::SocketClosed)));
         }
 
         if g.writer_shutdown {
-            return Poll::Ready(Err(std::io::Error::other("no writing after shutdown")));
+            return Poll::Ready(Err(std::io::Error::other(crate::Error::WriteAfterShutdown)));
         }
 
         if g.writer_dropped {
-            return Poll::Ready(Err(std::io::Error::other(
-                "shutdown was initiated, can't write",
-            )));
+            return Poll::Ready(Err(std::io::Error::other(crate::Error::WriterDropped)));
         }
 
         let mut ring = this.user_tx.ring.lock();
@@ -226,7 +224,7 @@ impl AsyncWrite for UtpStreamWriteHalf {
         }
 
         if g.vsock_closed {
-            return Poll::Ready(Err(std::io::Error::other("socket died")));
+            return Poll::Ready(Err(std::io::Error::other(crate::Error::SocketDied)));
         }
 
         update_optional_waker(&mut g.writer_waker, cx);
@@ -241,7 +239,7 @@ impl AsyncWrite for UtpStreamWriteHalf {
         let mut g = self.user_tx.locked.write();
         if !self.user_tx.ring.lock().is_empty() {
             if g.vsock_closed {
-                return Poll::Ready(Err(std::io::Error::other("socket died")));
+                return Poll::Ready(Err(std::io::Error::other(crate::Error::SocketDied)));
             }
 
             update_optional_waker(&mut g.writer_waker, cx);

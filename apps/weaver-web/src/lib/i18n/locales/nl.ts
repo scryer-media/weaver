@@ -21,6 +21,26 @@ const nl: LocaleDictionary = {
   "applicationUpgrade.install": "v{{version}} installeren",
   "applicationUpgrade.notEligible":
     "Weaver kan deze installatie niet vanuit de app bijwerken ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "updates in de app staan uit",
+  "applicationUpgrade.eligibility.managed_by_docker": "ze draait in Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew":
+    "ze wordt beheerd door Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "een Windows-supervisor beheert haar",
+  "applicationUpgrade.eligibility.managed_by_winget":
+    "ze wordt beheerd door WinGet",
+  "applicationUpgrade.eligibility.eligible": "ze kan worden bijgewerkt",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "de mapindeling wordt niet ondersteund",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "de map is niet beschrijfbaar",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS voert de app uit vanaf een tijdelijke kopie",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "de app staat op een alleen-lezen volume",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "de app is niet gestart via het menubalkpictogram",
   "applicationUpgrade.failed":
     "De update naar v{{version}} is mislukt: {{error}}",
   "applicationUpgrade.githubUnavailable":

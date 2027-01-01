@@ -322,7 +322,7 @@ async fn keep_removed_usage(
     };
     // A quota this cannot read has no reset to wait for.
     let period = ServerDownloadQuotaPeriod::parse(&row.text("download_quota_period")?);
-    let weekday = crate::servers::record::parse_quota_weekday(
+    let weekday = weaver_server_net::bandwidth::Weekday::parse(
         &row.text("download_quota_weekly_reset_weekday")?,
     );
     let (Some(period), Some(weekly_reset_weekday)) = (period, weekday) else {
@@ -490,7 +490,9 @@ pub(crate) fn server_args(
         SqlArg::Text(record.download_quota_period.as_str().to_string()),
         SqlArg::I64(i64::from(record.download_quota_reset_time_minutes_local)),
         SqlArg::Text(
-            crate::servers::record::quota_weekday_str(record.download_quota_weekly_reset_weekday)
+            record
+                .download_quota_weekly_reset_weekday
+                .as_str()
                 .to_string(),
         ),
         SqlArg::I64(i64::from(record.download_quota_monthly_reset_day)),

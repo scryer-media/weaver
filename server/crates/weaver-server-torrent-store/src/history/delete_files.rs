@@ -17,6 +17,7 @@ use weaver_server_history::history::output_files::{OutputFile, OutputFileListing
 use weaver_server_history::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_history::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
 use weaver_server_jobs::jobs::error::InternalFault;
+use weaver_server_jobs::jobs::working_dir::HeldOutputDir;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsScriptStartsInternalQueries;
@@ -469,16 +470,17 @@ async fn remove_proven_output_dir<D: DeleteFilesDatabase>(
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
-        if !weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
-            .is_some_and(|owner| owner.admits(job_id, legacy_ok))
-        {
+        // Held open from the proof to the removal, so what goes is what was
+        // proven, whatever is put at its path meanwhile.
+        let Some(held) =
+            HeldOutputDir::open(&path).filter(|held| held.owner().admits(job_id, legacy_ok))
+        else {
             return Ok(OutputDirRemoval::NotManaged);
-        }
+        };
         if crate::torrents::shared::torrent_in(&db, &path) {
             return Ok(OutputDirRemoval::Held);
         }
-        weaver_server_jobs::jobs::working_dir::remove_owned_output_dir(&path)
-            .map(|()| OutputDirRemoval::Removed)
+        held.remove().map(|()| OutputDirRemoval::Removed)
     })
     .await
     .map_err(std::io::Error::other)?;

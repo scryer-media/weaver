@@ -82,6 +82,14 @@ export const nextHu: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} egymást követő hiba",
   "next.attention.quotaReached": "Elérte a szolgáltatói kvótát",
   "next.attention.scheduleHold": "A letöltéseket egy ütemezés visszatartja",
+  "next.attention.hold.initial_replay":
+    "A letöltések várnak, amíg az ütemezések életbe nem lépnek",
+  "next.attention.hold.state_unavailable":
+    "A letöltések várnak: az ütemezések nem olvashatók",
+  "next.attention.hold.action_failed":
+    "A letöltések várnak: egy ütemezett művelet meghiúsult",
+  "next.attention.hold.evaluation_failed":
+    "A letöltések várnak: az ütemezések nem értékelhetők ki",
   "next.attention.waitingForWifi": "Várakozás Wi-Fire",
   "next.attention.resumes": "folytatás: {{time}}",
   "next.provider.state.healthy": "egészséges",
@@ -248,6 +256,7 @@ export const nextHu: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Húzza ide az NZB-fájlokat, vagy kattintson a kiválasztáshoz",
   "next.addNzb.unsupportedFile": "Nem támogatott fájlkiterjesztés.",
+  "next.addNzb.tooManyWaiting": "Már túl sok fájl vár hozzáadásra.",
   "next.addNzb.status.queued": "sorban áll",
   "next.addNzb.status.staging": "előkészítés",
   "next.addNzb.status.staged": "előkészítve",
@@ -447,6 +456,10 @@ export const nextHu: LocaleDictionary = {
   "next.download.reason.too_large": "Túl sok memóriát igényel",
   "next.download.reason.over_machine":
     "Több memóriát igényel, mint amennyi ebben a gépben van",
+  "next.download.reason.unfound": "Hiányzó kötet",
+  "next.download.reason.scattered": "Kötetek különböző mappákban",
+  "next.download.reason.packed": "Archívumként kézbesítve",
+  "next.download.reason.too_many": "Túl sok fájlt tartalmaz",
   "next.completed.outcome": "Eredmény",
   "next.completed.done": "Kész",
   "next.completed.freeOn": "{{size}} szabad · {{volume}}",
@@ -1004,6 +1017,32 @@ export const nextHu: LocaleDictionary = {
   "next.watchFolder.problems": "Problémák",
   "next.watchFolder.scanning": "Átvizsgálás…",
   "next.watchFolder.scanNow": "Átvizsgálás most",
+  "next.watchFolder.reason.unknown_category": "Az almappa nem kategória",
+  "next.watchFolder.reason.marked": "Egy korábbi vizsgálat megjelölte",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Várakozás az első archívumkötetre",
+  "next.watchFolder.reason.unsupported": "Nem támogatott fájl",
+  "next.watchFolder.reason.not_utf8": "A fájlnév nem érvényes UTF-8",
+  "next.watchFolder.reason.not_stable": "Még írás alatt",
+  "next.watchFolder.reason.claim_failed": "Nem sikerült olvasásra lefoglalni",
+  "next.watchFolder.reason.intake_failed": "Az olvasás váratlanul leállt",
+  "next.watchFolder.reason.not_readable": "Nem olvasható",
+  "next.watchFolder.reason.no_nzbs": "Nincs benne NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Túl sok NZB van benne",
+  "next.watchFolder.reason.too_large": "Túllépi a méretkorlátot",
+  "next.watchFolder.reason.damaged": "Sérült archívum",
+  "next.watchFolder.reason.unsafe_path":
+    "Nem biztonságos útvonal az archívumban",
+  "next.watchFolder.reason.all_refused": "Minden NZB elutasítva",
+  "next.watchFolder.reason.entry_refused": "Nem került a sorba",
+  "next.watchFolder.reason.all_put_off": "Még semmit sem sikerült hozzáadni",
+  "next.watchFolder.reason.put_off_too_long": "Túl sokáig halasztva",
+  "next.watchFolder.reason.restore_failed": "Nem sikerült visszaadni a nevét",
+  "next.watchFolder.reason.mark_failed": "Nem sikerült késznek jelölni",
+  "next.watchFolder.reason.folder_not_readable":
+    "Egy mappabejegyzés nem olvasható",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Egy korábbi futás maradványa nem állítható helyre",
   "next.proxies.needsPrivateKey": "A WireGuardhoz privát kulcs kell.",
   "next.proxies.malformedPrivateKey":
     "A privát kulcs nem tűnik WireGuard-kulcsnak: 32 bájt base64, pontosan úgy, ahogy a wg genkey kiírja.",
@@ -2231,6 +2270,11 @@ export const nextHu: LocaleDictionary = {
   "next.networking.state.unmeasured": "Nincs mérve",
   "next.networking.state.disabled": "Letiltva",
   "next.networking.state.unreached": "Nem elérhető",
+  "next.networking.state.opening": "Megnyitás",
+  "next.networking.state.holdoff": "Visszatartva",
+  "next.networking.state.hold": "Függőben",
+  "next.networking.state.leader": "Vezető",
+  "next.networking.state.healthy": "Egészséges",
   "next.networking.binding.system": "Rendszer-útválasztás",
   "next.networking.binding.interface": "Hálózati interfész",
   "next.networking.binding.sourceAddress": "Forráscím",

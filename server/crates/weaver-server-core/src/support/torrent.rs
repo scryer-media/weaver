@@ -27,7 +27,7 @@ use crate::history::event_kind::EventKind;
 use crate::jobs::JobId;
 use crate::jobs::handle::HoldOrigin;
 use crate::persistence::Database;
-use crate::proxies::{TorrentRouteFault, TorrentScope};
+use crate::proxies::{Consumer, TorrentRouteFault, TorrentScope};
 use crate::settings::Level;
 use crate::settings::SeedingGoalMode;
 use crate::torrents::metrics::{
@@ -926,6 +926,14 @@ pub struct MetricsSection {
     pub fetches: Vec<(&'static str, u64)>,
 }
 
+fn leg_by_key<S: serde::Serializer>(
+    leg: &Option<(Consumer, usize)>,
+    serializer: S,
+) -> Result<S::Ok, S::Error> {
+    leg.map(|(consumer, position)| (consumer.key(), position))
+        .serialize(serializer)
+}
+
 #[derive(Debug, Clone, Serialize)]
 pub struct TorrentFigures {
     pub state: &'static str,
@@ -949,9 +957,10 @@ pub struct TorrentFigures {
     pub peers_established: u32,
     pub peers_connecting: u32,
     pub peer_seeders: u32,
-    // The leg's consumer key and position: `torrent:category:4` names a
-    // configured id, never a name.
-    pub leg: Option<(String, usize)>,
+    // The leg's consumer, written as its key, and its position:
+    // `torrent:category:4` names a configured id, never a name.
+    #[serde(serialize_with = "leg_by_key")]
+    pub leg: Option<(Consumer, usize)>,
     pub fetch_phase: Option<&'static str>,
     // Each goal of the policy in force: its target and what is left.
     pub seeding_goals: Vec<(&'static str, f64, f64)>,
@@ -1062,7 +1071,7 @@ impl TorrentFigures {
             peers_established: torrent.peers_established,
             peers_connecting: torrent.peers_connecting,
             peer_seeders: torrent.peer_seeders,
-            leg: torrent.leg.clone(),
+            leg: torrent.leg,
             fetch_phase: torrent.fetch.map(fetch_phase_str),
             seeding_goals: torrent
                 .seeding
@@ -1111,7 +1120,8 @@ impl TorrentFigures {
             self.leg
                 .as_ref()
                 .map_or("-".to_owned(), |(consumer, position)| format!(
-                    "{consumer}#{position}"
+                    "{}#{position}",
+                    consumer.key()
                 )),
         );
         if let Some(phase) = self.fetch_phase {

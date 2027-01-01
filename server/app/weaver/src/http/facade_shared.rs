@@ -5,7 +5,9 @@
 //! client submitted, the queue's ended rows, a job's stage times, why it
 //! failed, and why an NZB was refused.
 
-use weaver_server_api::{QueueItemState, QueueStateFacts, SubmitNzbError, queue_item_state};
+use weaver_server_api::{
+    IntakeStep, QueueItemState, QueueStateFacts, SubmitNzbError, queue_item_state,
+};
 use weaver_server_core::history::event_kind::EventKind;
 
 // The category string a facade's client submitted, kept beside the canonical
@@ -227,8 +229,16 @@ impl AppendRejection {
         match error {
             SubmitNzbError::Parse(_) => Self::Parse,
             SubmitNzbError::Empty => Self::Empty,
-            SubmitNzbError::Save(_) => Self::Save,
-            SubmitNzbError::Upload(_) => Self::Upload,
+            SubmitNzbError::Save(_)
+            | SubmitNzbError::Stopped {
+                step: IntakeStep::Save,
+                ..
+            } => Self::Save,
+            SubmitNzbError::Upload(_)
+            | SubmitNzbError::Stopped {
+                step: IntakeStep::Read,
+                ..
+            } => Self::Upload,
             SubmitNzbError::Scheduler(_) => Self::Scheduler,
             SubmitNzbError::State(_) => Self::State,
             SubmitNzbError::Fetch(_) => Self::Fetch,

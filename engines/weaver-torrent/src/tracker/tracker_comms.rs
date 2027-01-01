@@ -2011,7 +2011,7 @@ impl TrackerAnnounce {
     pub(crate) fn is_websocket(&self) -> bool {
         self.url
             .split_once(':')
-            .is_some_and(|(scheme, _)| protocol::websocket(scheme))
+            .is_some_and(|(scheme, _)| protocol::websocket(weaver_model::UrlScheme::of(scheme)))
     }
 }
 

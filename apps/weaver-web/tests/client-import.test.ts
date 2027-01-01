@@ -89,7 +89,7 @@ const FULL: ClientConfigPreview = {
   limits: { downloadBytesPerSecond: 1024, uploadBytesPerSecond: null },
   schedules: [
     {
-      days: ["mon"],
+      days: ["MON"],
       time: "08:30",
       enabled: true,
       action: "PAUSE_DOWNLOAD",
@@ -464,7 +464,7 @@ test("a schedule for every hour of the day is one line, and anything less is not
   for (const other of [
     { time: "07:06" },
     { time: "08:05" },
-    { days: ["tue"] },
+    { days: ["TUE"] },
     { enabled: false },
     { detail: "x" },
     { action: "FETCH_FEEDS" },

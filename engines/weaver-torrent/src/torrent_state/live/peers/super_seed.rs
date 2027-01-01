@@ -168,7 +168,7 @@ impl PeerStates {
                         while handed.next_if(|&h| h < index).is_some() {}
                         let is_handed = handed.next_if_eq(&index).is_some();
                         while handed.next_if_eq(&index).is_some() {}
-                        if live.bitfield.get(piece.get_usize()).is_some_and(|b| *b) {
+                        if live.pieces.has(piece.get_usize()) {
                             return None;
                         }
                         let rank = if is_handed {

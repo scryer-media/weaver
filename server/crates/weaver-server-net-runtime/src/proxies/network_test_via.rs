@@ -208,7 +208,7 @@ fn may_dial(
     names: &Route,
     profile: &crate::proxies::DnsProfile,
 ) -> Result<(), NetworkRefusal> {
-    let mut routes: Vec<Route> = config.policies.values().map(RoutingPolicy::route).collect();
+    let mut routes: Vec<Route> = config.saved_policies().map(RoutingPolicy::route).collect();
     routes.push(ridden.clone());
     validate_wireguard_paths(&routes, &config.profiles, &config.pools)?;
     crate::proxies::dns_persistence::validate_draft_route_dns(
@@ -291,7 +291,7 @@ impl NetworkRuntime {
                     carriers = ?test.carriers,
                     proxy_id = ?test.proxy_id,
                     failing_proxy = ?test.failing_proxy,
-                    code = fault.code(),
+                    code = fault.code().as_str(),
                     error = %fault,
                     "test through a drafted route failed"
                 );
@@ -430,7 +430,7 @@ impl NetworkRuntime {
         for (leg, egress_id, carriers) in paths {
             let bottom = Self::bottom(&config, egress_id, ROUTE_TEST_WAIT)
                 .map_err(|_| NetworkRefusal::RouteEgressMissing)?;
-            let named = self.names_slot(&config, "test".into(), dns_profile, egress_id);
+            let named = self.names_slot(&config, NamesOwner::RouteTest, dns_profile, egress_id);
             // The leg a torrent route through this path would be, and how its
             // session would ride it.
             let torrent_leg = |rung: Option<Rung>| {
@@ -761,7 +761,7 @@ impl NetworkRuntime {
         // The probe dials with the names a route on the draft would: a
         // proxy whose host is a name is looked up as that route's DNS
         // profile says, from names of the test's own.
-        let names = self.names_slot(&config, "dns-server-test".into(), dns_profile, egress_id);
+        let names = self.names_slot(&config, NamesOwner::DnsServerTest, dns_profile, egress_id);
         Ok(Ok(Arc::new(Revocable::named(stage, names))))
     }
 }

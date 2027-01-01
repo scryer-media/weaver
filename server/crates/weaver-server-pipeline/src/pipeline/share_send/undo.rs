@@ -12,7 +12,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::spawn_blocking;
 use weaver_server_disk::store::Location;
 
-use super::source::{SourceFile, walk};
+use super::source::{SourceFile, SourceFolder, walk};
 use super::task::{folders_of, is_upload_leftover, list_all, saved_share};
 use super::{SendLedger, SendStop, ShareConnector};
 use crate::shares::{About, EntryKind, NamePolicy, SendOutcome, Share, ShareError, SharePath};
@@ -49,7 +49,10 @@ impl SendUndo {
         let files = match self.ledger.files() {
             Some(files) => files,
             None => {
-                let source = self.source;
+                let source = SourceFolder {
+                    at: self.source,
+                    roots: Vec::new(),
+                };
                 match spawn_blocking(move || walk(&source)).await {
                     Ok(Ok(files)) => files.into(),
                     Ok(Err(_)) | Err(_) => {

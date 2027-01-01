@@ -84,6 +84,14 @@ export const nextIt: LocaleDictionary = {
   "next.attention.quotaReached": "Quota del provider raggiunta",
   "next.attention.scheduleHold":
     "I download sono sospesi da una pianificazione",
+  "next.attention.hold.initial_replay":
+    "I download sono trattenuti finché le pianificazioni non sono applicate",
+  "next.attention.hold.state_unavailable":
+    "Download trattenuti: impossibile leggere le pianificazioni",
+  "next.attention.hold.action_failed":
+    "Download trattenuti: un’azione pianificata non è riuscita",
+  "next.attention.hold.evaluation_failed":
+    "Download trattenuti: impossibile valutare le pianificazioni",
   "next.attention.waitingForWifi": "In attesa del Wi-Fi",
   "next.attention.resumes": "riprende alle {{time}}",
   "next.provider.state.healthy": "funzionante",
@@ -245,6 +253,8 @@ export const nextIt: LocaleDictionary = {
   "next.addNzb.submitOne": "Aggiungi download",
   "next.addNzb.submitMany": "Aggiungi {{count}} download",
   "next.addNzb.unsupportedFile": "Estensione del file non supportata.",
+  "next.addNzb.tooManyWaiting":
+    "Ci sono già troppi file in attesa di essere aggiunti.",
   "next.addNzb.dropZone":
     "Trascina qui i file NZB o torrent o clicca per sceglierli",
   "next.addNzb.dropZoneNzb": "Trascina qui i file NZB o clicca per sceglierli",
@@ -442,6 +452,10 @@ export const nextIt: LocaleDictionary = {
   "next.download.reason.too_large": "Richiede troppa memoria",
   "next.download.reason.over_machine":
     "Richiede più memoria di quella della macchina",
+  "next.download.reason.unfound": "Volume mancante",
+  "next.download.reason.scattered": "Volumi in cartelle diverse",
+  "next.download.reason.packed": "Consegnato come archivio",
+  "next.download.reason.too_many": "Contiene troppi file",
   "next.completed.outcome": "Esito",
   "next.completed.done": "Finito",
   "next.completed.freeOn": "{{size}} liberi su {{volume}}",
@@ -1002,6 +1016,37 @@ export const nextIt: LocaleDictionary = {
   "next.watchFolder.problems": "Problemi",
   "next.watchFolder.scanning": "Scansione…",
   "next.watchFolder.scanNow": "Scansiona ora",
+  "next.watchFolder.reason.unknown_category":
+    "La sottocartella non è una categoria",
+  "next.watchFolder.reason.marked":
+    "Contrassegnato da una scansione precedente",
+  "next.watchFolder.reason.awaits_first_volume":
+    "In attesa del primo volume dell’archivio",
+  "next.watchFolder.reason.unsupported": "File non supportato",
+  "next.watchFolder.reason.not_utf8": "Il nome del file non è UTF-8 valido",
+  "next.watchFolder.reason.not_stable": "Ancora in scrittura",
+  "next.watchFolder.reason.claim_failed":
+    "Impossibile riservarlo per la lettura",
+  "next.watchFolder.reason.intake_failed":
+    "Lettura interrotta in modo imprevisto",
+  "next.watchFolder.reason.not_readable": "Impossibile leggerlo",
+  "next.watchFolder.reason.no_nzbs": "Nessun NZB all’interno",
+  "next.watchFolder.reason.too_many_nzbs": "Troppi NZB all’interno",
+  "next.watchFolder.reason.too_large": "Oltre il limite di dimensione",
+  "next.watchFolder.reason.damaged": "Archivio danneggiato",
+  "next.watchFolder.reason.unsafe_path": "Percorso non sicuro nell’archivio",
+  "next.watchFolder.reason.all_refused": "Tutti gli NZB sono stati rifiutati",
+  "next.watchFolder.reason.entry_refused": "Non aggiunto alla coda",
+  "next.watchFolder.reason.all_put_off":
+    "Non è stato ancora possibile aggiungere nulla",
+  "next.watchFolder.reason.put_off_too_long": "Rinviato troppo a lungo",
+  "next.watchFolder.reason.restore_failed": "Impossibile ripristinarne il nome",
+  "next.watchFolder.reason.mark_failed":
+    "Impossibile contrassegnarlo come elaborato",
+  "next.watchFolder.reason.folder_not_readable":
+    "Impossibile leggere una voce della cartella",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Impossibile recuperare il residuo di un’esecuzione precedente",
   "next.proxies.needsPrivateKey": "WireGuard richiede una chiave privata.",
   "next.proxies.malformedPrivateKey":
     "La chiave privata non sembra una chiave WireGuard: 32 byte in base64, esattamente come li stampa wg genkey.",
@@ -2237,6 +2282,11 @@ export const nextIt: LocaleDictionary = {
   "next.networking.state.unmeasured": "Non misurato",
   "next.networking.state.disabled": "Disabilitato",
   "next.networking.state.unreached": "Non raggiunto",
+  "next.networking.state.opening": "In apertura",
+  "next.networking.state.holdoff": "Trattenuto",
+  "next.networking.state.hold": "In sospeso",
+  "next.networking.state.leader": "In testa",
+  "next.networking.state.healthy": "Integro",
   "next.networking.binding.system": "Instradamento di sistema",
   "next.networking.binding.interface": "Interfaccia di rete",
   "next.networking.binding.sourceAddress": "Indirizzo di origine",

@@ -6,14 +6,14 @@
 // a proxy dials.
 
 use super::{
-    CountryCodes, PROVIDER_REQUEST_TIMEOUT, ProviderDescriptor, ProviderHttp, ProviderMethod,
-    ProviderRequest, ProviderServer, ServerFilterKind, SessionBlob, SignInKind, VpnProvider,
-    VpnProviderRefusal, WireGuardDefaults, base_server, bounded, expect_ok, finish_list,
-    parse_off_runtime,
+    BuiltinProvider, CountryCodes, PROVIDER_REQUEST_TIMEOUT, ProviderDescriptor, ProviderHttp,
+    ProviderMethod, ProviderRequest, ProviderServer, ServerFilterKind, SessionBlob, SignInKind,
+    VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded, expect_ok,
+    finish_list, parse_off_runtime,
 };
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "fastestvpn",
+    id: BuiltinProvider::FastestVpn,
     name: "FastestVPN",
     sign_in: SignInKind::None,
     filters: &[

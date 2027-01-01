@@ -496,12 +496,12 @@ const answers: Record<string, unknown> = {
       deployment: "fixture",
       operatingSystem: "fixture",
       architecture: "aarch64",
-      databaseEngine: "sqlite",
+      databaseEngine: "SQLITE",
       compute: {
         physicalCores: 4,
         logicalCores: 4,
         cgroupLimit: null,
-        decoderTier: "neon",
+        decoderTier: "NEON",
         simdFeatures: [],
         kernels: [],
       },
@@ -512,7 +512,7 @@ const answers: Record<string, unknown> = {
         effectiveLimitBytes: 8 * 1024 ** 3,
       },
       primaryStorage: {
-        storageClass: "ssd",
+        storageClass: "SSD",
         filesystem: "ext4",
         startupRandomReadIops: 90_000,
       },

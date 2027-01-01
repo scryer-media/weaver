@@ -20,7 +20,7 @@ fn ssd_profile(cores: usize) -> SystemProfile {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Apfs,
             sequential_write_mbps: 2000.0,
             random_read_iops: 50000.0,
@@ -44,7 +44,7 @@ fn hdd_profile(cores: usize) -> SystemProfile {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Hdd,
+            storage_class: StorageKind::Rotational,
             filesystem: FilesystemType::Ext4,
             sequential_write_mbps: 150.0,
             random_read_iops: 200.0,

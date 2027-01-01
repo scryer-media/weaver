@@ -8,7 +8,7 @@ use weaver_server_core::persistence::WriteLabel;
 
 use graphql_turbo::Response;
 use serde_json::Value;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::posting::PostingService;
 use weaver_server_core::posting::store::{NewUploadJob, PostingCode, UploadErrorCode, UploadKind};
 

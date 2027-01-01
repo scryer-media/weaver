@@ -6,10 +6,11 @@
 
 use super::*;
 use crate::persistence::Database;
+use crate::persistence::WriteLabel;
 use crate::persistence::connection::test_schema::create_postgres_test_schema;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::encryption::EncryptionKey;
-use crate::persistence::sql_runtime::{SqlRuntime, StoreDatastore};
+use crate::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore};
 use crate::proxies::{ProxiesPersistenceQueries, ProxyProfile};
 use weaver_server_net_runtime::vpn_providers::persistence::ServerAttribute;
 
@@ -110,11 +111,18 @@ fn run<T: Send + 'static>(db: &Database, task: impl FnOnce(Database) -> T + Send
 // Everything the store does, on one database.
 fn exercise(db: Database) {
     let session = SessionBlob {
-        format: "test-v1".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({ "token": "t" }),
     };
     let account = db
-        .insert_vpn_account("protonvpn", "Home", Some(&session), &tunnel(), 0, 1_000)
+        .insert_vpn_account(
+            BuiltinProvider::ProtonVpn,
+            "Home",
+            Some(&session),
+            &tunnel(),
+            0,
+            1_000,
+        )
         .unwrap();
     assert_eq!(account.state, VpnAccountState::Linked);
     assert_eq!(account.servers_fetched_at_ms, None);
@@ -345,7 +353,7 @@ fn a_long_list_is_written_in_chunks() {
     let db = sqlite();
     run(&db, |db| {
         let account = db
-            .insert_vpn_account("mullvad", "Many", None, &tunnel(), 0, 1)
+            .insert_vpn_account(BuiltinProvider::Mullvad, "Many", None, &tunnel(), 0, 1)
             .unwrap();
         let list: Vec<ProviderServer> = (0..5_000u32)
             .map(|n| {
@@ -386,7 +394,7 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
     for session in [
         None,
         Some(SessionBlob {
-            format: "test-v1".into(),
+            format: SessionFormat::ProtonVpnV1,
             data: serde_json::json!({ "token": "t" }),
         }),
     ] {
@@ -397,8 +405,15 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
             .unwrap();
         db.set_encryption_key(key.clone());
         run(&db, move |db| {
-            db.insert_vpn_account("protonvpn", "Home", session.as_ref(), &tunnel(), 0, 1)
-                .unwrap();
+            db.insert_vpn_account(
+                BuiltinProvider::ProtonVpn,
+                "Home",
+                session.as_ref(),
+                &tunnel(),
+                0,
+                1,
+            )
+            .unwrap();
             assert!(db.has_encrypted_credentials().unwrap());
             db.validate_encrypted_credentials(&key).unwrap();
             assert!(
@@ -409,15 +424,60 @@ fn a_linked_account_alone_needs_the_key_that_sealed_it() {
     }
 }
 
+// An account whose stored provider is none this build has is refused when
+// asked for, and left out of the list beside one that is known.
+#[test]
+fn an_account_of_an_unknown_provider_is_refused() {
+    let db = sqlite();
+    run(&db, |db| {
+        let known = db
+            .insert_vpn_account(BuiltinProvider::Mullvad, "known", None, &tunnel(), 0, 1)
+            .unwrap();
+        let other = db
+            .insert_vpn_account(BuiltinProvider::Mullvad, "other", None, &tunnel(), 0, 1)
+            .unwrap();
+        let store = db.datastore();
+        let id = i64::from(other.id);
+        db.run_sql_blocking(async move {
+            SqlRuntime::run_in_transaction(&store, WriteLabel::Test, |tx| {
+                Box::pin(async move {
+                    tx.execute(
+                        "UPDATE vpn_provider_accounts SET provider = 'gone' WHERE id = {}",
+                        &[SqlArg::I64(id)],
+                    )
+                    .await?;
+                    Ok(())
+                })
+            })
+            .await
+        })
+        .unwrap();
+        assert!(db.vpn_account(other.id).is_err());
+        let listed = db.list_vpn_accounts().unwrap();
+        assert_eq!(
+            listed.iter().map(|account| account.id).collect::<Vec<_>>(),
+            [known.id]
+        );
+    });
+}
+
 #[test]
 fn the_account_limit_holds() {
     let db = sqlite();
     run(&db, |db| {
         for n in 0..MAX_VPN_ACCOUNTS {
-            db.insert_vpn_account("mullvad", &format!("A{n}"), None, &tunnel(), 0, 1)
-                .unwrap();
+            db.insert_vpn_account(
+                BuiltinProvider::Mullvad,
+                &format!("A{n}"),
+                None,
+                &tunnel(),
+                0,
+                1,
+            )
+            .unwrap();
         }
-        let refused = db.insert_vpn_account("mullvad", "one more", None, &tunnel(), 0, 1);
+        let refused =
+            db.insert_vpn_account(BuiltinProvider::Mullvad, "one more", None, &tunnel(), 0, 1);
         assert!(refused.is_err());
         assert_eq!(db.list_vpn_accounts().unwrap().len(), MAX_VPN_ACCOUNTS);
     });

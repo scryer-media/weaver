@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::num::NonZeroU32;
 use std::path::PathBuf;
+use weaver_server_base::UrlScheme;
 pub use weaver_server_db::persistence::cross_seeding::{
     CrossSeeding, CrossSeedingRefusal, CrossSeedingState,
 };
@@ -1442,12 +1443,18 @@ impl BlocklistSource {
         if Self::links_secret(blocklist) {
             return Self::Linked(blocklist.into());
         }
-        match url::Url::parse(blocklist) {
-            Ok(url) if matches!(url.scheme(), "http" | "https") => Self::Http(url),
-            Ok(url) if url.scheme() == "file" => {
-                Self::File(url.to_file_path().unwrap_or_else(|()| blocklist.into()))
-            }
-            _ => Self::File(blocklist.into()),
+        let Ok(url) = url::Url::parse(blocklist) else {
+            return Self::File(blocklist.into());
+        };
+        match UrlScheme::of(url.scheme()) {
+            UrlScheme::Http | UrlScheme::Https => Self::Http(url),
+            UrlScheme::File => Self::File(url.to_file_path().unwrap_or_else(|()| blocklist.into())),
+            UrlScheme::Ftp
+            | UrlScheme::Magnet
+            | UrlScheme::Udp
+            | UrlScheme::Ws
+            | UrlScheme::Wss
+            | UrlScheme::Other => Self::File(blocklist.into()),
         }
     }
 }

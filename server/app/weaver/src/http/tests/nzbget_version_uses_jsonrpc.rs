@@ -4990,6 +4990,46 @@ async fn job_output_file_download_handler_streams_history_file() {
     assert_eq!(body, Bytes::from_static(b"video-bytes"));
 }
 
+// A finished job's folder replaced by a link to another folder gives out
+// nothing of that folder, by a name in it or by its whole path.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_job_folder_replaced_by_a_link_gives_out_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = dir.path().join("complete/Job");
+    let private = dir.path().join("config");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("encryption.key"), b"private").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_dir: Some(job.display().to_string()),
+        ..nzbget_history_row(10_003, HistoryStatus::Complete, 1_700_000_100, None)
+    })
+    .unwrap();
+    std::fs::remove_dir(&job).unwrap();
+    std::os::unix::fs::symlink(&private, &job).unwrap();
+    let handle = test_scheduler_handle();
+    let app = job_nzb_test_router(db, handle.handle.clone());
+    for path in [
+        "encryption.key".to_owned(),
+        job.join("encryption.key").display().to_string(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/jobs/10003/output-file")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header(header::AUTHORIZATION, "Bearer session-token")
+                    .body(Body::from(format!("path={path}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
 // A finished job's file is asked for by name or by the path a listing gave,
 // and nothing outside the job's folder is given.
 async fn a_job_file_downloads(root: Location) {
@@ -5504,7 +5544,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
                     guessed: false,
                 },
                 disk: sp::DiskProfile {
-                    storage_class: sp::StorageClass::Unknown,
+                    storage_class: sp::StorageKind::Unknown,
                     filesystem: sp::FilesystemType::Unknown(String::new()),
                     sequential_write_mbps: 0.0,
                     random_read_iops: 0.0,

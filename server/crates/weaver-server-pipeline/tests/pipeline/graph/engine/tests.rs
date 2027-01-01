@@ -3067,7 +3067,7 @@ fn stock_machine() -> weaver_server_base::runtime::system_profile::SystemProfile
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Ext4,
             sequential_write_mbps: 2000.0,
             random_read_iops: 50000.0,

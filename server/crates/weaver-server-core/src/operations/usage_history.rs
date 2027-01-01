@@ -25,6 +25,7 @@ use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
 use crate::StateError;
 use crate::jobs::job_failure::{JobFailureCode, StoredFailureCause};
 use crate::jobs::model::HistoryStatus;
+use crate::operations::instrumentation::JobStageKind;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 use crate::torrents::metrics::LedgerTotals;
@@ -98,7 +99,7 @@ impl UsageCounts {
 pub struct UsageDayRow {
     /// `None` for the folded row of days past retention.
     pub day: Option<NaiveDate>,
-    pub kind: String,
+    pub kind: UsageConsumerKind,
     pub consumer_id: String,
     pub counts: UsageCounts,
 }
@@ -106,7 +107,7 @@ pub struct UsageDayRow {
 /// A consumer's whole kept history, summed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageConsumerTotal {
-    pub kind: String,
+    pub kind: UsageConsumerKind,
     pub consumer_id: String,
     pub counts: UsageCounts,
 }
@@ -201,7 +202,7 @@ fn retention_cutoff(today: NaiveDate) -> NaiveDate {
 /// One consumer's use over each standard span and the asked range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageConsumerSummary {
-    pub kind: String,
+    pub kind: UsageConsumerKind,
     pub consumer_id: String,
     pub today: UsageCounts,
     pub week: UsageCounts,
@@ -214,9 +215,9 @@ pub struct UsageConsumerSummary {
 }
 
 impl UsageConsumerSummary {
-    fn empty(kind: &str, consumer_id: &str) -> Self {
+    fn empty(kind: UsageConsumerKind, consumer_id: &str) -> Self {
         Self {
-            kind: kind.to_string(),
+            kind,
             consumer_id: consumer_id.to_string(),
             today: UsageCounts::default(),
             week: UsageCounts::default(),
@@ -268,12 +269,14 @@ pub fn summarize_usage(
     let month = today.with_day(1).unwrap_or(today);
     let year = today.with_ordinal(1).unwrap_or(today);
 
-    let mut consumers: BTreeMap<(String, String), UsageConsumerSummary> = BTreeMap::new();
-    let mut by_day: BTreeMap<(String, String), BTreeMap<NaiveDate, UsageCounts>> = BTreeMap::new();
+    // Keyed by the kind's stored word, which orders the consumers.
+    let mut consumers: BTreeMap<(&'static str, String), UsageConsumerSummary> = BTreeMap::new();
+    let mut by_day: BTreeMap<(&'static str, String), BTreeMap<NaiveDate, UsageCounts>> =
+        BTreeMap::new();
     for total in all_time {
         consumers
-            .entry((total.kind.clone(), total.consumer_id.clone()))
-            .or_insert_with(|| UsageConsumerSummary::empty(&total.kind, &total.consumer_id))
+            .entry((total.kind.as_str(), total.consumer_id.clone()))
+            .or_insert_with(|| UsageConsumerSummary::empty(total.kind, &total.consumer_id))
             .all_time
             .add(&total.counts);
     }
@@ -283,17 +286,17 @@ pub fn summarize_usage(
             // reaches back to them.
             if start.is_none() {
                 consumers
-                    .entry((row.kind.clone(), row.consumer_id.clone()))
-                    .or_insert_with(|| UsageConsumerSummary::empty(&row.kind, &row.consumer_id))
+                    .entry((row.kind.as_str(), row.consumer_id.clone()))
+                    .or_insert_with(|| UsageConsumerSummary::empty(row.kind, &row.consumer_id))
                     .range
                     .add(&row.counts);
             }
             continue;
         };
-        let key = (row.kind.clone(), row.consumer_id.clone());
+        let key = (row.kind.as_str(), row.consumer_id.clone());
         let summary = consumers
             .entry(key.clone())
-            .or_insert_with(|| UsageConsumerSummary::empty(&row.kind, &row.consumer_id));
+            .or_insert_with(|| UsageConsumerSummary::empty(row.kind, &row.consumer_id));
         if day == today {
             summary.today.add(&row.counts);
         }
@@ -321,7 +324,7 @@ pub fn summarize_usage(
         .iter_days()
         .take_while(|day| *day <= end)
         .collect();
-    let mut total = UsageConsumerSummary::empty(total_kind.as_str(), "");
+    let mut total = UsageConsumerSummary::empty(total_kind, "");
     total.days = dates
         .iter()
         .map(|day| (*day, UsageCounts::default()))
@@ -334,7 +337,7 @@ pub fn summarize_usage(
                 .iter()
                 .map(|day| (*day, days.get(day).copied().unwrap_or_default()))
                 .collect();
-            if summary.kind == total_kind.as_str() {
+            if summary.kind == total_kind {
                 total.today.add(&summary.today);
                 total.week.add(&summary.week);
                 total.month.add(&summary.month);
@@ -395,9 +398,9 @@ pub struct ServerUsageReading {
 }
 
 /// One stage's timed runs since the process started.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageReading {
-    pub stage: &'static str,
+    pub stage: JobStageKind,
     pub runs: u64,
     pub total_ms: u64,
 }
@@ -461,7 +464,7 @@ struct RecorderState {
     categories: HashMap<String, u64>,
     jobs_finished: u64,
     jobs_repaired: u64,
-    stages: HashMap<&'static str, (u64, u64)>,
+    stages: HashMap<JobStageKind, (u64, u64)>,
     torrents: HashMap<u64, LedgerTotals>,
     states: HashMap<u32, StateMark>,
     last_tick_epoch_sec: Option<i64>,
@@ -825,7 +828,7 @@ impl UsageRecorder {
             }
         }
         for stage in &reading.stages {
-            let (runs, total_ms) = state.stages.get(stage.stage).copied().unwrap_or((0, 0));
+            let (runs, total_ms) = state.stages.get(&stage.stage).copied().unwrap_or((0, 0));
             state
                 .stages
                 .insert(stage.stage, (stage.runs, stage.total_ms));
@@ -835,7 +838,12 @@ impl UsageRecorder {
                 ..UsageCounts::default()
             };
             if !counts.is_zero() {
-                state.add_pending(today, UsageConsumerKind::Stage, stage.stage, counts);
+                state.add_pending(
+                    today,
+                    UsageConsumerKind::Stage,
+                    stage.stage.as_str(),
+                    counts,
+                );
             }
         }
 
@@ -887,7 +895,7 @@ impl UsageRecorder {
             .drain()
             .map(|((day, kind, consumer_id), counts)| UsageDayRow {
                 day: Some(day),
-                kind: kind.as_str().to_string(),
+                kind,
                 consumer_id,
                 counts,
             })
@@ -917,9 +925,10 @@ impl UsageRecorder {
     pub fn restore(&self, flush: UsageFlush) {
         let mut state = self.lock();
         for row in flush.rows {
-            let (Some(day), Some(kind)) = (row.day, UsageConsumerKind::parse(&row.kind)) else {
+            let Some(day) = row.day else {
                 continue;
             };
+            let kind = row.kind;
             let consumer = match row.consumer_id.parse::<u32>() {
                 Ok(server_id) if kind == UsageConsumerKind::Server => {
                     state.server_consumer(server_id)
@@ -986,6 +995,20 @@ fn to_u64(value: i64) -> u64 {
 
 fn to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// The kind a row counts for. A kind this version does not know, as a later
+/// one may have written, is no consumer to count: `None`, and told once.
+fn kind_from_row(row: &SqlRow) -> Result<Option<UsageConsumerKind>, StateError> {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    let stored = row.text("consumer_kind")?;
+    let kind = UsageConsumerKind::parse(&stored);
+    if kind.is_none() {
+        TOLD.call_once(|| {
+            tracing::warn!(kind = %stored, "usage rows of an unknown kind are left out");
+        });
+    }
+    Ok(kind)
 }
 
 fn counts_from_row(row: &SqlRow) -> Result<UsageCounts, StateError> {
@@ -1103,7 +1126,7 @@ impl OperationsUsageHistoryQueries for Database {
                     ADD_USAGE_DAY,
                     vec![
                         SqlArg::Text(day_text(row.day)),
-                        SqlArg::Text(row.kind.clone()),
+                        SqlArg::Text(row.kind.as_str().to_string()),
                         SqlArg::Text(row.consumer_id.clone()),
                         SqlArg::I64(to_i64(row.counts.bytes)),
                         SqlArg::I64(to_i64(row.counts.articles_tried)),
@@ -1190,13 +1213,17 @@ impl OperationsUsageHistoryQueries for Database {
                 .await?
                 .iter()
                 .map(|row| {
-                    Ok(UsageDayRow {
+                    let Some(kind) = kind_from_row(row)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(UsageDayRow {
                         day: parse_day(&row.text("day")?)?,
-                        kind: row.text("consumer_kind")?,
+                        kind,
                         consumer_id: row.text("consumer_id")?,
                         counts: counts_from_row(row)?,
-                    })
+                    }))
                 })
+                .filter_map(Result::transpose)
                 .collect()
         })
     }
@@ -1229,12 +1256,16 @@ impl OperationsUsageHistoryQueries for Database {
                 .await?
                 .iter()
                 .map(|row| {
-                    Ok(UsageConsumerTotal {
-                        kind: row.text("consumer_kind")?,
+                    let Some(kind) = kind_from_row(row)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(UsageConsumerTotal {
+                        kind,
                         consumer_id: row.text("consumer_id")?,
                         counts: counts_from_row(row)?,
-                    })
+                    }))
                 })
+                .filter_map(Result::transpose)
                 .collect()
         })
     }

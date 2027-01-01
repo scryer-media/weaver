@@ -12,7 +12,7 @@ use crate::jobs::JobId;
 use crate::jobs::handle::{HoldOrigin, JobInfo};
 use crate::jobs::job_failure::{JobFailure, JobFailureCode};
 use crate::jobs::model::JobStatus;
-use crate::proxies::TorrentScope;
+use crate::proxies::{Consumer, TorrentScope};
 use crate::settings::model::TrackerRule;
 use crate::settings::{Seeding, SeedingPolicy};
 use crate::tags::TagsQueries;
@@ -682,7 +682,7 @@ struct Unviewed {
     seeding_seconds: u64,
     consecutive_seeding_seconds: u64,
     peers_connecting: u32,
-    leg: Option<(String, usize)>,
+    leg: Option<(Consumer, usize)>,
     fetch: Option<weaver_torrent::FetchPhase>,
     seeding: SeedingSeries,
 }
@@ -1858,7 +1858,7 @@ impl TorrentService {
                 .attached
                 .as_ref()
                 .and_then(|attached| attached.leg.as_ref())
-                .map(|leg| leg.tenancy.leg().clone()),
+                .map(|leg| leg.tenancy.leg()),
             fetch: torrent.fetching.as_ref().map(|fetch| *fetch.phase.borrow()),
             seeding: SeedingSeries::of(&policy, &reading.counters, torrent.have_bytes, now),
         }

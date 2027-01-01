@@ -8,6 +8,7 @@ use tracing::info;
 
 use crate::operations::StorageCapacity;
 use crate::store::Location;
+use weaver_server_base::operations::metrics::ExtractionRejectionClass;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -50,6 +51,38 @@ pub enum LimitFault {
         name: &'static str,
         source: std::env::VarError,
     },
+}
+
+// The most archives may write for what they measure: the ratio over it,
+// never under the ratio floor, unless the byte cap is tighter.
+#[derive(Debug, Clone, Copy)]
+pub struct OutputRule {
+    max_bytes: u64,
+    max_ratio: u64,
+    ratio_floor_bytes: u64,
+}
+
+impl OutputRule {
+    // As the environment sets it, which a job's limits are resolved with.
+    pub fn from_env() -> Result<Self, LimitFault> {
+        Ok(Self {
+            max_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_JOB_BYTES", 2 * TIB)?,
+            max_ratio: parse_positive_u64("WEAVER_EXTRACTION_MAX_RATIO", 100)?,
+            ratio_floor_bytes: parse_positive_u64("WEAVER_EXTRACTION_RATIO_FLOOR_BYTES", GIB)?,
+        })
+    }
+
+    // The limit for archives of `archive_bytes`, and which of the two it is.
+    pub fn limit(&self, archive_bytes: u64) -> (u64, ExtractionRejectionReason) {
+        let ratio_limit_bytes = archive_bytes
+            .saturating_mul(self.max_ratio)
+            .max(self.ratio_floor_bytes);
+        if ratio_limit_bytes <= self.max_bytes {
+            (ratio_limit_bytes, ExtractionRejectionReason::Ratio)
+        } else {
+            (self.max_bytes, ExtractionRejectionReason::JobBytes)
+        }
+    }
 }
 
 impl ExtractionLimits {
@@ -122,12 +155,13 @@ impl ExtractionLimits {
             })
             .clamp(MIN_MEMORY_LIMIT, MAX_MEMORY_LIMIT);
 
+        let output = OutputRule::from_env()?;
         Ok(Self {
-            max_job_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_JOB_BYTES", 2 * TIB)?,
+            max_job_bytes: output.max_bytes,
             max_member_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_MEMBER_BYTES", TIB)?,
             max_entries: parse_positive_u64("WEAVER_EXTRACTION_MAX_ENTRIES", DEFAULT_MAX_ENTRIES)?,
-            max_ratio: parse_positive_u64("WEAVER_EXTRACTION_MAX_RATIO", 100)?,
-            ratio_floor_bytes: parse_positive_u64("WEAVER_EXTRACTION_RATIO_FLOOR_BYTES", GIB)?,
+            max_ratio: output.max_ratio,
+            ratio_floor_bytes: output.ratio_floor_bytes,
             max_seconds: parse_positive_u64("WEAVER_EXTRACTION_MAX_SECONDS", 43_200)?,
             min_free_bytes: parse_positive_u64(
                 "WEAVER_EXTRACTION_MIN_FREE_BYTES",
@@ -145,14 +179,12 @@ impl ExtractionLimits {
         &self,
         declared_archive_bytes: u64,
     ) -> (u64, ExtractionRejectionReason) {
-        let ratio_limit_bytes = declared_archive_bytes
-            .saturating_mul(self.max_ratio)
-            .max(self.ratio_floor_bytes);
-        if ratio_limit_bytes <= self.max_job_bytes {
-            (ratio_limit_bytes, ExtractionRejectionReason::Ratio)
-        } else {
-            (self.max_job_bytes, ExtractionRejectionReason::JobBytes)
+        OutputRule {
+            max_bytes: self.max_job_bytes,
+            max_ratio: self.max_ratio,
+            ratio_floor_bytes: self.ratio_floor_bytes,
         }
+        .limit(declared_archive_bytes)
     }
 }
 
@@ -199,6 +231,19 @@ impl ExtractionRejectionReason {
             Self::Deadline => "deadline",
             Self::Memory => "memory",
             Self::ContentPolicy => "content_policy",
+        }
+    }
+
+    // The class the rejection counter counts it under.
+    pub const fn counted_as(self) -> ExtractionRejectionClass {
+        match self {
+            Self::MemberBytes => ExtractionRejectionClass::MemberBytes,
+            Self::JobBytes => ExtractionRejectionClass::JobBytes,
+            Self::Ratio => ExtractionRejectionClass::Ratio,
+            Self::Entries => ExtractionRejectionClass::Entries,
+            Self::Deadline => ExtractionRejectionClass::Deadline,
+            Self::Memory => ExtractionRejectionClass::Memory,
+            Self::ContentPolicy => ExtractionRejectionClass::ContentPolicy,
         }
     }
 }

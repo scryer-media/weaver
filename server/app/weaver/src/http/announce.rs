@@ -186,7 +186,7 @@ pub(super) fn parse(body: &[u8]) -> Result<Announcement, BadAnnounce> {
     };
     let link = reqwest::Url::parse(&link)
         .ok()
-        .filter(|link| matches!(link.scheme(), "http" | "https"))
+        .filter(|link| weaver_server_core::UrlScheme::of(link.scheme()).is_http())
         .ok_or(BadAnnounce::Link)?;
     let cookie = text(&mut held, Said::Cookie)?
         .map(|cookie| cookie.trim().to_owned())

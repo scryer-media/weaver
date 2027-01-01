@@ -54,6 +54,7 @@ use crate::jobs::graph_checkpoint::{
 };
 use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
 use crate::pipeline::Pipeline;
+use weaver_server_base::jobs::give_up_reason::GiveUpReason;
 use weaver_server_base::jobs::ids::JobId;
 
 // The root row's kind: the root is the article object, not one the builder
@@ -2087,7 +2088,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             crypt: Vec::new(),
         };
         if row.kind != ROOT_KIND {
-            let kind = kind_named(&row.kind).ok_or(refuse(RowRefused::Kind))?;
+            let kind = Kind::named(&row.kind).ok_or(refuse(RowRefused::Kind))?;
             let volumes: Vec<(u32, u32)> = row
                 .volumes
                 .as_deref()
@@ -2185,7 +2186,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             refuted: row
                 .refuted_kind
                 .as_deref()
-                .map(|kind| kind_named(kind).ok_or(refuse(RowRefused::RefutedKind)))
+                .map(|kind| Kind::named(kind).ok_or(refuse(RowRefused::RefutedKind)))
                 .transpose()?,
             lifted: row
                 .lifted
@@ -2351,33 +2352,6 @@ fn range(row: i64, start: i64, end: i64) -> Result<ByteRange, CheckpointError> {
     }
 }
 
-const KINDS: [Kind; 19] = [
-    Kind::RarStore,
-    Kind::SevenZipStore,
-    Kind::Zip,
-    Kind::Tar,
-    Kind::Xz,
-    Kind::Gzip,
-    Kind::Bzip2,
-    Kind::Zstd,
-    Kind::Brotli,
-    Kind::Deflate,
-    Kind::Split,
-    Kind::RarEngine,
-    Kind::SevenZipEngine,
-    Kind::ZipEngine,
-    Kind::Par2,
-    Kind::Par3,
-    Kind::Sfv,
-    Kind::RarRecovery,
-    Kind::RarRecord,
-];
-
-// The kind a row names, by the name the kind displays as.
-fn kind_named(name: &str) -> Option<Kind> {
-    KINDS.into_iter().find(|kind| kind.to_string() == name)
-}
-
 // The plan's node states: a live node is open, a retired one refused.
 pub fn state_name(state: NodeState) -> &'static str {
     match state {
@@ -2414,7 +2388,7 @@ fn provenance_named(name: &str) -> Option<Provenance> {
     .find(|provenance| provenance_name(*provenance) == name)
 }
 
-pub const REASONS: [Why; 18] = [
+pub const REASONS: [Why; 19] = [
     Why::Compressed,
     Why::TailUnreachable,
     Why::EncryptedHeader,
@@ -2439,36 +2413,47 @@ pub const REASONS: [Why; 18] = [
         memory: 0,
     },
     Why::Packed,
+    Why::TooMany {
+        entries: 0,
+        limit: 0,
+    },
 ];
 
-pub fn why_name(why: Why) -> &'static str {
+// The graph's reason as rows, events and the log name it.
+pub fn give_up_reason(why: Why) -> GiveUpReason {
     match why {
-        Why::Compressed => "compressed",
-        Why::TailUnreachable => "tail_unreachable",
-        Why::EncryptedHeader => "encrypted_header",
-        Why::Encrypted => "encrypted",
-        Why::UnboundedEntry => "unbounded_entry",
-        Why::NotAFile => "not_a_file",
-        Why::Unrepairable => "unrepairable",
-        Why::FirstBytesLost => "first_bytes_lost",
-        Why::HoldsBreached => "holds_breached",
-        Why::Unsupported => "unsupported",
-        Why::Unmapped => "unmapped",
-        Why::Unfound { .. } => "unfound",
-        Why::TooDeep => "too_deep",
-        Why::InvalidArchive => "invalid_archive",
-        Why::Scattered => "scattered",
-        Why::TooLarge { .. } => "too_large",
-        Why::OverMachine { .. } => "over_machine",
-        Why::Packed => "packed",
+        Why::Compressed => GiveUpReason::Compressed,
+        Why::TailUnreachable => GiveUpReason::TailUnreachable,
+        Why::EncryptedHeader => GiveUpReason::EncryptedHeader,
+        Why::Encrypted => GiveUpReason::Encrypted,
+        Why::UnboundedEntry => GiveUpReason::UnboundedEntry,
+        Why::NotAFile => GiveUpReason::NotAFile,
+        Why::Unrepairable => GiveUpReason::Unrepairable,
+        Why::FirstBytesLost => GiveUpReason::FirstBytesLost,
+        Why::HoldsBreached => GiveUpReason::HoldsBreached,
+        Why::Unsupported => GiveUpReason::Unsupported,
+        Why::Unmapped => GiveUpReason::Unmapped,
+        Why::Unfound { .. } => GiveUpReason::Unfound,
+        Why::TooDeep => GiveUpReason::TooDeep,
+        Why::InvalidArchive => GiveUpReason::InvalidArchive,
+        Why::Scattered => GiveUpReason::Scattered,
+        Why::TooLarge { .. } => GiveUpReason::TooLarge,
+        Why::OverMachine { .. } => GiveUpReason::OverMachine,
+        Why::Packed => GiveUpReason::Packed,
+        Why::TooMany { .. } => GiveUpReason::TooMany,
     }
+}
+
+pub fn why_name(why: Why) -> &'static str {
+    give_up_reason(why).as_str()
 }
 
 // A reason as a checkpoint row keeps it: its name, and for a decode too
 // large the sizes it carried, each `-` where it said none, as
 // `too_large:2147483648:-`; for a decode the machine cannot hold, what it
 // needed and the machine's memory, as `over_machine:68719476736:34359738368`;
-// for a set short of a volume, the volume, as `unfound:2`.
+// for a set short of a volume, the volume, as `unfound:2`; for an archive of
+// too many entries, how many and the limit, as `too_many:1000001:1000000`.
 pub fn why_text(why: Why) -> String {
     let size = |size: Option<u64>| size.map_or_else(|| "-".to_owned(), |size| size.to_string());
     match why {
@@ -2479,6 +2464,7 @@ pub fn why_text(why: Why) -> String {
         Why::OverMachine { needed, memory } => {
             format!("{}:{needed}:{memory}", why_name(why))
         }
+        Why::TooMany { entries, limit } => format!("{}:{entries}:{limit}", why_name(why)),
         why => why_name(why).to_owned(),
     }
 }
@@ -2490,12 +2476,16 @@ pub fn why_named(text: &str) -> Option<Why> {
             .filter(|why| {
                 !matches!(
                     why,
-                    Why::TooLarge { .. } | Why::OverMachine { .. } | Why::Unfound { .. }
+                    Why::TooLarge { .. }
+                        | Why::OverMachine { .. }
+                        | Why::TooMany { .. }
+                        | Why::Unfound { .. }
                 )
             })
             .find(|why| why_name(*why) == text);
     };
-    if name == "unfound" {
+    let name = GiveUpReason::parse(name)?;
+    if name == GiveUpReason::Unfound {
         return Some(Why::Unfound {
             volume: sizes.parse().ok()?,
         });
@@ -2506,13 +2496,17 @@ pub fn why_named(text: &str) -> Option<Why> {
     };
     let (needed, allowed) = sizes.split_once(':')?;
     match name {
-        "too_large" => Some(Why::TooLarge {
+        GiveUpReason::TooLarge => Some(Why::TooLarge {
             needed: size(needed)?,
             allowed: size(allowed)?,
         }),
-        "over_machine" => Some(Why::OverMachine {
+        GiveUpReason::OverMachine => Some(Why::OverMachine {
             needed: needed.parse().ok()?,
             memory: allowed.parse().ok()?,
+        }),
+        GiveUpReason::TooMany => Some(Why::TooMany {
+            entries: needed.parse().ok()?,
+            limit: allowed.parse().ok()?,
         }),
         _ => None,
     }

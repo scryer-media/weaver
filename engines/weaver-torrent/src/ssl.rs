@@ -173,6 +173,11 @@ pub(crate) struct SslTorrent {
     tls: ArcSwapOption<Tls>,
 }
 
+/// A connection asked of a torrent whose identity is not given.
+#[derive(Debug, thiserror::Error)]
+#[error("the SSL torrent has no identity")]
+struct NoIdentity;
+
 impl std::fmt::Debug for SslTorrent {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("SslTorrent")
@@ -292,7 +297,7 @@ impl SslTorrent {
             .load()
             .as_ref()
             .map(|tls| tls.client.clone())
-            .ok_or_else(|| io::Error::other("the SSL torrent has no identity"))?;
+            .ok_or_else(|| io::Error::other(NoIdentity))?;
         let stream = tokio_rustls::TlsConnector::from(client)
             .connect(self.sni.clone(), Joined { reader, writer })
             .await?;

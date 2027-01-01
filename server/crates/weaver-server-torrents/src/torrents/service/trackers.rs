@@ -17,6 +17,7 @@ use std::collections::{HashMap, HashSet};
 use std::net::IpAddr;
 use std::sync::Arc;
 use std::time::Duration;
+use weaver_server_base::UrlScheme;
 use weaver_server_torrent_store::torrents::metainfo::{
     WouldNotHold, same_web_seed_url, try_web_seeds_edited, url_list, web_seed_without_secrets,
 };
@@ -87,7 +88,7 @@ pub const MAX_OPERATOR_PEERS: usize = 100;
 /// Why a private torrent takes no peer the operator names.
 pub const PRIVATE_TAKES_NO_PEERS: &str = "a private torrent takes peers from its trackers alone";
 
-pub const WEB_SEED_SCHEMES: [&str; 3] = ["http", "https", "ftp"];
+pub const WEB_SEED_SCHEMES: [UrlScheme; 3] = [UrlScheme::Http, UrlScheme::Https, UrlScheme::Ftp];
 
 /// A web seed URL the operator names, read as qBittorrent's
 /// `validateWebSeedUrl` reads it: percent-decoded, then parsed strictly as
@@ -116,7 +117,7 @@ pub fn web_seed_url(url: &str) -> Result<String, WebSeedUrlRefusal> {
         });
         return Err(WebSeedUrlRefusal::NotAUrl(shown));
     };
-    if !WEB_SEED_SCHEMES.contains(&parsed.scheme()) {
+    if !WEB_SEED_SCHEMES.contains(&UrlScheme::of(parsed.scheme())) {
         return Err(WebSeedUrlRefusal::Scheme);
     }
     Ok(parsed.into())

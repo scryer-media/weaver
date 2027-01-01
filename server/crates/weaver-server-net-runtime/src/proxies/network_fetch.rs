@@ -11,6 +11,8 @@ use weaver_tunnel::{
 
 // A fetch attempt owns one concrete path for both DNS validation and HTTP.
 pub struct FetchAttempt {
+    // Whose route it is.
+    consumer: Consumer,
     route: Arc<LiveNetworkRoute>,
     guard: Arc<Revocable>,
     stage: Arc<dyn Dialer>,
@@ -161,6 +163,9 @@ impl FetchPath for FetchAttempt {
             .lock()
             .expect("fetch addresses")
             .insert(host.to_owned(), addresses);
+    }
+    fn route(&self) -> Option<Consumer> {
+        Some(self.consumer)
     }
     fn budget(&self) -> Duration {
         self.stage.budget()
@@ -489,7 +494,7 @@ impl NetworkRuntime {
             .routes
             .lock()
             .expect("network routes")
-            .get(&consumer.key())
+            .get(&consumer)
             .cloned()
             .ok_or(MissingPart::RunningRoute)?;
         let attempts = self.attempts_on(route, consumer, purpose, legacy_status, Some(position))?;
@@ -525,9 +530,13 @@ impl NetworkRuntime {
             let bottom = Self::bottom(&config, leg.definition.egress_id, Duration::from_secs(30))?;
             let names = match consumer {
                 Consumer::Torrent(_) => {
-                    let owner = consumer.key();
-                    let profile = config.dns_profile_of(&owner);
-                    Some(self.names_slot(&config, owner, profile, leg.definition.egress_id))
+                    let profile = config.dns_profile_of(consumer);
+                    Some(self.names_slot(
+                        &config,
+                        NamesOwner::Route(consumer),
+                        profile,
+                        leg.definition.egress_id,
+                    ))
                 }
                 _ => None,
             };
@@ -557,6 +566,7 @@ impl NetworkRuntime {
                         .cloned()
                 {
                     leg_attempts.push(FetchAttempt {
+                        consumer,
                         route: route.clone(),
                         guard: leg.stage.clone(),
                         stage: Arc::new(BlockedPool(pool)),
@@ -622,6 +632,7 @@ impl NetworkRuntime {
                 let count = stages.len();
                 for (member_index, (stage, last)) in stages.into_iter().enumerate() {
                     leg_attempts.push(FetchAttempt {
+                        consumer,
                         route: route.clone(),
                         guard: leg.stage.clone(),
                         stage,
@@ -654,6 +665,7 @@ impl NetworkRuntime {
                     .is_none_or(|ladder| ladder.allows_rung(direct_rung, probing))
             {
                 leg_attempts.push(FetchAttempt {
+                    consumer,
                     route: route.clone(),
                     guard: leg.stage.clone(),
                     stage: bottom,

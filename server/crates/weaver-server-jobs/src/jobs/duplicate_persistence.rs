@@ -39,7 +39,7 @@ use weaver_server_db::persistence::store_fault::DuplicateStoreFault;
 
 use super::job_failure::JobFailureCode;
 use super::job_id_reservation::reserve_next_job_id_tx;
-use super::model::HistoryStatus;
+use super::model::{DownloadState, HistoryStatus, PostState};
 use crate::jobs::duplicate::{
     CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
     DuplicateJobSnapshot, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
@@ -1946,8 +1946,9 @@ struct ActiveSemanticCandidate {
     job_id: JobId,
     score: i64,
     lifecycle: DuplicateJobLifecycle,
-    download_state: String,
-    post_state: String,
+    // None without an active row, or for a word no version here writes.
+    download_state: Option<DownloadState>,
+    post_state: Option<PostState>,
 }
 
 impl ActiveSemanticCandidate {
@@ -1960,8 +1961,11 @@ impl ActiveSemanticCandidate {
             DuplicateJobLifecycle::Reserved | DuplicateJobLifecycle::Succeeded
         ) || (matches!(self.lifecycle, DuplicateJobLifecycle::Active)
             && matches!(
-                (self.download_state.as_str(), self.post_state.as_str()),
-                ("queued", "idle") | ("downloading", "idle")
+                (self.download_state, self.post_state),
+                (
+                    Some(DownloadState::Queued | DownloadState::Downloading),
+                    Some(PostState::Idle)
+                )
             ))
     }
 }
@@ -2010,8 +2014,8 @@ async fn admit_semantic_candidate_tx(
         .fetch_optional(
             &format!(
                 "SELECT c.job_id, c.score, s.lifecycle,
-                        COALESCE(a.download_state, '') AS download_state,
-                        COALESCE(a.post_state, '') AS post_state
+                        a.download_state AS download_state,
+                        a.post_state AS post_state
                  FROM semantic_duplicate_candidates AS c
                  INNER JOIN duplicate_job_snapshots AS s ON s.job_id = c.job_id
                  LEFT JOIN active_jobs AS a ON a.job_id = c.job_id
@@ -2034,8 +2038,12 @@ async fn admit_semantic_candidate_tx(
                 job_id: JobId(row.i64("job_id")? as u64),
                 score: row.i64("score")?,
                 lifecycle,
-                download_state: row.text("download_state")?,
-                post_state: row.text("post_state")?,
+                download_state: row
+                    .opt_text("download_state")?
+                    .and_then(|word| DownloadState::parse(&word)),
+                post_state: row
+                    .opt_text("post_state")?
+                    .and_then(|word| PostState::parse(&word)),
             })
         })
         .transpose()?;

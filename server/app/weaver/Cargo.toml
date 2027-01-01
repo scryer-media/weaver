@@ -50,6 +50,8 @@ unrar-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 weaver-server-api = { path = "../../crates/weaver-server-api", default-features = false }
+weaver-server-api-core = { path = "../../crates/weaver-server-api-core" }
+weaver-server-api-types = { path = "../../crates/weaver-server-api-types" }
 weaver-server-import = { path = "../../crates/weaver-server-import" }
 weaver-server-import-torrents = { path = "../../crates/weaver-server-import-torrents" }
 weaver-server-rules-jobs = { path = "../../crates/weaver-server-rules-jobs" }
@@ -92,6 +94,8 @@ aho-corasick = { workspace = true }
 # The MCP log search's size-limited pattern.
 regex = { workspace = true }
 sha2 = { workspace = true }
+# The desktop app's proof that the server on its port is the one it started.
+aws-lc-rs = { workspace = true }
 libc = { workspace = true }
 rayon = { workspace = true, default-features = false }
 rust-embed = { workspace = true, default-features = false, features = ["include-exclude"] }
@@ -115,7 +119,6 @@ async-trait = { workspace = true }
 axum = { workspace = true, features = ["matched-path"] }
 # The library's own HTTP answer, which Weaver's is compared with.
 graphql-turbo-axum = { workspace = true }
-aws-lc-rs = { workspace = true }
 weaver-server-oidc = { path = "../../crates/weaver-server-oidc" }
 weaver-server-core = { path = "../../crates/weaver-server-core", default-features = false, features = ["test-support"] }
 tower = { workspace = true, default-features = false }

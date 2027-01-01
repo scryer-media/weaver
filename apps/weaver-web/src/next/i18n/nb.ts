@@ -83,6 +83,14 @@ export const nextNb: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} feil på rad",
   "next.attention.quotaReached": "Leverandørens kvote er nådd",
   "next.attention.scheduleHold": "Nedlastinger holdes tilbake av en tidsplan",
+  "next.attention.hold.initial_replay":
+    "Nedlastinger holdes tilbake til tidsplanene er tatt i bruk",
+  "next.attention.hold.state_unavailable":
+    "Nedlastinger holdes tilbake: tidsplanene kunne ikke leses",
+  "next.attention.hold.action_failed":
+    "Nedlastinger holdes tilbake: en tidsplanhandling mislyktes",
+  "next.attention.hold.evaluation_failed":
+    "Nedlastinger holdes tilbake: tidsplanene kunne ikke evalueres",
   "next.attention.waitingForWifi": "Venter på Wi-Fi",
   "next.attention.resumes": "fortsetter {{time}}",
   "next.provider.state.healthy": "i orden",
@@ -246,6 +254,8 @@ export const nextNb: LocaleDictionary = {
     "Slipp NZB- eller torrentfiler her, eller klikk for å velge",
   "next.addNzb.dropZoneNzb": "Slipp NZB-filer her, eller klikk for å velge",
   "next.addNzb.unsupportedFile": "Filtypen støttes ikke.",
+  "next.addNzb.tooManyWaiting":
+    "For mange filer venter allerede på å bli lagt til.",
   "next.addNzb.status.queued": "i kø",
   "next.addNzb.status.staging": "klargjøres",
   "next.addNzb.status.staged": "klargjort",
@@ -442,6 +452,10 @@ export const nextNb: LocaleDictionary = {
   "next.download.reason.too_large": "Krever for mye minne",
   "next.download.reason.over_machine":
     "Krever mer minne enn denne maskinen har",
+  "next.download.reason.unfound": "Arkivdel mangler",
+  "next.download.reason.scattered": "Arkivdeler i ulike mapper",
+  "next.download.reason.packed": "Levert som arkiv",
+  "next.download.reason.too_many": "Inneholder for mange filer",
   "next.completed.outcome": "Utfall",
   "next.completed.done": "Ferdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",
@@ -993,6 +1007,31 @@ export const nextNb: LocaleDictionary = {
   "next.watchFolder.problems": "Problemer",
   "next.watchFolder.scanning": "Skanner…",
   "next.watchFolder.scanNow": "Skann nå",
+  "next.watchFolder.reason.unknown_category": "Undermappen er ikke en kategori",
+  "next.watchFolder.reason.marked": "Merket av en tidligere skanning",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Venter på den første arkivdelen",
+  "next.watchFolder.reason.unsupported": "Filen støttes ikke",
+  "next.watchFolder.reason.not_utf8": "Filnavnet er ikke gyldig UTF-8",
+  "next.watchFolder.reason.not_stable": "Skrives fortsatt",
+  "next.watchFolder.reason.claim_failed": "Kunne ikke reserveres for lesing",
+  "next.watchFolder.reason.intake_failed": "Lesingen stoppet uventet",
+  "next.watchFolder.reason.not_readable": "Kunne ikke leses",
+  "next.watchFolder.reason.no_nzbs": "Ingen NZB i filen",
+  "next.watchFolder.reason.too_many_nzbs": "For mange NZB-er i filen",
+  "next.watchFolder.reason.too_large": "Over størrelsesgrensen",
+  "next.watchFolder.reason.damaged": "Skadet arkiv",
+  "next.watchFolder.reason.unsafe_path": "Utrygg sti i arkivet",
+  "next.watchFolder.reason.all_refused": "Alle NZB-er ble avvist",
+  "next.watchFolder.reason.entry_refused": "Ikke lagt til i køen",
+  "next.watchFolder.reason.all_put_off": "Ingenting kunne legges til ennå",
+  "next.watchFolder.reason.put_off_too_long": "Utsatt for lenge",
+  "next.watchFolder.reason.restore_failed": "Kunne ikke få tilbake navnet sitt",
+  "next.watchFolder.reason.mark_failed": "Kunne ikke merkes som ferdig",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mappeoppføringen kunne ikke leses",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest fra en tidligere kjøring kunne ikke gjenopprettes",
   "next.proxies.needsPrivateKey": "WireGuard trenger en privat nøkkel.",
   "next.proxies.malformedPrivateKey":
     "Den private nøkkelen ser ikke ut som en WireGuard-nøkkel: 32 byte base64, nøyaktig slik wg genkey skriver dem ut.",
@@ -2206,6 +2245,11 @@ export const nextNb: LocaleDictionary = {
   "next.networking.state.unmeasured": "Ikke målt",
   "next.networking.state.disabled": "Deaktivert",
   "next.networking.state.unreached": "Ikke nådd",
+  "next.networking.state.opening": "Åpner",
+  "next.networking.state.holdoff": "Holdes tilbake",
+  "next.networking.state.hold": "På vent",
+  "next.networking.state.leader": "Ledende",
+  "next.networking.state.healthy": "Frisk",
   "next.networking.binding.system": "Systemets ruting",
   "next.networking.binding.interface": "Nettverksgrensesnitt",
   "next.networking.binding.sourceAddress": "Kildeadresse",

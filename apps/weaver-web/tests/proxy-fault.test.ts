@@ -30,6 +30,17 @@ function body(rust: string, signature: string): string {
   return rust.slice(start, end);
 }
 
+// The values of an enum the daemon serves.
+function served(name: string): string[] {
+  const values = new RegExp(`^enum ${name} \\{([^}]*)\\}`, "m").exec(
+    source("api/graphql/schema.graphql"),
+  );
+  assert.ok(values, `${name} was not found in the schema`);
+  return [...values[1]!.matchAll(/^\t([A-Z][A-Z0-9_]*)$/gm)].map(
+    (match) => match[1]!,
+  );
+}
+
 const worded = (prefix: string) =>
   Object.keys(nextEn)
     .filter((key) => key.startsWith(prefix))
@@ -96,34 +107,17 @@ test("a proxy test reads by how far it got when it passed, and by its fault when
 });
 
 test("every proxy failure code but OTHER has a sentence here", () => {
-  const codes = [
-    ...body(
-      source("engines/weaver-tunnel/src/fault.rs"),
-      "pub fn code(&self)",
-    ).matchAll(/=> "([A-Z][A-Z0-9_]*)"/g),
-  ]
-    .map((match) => match[1]!)
-    .sort();
-  assert.ok(
-    codes.includes("NAME_NOT_RESOLVED"),
-    "the failure codes were not found where they are defined",
-  );
+  const codes = served("ProxyFaultCode").sort();
+  assert.ok(codes.includes("NAME_NOT_RESOLVED"));
   assert.deepEqual([...worded(proxyFaultKey("")), "OTHER"].sort(), codes);
 });
 
 test("every way a proxy test passes has a sentence here", () => {
-  const codes = [
-    ...body(
-      source("server/crates/weaver-server-net/src/proxies/fault.rs"),
-      "pub fn code(self)",
-    ).matchAll(/=> "([A-Z][A-Z0-9_]*)"/g),
-  ]
-    .map((match) => match[1]!)
+  const faults = new Set(served("ProxyFaultCode"));
+  const codes = served("PathTestCode")
+    .filter((code) => !faults.has(code))
     .sort();
-  assert.ok(
-    codes.includes("CONNECTED"),
-    "the pass codes were not found where they are defined",
-  );
+  assert.ok(codes.includes("CONNECTED"));
   assert.deepEqual(worded(proxyTestKey("")), codes);
 });
 

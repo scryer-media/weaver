@@ -19,7 +19,7 @@ use crate::pipeline::graph::status::{Delivery, Failure, Shortfall};
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::post_processing::model::QueueEvent;
 use crate::torrents::metrics::TorrentEvent;
-use crate::torrents::model::{UnpackCause, UnpackEnd};
+use crate::torrents::model::{UnpackCause, UnpackEnd, UnpackResult};
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::relocate::MoveError;
@@ -30,6 +30,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 use weaver_server_base::runtime::panic_trap::JobScope;
+use weaver_server_disk::operations::disk::beneath::Under;
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::Location;
 
@@ -239,7 +240,7 @@ impl TorrentService {
             let placed = place_outputs(tee.work(), &dir, &listed, &spent, &kept, |from, to| {
                 #[cfg(any(test, feature = "test-support"))]
                 if let Some(meets) = locked(&seams.output_meets).as_mut() {
-                    meets(to);
+                    meets(to.1);
                 }
                 move_output(&moves, from, to)
             });
@@ -350,7 +351,7 @@ impl TorrentService {
         self.unclaim_outputs(job_id).await;
         // Its folder stays while anything in it is short: a file that did
         // not move is there.
-        if end.why.is_none() {
+        if end.result == UnpackResult::Whole {
             let (root, work) = (self.inner.env.work.clone(), work);
             let removed = tokio::task::spawn_blocking(move || {
                 crate::jobs::working_dir::remove_job_working_dir(&root, &work, job_id)
@@ -1178,7 +1179,7 @@ pub(super) enum Stage {
 }
 
 // The move every output is placed by: never over what is there.
-pub(super) fn move_output(moves: &JobMoves, from: &Location, to: &Location) -> std::io::Result<()> {
+pub(super) fn move_output(moves: &JobMoves, from: Under<'_>, to: Under<'_>) -> std::io::Result<()> {
     moves.move_file(from, to)
 }
 

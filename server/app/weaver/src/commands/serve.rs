@@ -14,6 +14,7 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, error, info, warn};
 
+use crate::desktop_proof::ProofSecret;
 use crate::{heartbeat, http, restart, shutdown, usage, wiring};
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::runtime::shutdown_steps::{
@@ -24,6 +25,10 @@ use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, Pipeline, SchedulerHandle};
 use weaver_server_disk::store::Location;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one thing the server is started with"
+)]
 pub(crate) async fn run(
     config: Config,
     db: Database,
@@ -32,6 +37,7 @@ pub(crate) async fn run(
     base_url: &str,
     log_ring_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer,
     seeded_probe_latencies: Vec<(u32, std::time::Duration)>,
+    desktop_secret: Option<ProofSecret>,
 ) -> Result<ServeStop, Box<dyn std::error::Error>> {
     let started_at = std::time::Instant::now();
     #[cfg(target_os = "android")]
@@ -809,6 +815,7 @@ pub(crate) async fn run(
         torrent_create: Some(torrent_create.clone()),
         torrent_availability,
         log_buffer: log_ring_buffer,
+        desktop_secret,
     };
     let mut server_task = tokio::spawn(http::run_server(server_runtime, listener));
     // Start-up housekeeping nothing serving a request waits on runs once the
@@ -1396,10 +1403,11 @@ impl ServeStop {
     // that skips Rust destructors. Teardown has completed before this point.
     pub(crate) fn finish(
         self,
+        desktop_secret: Option<&ProofSecret>,
         drain_logs: impl FnOnce(),
     ) -> Result<(), Box<dyn std::error::Error>> {
         match self {
-            Self::Restart => restart::restart_now(drain_logs).map_err(Into::into),
+            Self::Restart => restart::restart_now(desktop_secret, drain_logs).map_err(Into::into),
             Self::Signal | Self::ExitOnly => {
                 drain_logs();
                 Ok(())

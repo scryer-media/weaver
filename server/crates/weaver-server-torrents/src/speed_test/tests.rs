@@ -29,6 +29,11 @@ struct Rig {
     _dir: tempfile::TempDir,
 }
 
+// Whether the run waits on one article in flight.
+fn draining_one(run: &SpeedTestRun) -> bool {
+    run.phase == Some(SpeedTestPhase::Draining) && run.draining == Some(1)
+}
+
 async fn rig() -> Rig {
     rig_on(Arc::new(
         crate::torrents::sessions::tests::FakeRoutes::default(),
@@ -554,7 +559,7 @@ async fn a_cancel_while_draining_ends_without_a_result_and_resumes_the_queue() {
     let mut revision = rig.service.subscribe();
     loop {
         let run = rig.service.run(started.id).unwrap();
-        if run.phase_label().as_deref() == Some("draining 1") {
+        if draining_one(&run) {
             break;
         }
         revision.changed().await.unwrap();
@@ -593,7 +598,7 @@ async fn an_aborted_drive_lifts_the_hold_and_ends_the_run() {
     let mut revision = rig.service.subscribe();
     loop {
         let run = rig.service.run(started.id).unwrap();
-        if run.phase_label().as_deref() == Some("draining 1") {
+        if draining_one(&run) {
             break;
         }
         revision.changed().await.unwrap();
@@ -637,14 +642,7 @@ async fn a_later_operator_pause_survives_speed_test_cancellation() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     rig.handle.pause_all().await.unwrap();
@@ -682,14 +680,7 @@ async fn an_operator_resume_leaves_a_running_test_held() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     // The test holds everything, seeding included, through the one pause.
@@ -764,14 +755,7 @@ async fn a_server_removed_while_draining_cannot_bypass_its_pool_loan() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     rig.handle
@@ -805,14 +789,7 @@ async fn a_server_whose_connections_drop_while_draining_is_refused_its_loan() {
         .await
         .unwrap();
     let mut revision = rig.service.subscribe();
-    while rig
-        .service
-        .run(started.id)
-        .unwrap()
-        .phase_label()
-        .as_deref()
-        != Some("draining 1")
-    {
+    while !draining_one(&rig.service.run(started.id).unwrap()) {
         revision.changed().await.unwrap();
     }
     rig.handle
@@ -1895,7 +1872,7 @@ async fn a_torrent_routes_run_keeps_to_one_leg_of_at_most_eight_exits() {
 // leg, and the pieces it held then go to the leecher the tracker sends.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn a_torrent_run_pulls_from_the_swarm_and_serves_what_it_held() {
-    use super::torrent_fixture::{Answer, CONTENT_LEN, PIECE_LEN, TorrentFixture};
+    use super::torrent_fixture::{AnnounceEvent, Answer, CONTENT_LEN, PIECE_LEN, TorrentFixture};
     let fixture = TorrentFixture::start(true).await;
     fixture.answer(Answer {
         peers: vec![fixture.seeder(), fixture.leecher()],
@@ -1955,18 +1932,21 @@ async fn a_torrent_run_pulls_from_the_swarm_and_serves_what_it_held() {
                 .iter()
                 .skip(1)
                 .position(|announce| {
-                    matches!(announce.event.as_deref(), Some("started" | "paused"))
+                    matches!(
+                        announce.event,
+                        Some(AnnounceEvent::Started | AnnounceEvent::Paused)
+                    )
                 })
                 .map(|at| at + 1)
             else {
                 return false;
             };
             matches!(
-                announces[serve - 1].event.as_deref(),
-                Some("stopped" | "completed")
+                announces[serve - 1].event,
+                Some(AnnounceEvent::Stopped | AnnounceEvent::Completed)
             ) && announces[serve + 1..]
                 .iter()
-                .any(|announce| announce.event.as_deref() == Some("stopped"))
+                .any(|announce| announce.event == Some(AnnounceEvent::Stopped))
         })
         .await
         .unwrap();

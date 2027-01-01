@@ -11,6 +11,7 @@ import {
   type ProxyPool,
   type Rung,
 } from "./networking.ts";
+import type { ProxyFaultCode } from "./proxy-fault.ts";
 export type ProxyKind =
   "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD" | "I2P";
 export const proxyLabels: Record<ProxyKind, string> = {
@@ -115,13 +116,15 @@ export function routeFields(policy: RoutingPolicy) {
     ? { routing: blockedRouting }
     : { route: routeInput(route) };
 }
+/** Where a route stands as a whole. */
+export type RoutingStateWord = "IDLE" | "PROXY" | "DIRECT" | "BLOCKED";
 export type RoutingStatus = {
-  state: string;
+  state: RoutingStateWord;
   selectedProxyId: number | null;
   failures: {
     proxyId: number;
     message: string;
-    code: string;
+    code: ProxyFaultCode;
     params?: unknown;
   }[];
 };

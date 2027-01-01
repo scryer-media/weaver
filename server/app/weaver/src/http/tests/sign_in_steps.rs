@@ -280,9 +280,12 @@ async fn resetting_the_login_turns_codes_off_and_keeps_passkeys() {
         server.login(&test_password(), None).await.code(),
         "ONE_TIME_CODE_REQUIRED"
     );
+    let login = server.db.get_auth_credentials().unwrap().unwrap();
     server.db.clear_auth_credentials().unwrap();
-    let password = hash_password(&test_password()).unwrap();
-    server.db.set_auth_credentials("admin", &password).unwrap();
+    server
+        .db
+        .set_auth_credentials(&login.username, &login.password_hash)
+        .unwrap();
     assert_eq!(
         server.login(&test_password(), None).await.status,
         StatusCode::OK

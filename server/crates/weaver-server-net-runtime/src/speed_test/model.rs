@@ -278,11 +278,28 @@ pub enum SpeedTestPhase {
     Releasing,
 }
 
+// What a named id is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NamedKind {
+    Egress,
+    Proxy,
+    Pool,
+}
+
+impl NamedKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Egress => "egress",
+            Self::Proxy => "proxy",
+            Self::Pool => "pool",
+        }
+    }
+}
+
 // A name an id had when the run was tested.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NamedId {
-    // "egress", "proxy" or "pool".
-    pub kind: &'static str,
+    pub kind: NamedKind,
     pub id: u32,
     pub name: String,
 }
@@ -440,23 +457,4 @@ pub struct SpeedTestRun {
     pub tested: TestedRouteSnapshot,
     // Partial while the run measures; absent when it never reached measuring.
     pub result: Option<SpeedTestResult>,
-}
-
-impl SpeedTestRun {
-    // "preparing", "pausing", "draining N", "leasing", "measuring" or
-    // "releasing" while running; `None` once finished.
-    pub fn phase_label(&self) -> Option<String> {
-        if self.status != SpeedTestStatus::Running {
-            return None;
-        }
-        Some(match self.phase? {
-            SpeedTestPhase::Preparing => "preparing".into(),
-            SpeedTestPhase::Pausing => "pausing".into(),
-            SpeedTestPhase::Draining => format!("draining {}", self.draining.unwrap_or(0)),
-            SpeedTestPhase::Leasing => "leasing".into(),
-            SpeedTestPhase::Measuring => "measuring".into(),
-            SpeedTestPhase::Uploading => "uploading".into(),
-            SpeedTestPhase::Releasing => "releasing".into(),
-        })
-    }
 }

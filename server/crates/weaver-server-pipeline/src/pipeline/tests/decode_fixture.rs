@@ -30,7 +30,7 @@ pub async fn run_queue_intents(pipeline: &mut Pipeline) {
 }
 pub fn set_storage_classification(
     pipeline: &Pipeline,
-    storage: StorageClass,
+    storage: StorageKind,
     filesystem: FilesystemType,
 ) {
     pipeline.shared_state.queue.write_intent(|inner| {

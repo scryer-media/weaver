@@ -7,7 +7,7 @@ use crate::jobs::JobsArchivePasswordInternalQueries;
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use tracing::{debug, info, warn};
-use weaver_graph::recovery::{RepairOutcome, SetRuling};
+use weaver_graph::recovery::{RepairOutcome, SetRuling, UnboundReason};
 use weaver_graph::slots::AskerId;
 use weaver_graph::{MemberId, NodeId, Why};
 use weaver_server_db::persistence::WriteLabel;
@@ -31,6 +31,7 @@ use crate::pipeline::{Pipeline, TerminalReconciliation, health_milli};
 use crate::post_processing::model::PipelineFailureStage;
 use std::collections::{BTreeMap, HashSet};
 use weaver_server_base::events::model::{NotRepairable, PipelineEvent};
+use weaver_server_base::jobs::give_up_reason::UnusedSetReason;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
 use weaver_server_base::operations::instrumentation::{JobStageKind, StageOutcomeKind};
 
@@ -174,7 +175,7 @@ async fn deliver(pipeline: &mut Pipeline, job_id: JobId) {
         Some(JobStatus::Failed { error }) if pipeline.graph_failure_from_feed(job_id) => {
             // Nothing came whole of a post the feed gave up: it failed
             // at its download, in the feed's words.
-            metrics::failed("post_dead");
+            metrics::failed(metrics::FailedFor::PostDead);
             pipeline
                 .pipeline_failure_stages
                 .entry(job_id)
@@ -283,6 +284,16 @@ fn log_set_rulings(job_id: JobId, job: &GraphJob) {
     }
 }
 
+fn unused_set_reason(reason: UnboundReason) -> UnusedSetReason {
+    match reason {
+        UnboundReason::NoSet => UnusedSetReason::NoSet,
+        UnboundReason::Undescribed => UnusedSetReason::Undescribed,
+        UnboundReason::Unreadable => UnusedSetReason::Unreadable,
+        UnboundReason::TooLarge => UnusedSetReason::TooLarge,
+        UnboundReason::Unmatched => UnusedSetReason::Unmatched,
+    }
+}
+
 // Every recovery set the job ends with that bound no file, said once, when
 // the root is done, as its object gives the reason: a line of the log and
 // an event of the job's each.
@@ -296,21 +307,21 @@ fn unused_sets(job_id: JobId, job: &GraphJob) -> Vec<PipelineEvent> {
                 .writer()
                 .set_name(tree, node)
                 .map_or_else(|| kind.to_string(), str::to_owned);
-            let reason = unbound.reason.label();
+            let reason = unused_set_reason(unbound.reason);
             info!(
                 job_id = job_id.0,
                 node = node.0,
                 kind = %kind,
                 set = %set,
                 recovery_set_id = unbound.id.as_deref().unwrap_or(""),
-                reason = reason,
+                reason = reason.as_str(),
                 "{}",
                 weaver_server_base::events::model::recovery_set_unused_message(&set, reason)
             );
             PipelineEvent::RecoverySetUnused {
                 job_id,
                 set,
-                reason: reason.to_owned(),
+                reason,
             }
         })
         .collect()
@@ -797,9 +808,9 @@ impl Pipeline {
         else {
             return false;
         };
-        metrics::failed(rejection.reason().as_str());
+        metrics::failed(metrics::FailedFor::Refused(rejection.reason()));
         self.metrics
-            .note_extraction_rejection(rejection.reason().as_str());
+            .note_extraction_rejection(rejection.reason().counted_as());
         self.transition_postprocessing_status(
             job_id,
             JobStatus::Extracting,
@@ -830,11 +841,11 @@ impl Pipeline {
     fn enter_short_stage(&mut self, job_id: JobId, stage: Option<PipelineFailureStage>) {
         let stalled = match stage {
             Some(PipelineFailureStage::Repair) => {
-                metrics::failed("repair_impossible");
+                metrics::failed(metrics::FailedFor::RepairImpossible);
                 JobStatus::Repairing
             }
             _ => {
-                metrics::failed("nothing_whole");
+                metrics::failed(metrics::FailedFor::NothingWhole);
                 JobStatus::Extracting
             }
         };
@@ -1266,7 +1277,7 @@ impl Pipeline {
         if let Err(error) =
             self.db
                 .try_queue_job_write(job_id, WriteLabel::SaveActiveJobRootPhase, move |db| {
-                    db.save_active_job_root_phase(job_id, phase.as_str())
+                    db.save_active_job_root_phase(job_id, phase)
                 })
         {
             warn!(job_id = job_id.0, error = %error, "could not queue the root phase write");
@@ -1369,12 +1380,13 @@ impl Pipeline {
                     });
                 }
                 Note::GivenBack(given_back) => {
+                    let reason = crate::pipeline::graph::checkpoint::give_up_reason(given_back.why);
+                    self.note_demotion_support_fact(job_id, reason);
                     self.emit_job_event(PipelineEvent::ArchiveDemoted {
                         job_id,
                         member: given_back.member,
                         container: given_back.container,
-                        reason: crate::pipeline::graph::checkpoint::why_name(given_back.why)
-                            .to_owned(),
+                        reason,
                     });
                 }
                 // The queue fetches it again as first dispatched.

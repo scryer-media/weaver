@@ -235,6 +235,11 @@ const CLIENT_CRATES: &[(&str, &[&str])] = &[
             "artifact-trust",
             "weaver",
             "weaver-server-api",
+            // The API crate split by domain: the resolvers that fetch, with
+            // their files.
+            "weaver-server-api-network",
+            "weaver-server-api-queue",
+            "weaver-server-api-torrents",
             // The routed client and the speed test, moved down from the
             // pipeline with their files.
             "weaver-server-composition",

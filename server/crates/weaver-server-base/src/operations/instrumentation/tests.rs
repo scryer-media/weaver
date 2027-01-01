@@ -148,19 +148,19 @@ fn server_counters_emit_every_outcome_recovery_pair_even_at_zero() {
     let success = snapshot
         .attempts
         .iter()
-        .find(|row| row.outcome == "success" && !row.recovery)
+        .find(|row| row.outcome == ServerAttemptOutcomeKind::Success && !row.recovery)
         .expect("success row");
     assert_eq!(success.count, 1);
     let not_found_recovery = snapshot
         .attempts
         .iter()
-        .find(|row| row.outcome == "not_found" && row.recovery)
+        .find(|row| row.outcome == ServerAttemptOutcomeKind::NotFound && row.recovery)
         .expect("recovery not_found row");
     assert_eq!(not_found_recovery.count, 2);
     let quota = snapshot
         .attempts
         .iter()
-        .find(|row| row.outcome == "quota_blocked" && !row.recovery)
+        .find(|row| row.outcome == ServerAttemptOutcomeKind::QuotaBlocked && !row.recovery)
         .expect("quota_blocked row must exist at zero");
     assert_eq!(quota.count, 0);
     assert_eq!(snapshot.article_latency.count, 1);
@@ -196,14 +196,14 @@ fn registry_reuses_counters_for_a_stable_id_across_activations() {
     let carried = snapshot[0]
         .attempts
         .iter()
-        .find(|row| row.outcome == "success" && !row.recovery)
+        .find(|row| row.outcome == ServerAttemptOutcomeKind::Success && !row.recovery)
         .expect("success row");
     assert_eq!(carried.count, 1, "lifetime totals survive a reload");
     assert_eq!(snapshot[1].stable_server_id, 30);
     let fresh = snapshot[1]
         .attempts
         .iter()
-        .find(|row| row.outcome == "success" && !row.recovery)
+        .find(|row| row.outcome == ServerAttemptOutcomeKind::Success && !row.recovery)
         .expect("success row");
     assert_eq!(fresh.count, 0);
 }
@@ -217,9 +217,9 @@ fn registry_snapshot_is_empty_before_any_activation() {
 #[test]
 fn job_lifecycle_counts_submissions_and_terminals_by_category() {
     let metrics = JobLifecycleMetrics::new();
-    metrics.note_submitted("api", "movies");
-    metrics.note_submitted("api", "movies");
-    metrics.note_submitted("rss", "");
+    metrics.note_submitted(SubmissionOrigin::Api, "movies");
+    metrics.note_submitted(SubmissionOrigin::Api, "movies");
+    metrics.note_submitted(SubmissionOrigin::Rss, "");
     metrics.note_finished(
         JobResultKind::Complete,
         "movies",
@@ -232,14 +232,14 @@ fn job_lifecycle_counts_submissions_and_terminals_by_category() {
     let api = snapshot
         .submitted
         .iter()
-        .find(|row| row.origin == "api")
+        .find(|row| row.origin == SubmissionOrigin::Api)
         .expect("api row");
     assert_eq!(api.category, "movies");
     assert_eq!(api.count, 2);
     let rss = snapshot
         .submitted
         .iter()
-        .find(|row| row.origin == "rss")
+        .find(|row| row.origin == SubmissionOrigin::Rss)
         .expect("rss row");
     assert_eq!(rss.category, "");
 
@@ -247,13 +247,13 @@ fn job_lifecycle_counts_submissions_and_terminals_by_category() {
     let complete_duration = snapshot
         .job_duration
         .iter()
-        .find(|(result, _)| *result == "complete")
+        .find(|(result, _)| *result == JobResultKind::Complete)
         .expect("complete duration");
     assert_eq!(complete_duration.1.count, 1);
     let cancelled_duration = snapshot
         .job_duration
         .iter()
-        .find(|(result, _)| *result == "cancelled")
+        .find(|(result, _)| *result == JobResultKind::Cancelled)
         .expect("cancelled duration");
     assert_eq!(
         cancelled_duration.1.count, 0,
@@ -288,7 +288,7 @@ fn job_lifecycle_records_stage_and_post_processing_outcomes() {
     let download = snapshot
         .stage_duration
         .iter()
-        .find(|(stage, _)| *stage == "download")
+        .find(|(stage, _)| *stage == JobStageKind::Download)
         .expect("download stage");
     assert_eq!(download.1.count, 1);
     assert_eq!(snapshot.repair_slices_repaired_total, 12);
@@ -338,7 +338,7 @@ fn pipeline_histograms_report_none_until_a_stage_is_actually_timed() {
 
 #[test]
 fn db_runtime_metrics_track_in_flight_blocked_and_latency() {
-    let metrics = DbRuntimeMetrics::new("postgres", 8);
+    let metrics = DbRuntimeMetrics::new(SqlEngine::Postgres, 8);
     let first = metrics.note_submission_started();
     let second = metrics.note_submission_started();
     assert_eq!(metrics.snapshot().in_flight, 2);
@@ -347,7 +347,7 @@ fn db_runtime_metrics_track_in_flight_blocked_and_latency() {
     metrics.note_submission_finished(Duration::from_millis(4));
     drop(first);
     let snapshot = metrics.snapshot();
-    assert_eq!(snapshot.engine, "postgres");
+    assert_eq!(snapshot.engine, SqlEngine::Postgres);
     assert_eq!(snapshot.concurrency, 8);
     assert_eq!(snapshot.in_flight, 1);
     assert_eq!(snapshot.blocked_submissions_total, 1);
@@ -361,7 +361,7 @@ fn db_runtime_metrics_track_in_flight_blocked_and_latency() {
 // call, owns the decrement.
 #[test]
 fn db_runtime_in_flight_is_released_when_the_guard_drops_early() {
-    let metrics = DbRuntimeMetrics::new("sqlite", 1);
+    let metrics = DbRuntimeMetrics::new(SqlEngine::Sqlite, 1);
     {
         let _in_flight = metrics.note_submission_started();
         assert_eq!(metrics.snapshot().in_flight, 1);

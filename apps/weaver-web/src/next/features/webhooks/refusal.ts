@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import type { FailedRequest } from "@/lib/refusal";
+import { refusalCodeOf, type FailedRequest } from "../../../lib/refusal.ts";
 import { isOneOf } from "../../data/named.ts";
 import {
   WEBHOOK_HEADER_PROBLEMS,
@@ -36,11 +36,11 @@ const textOr = (value: unknown) => (typeof value === "string" ? value : null);
 export function webhookFieldRefusal(
   error: FailedRequest,
 ): WebhookFieldRefusal | null {
-  const extensions = error.graphQLErrors[0]?.extensions;
-  const params = extensions?.params;
+  const params = error.graphQLErrors[0]?.extensions?.params;
   if (typeof params !== "object" || params === null) return null;
   const given = params as Record<string, unknown>;
-  switch (extensions?.code) {
+  const refused = refusalCodeOf(error);
+  switch (refused) {
     case "WEBHOOK_TEMPLATE_INVALID": {
       const { field, code } = given;
       if (
@@ -78,7 +78,7 @@ export function webhookFieldRefusal(
     case "WEBHOOK_SECRET_UNKNOWN":
     case "WEBHOOK_SECRET_UNUSABLE":
       return isOneOf(WEBHOOK_SECRET_FIELDS, given.field)
-        ? { code: extensions.code, field: given.field }
+        ? { code: refused, field: given.field }
         : null;
     default:
       return null;

@@ -18,7 +18,7 @@ fn day(y: i32, m: u32, d: u32) -> Option<NaiveDate> {
 fn usage(date: Option<NaiveDate>, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
     UsageDayRow {
         day: date,
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts: UsageCounts {
             bytes,
@@ -86,7 +86,7 @@ async fn a_custom_range_sums_each_server_and_the_total() {
     let usage = &data["usageHistory"];
     assert_eq!(usage["rangeStart"], "2024-05-01");
     assert_eq!(usage["rangeEnd"], "2024-05-03");
-    assert_eq!(usage["total"]["kind"], "server");
+    assert_eq!(usage["total"]["kind"], "SERVER");
     assert_eq!(usage["total"]["range"]["bytes"], 440);
     assert_eq!(usage["total"]["allTime"]["bytes"], 447);
     assert_eq!(
@@ -100,8 +100,8 @@ async fn a_custom_range_sums_each_server_and_the_total() {
     // With no kind asked, every consumer comes back; the total stays servers.
     let all = usage["consumers"].as_array().unwrap();
     assert_eq!(all.len(), 3);
-    assert_eq!(all[0]["kind"], "category");
-    let consumers: Vec<_> = all.iter().filter(|c| c["kind"] == "server").collect();
+    assert_eq!(all[0]["kind"], "CATEGORY");
+    let consumers: Vec<_> = all.iter().filter(|c| c["kind"] == "SERVER").collect();
     assert_eq!(consumers.len(), 2);
     assert_eq!(consumers[0]["id"], "1");
     assert_eq!(
@@ -131,11 +131,11 @@ async fn the_kind_picks_categories() {
     assert_no_errors(&response);
     let data = response_data(&response);
     let usage = &data["usageHistory"];
-    assert_eq!(usage["total"]["kind"], "category");
+    assert_eq!(usage["total"]["kind"], "CATEGORY");
     assert_eq!(usage["total"]["range"]["bytes"], 340);
     let consumers = usage["consumers"].as_array().unwrap();
     assert_eq!(consumers.len(), 1);
-    assert_eq!(consumers[0]["kind"], "category");
+    assert_eq!(consumers[0]["kind"], "CATEGORY");
     assert_eq!(consumers[0]["id"], "tv");
 }
 
@@ -291,7 +291,7 @@ fn counted(
 ) -> UsageDayRow {
     UsageDayRow {
         day: date,
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts,
     }
@@ -410,7 +410,7 @@ async fn integrity_reads_the_job_ledger_and_the_history() {
     );
     assert_eq!(
         integrity["failures"],
-        serde_json::json!([{ "cause": "repair", "count": 1 }])
+        serde_json::json!([{ "cause": "REPAIR", "count": 1 }])
     );
 }
 
@@ -471,7 +471,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
         assert_eq!(integrity["finished"]["range"]["events"], 1, "{range}");
         assert_eq!(
             integrity["failures"],
-            serde_json::json!([{ "cause": "", "count": 1 }]),
+            serde_json::json!([{ "cause": null, "count": 1 }]),
             "{range}"
         );
         assert_eq!(
@@ -511,7 +511,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
     assert_eq!(integrity["finished"]["range"]["events"], 3);
     assert_eq!(
         integrity["failures"],
-        serde_json::json!([{ "cause": "", "count": 3 }])
+        serde_json::json!([{ "cause": null, "count": 3 }])
     );
 }
 
@@ -594,7 +594,7 @@ async fn torrents_read_the_total_and_each_tracker() {
     assert_no_errors(&response);
     let data = response_data(&response);
     let torrents = &data["torrentHistory"];
-    assert_eq!(torrents["total"]["kind"], "torrent");
+    assert_eq!(torrents["total"]["kind"], "TORRENT");
     assert_eq!(
         torrents["total"]["range"],
         serde_json::json!({ "bytes": 30, "bytesUploaded": 90, "durationMs": 5000 })

@@ -1253,7 +1253,7 @@ test("a new job on the schedule is given when it runs, starting from the times i
             blocking: true,
             timeoutSeconds: null,
             schedule: {
-              days: ["sat", "sun"],
+              days: ["SAT", "SUN"],
               times: ["06:30", "*:15"],
               runAtStartup: true,
             },
@@ -1342,7 +1342,7 @@ test("a saved job on the schedule shows its run times to change, and a job of an
       ["UpdateScriptInstance"],
     );
     assert.deepEqual(requests[0].variables.input.schedule, {
-      days: ["sun"],
+      days: ["SUN"],
       times: ["05:00"],
       runAtStartup: true,
     });

@@ -4,7 +4,7 @@
 import type { Translate } from "@/lib/context/translate-context";
 import type { SavePaths } from "./client-import";
 import type { PageVisibility } from "./timers";
-import { codedSentence, refusalKey } from "../../lib/refusal.ts";
+import { codedSentence, refusalCode, refusalKey } from "../../lib/refusal.ts";
 
 /** The import of qBittorrent's torrents: its files, what the daemon said of each, and the requests. */
 
@@ -569,7 +569,10 @@ export function stopsRun(failure: ImportFailure): boolean {
     case "NETWORK":
       return true;
     case "CODE":
-      return isAccessCode(failure.code) || failure.code === "TORRENTS_DISABLED";
+      return (
+        isAccessCode(failure.code) ||
+        refusalCode(failure.code) === "TORRENTS_DISABLED"
+      );
     case "STATUS":
       return failure.status === 401 || failure.status === 403;
     case "FILE_UNREADABLE":
@@ -1025,7 +1028,9 @@ export function importCodeKey(code: string): string {
   if (isAccessCode(code)) {
     return `next.torrentImport.access.${code}`;
   }
-  return code === "TORRENTS_DISABLED" ? refusedKey(code) : refusalKey(code);
+  return refusalCode(code) === "TORRENTS_DISABLED"
+    ? refusedKey(code)
+    : refusalKey(code);
 }
 
 /** Why a torrent is not brought over, or the code itself when this build has no sentence for it. */

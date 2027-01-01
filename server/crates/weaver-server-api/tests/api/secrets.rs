@@ -5,7 +5,8 @@
 // them.
 
 use serde_json::{Value, json};
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{BrowserSession, SignInMethod};
 use weaver_server_core::post_processing::instances::{

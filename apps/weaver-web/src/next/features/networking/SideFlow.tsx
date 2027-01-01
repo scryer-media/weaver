@@ -41,7 +41,7 @@ import {
   type FlowTarget,
   type Way,
 } from "./flow-facts";
-import { stateColor, stateLabel } from "./presentation";
+import { stateColor, stateLabel, type FlowState } from "./presentation";
 
 /** A box's width, and the box a route ends at, which is wider. */
 const BOX_WIDTH = 196;
@@ -121,7 +121,7 @@ function StateWord({
   label,
   testId,
 }: {
-  state: string;
+  state: FlowState;
   label?: string;
   testId?: string;
 }) {
@@ -158,7 +158,7 @@ function Box({
   icon: IconName;
   title: string;
   detail?: string;
-  state: string;
+  state: FlowState;
   /** Said in place of the state's own word. */
   stateLabel?: string;
   stateTestId?: string;
@@ -221,7 +221,7 @@ function Line({
   text,
   testId,
 }: {
-  state: string;
+  state: FlowState;
   open: number;
   carrying: boolean;
   text?: string;
@@ -315,7 +315,7 @@ function LegRows({
   /** Boxes one after another, the line between each two; the first line says what the leg carries. */
   const row = (
     boxes: ReactNode[],
-    state: string,
+    state: FlowState,
     open: boolean,
     words?: { text?: string; testId?: string },
     lastWords?: string,

@@ -145,9 +145,11 @@ impl Server {
         let now = Arc::new(AtomicI64::new(START));
         let auth_cache = LoginAuthCache::default();
         if login {
+            let password = hash_password(&test_password()).unwrap();
+            db.set_auth_credentials("admin", &password).unwrap();
             auth_cache.replace(Some(CachedLoginAuth::new(
                 "admin",
-                hash_password(&test_password()).unwrap(),
+                password,
                 &jwt::SigningKeys::for_database(&db).unwrap(),
             )));
         }

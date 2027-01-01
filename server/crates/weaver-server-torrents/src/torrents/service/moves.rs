@@ -30,6 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
+use weaver_server_disk::operations::disk::beneath::Under;
 use weaver_server_disk::operations::disk::{NameRules, name_rules};
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, Location};
@@ -1832,16 +1833,16 @@ pub(in crate::torrents) fn move_listed(
         let in_way = |source: &Location| targets.contains(&relocate::place_key(source));
         let job_moves = JobMoves::of(moving.job_id.0);
         let shares = moving.shares;
-        let move_file = |from: &Location, to: &Location| match shares.copied.contains(from) {
+        let move_file = |from: Under<'_>, to: Under<'_>| match shares.copied.contains(from.1) {
             true => job_moves.copy_file(from, to),
             false => job_moves.move_file(from, to),
         };
         // One copied is still where it was, and its copy goes.
-        let move_back = |from: &Location, to: &Location| {
-            let disk = Disk::local();
-            let stayed = shares.copied.contains(to) && disk.stat_entry_blocking(to).is_ok();
+        let move_back = |from: Under<'_>, to: Under<'_>| {
+            let stayed =
+                shares.copied.contains(to.1) && Disk::local().stat_entry_blocking(to.1).is_ok();
             match stayed {
-                true => Ok(disk.remove_file_blocking(from)?),
+                true => job_moves.remove_file(from),
                 false => job_moves.move_file(from, to),
             }
         };
@@ -1912,6 +1913,7 @@ pub(in crate::torrents) fn move_listed(
             Ok(moved) => {
                 // The folders the outputs left empty go, as those the
                 // torrent's own files left did.
+                job_moves.let_go();
                 let left = first.sources().chain(rest.iter().flat_map(Placed::sources));
                 relocate::remove_emptied(dir, left, &moving.shares.folders);
                 Ok((to.clone(), moved))
@@ -1932,6 +1934,7 @@ pub(in crate::torrents) fn move_listed(
                             .into_iter()
                             .map(|(from, _)| from),
                     );
+                    job_moves.let_go();
                     relocate::remove_emptied_but(&to, made.iter(), &there);
                 };
                 if let Some(rest) = rest {

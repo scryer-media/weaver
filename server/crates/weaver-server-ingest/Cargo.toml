@@ -21,7 +21,6 @@ weaver-server-disk = { path = "../weaver-server-disk" }
 http = { workspace = true }
 tracing = { workspace = true }
 url = { workspace = true }
-tempfile = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }
 weaver-server-db = { path = "../weaver-server-db" }
 weaver-server-settings = { path = "../weaver-server-settings" }
@@ -43,3 +42,5 @@ unrar-rs = { workspace = true, features = [
     "crypto-aws-lc",
 ] }
 lzma-turbo = { workspace = true, features = ["enc"] }
+sevenz-turbo = { workspace = true, features = ["compress"] }
+tempfile = { workspace = true }

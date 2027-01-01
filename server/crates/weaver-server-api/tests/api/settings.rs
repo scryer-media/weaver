@@ -109,7 +109,7 @@ async fn create_schedule_refuses_a_client_supplied_id_and_generates_one() {
     h.db.initialize_post_processing_script_directory(&data_dir, None)
         .unwrap();
     let rejected = h.execute(r#"mutation {
-        createSchedule(input: { id: "implicit-script:task.sh:12:00", time: "12:00", actionType: "pause" }) { id }
+        createSchedule(input: { id: "implicit-script:task.sh:12:00", time: "12:00", actionType: PAUSE }) { id }
     }"#).await;
     assert!(
         rejected.errors.iter().any(|error| error
@@ -121,7 +121,7 @@ async fn create_schedule_refuses_a_client_supplied_id_and_generates_one() {
     assert!(h.db.list_schedules().unwrap().is_empty());
 
     let created = h.execute(r#"mutation {
-        createSchedule(input: { label: "implicit-script:display-only", time: "12:00", actionType: "pause" }) { id label }
+        createSchedule(input: { label: "implicit-script:display-only", time: "12:00", actionType: PAUSE }) { id label }
     }"#).await;
     assert_no_errors(&created);
     let data = response_data(&created);
@@ -138,8 +138,8 @@ async fn create_schedule_refuses_a_client_supplied_id_and_generates_one() {
 async fn the_schedules_screen_takes_no_script_rules() {
     let h = TestHarness::new().await;
     for refused in [
-        r#"time: "03:30", actionType: "run_script""#,
-        r#"time: "03:30", actionType: "run_script", instanceId: "nope""#,
+        r#"time: "03:30", actionType: RUN_SCRIPT"#,
+        r#"time: "03:30", actionType: RUN_SCRIPT, instanceId: "nope""#,
     ] {
         let response = h
             .execute(&format!(
@@ -688,7 +688,7 @@ async fn update_watch_folder_settings() {
             r#"mutation {
                 updateSettings(input: {
                     watchFolder: {
-                        mode: "polling",
+                        mode: POLLING,
                         path: "/tmp/watch-nzbs",
                         pollIntervalSecs: 30,
                         stabilitySecs: 5,
@@ -711,7 +711,7 @@ async fn update_watch_folder_settings() {
     assert_no_errors(&resp);
     let data = response_data(&resp);
     let watch = &data["updateSettings"]["watchFolder"];
-    assert_eq!(watch["mode"].as_str().unwrap(), "polling");
+    assert_eq!(watch["mode"].as_str().unwrap(), "POLLING");
     assert_eq!(watch["path"].as_str().unwrap(), "/tmp/watch-nzbs");
     assert_eq!(watch["pollIntervalSecs"].as_u64().unwrap(), 30);
     assert_eq!(watch["stabilitySecs"].as_u64().unwrap(), 5);

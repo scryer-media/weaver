@@ -8,6 +8,7 @@
 //! path itself is untouched: no article pays anything for the ledger.
 
 use std::sync::Arc;
+use weaver_server_core::operations::instrumentation::ServerAttemptOutcomeKind;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 
 use chrono::Local;
@@ -54,11 +55,11 @@ impl UsageSources {
             let entry = server_entry(&mut servers, snapshot.stable_server_id);
             for attempt in &snapshot.attempts {
                 // A quota hold never reached the server.
-                if attempt.outcome == "quota_blocked" {
+                if attempt.outcome == ServerAttemptOutcomeKind::QuotaBlocked {
                     continue;
                 }
                 entry.articles_tried = entry.articles_tried.saturating_add(attempt.count);
-                if attempt.outcome == "success" {
+                if attempt.outcome == ServerAttemptOutcomeKind::Success {
                     entry.articles_succeeded =
                         entry.articles_succeeded.saturating_add(attempt.count);
                 }
@@ -103,7 +104,7 @@ fn job_reading(lifecycle: &JobLifecycleMetricsSnapshot) -> UsageReading {
         jobs_finished: lifecycle
             .finished
             .iter()
-            .filter(|finish| finish.result != JobResultKind::Cancelled.as_str())
+            .filter(|finish| finish.result != JobResultKind::Cancelled)
             .map(|finish| finish.count)
             .sum(),
         jobs_repaired: lifecycle.jobs_repaired_total,
@@ -111,7 +112,7 @@ fn job_reading(lifecycle: &JobLifecycleMetricsSnapshot) -> UsageReading {
             .stage_duration
             .iter()
             .map(|(stage, histogram)| StageReading {
-                stage,
+                stage: *stage,
                 runs: histogram.count,
                 total_ms: seconds_to_ms(histogram.sum),
             })
@@ -384,7 +385,7 @@ mod tests {
         let rows = recorder.take(today).rows;
         let find = |kind: UsageConsumerKind, id: &str| {
             rows.iter()
-                .find(|row| row.kind == kind.as_str() && row.consumer_id == id)
+                .find(|row| row.kind == kind && row.consumer_id == id)
                 .map_or_default(|row| row.counts)
         };
         assert_eq!(find(UsageConsumerKind::Job, JOBS_FINISHED).events, 2);

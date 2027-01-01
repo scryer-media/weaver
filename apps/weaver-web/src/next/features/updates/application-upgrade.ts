@@ -9,29 +9,110 @@
  */
 export type ApplicationUpgradeRunStatus = "RUNNING" | "COMPLETED" | "FAILED";
 
+export type ApplicationUpgradePhase =
+  | "CHECKING"
+  | "DOWNLOADING"
+  | "VERIFYING"
+  | "STAGING"
+  | "APPLYING"
+  | "AWAITING_ELEVATION"
+  | "RESTARTING"
+  | "REBOOT_REQUIRED";
+
+/** What each phase is called on screen. */
+export const UPGRADE_PHASE_LABELS = {
+  CHECKING: "applicationUpgrade.phase.checking",
+  DOWNLOADING: "applicationUpgrade.phase.downloading",
+  VERIFYING: "applicationUpgrade.phase.verifying",
+  STAGING: "applicationUpgrade.phase.staging",
+  APPLYING: "applicationUpgrade.phase.applying",
+  AWAITING_ELEVATION: "applicationUpgrade.phase.awaiting_elevation",
+  RESTARTING: "applicationUpgrade.phase.restarting",
+  REBOOT_REQUIRED: "applicationUpgrade.phase.reboot_required",
+} as const satisfies Record<ApplicationUpgradePhase, string>;
+
+export type ApplicationUpgradeEligibility =
+  | "DISABLED_BY_OPERATOR"
+  | "MANAGED_BY_DOCKER"
+  | "MANAGED_BY_HOMEBREW"
+  | "WINDOWS_SUPERVISED"
+  | "MANAGED_BY_WINGET"
+  | "ELIGIBLE"
+  | "UNSUPPORTED_LAYOUT"
+  | "INSTALL_DIR_NOT_WRITABLE"
+  | "APP_BUNDLE_TRANSLOCATED"
+  | "APP_BUNDLE_READ_ONLY_VOLUME"
+  | "APP_BUNDLE_NOT_TRAY_SUPERVISED";
+
+/** What each refusal to upgrade in the app is called on screen. */
+export const UPGRADE_ELIGIBILITY_LABELS: Record<
+  ApplicationUpgradeEligibility,
+  string
+> = {
+  DISABLED_BY_OPERATOR: "applicationUpgrade.eligibility.disabled_by_operator",
+  MANAGED_BY_DOCKER: "applicationUpgrade.eligibility.managed_by_docker",
+  MANAGED_BY_HOMEBREW: "applicationUpgrade.eligibility.managed_by_homebrew",
+  WINDOWS_SUPERVISED: "applicationUpgrade.eligibility.windows_supervised",
+  MANAGED_BY_WINGET: "applicationUpgrade.eligibility.managed_by_winget",
+  ELIGIBLE: "applicationUpgrade.eligibility.eligible",
+  UNSUPPORTED_LAYOUT: "applicationUpgrade.eligibility.unsupported_layout",
+  INSTALL_DIR_NOT_WRITABLE:
+    "applicationUpgrade.eligibility.install_dir_not_writable",
+  APP_BUNDLE_TRANSLOCATED:
+    "applicationUpgrade.eligibility.app_bundle_translocated",
+  APP_BUNDLE_READ_ONLY_VOLUME:
+    "applicationUpgrade.eligibility.app_bundle_read_only_volume",
+  APP_BUNDLE_NOT_TRAY_SUPERVISED:
+    "applicationUpgrade.eligibility.app_bundle_not_tray_supervised",
+};
+
+/** Why an attempt failed; `error` words an `OTHER`. */
+export type ApplicationUpgradeFailure =
+  | "RELEASE_HOST_UNAVAILABLE"
+  | "UNEXPECTED_BOOT"
+  | "REBOOT_DID_NOT_INSTALL"
+  | "REBOOT_WAIT_EXPIRED"
+  | "OTHER";
+
 export interface ApplicationUpgradeRun {
   runId: string;
   status: ApplicationUpgradeRunStatus;
-  phase: string;
+  phase: ApplicationUpgradePhase | null;
   downloadedBytes: number;
   totalBytes: number;
   targetVersion: string;
   targetTag: string;
   fromVersion: string;
   error: string | null;
+  failure: ApplicationUpgradeFailure | null;
   startedAtEpochMs: number;
   completedAtEpochMs: number | null;
 }
+
+/** How this installation was put in place, as the server names it. */
+export type ApplicationInstallationKind =
+  | "PORTABLE"
+  | "DIRECT_MSI"
+  | "MACOS_APP_BUNDLE"
+  | "DOCKER"
+  | "HOMEBREW"
+  | "WINGET"
+  | "WINDOWS_SUPERVISED"
+  | "DISABLED"
+  | "UNSUPPORTED";
+
+/** Who upgrades this installation. */
+export type ApplicationUpgradeOwner = "IN_APP" | "OPERATOR";
 
 export interface ApplicationUpgradeStatus {
   currentVersion: string;
   updateVersion: string | null;
   updateTag: string | null;
   updateAvailable: boolean;
-  installationKind: string;
-  managementOwner: string;
+  installationKind: ApplicationInstallationKind;
+  managementOwner: ApplicationUpgradeOwner;
   eligible: boolean;
-  eligibilityReason: string;
+  eligibilityReason: ApplicationUpgradeEligibility;
   activeRun: ApplicationUpgradeRun | null;
   latestRun: ApplicationUpgradeRun | null;
 }
@@ -61,17 +142,18 @@ export function installableUpgrade(
 
 /** Temporary release-host failures have a retry message; other failures keep their details. */
 export function upgradeFailureKey(
-  error: string | null,
+  failure: ApplicationUpgradeFailure | null,
 ): "applicationUpgrade.githubUnavailable" | "applicationUpgrade.failed" {
-  const unavailable =
-    error !== null &&
-    /HTTP status server error \(5\d{2}\b/.test(error) &&
-    /https:\/\/(?:github\.com|api\.github\.com|(?:release-assets|github-releases)\.githubusercontent\.com)[/)]/.test(
-      error,
-    );
-  return unavailable
-    ? "applicationUpgrade.githubUnavailable"
-    : "applicationUpgrade.failed";
+  switch (failure) {
+    case "RELEASE_HOST_UNAVAILABLE":
+      return "applicationUpgrade.githubUnavailable";
+    case "UNEXPECTED_BOOT":
+    case "REBOOT_DID_NOT_INSTALL":
+    case "REBOOT_WAIT_EXPIRED":
+    case "OTHER":
+    case null:
+      return "applicationUpgrade.failed";
+  }
 }
 
 /** How far the download has got, or `undefined` while no size is known yet. */

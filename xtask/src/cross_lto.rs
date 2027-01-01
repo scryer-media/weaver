@@ -12,9 +12,9 @@
 //!
 //! Only the `release` profile of these targets is covered:
 //!
-//! - musl Linux: full LTO, matching the release profile's `lto = "fat"`, with
-//!   the `clang-N` and `lld-N` packages of the distribution's LLVM.
-//! - macOS: ThinLTO, matching the `thin` LTO those jobs build with, linked by
+//! - musl Linux: ThinLTO, with the `clang-N` and `lld-N` packages of the
+//!   distribution's LLVM, matching the release profile's `lto = "thin"`.
+//! - macOS: ThinLTO, matching the release profile, linked by
 //!   `ld64.lld` from an LLVM release toolchain named with `--llvm-bin`.
 //! - Windows on Arm: ThinLTO, linked by `lld-link` from an LLVM release
 //!   toolchain named with `--llvm-bin`.
@@ -71,12 +71,12 @@ enum OutputFormat {
 /// How a target is linked with cross-language LTO.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Plan {
-    /// musl Linux, full LTO. Holds the musl multiarch name.
-    LinuxFull(&'static str),
+    /// musl Linux, ThinLTO. Holds the musl multiarch name.
+    Linux(&'static str),
     /// macOS, ThinLTO with `ld64.lld`.
-    DarwinThin,
+    Darwin,
     /// Windows MSVC, ThinLTO with rustc's own `rust-lld`.
-    WindowsThin,
+    Windows,
 }
 
 /// The plan for a target and profile, or `None` when cross-language LTO is
@@ -86,11 +86,11 @@ pub(crate) fn plan(target: &str, profile: &str) -> Option<Plan> {
         return None;
     }
     match target {
-        "aarch64-unknown-linux-musl" => Some(Plan::LinuxFull("aarch64-linux-musl")),
-        "x86_64-unknown-linux-musl" => Some(Plan::LinuxFull("x86_64-linux-musl")),
-        "aarch64-apple-darwin" | "x86_64-apple-darwin" => Some(Plan::DarwinThin),
+        "aarch64-unknown-linux-musl" => Some(Plan::Linux("aarch64-linux-musl")),
+        "x86_64-unknown-linux-musl" => Some(Plan::Linux("x86_64-linux-musl")),
+        "aarch64-apple-darwin" | "x86_64-apple-darwin" => Some(Plan::Darwin),
         // x86-64 Windows keeps its fat Rust-only LTO and link.exe.
-        "aarch64-pc-windows-msvc" => Some(Plan::WindowsThin),
+        "aarch64-pc-windows-msvc" => Some(Plan::Windows),
         _ => None,
     }
 }
@@ -137,7 +137,7 @@ pub(crate) fn run(args: CrossLtoEnvArgs) -> Result<()> {
     let mut sdk_root = String::new();
     let mut linker_wrapper = String::new();
     match plan {
-        Plan::LinuxFull(multiarch) => {
+        Plan::Linux(multiarch) => {
             let clang = format!("clang-{llvm_major}");
             check_clang_major(&clang, llvm_major)?;
             for tool in [
@@ -170,7 +170,7 @@ pub(crate) fn run(args: CrossLtoEnvArgs) -> Result<()> {
                 );
             }
         }
-        Plan::DarwinThin | Plan::WindowsThin => {
+        Plan::Darwin | Plan::Windows => {
             let dir = args
                 .llvm_bin
                 .as_deref()
@@ -185,7 +185,7 @@ pub(crate) fn run(args: CrossLtoEnvArgs) -> Result<()> {
                 }
             }
             llvm_bin = dir.to_string_lossy().into_owned();
-            if plan == Plan::DarwinThin {
+            if plan == Plan::Darwin {
                 // The LLVM release clang does not ask xcrun for the SDK the way
                 // Apple's clang does, so it is named for clang and rustc alike.
                 sdk_root = match std::env::var("SDKROOT") {
@@ -239,7 +239,7 @@ impl Tools {
     fn for_plan(plan: Plan) -> Self {
         match plan {
             // The link uses rustc's own rust-lld, which is already matched.
-            Plan::WindowsThin => Tools {
+            Plan::Windows => Tools {
                 cc: "clang-cl",
                 others: &["llvm-lib"],
             },
@@ -312,7 +312,7 @@ fn check_clang_major(clang: &str, llvm_major: u32) -> Result<()> {
 
 /// File name of an LLVM program on the plan's host.
 fn tool_file(plan: Plan, name: &str) -> String {
-    if plan == Plan::WindowsThin {
+    if plan == Plan::Windows {
         format!("{name}.exe")
     } else {
         name.to_string()
@@ -322,13 +322,13 @@ fn tool_file(plan: Plan, name: &str) -> String {
 /// The variables to export, in order.
 pub(crate) fn cross_lto_env(inputs: &CrossLtoInputs<'_>) -> Vec<(String, EnvValue)> {
     match inputs.plan {
-        Plan::LinuxFull(multiarch) => linux_full_env(inputs, multiarch),
-        Plan::DarwinThin => darwin_thin_env(inputs),
-        Plan::WindowsThin => windows_thin_env(inputs),
+        Plan::Linux(multiarch) => linux_thin_env(inputs, multiarch),
+        Plan::Darwin => darwin_thin_env(inputs),
+        Plan::Windows => windows_thin_env(inputs),
     }
 }
 
-fn linux_full_env(inputs: &CrossLtoInputs<'_>, multiarch: &str) -> Vec<(String, EnvValue)> {
+fn linux_thin_env(inputs: &CrossLtoInputs<'_>, multiarch: &str) -> Vec<(String, EnvValue)> {
     use EnvValue::{Append, Set};
 
     let target = inputs.target;
@@ -338,12 +338,14 @@ fn linux_full_env(inputs: &CrossLtoInputs<'_>, multiarch: &str) -> Vec<(String, 
 
     // clang has no musl sysroot of its own on Debian-family hosts and would
     // otherwise pick up glibc headers, so the musl and compiler headers are
-    // named explicitly. Full LTO matches the release profile's `lto = "fat"`.
+    // named explicitly. ThinLTO, as the Rust side is built below: measured
+    // against full LTO it downloads at the same speed, and its link needs
+    // about three quarters of the memory and a fraction of the time.
     let headers = format!(
         "-nostdinc -isystem /usr/include/{multiarch} -isystem {}/include",
         inputs.clang_resource_dir
     );
-    let aws_lc_extra = format!("-flto=full {headers}");
+    let aws_lc_extra = format!("-flto=thin {headers}");
 
     // Rust objects become bitcode and clang drives lld for the final link.
     let mut rustflags = vec![
@@ -622,23 +624,17 @@ mod tests {
     fn only_release_builds_of_the_shipped_targets_are_covered() {
         assert_eq!(
             plan("aarch64-unknown-linux-musl", "release"),
-            Some(Plan::LinuxFull("aarch64-linux-musl"))
+            Some(Plan::Linux("aarch64-linux-musl"))
         );
         assert_eq!(
             plan("x86_64-unknown-linux-musl", "release"),
-            Some(Plan::LinuxFull("x86_64-linux-musl"))
+            Some(Plan::Linux("x86_64-linux-musl"))
         );
-        assert_eq!(
-            plan("aarch64-apple-darwin", "release"),
-            Some(Plan::DarwinThin)
-        );
-        assert_eq!(
-            plan("x86_64-apple-darwin", "release"),
-            Some(Plan::DarwinThin)
-        );
+        assert_eq!(plan("aarch64-apple-darwin", "release"), Some(Plan::Darwin));
+        assert_eq!(plan("x86_64-apple-darwin", "release"), Some(Plan::Darwin));
         assert_eq!(
             plan("aarch64-pc-windows-msvc", "release"),
-            Some(Plan::WindowsThin)
+            Some(Plan::Windows)
         );
         assert_eq!(plan("x86_64-pc-windows-msvc", "release"), None);
         assert_eq!(plan("aarch64-unknown-linux-musl", "rc"), None);
@@ -661,7 +657,7 @@ mod tests {
         );
         assert_eq!(
             get(&env, "AWS_LC_SYS_CFLAGS_aarch64_unknown_linux_musl"),
-            "-flto=full -nostdinc -isystem /usr/include/aarch64-linux-musl \
+            "-flto=thin -nostdinc -isystem /usr/include/aarch64-linux-musl \
              -isystem /usr/lib/llvm-23/lib/clang/23/include"
         );
         let rustflags = get(&env, "RUSTFLAGS");

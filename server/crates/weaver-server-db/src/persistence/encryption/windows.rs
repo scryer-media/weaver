@@ -4,7 +4,7 @@
 use std::path::Path;
 
 use super::fault::{CredentialStoreAct, KeyStoreFault};
-use super::keystore::KeyStore;
+use super::keystore::{KeySource, KeyStore};
 use keyring::{Entry, Error};
 use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_ABANDONED_0, WAIT_OBJECT_0};
 use windows_sys::Win32::System::Threading::{
@@ -16,8 +16,6 @@ const ACCOUNT: &str = "encryption-master-key";
 const LEGACY_CREATE_MUTEX_NAME: &str = "Local\\ScryerMedia.Weaver.EncryptionKey";
 const DESKTOP_SERVICE: &str = "ScryerMedia.Weaver.Desktop.v1";
 const DESKTOP_CREATE_MUTEX_NAME: &str = "Local\\ScryerMedia.Weaver.Desktop.v1.EncryptionKey";
-const LEGACY_STORE_NAME: &str = "Windows Credential Manager (weaver)";
-const DESKTOP_STORE_NAME: &str = "Windows Credential Manager (ScryerMedia.Weaver.Desktop.v1)";
 
 struct CredentialCreateGuard(HANDLE);
 
@@ -57,7 +55,7 @@ pub struct WindowsCredentialManager {
     service: String,
     account: String,
     mutex_name: &'static str,
-    store_name: &'static str,
+    store_name: KeySource,
 }
 
 impl WindowsCredentialManager {
@@ -66,7 +64,7 @@ impl WindowsCredentialManager {
             service: LEGACY_SERVICE.to_string(),
             account: ACCOUNT.to_string(),
             mutex_name: LEGACY_CREATE_MUTEX_NAME,
-            store_name: LEGACY_STORE_NAME,
+            store_name: KeySource::WindowsCredentials,
         }
     }
 
@@ -76,7 +74,7 @@ impl WindowsCredentialManager {
                 service: DESKTOP_SERVICE.to_string(),
                 account: ACCOUNT.to_string(),
                 mutex_name: DESKTOP_CREATE_MUTEX_NAME,
-                store_name: DESKTOP_STORE_NAME,
+                store_name: KeySource::WindowsDesktopCredentials,
             }
         } else {
             Self::new()
@@ -89,7 +87,7 @@ impl WindowsCredentialManager {
             service,
             account,
             mutex_name: LEGACY_CREATE_MUTEX_NAME,
-            store_name: LEGACY_STORE_NAME,
+            store_name: KeySource::WindowsCredentials,
         }
     }
 
@@ -167,7 +165,7 @@ impl KeyStore for WindowsCredentialManager {
         }
     }
 
-    fn name(&self) -> &'static str {
+    fn name(&self) -> KeySource {
         self.store_name
     }
 }
@@ -276,7 +274,7 @@ mod tests {
 
         assert_eq!(store.service, DESKTOP_SERVICE);
         assert_eq!(store.mutex_name, DESKTOP_CREATE_MUTEX_NAME);
-        assert_eq!(store.name(), DESKTOP_STORE_NAME);
+        assert_eq!(store.name(), KeySource::WindowsDesktopCredentials);
     }
 
     #[test]

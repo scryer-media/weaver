@@ -670,7 +670,7 @@ fn check_url(url: &str, banned: bool, allow_idna: bool) -> Result<Option<SocketA
     if banned {
         return Err(Refused::Disabled("banned"));
     }
-    if !matches!(parsed.scheme(), "http" | "https") {
+    if !weaver_model::UrlScheme::of(parsed.scheme()).is_http() {
         return Err(Refused::Disabled("not http or https"));
     }
     if host.is_empty() {
@@ -1144,7 +1144,40 @@ pub(crate) struct WebSeedConnection<'a> {
     pinned: Mutex<PinnedClients>,
 }
 
-type PinnedClients = HashMap<(String, u16, Option<IpAddr>), reqwest::Client>;
+// The most clients one connection keeps: four times what one request reaches
+// at most, its own host and MAX_REDIRECTS more. A server that moves each
+// request to a host of its own has the connection hold no more than these; a
+// client let go is built again when its address is asked again.
+const PINNED_CLIENTS: usize = 4 * (1 + MAX_REDIRECTS);
+
+type PinnedTo = (String, u16, Option<IpAddr>);
+
+// The clients kept, the one used last at the end.
+#[derive(Default)]
+struct PinnedClients(Vec<(PinnedTo, reqwest::Client)>);
+
+impl PinnedClients {
+    fn get(&mut self, key: &PinnedTo) -> Option<reqwest::Client> {
+        let at = self.0.iter().position(|(kept, _)| kept == key)?;
+        let used = self.0.remove(at);
+        let client = used.1.clone();
+        self.0.push(used);
+        Some(client)
+    }
+
+    fn insert(&mut self, key: PinnedTo, client: reqwest::Client) {
+        self.0.retain(|(kept, _)| *kept != key);
+        if self.0.len() >= PINNED_CLIENTS {
+            self.0.remove(0);
+        }
+        self.0.push((key, client));
+    }
+
+    #[cfg(test)]
+    fn keys(&self) -> impl Iterator<Item = &PinnedTo> {
+        self.0.iter().map(|(key, _)| key)
+    }
+}
 
 // The hosts of a torrent not on I2P.
 fn off_i2p() -> Hosts {
@@ -1569,7 +1602,7 @@ impl<'a> WebSeedConnection<'a> {
         if let Some(client) = self.pinned.lock().get(&key) {
             return Ok(Reached {
                 addr,
-                via: Via::Client(client.clone()),
+                via: Via::Client(client),
             });
         }
         let client = self
@@ -1628,9 +1661,13 @@ impl<'a> WebSeedConnection<'a> {
             target = Target {
                 query: to.query().is_some(),
                 url: to,
+                // The operator's trust stays with a server known to be on the
+                // local network. One at a public address, or whose name was
+                // resolved where the network exits, is at none this can
+                // vouch for: what it names is held as the torrent's own.
                 named_by: match reached.addr {
-                    Some(addr) if is_public(addr) => NamedBy::Torrent,
-                    _ => target.named_by,
+                    Some(addr) if !is_public(addr) => target.named_by,
+                    Some(_) | None => NamedBy::Torrent,
                 },
                 moved: file,
             };

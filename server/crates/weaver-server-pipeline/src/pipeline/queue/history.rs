@@ -62,18 +62,17 @@ pub(crate) async fn clear_restart_artifacts(
             let path = working_dir.clone();
             let db = resources.db.clone();
             tokio::task::spawn_blocking(move || {
-                if !crate::jobs::working_dir::output_dir_owner(&path)
-                    .is_some_and(|owner| owner.admits(id, true))
-                {
+                let Some(held) = crate::jobs::working_dir::HeldOutputDir::open(&path)
+                    .filter(|held| held.owner().admits(id, true))
+                else {
                     return Err(SchedulerError::Conflict(
                         ConflictCause::RestartOutputUnmarked,
                     ));
-                }
+                };
                 if weaver_server_torrent_store::torrents::shared::torrent_in(&db, &path) {
                     return Err(SchedulerError::Conflict(ConflictCause::RestartOutputShared));
                 }
-                crate::jobs::working_dir::remove_owned_output_dir(&path)
-                    .map_err(SchedulerError::from)
+                held.remove().map_err(SchedulerError::from)
             })
             .await
             .map_err(|error| SchedulerError::Internal(InternalFault::TaskEnded(error)))??;

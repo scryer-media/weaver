@@ -93,6 +93,27 @@ pub fn posting_route_servers(
     })
 }
 
+// The saved routes as the store read them, each under the consumer its stored
+// key names.
+#[derive(Debug, Clone, Default)]
+pub struct SavedRoutes {
+    pub routes: Vec<(Consumer, RoutingPolicy)>,
+    // The routes whose stored key names no consumer, by that key. Nothing can
+    // dial one, but its proxies are still in use on its paths.
+    pub ownerless: Vec<RoutingPolicy>,
+}
+
+impl SavedRoutes {
+    pub fn is_empty(&self) -> bool {
+        self.routes.is_empty() && self.ownerless.is_empty()
+    }
+}
+
+// The consumer a stored route key names, as it writes its own key.
+fn stored_consumer(key: &str) -> Option<Consumer> {
+    Consumer::from_key(key).filter(|consumer| consumer.key() == key)
+}
+
 pub trait ProxiesPersistenceQueries {
     fn list_proxy_profiles(&self) -> Result<Vec<ProxyProfile>, StateError>;
     // Refused for the first built-in I2P router enabled: that takes
@@ -116,17 +137,17 @@ pub trait ProxiesPersistenceQueries {
     ) -> Result<Vec<ProxyProfile>, StateError>;
     fn reset_proxy_host_key(&self, profile: &ProxyProfile) -> Result<ProxyProfile, StateError>;
     fn delete_proxy_profile(&self, id: u32) -> Result<(), StateError>;
-    fn list_proxy_routes(&self) -> Result<Vec<(String, RoutingPolicy)>, StateError>;
+    fn list_proxy_routes(&self) -> Result<SavedRoutes, StateError>;
     fn proxy_routing_policy(&self, consumer: Consumer) -> Result<RoutingPolicy, StateError>;
     // `consumer`'s route as saved, or `None` when it has no row.
     fn saved_routing_policy(&self, consumer: Consumer)
     -> Result<Option<RoutingPolicy>, StateError>;
-    // The saved routes of `consumers`, by consumer key; a consumer with no
+    // The saved routes of `consumers`, by consumer; a consumer with no
     // row is left out. One statement per bind-limit chunk, by the key.
     fn saved_routing_policies(
         &self,
         consumers: &[Consumer],
-    ) -> Result<HashMap<String, RoutingPolicy>, StateError>;
+    ) -> Result<HashMap<Consumer, RoutingPolicy>, StateError>;
     fn save_proxy_routing_policy(
         &self,
         consumer: Consumer,
@@ -255,18 +276,30 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
         })
     }
 
-    fn list_proxy_routes(&self) -> Result<Vec<(String, RoutingPolicy)>, StateError> {
+    fn list_proxy_routes(&self) -> Result<SavedRoutes, StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(
+            let mut routes = Vec::new();
+            let mut ownerless = Vec::new();
+            for row in SqlRuntime::fetch_all(
                 store.read_exec(),
                 "SELECT consumer, policy, dns_profile_id FROM proxy_routes",
                 &[],
             )
             .await?
-            .into_iter()
-            .map(|r| Ok((r.text("consumer")?, route_policy(&r)?)))
-            .collect()
+            {
+                let key = row.text("consumer")?;
+                let policy = route_policy(&row)?;
+                match stored_consumer(&key) {
+                    Some(consumer) => routes.push((consumer, policy)),
+                    None => ownerless.push((key, policy)),
+                }
+            }
+            ownerless.sort_unstable_by(|(a, _), (b, _)| a.cmp(b));
+            Ok(SavedRoutes {
+                routes,
+                ownerless: ownerless.into_iter().map(|(_, policy)| policy).collect(),
+            })
         })
     }
 
@@ -298,7 +331,7 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
     fn saved_routing_policies(
         &self,
         consumers: &[Consumer],
-    ) -> Result<HashMap<String, RoutingPolicy>, StateError> {
+    ) -> Result<HashMap<Consumer, RoutingPolicy>, StateError> {
         if consumers.is_empty() {
             return Ok(HashMap::new());
         }
@@ -318,7 +351,9 @@ impl<D: NetDatabase> ProxiesPersistenceQueries for D {
                 );
                 let args: Vec<SqlArg> = keys.iter().cloned().map(SqlArg::Text).collect();
                 for row in SqlRuntime::fetch_all(store.read_exec(), &sql, &args).await? {
-                    saved.insert(row.text("consumer")?, route_policy(&row)?);
+                    if let Some(consumer) = stored_consumer(&row.text("consumer")?) {
+                        saved.insert(consumer, route_policy(&row)?);
+                    }
                 }
             }
             Ok(saved)

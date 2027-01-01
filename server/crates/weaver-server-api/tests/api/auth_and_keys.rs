@@ -9,8 +9,8 @@ use weaver_server_core::history::queries::HistoryQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use graphql_turbo::Value;
-use weaver_server_api::auth::CallerScope;
 use weaver_server_core::JobHistoryRow;
+use weaver_server_core::auth::CallerScope;
 
 fn sample_history_row(job_id: u64, name: &str) -> JobHistoryRow {
     JobHistoryRow {

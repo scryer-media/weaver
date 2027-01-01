@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 use tokio::sync::Semaphore;
 use weaver_server_base::operations::instrumentation::DbRuntimeMetrics;
+use weaver_server_base::sql_engine::SqlEngine;
 
 type SqliteDatabaseRuntimeJob = Box<dyn FnOnce(&tokio::runtime::Runtime) + Send + 'static>;
 enum PostgresDatabaseRuntimeJob {
@@ -271,12 +272,21 @@ fn may_name(sites: &mut BTreeMap<CallSite, Instant>, site: CallSite, now: Instan
     !recent
 }
 
+weaver_server_base::closed_words::closed_words! {
+    // The worker a database call waits on, as the log names it.
+    ExecutorName {
+        Sqlite => "sqlite",
+        SqliteRead => "sqlite_read",
+        Postgres => "postgres",
+    }
+}
+
 // Waits for a job's answer, however long it takes. A wait that runs long is
 // logged from the waiting thread itself, so it is seen even where that
 // thread is the one the rest of the process is stalled behind.
 fn wait_for_reply<T>(
     reply: &std_mpsc::Receiver<T>,
-    executor: &'static str,
+    executor: ExecutorName,
     caller: CallSite,
 ) -> Result<T, std_mpsc::RecvError> {
     wait_with_notice(reply, SLOW_WAIT, |waited| {
@@ -285,7 +295,7 @@ fn wait_for_reply<T>(
         drop(sites);
         if named {
             tracing::warn!(
-                db_executor = executor,
+                db_executor = executor.as_str(),
                 caller = %caller_label(caller),
                 waited_ms = waited.as_millis() as u64,
                 "a database call has not been answered yet"
@@ -359,7 +369,7 @@ impl SqliteDatabaseRuntimeWorker {
         Ok(Self {
             tx,
             // The sqlite runtime is a single serialized worker thread.
-            metrics: Arc::new(DbRuntimeMetrics::new("sqlite", 1)),
+            metrics: Arc::new(DbRuntimeMetrics::new(SqlEngine::Sqlite, 1)),
             queue_depth: Arc::new(AtomicUsize::new(0)),
         })
     }
@@ -383,7 +393,7 @@ impl SqliteDatabaseRuntimeWorker {
                 let _ = reply_tx.send(runtime.block_on(future));
             }))
             .map_err(|_| StateError::from(WorkerFault::Stopped))?;
-        let result = wait_for_reply(&reply_rx, "sqlite", caller)
+        let result = wait_for_reply(&reply_rx, ExecutorName::Sqlite, caller)
             .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record("db.runtime.sqlite.block_on", elapsed);
@@ -411,7 +421,7 @@ impl SqliteDatabaseRuntimeWorker {
                 let _ = reply_tx.send(runtime.block_on(build()));
             }))
             .map_err(|_| StateError::from(WorkerFault::Stopped))?;
-        let result = wait_for_reply(&reply_rx, "sqlite", caller)
+        let result = wait_for_reply(&reply_rx, ExecutorName::Sqlite, caller)
             .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record(
@@ -473,7 +483,7 @@ impl PostgresDatabaseRuntimeWorker {
                             let in_flight = worker_in_flight.clone();
                             let active = in_flight.fetch_add(1, Ordering::AcqRel) + 1;
                             tracing::trace!(
-                                db_executor = "postgres",
+                                db_executor = ExecutorName::Postgres.as_str(),
                                 db_in_flight = active,
                                 db_concurrency = concurrency,
                                 "starting postgres database runtime job"
@@ -484,7 +494,7 @@ impl PostgresDatabaseRuntimeWorker {
                                 let remaining =
                                     in_flight.fetch_sub(1, Ordering::AcqRel).saturating_sub(1);
                                 tracing::trace!(
-                                    db_executor = "postgres",
+                                    db_executor = ExecutorName::Postgres.as_str(),
                                     db_in_flight = remaining,
                                     db_concurrency = concurrency,
                                     "finished postgres database runtime job"
@@ -506,7 +516,10 @@ impl PostgresDatabaseRuntimeWorker {
             in_flight,
             blocked_submissions,
             concurrency,
-            metrics: Arc::new(DbRuntimeMetrics::new("postgres", concurrency as u64)),
+            metrics: Arc::new(DbRuntimeMetrics::new(
+                SqlEngine::Postgres,
+                concurrency as u64,
+            )),
         })
     }
 
@@ -535,7 +548,7 @@ impl PostgresDatabaseRuntimeWorker {
                 self.metrics.note_submission_blocked();
                 let blocked = self.blocked_submissions.fetch_add(1, Ordering::AcqRel) + 1;
                 tracing::debug!(
-                    db_executor = "postgres",
+                    db_executor = ExecutorName::Postgres.as_str(),
                     db_in_flight = self.in_flight.load(Ordering::Acquire),
                     db_concurrency = self.concurrency,
                     db_blocked_submissions = blocked,
@@ -551,7 +564,7 @@ impl PostgresDatabaseRuntimeWorker {
             }
             Err(std_mpsc::TrySendError::Disconnected(_)) => {
                 tracing::warn!(
-                    db_executor = "postgres",
+                    db_executor = ExecutorName::Postgres.as_str(),
                     db_in_flight = self.in_flight.load(Ordering::Acquire),
                     db_concurrency = self.concurrency,
                     "postgres database executor rejected job because queue is closed"
@@ -560,7 +573,7 @@ impl PostgresDatabaseRuntimeWorker {
             }
         }
 
-        let result = wait_for_reply(&reply_rx, "postgres", caller)
+        let result = wait_for_reply(&reply_rx, ExecutorName::Postgres, caller)
             .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record("db.runtime.postgres.block_on", elapsed);
@@ -592,7 +605,7 @@ impl PostgresDatabaseRuntimeWorker {
                 self.metrics.note_submission_blocked();
                 let blocked = self.blocked_submissions.fetch_add(1, Ordering::AcqRel) + 1;
                 tracing::debug!(
-                    db_executor = "postgres",
+                    db_executor = ExecutorName::Postgres.as_str(),
                     db_in_flight = self.in_flight.load(Ordering::Acquire),
                     db_concurrency = self.concurrency,
                     db_blocked_submissions = blocked,
@@ -611,7 +624,7 @@ impl PostgresDatabaseRuntimeWorker {
             }
         }
 
-        let result = wait_for_reply(&reply_rx, "postgres", caller)
+        let result = wait_for_reply(&reply_rx, ExecutorName::Postgres, caller)
             .map_err(|_| StateError::from(WorkerFault::Panicked))?;
         let elapsed = started.elapsed();
         weaver_server_base::runtime::perf_probe::record(
@@ -744,7 +757,7 @@ impl SqliteReadRuntimeWorker {
                 });
             }))
             .map_err(|_| StateError::from(WorkerFault::ReadStopped))?;
-        let result = wait_for_reply(&reply_rx, "sqlite_read", caller)
+        let result = wait_for_reply(&reply_rx, ExecutorName::SqliteRead, caller)
             .map_err(|_| StateError::from(WorkerFault::ReadPanicked))?;
         weaver_server_base::runtime::perf_probe::record(
             "db.runtime.sqlite.block_on_read",

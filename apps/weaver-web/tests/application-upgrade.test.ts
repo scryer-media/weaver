@@ -3,7 +3,9 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
+import en from "../src/lib/i18n/locales/en.ts";
 import {
+  UPGRADE_ELIGIBILITY_LABELS,
   downloadPercent,
   installableUpgrade,
   upgradeFailureKey,
@@ -18,13 +20,14 @@ function run(
   return {
     runId: "run-1",
     status: "RUNNING",
-    phase: "downloading",
+    phase: "DOWNLOADING",
     downloadedBytes: 0,
     totalBytes: 0,
     targetVersion: "9.8.7",
     targetTag: "weaver-v9.8.7",
     fromVersion: "9.8.6",
     error: null,
+    failure: null,
     startedAtEpochMs: 0,
     completedAtEpochMs: null,
     ...overrides,
@@ -42,36 +45,37 @@ function status(
     installationKind: "PORTABLE",
     managementOwner: "IN_APP",
     eligible: true,
-    eligibilityReason: "eligible",
+    eligibilityReason: "ELIGIBLE",
     activeRun: null,
     latestRun: null,
     ...overrides,
   };
 }
 
-test("GitHub server failures explain that the update can be tried again later", () => {
-  for (const host of ["github.com", "release-assets.githubusercontent.com"]) {
-    for (const code of [500, 502, 503, 504]) {
-      const error = `failed to fetch v2 upgrade manifest: HTTP status server error (${code} Gateway Timeout) (https://${host}/releases/manifest.json)`;
-      assert.equal(
-        upgradeFailureKey(error),
-        "applicationUpgrade.githubUnavailable",
-      );
-    }
-  }
+test("every refusal to upgrade in the app has words on screen", () => {
+  const words = Object.values(UPGRADE_ELIGIBILITY_LABELS).map(
+    (key) => (en as Record<string, string>)[key],
+  );
+  assert.ok(words.every(Boolean));
+  assert.equal(new Set(words).size, words.length);
+});
+
+test("a release host that is down explains that the update can be tried again later", () => {
+  assert.equal(
+    upgradeFailureKey("RELEASE_HOST_UNAVAILABLE"),
+    "applicationUpgrade.githubUnavailable",
+  );
 });
 
 test("other upgrade failures keep their specific explanation", () => {
-  for (const error of [
+  for (const failure of [
     null,
-    "signature verification failed",
-    "not enough disk space",
-    "failed to fetch v2 upgrade manifest: HTTP status client error (404 Not Found) (https://github.com/releases/manifest.json)",
-    "failed to fetch v2 upgrade manifest: HTTP status client error (429 Too Many Requests) (https://github.com/releases/manifest.json)",
-    "HTTP status server error (504 Gateway Timeout) (https://example.invalid/manifest.json)",
-    "HTTP status server error (504 Gateway Timeout) (https://github.com.example.invalid/manifest.json)",
-  ]) {
-    assert.equal(upgradeFailureKey(error), "applicationUpgrade.failed");
+    "UNEXPECTED_BOOT",
+    "REBOOT_DID_NOT_INSTALL",
+    "REBOOT_WAIT_EXPIRED",
+    "OTHER",
+  ] as const) {
+    assert.equal(upgradeFailureKey(failure), "applicationUpgrade.failed");
   }
 });
 
@@ -93,7 +97,7 @@ test("offers nothing when there is no update, or the install is managed elsewher
   );
   assert.equal(
     installableUpgrade(
-      status({ eligible: false, eligibilityReason: "managed_by_docker" }),
+      status({ eligible: false, eligibilityReason: "MANAGED_BY_DOCKER" }),
     ),
     undefined,
   );
@@ -128,7 +132,7 @@ test("a release notice goes to the installer only on an installation that upgrad
     true,
   );
   assert.equal(
-    upgradesInApp(status({ eligible: false, managementOwner: "HOMEBREW" })),
+    upgradesInApp(status({ eligible: false, managementOwner: "OPERATOR" })),
     false,
     "a managed install upgrades through its manager, so the notice keeps the release page",
   );

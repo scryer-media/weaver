@@ -177,7 +177,7 @@ else
         # LLVM schedules its machine outliner on every ARM build, 64-bit and
         # 32-bit. It only outlines minsize functions, which these profiles
         # never make, but it keeps every compiled function in memory until
-        # the end of the module, which roughly doubles the peak of a fat-LTO
+        # the end of the module, which roughly doubles the peak of an LTO
         # final compile and takes a 16 GB build machine down.
         flags+=("-Cllvm-args=-enable-machine-outliner=never")
         if [[ $abi == arm64-v8a ]]; then

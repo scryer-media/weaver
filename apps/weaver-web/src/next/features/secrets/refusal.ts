@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { Translate } from "@/lib/context/translate-context";
-import type { FailedRequest } from "@/lib/refusal";
+import { refusalCode, type FailedRequest } from "../../../lib/refusal.ts";
 import { isOneOf } from "../../data/named.ts";
 import type { FieldProblem } from "./FieldProblem";
 
@@ -17,9 +17,6 @@ export const SECRET_TEXT_REASONS = [
   "HTTPS_ON_I2P",
 ] as const;
 export type SecretTextReason = (typeof SECRET_TEXT_REASONS)[number];
-
-/** The code those reasons are given under. */
-const REFUSED_AS = "INVALID_INPUT";
 
 /** The codes a DNS server's URL is refused with, each a reason of its own. */
 export const DNS_SECRET_CODES = [
@@ -66,8 +63,9 @@ export function secretTextRefusal(
       allowed: "PATH",
     };
   if (
-    extensions?.code !== REFUSED_AS ||
-    !isOneOf(SECRET_TEXT_REASONS, extensions.reason)
+    // The code those reasons are given under.
+    refusalCode(extensions?.code) !== "INVALID_INPUT" ||
+    !isOneOf(SECRET_TEXT_REASONS, extensions?.reason)
   )
     return null;
   return {

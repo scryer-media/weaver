@@ -18,10 +18,11 @@ use weaver_server_composition::jobs::share_send::{
 use weaver_server_disk::store::Location;
 use weaver_server_jobs::jobs::phase_progress::PhaseCounters;
 
-use super::source::{LocalFile, SourceFile, files_under};
+use super::source::{LocalFile, SourceFile, SourceFolder, files_under};
 use super::{SendEnd, SendEvent, SendLedger, SendStop, ShareConnector};
 use crate::history::delete_files::{CopyKept, DeliveredCopy, remove_delivered_copy};
 use crate::pipeline::completion::finalize::output::complete_destination_name;
+use crate::pipeline::queue::destination_roots;
 use crate::shares::{
     About, Checkpoint, EntryKind, NamePolicy, SendFailure, SendOutcome, Share, ShareConfig,
     ShareError, ShareName, SharePath, ShareStoreError, SharesPersistenceQueries as _, Upload,
@@ -204,7 +205,7 @@ impl SendRun {
         }
         let folder = self.destination_folder().await?;
         let saved = saved_share(&self.db, self.share_id).await?;
-        let files: Arc<[SourceFile]> = files_under(self.source.clone()).await?.into();
+        let files: Arc<[SourceFile]> = files_under(self.source_folder().await).await?.into();
         if files.is_empty() {
             return Ok(SendEnd::Nothing);
         }
@@ -517,6 +518,18 @@ impl SendRun {
             .map_err(|refused| refused.about(about))
     }
 
+    // The job's folder, and what it can lie under as the categories stand now.
+    async fn source_folder(&self) -> SourceFolder {
+        let config = self.config.read().await;
+        SourceFolder {
+            at: self.source.clone(),
+            roots: destination_roots(
+                &Location::from_text(&config.complete_dir()),
+                &config.categories,
+            ),
+        }
+    }
+
     // Writes the file's bytes from `offset` on, a chunk at a time, keeping a
     // checkpoint as they add up.
     async fn fill(
@@ -536,7 +549,7 @@ impl SendRun {
             path: to,
         };
         let most = share.capabilities().max_write.max(1);
-        let mut local = LocalFile::open(file.path.clone(), offset)
+        let mut local = LocalFile::open(self.source_folder().await, file.rel.clone(), offset)
             .await
             .map_err(unread)?;
         let mut written = offset;

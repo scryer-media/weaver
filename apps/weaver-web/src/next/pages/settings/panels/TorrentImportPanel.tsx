@@ -14,6 +14,7 @@ import {
   pickedConfig,
   readConfigFile,
   savePathsOf,
+  type ClientConfigErrorCode,
   type ClientConfigInput,
   type ClientConfigPreview,
   type HeldFile,
@@ -98,7 +99,13 @@ function ConfigFiles({
   const take = async (files: readonly File[]) => {
     const picked = pickedConfig(files);
     if (picked.config === null) {
-      setError(t(refusalKey("CLIENT_CONFIG_NOT_RECOGNISED")));
+      setError(
+        t(
+          refusalKey(
+            "CLIENT_CONFIG_NOT_RECOGNISED" satisfies ClientConfigErrorCode,
+          ),
+        ),
+      );
       return;
     }
     const config = await read(picked.config);

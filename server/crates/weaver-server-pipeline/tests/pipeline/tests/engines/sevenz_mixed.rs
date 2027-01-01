@@ -419,7 +419,7 @@ fn demoted(graph: &Outcome) -> Vec<(String, String, String)> {
                 container,
                 reason,
                 ..
-            } => Some((member.clone(), container.clone(), reason.clone())),
+            } => Some((member.clone(), container.clone(), reason.to_string())),
             _ => None,
         })
         .collect()

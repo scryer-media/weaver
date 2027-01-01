@@ -53,13 +53,13 @@ test("cleanup drains a pause already queued between rule deletions before the op
       if (query.includes("createSchedule")) {
         const row = { ...variables.input, id: String(++serial) };
         rows.set(row.id, row);
-        if (row.actionType === "speed_limit") pending.push(() => { speed = row.speedLimitBytes; });
+        if (row.actionType === "SPEED_LIMIT") pending.push(() => { speed = row.speedLimitBytes; });
         return { createSchedule: [...rows.values()] };
       }
       if (query.includes("deleteSchedule")) {
         const deleted = rows.get(variables.id);
         rows.delete(variables.id);
-        if (deleted.actionType === "resume" && [...rows.values()].some(row => row.actionType === "pause")) {
+        if (deleted.actionType === "RESUME" && [...rows.values()].some(row => row.actionType === "PAUSE")) {
           // A tick captured the old pause before the next deletion; its
           // pipeline command may arrive even after both rows are gone.
           pending.push(() => { paused = true; replayed = true; });
@@ -82,8 +82,8 @@ test("cleanup drains a pause already queued between rule deletions before the op
     },
   });
   const rules = new Rules({}, "cleanup");
-  await rules.create({ actionType: "resume", time: "10:30" });
-  await rules.create({ actionType: "pause", time: "10:00" });
+  await rules.create({ actionType: "RESUME", time: "10:30" });
+  await rules.create({ actionType: "PAUSE", time: "10:00" });
   await rules.clearAndSettle();
   await resumeAll({});
   for (const apply of pending.splice(0)) apply();

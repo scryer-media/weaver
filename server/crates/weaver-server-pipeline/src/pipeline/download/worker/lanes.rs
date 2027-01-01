@@ -620,7 +620,7 @@ impl Pipeline {
                 transfer_ms: explorer
                     .transfer()
                     .map(|transfer| transfer.as_secs_f64() * 1000.0),
-                latency_band: explorer.latency_band().map(|band| band.label().to_string()),
+                latency_band: explorer.latency_band(),
                 pipeline_depth: u32::from(explorer.current_depth()),
                 pinned_sequential: explorer.pin_held(),
             })

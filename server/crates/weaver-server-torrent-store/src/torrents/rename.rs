@@ -17,6 +17,7 @@ use super::relocate::key_of;
 use super::service::Links;
 use super::shared::{Doubt, Shared};
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::operations::disk::beneath::{self, Between, Holding};
 use weaver_server_disk::store::{Disk, Location, Result as DiskResult};
 
 /// Why a rename was refused, as a caller tells it apart.
@@ -162,20 +163,20 @@ struct Undo {
 }
 
 impl Undo {
-    fn undo(self) {
+    // `dir` is the torrent's folder.
+    fn undo(self, dir: &Location) {
+        let mut back = Between::default();
         for (from, to) in self.renamed.into_iter().rev() {
-            if let Err(error) = rename_replacing(&to, &from) {
+            if let Err(error) = back.rename_over((dir, &to), (dir, &from)) {
                 tracing::warn!(error = %error, "a renamed file could not be given its name back");
             }
         }
+        back.let_go();
+        let mut holding = Holding::default();
         for folder in self.made.into_iter().rev() {
-            let _ = Disk::local().remove_dir_blocking(&folder);
+            let _ = holding.remove_dir(dir, &folder);
         }
     }
-}
-
-fn rename_replacing(from: &Location, to: &Location) -> io::Result<()> {
-    Ok(Disk::local().rename_blocking(from, to)?)
 }
 
 // Whether anything holds the name `at`, a link there not followed.
@@ -330,6 +331,7 @@ pub(crate) fn rename(
     unshared(dir, &on_disk, &shared)?;
 
     let mut undo = Undo::default();
+    let mut between = Between::default();
     for (from, to, source, target, present, itself) in &plan {
         for folder in to.ancestors().skip(1).collect::<Vec<_>>().into_iter().rev() {
             if folder.as_os_str().is_empty() {
@@ -341,11 +343,12 @@ pub(crate) fn rename(
                 // A file not on disk yet makes no folder: the rest of the
                 // way is made when its pieces come.
                 false if !present => break,
-                false => match Disk::local().create_dir_blocking(&at) {
+                false => match beneath::create_dir(dir, &at) {
                     Ok(()) => undo.made.push(at),
                     Err(error) => {
-                        undo.undo();
-                        return Err(failed(from, to, error.io()));
+                        between.let_go();
+                        undo.undo(dir);
+                        return Err(failed(from, to, &error.into()));
                     }
                 },
             }
@@ -359,20 +362,23 @@ pub(crate) fn rename(
         // `rename_file` copies across devices: a rename under the torrent's
         // folder that fails, for whatever reason, is refused and undone.
         let renamed = if *itself {
-            rename_replacing(source, target)
+            between.rename_over((dir, source), (dir, target))
         } else {
-            weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
+            between.rename_new((dir, source), (dir, target))
         };
         if let Err(error) = renamed {
-            undo.undo();
-            return Err(failed(from, to, &error));
+            between.let_go();
+            undo.undo(dir);
+            return Err(failed(from, to, &error.into()));
         }
         undo.renamed.push((source.clone(), target.clone()));
     }
 
+    between.let_go();
+
     let done = Done { names: &next };
     if let Err(refusal) = record(&done) {
-        undo.undo();
+        undo.undo(dir);
         return Err(refusal);
     }
     let sources: Vec<&Location> = plan
@@ -514,6 +520,51 @@ mod tests {
         assert_eq!(names[2], Some(PathBuf::from("later/c.bin")));
         assert!(dir.path().join("new/b.bin").is_file());
         assert!(!dir.path().join("later").exists());
+    }
+
+    // The folder of a file swapped for a link that leads outside after its
+    // names were checked: the rename is refused and undone, and what is
+    // outside keeps its names.
+    #[cfg(unix)]
+    #[test]
+    fn no_file_is_renamed_through_a_folder_swapped_for_a_link() {
+        for swap in ["from", "to"] {
+            let top = tempfile::tempdir().unwrap();
+            let (dir, away) = (top.path().join("dir"), top.path().join("away"));
+            for folder in [&away, &dir.join("from"), &dir.join("to")] {
+                std::fs::create_dir_all(folder).unwrap();
+            }
+            std::fs::write(dir.join("first.bin"), b"ours").unwrap();
+            std::fs::write(dir.join("from/a.bin"), b"ours").unwrap();
+            std::fs::write(away.join("a.bin"), b"theirs").unwrap();
+            let current = ["first.bin", "from/a.bin"].map(|name| Some(PathBuf::from(name)));
+            let changes =
+                [(0, "moved.bin"), (1, "to/b.bin")].map(|(file, name)| (file, name.to_owned()));
+            let refused = rename(
+                &Location::local(&dir),
+                &current,
+                &changes,
+                &[],
+                |_, _| {
+                    std::fs::rename(dir.join(swap), dir.join("aside")).unwrap();
+                    std::os::unix::fs::symlink(&away, dir.join(swap)).unwrap();
+                    Ok(Shared::default())
+                },
+                &Protected::default(),
+                |_| panic!("the names of a refused rename are kept"),
+            )
+            .unwrap_err();
+            assert_eq!(refused.code, RenameCode::RenameFailed, "{swap}");
+            assert_eq!(std::fs::read(away.join("a.bin")).unwrap(), b"theirs");
+            assert_eq!(std::fs::read_dir(&away).unwrap().count(), 1, "{swap}");
+            assert_eq!(std::fs::read(dir.join("first.bin")).unwrap(), b"ours");
+            let from = if swap == "from" { "aside" } else { "from" };
+            assert_eq!(
+                std::fs::read(dir.join(from).join("a.bin")).unwrap(),
+                b"ours",
+                "{swap}"
+            );
+        }
     }
 
     // A new name is taken by what unpacking placed: at an output, under

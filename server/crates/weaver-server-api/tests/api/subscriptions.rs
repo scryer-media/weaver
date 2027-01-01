@@ -11,8 +11,8 @@ use crate::common::TestHarness;
 use graphql_turbo::Request;
 use graphql_turbo::futures_util::FutureExt;
 use tokio_stream::StreamExt;
-use weaver_server_api::auth::CallerScope;
-use weaver_server_api::encode_event_cursor;
+use weaver_server_api_types::jobs::types::encode_event_cursor;
+use weaver_server_core::auth::CallerScope;
 
 async fn latest_queue_cursor(harness: &TestHarness) -> String {
     let response = harness

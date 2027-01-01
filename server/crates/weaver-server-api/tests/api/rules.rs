@@ -3,7 +3,7 @@
 
 use graphql_turbo::Response;
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::posting::store::{NewUploadJob, UploadKind};
 
 use crate::common::{TestHarness, assert_no_errors, response_data};
