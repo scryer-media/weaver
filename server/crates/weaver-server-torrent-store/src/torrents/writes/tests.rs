@@ -296,3 +296,80 @@ fn a_write_through_a_link_that_leads_outside_is_refused() {
         b"ours"
     );
 }
+
+// A torrent whose files stand under links that lead out of its save folder,
+// itself a link: nothing is written, read, made or deleted where they lead,
+// and a listed file that is a link goes as the link. A file in folders of the
+// torrent's own is written, read and deleted with them.
+#[cfg(unix)]
+#[test]
+fn nothing_is_reached_through_a_link_under_the_save_folder() {
+    use std::os::unix::fs::symlink;
+
+    use crate::torrents::files::Files;
+    use crate::torrents::layout::{PieceFile, PieceLayout};
+    use crate::torrents::service::{FilesFolder, delete_written, deletion};
+
+    let top = tempfile::tempdir().unwrap();
+    let (real, away) = (top.path().join("real"), top.path().join("away"));
+    std::fs::create_dir(&real).unwrap();
+    std::fs::create_dir_all(away.join("empty")).unwrap();
+    for name in ["held.bin", "unpacked.txt"] {
+        std::fs::write(away.join(name), b"theirs").unwrap();
+    }
+    let save = top.path().join("save");
+    symlink(&real, &save).unwrap();
+    symlink(&away, real.join("link")).unwrap();
+    symlink(away.join("held.bin"), real.join("leaf.bin")).unwrap();
+
+    let own = "sub/deep/a.bin";
+    let through = [
+        "link/new.bin",
+        "link/held.bin",
+        "link/empty/new.bin",
+        "leaf.bin",
+    ];
+    let listed = through.iter().chain([&own]);
+    let layout = PieceLayout::new(
+        4,
+        listed
+            .map(|name| PieceFile {
+                name: (*name).to_owned(),
+                length: 4,
+                padding: false,
+            })
+            .collect(),
+    )
+    .unwrap();
+    let dir = Location::local(&save);
+    let files = Files::new(&layout, &Default::default(), dir.clone()).unwrap();
+    let writes = TorrentDisk::alone().writes(1, &dir);
+    for name in through.into_iter().chain(["../away/up.bin"]) {
+        assert!(write_under(&writes, &save, name).is_err(), "{name}");
+    }
+    write_under(&writes, &save, own).unwrap();
+    let mut out = [0; 4];
+    for file in 0..through.len() {
+        assert!(files.read(file, 0, &mut out).is_err(), "{file}");
+    }
+    files.read(through.len(), 0, &mut out).unwrap();
+    assert_eq!(&out, b"ours");
+    assert_eq!(std::fs::read(real.join(own)).unwrap(), b"ours");
+
+    files.release();
+    let outputs = ["link/unpacked.txt".to_owned()];
+    delete_written(
+        &deletion(&files, &outputs, FilesFolder::Own),
+        &Default::default(),
+    );
+    for name in ["held.bin", "unpacked.txt"] {
+        assert_eq!(std::fs::read(away.join(name)).unwrap(), b"theirs", "{name}");
+    }
+    assert_eq!(std::fs::read_dir(away.join("empty")).unwrap().count(), 0);
+    assert_eq!(std::fs::read_dir(&away).unwrap().count(), 3);
+    let left: Vec<_> = std::fs::read_dir(&real)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["link"]);
+}

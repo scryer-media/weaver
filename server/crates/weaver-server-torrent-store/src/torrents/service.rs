@@ -16,8 +16,10 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::operations::disk::beneath;
+use weaver_server_disk::runtime::fs::sweep_move_copies_under;
 use weaver_server_disk::store::{
-    Cause, Disk, Location, LocationRef, Named, Result as DiskResult, Stat,
+    Cause, Disk, DiskError, Location, LocationRef, Named, Result as DiskResult, Stat,
 };
 
 // What a deletion of a torrent's files removes: see `written_paths`.
@@ -646,21 +648,22 @@ pub fn remove_history_files(
         if let Some(folder) = path.above()
             && !swept.contains(folder.key())
         {
-            weaver_server_disk::runtime::fs::sweep_move_copies(job_id.0, folder);
-            swept.insert(folder.to_location());
+            let folder = folder.to_location();
+            sweep_move_copies_under(job_id.0, base, &folder);
+            swept.insert(folder);
         }
         let Ok(found) = entry(&path) else {
             continue;
         };
         let removed = if found.is_folder() && whole {
-            Disk::local().remove_dir_all_blocking(&path)
+            beneath::remove_dir_all(base, &path)
         } else if found.is_folder() {
             tracing::warn!(file = %path, "a folder is where a torrent's file was, and stays");
             continue;
         } else {
-            Disk::local().remove_file_blocking(&path)
+            beneath::remove_file(base, &path)
         };
-        match removed {
+        match removed.map_err(DiskError::from) {
             Ok(()) => removal.removed += 1,
             Err(error) if error.cause() == Cause::NotFound => {}
             Err(error) => {
@@ -679,7 +682,7 @@ pub fn remove_history_files(
     // that is not empty stays, as `remove_dir` leaves it.
     for (_, folder) in folders.iter().rev() {
         if !protected.keeps(folder) {
-            let _ = Disk::local().remove_dir_blocking(folder);
+            let _ = beneath::remove_dir(base, folder);
         }
     }
     let own: BTreeSet<&Location> = [dir, base].into_iter().collect();
@@ -741,18 +744,23 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
     let mut swept: HashSet<Location> = HashSet::new();
     let files = deletion.paths.iter().chain(&deletion.made);
     for path in files.chain(&deletion.spared) {
-        if let (Some(owner), Some(folder)) = (deletion.owner, path.above())
+        if let (Some(dir), Some(owner), Some(folder)) =
+            (&deletion.dir, deletion.owner, path.above())
             && !links.as_mut().is_some_and(|links| links.above(path))
             && !swept.contains(folder.key())
         {
-            weaver_server_disk::runtime::fs::sweep_move_copies(owner.0, folder);
-            swept.insert(folder.to_location());
+            let folder = folder.to_location();
+            sweep_move_copies_under(owner.0, dir, &folder);
+            swept.insert(folder);
         }
     }
     let mut folder = Location::local("");
     let listed = deletion.paths.iter().map(|path| (path, false));
     let made = deletion.made.iter().map(|path| (path, true));
     for (path, made) in listed.chain(made) {
+        let Some(dir) = &deletion.dir else {
+            break;
+        };
         if links.as_mut().is_some_and(|links| links.above(path)) {
             tracing::warn!(file = %path, "a torrent's file is under a link, and stays");
             continue;
@@ -766,7 +774,7 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
                 tracing::warn!(file = %path, "an unpacked file's name does not hold a file, and is left");
                 Ok(())
             }
-            Ok(_) => Disk::local().remove_file_blocking(path),
+            Ok(_) => beneath::remove_file(dir, path).map_err(DiskError::from),
             Err(error) => Err(error),
         };
         match removed {
@@ -778,10 +786,7 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
         }
         folder.clone_from(path);
         while folder.pop() {
-            let Some(dir) = deletion.dir.as_ref().filter(|dir| folder.lies_in(dir)) else {
-                break;
-            };
-            if folder == *dir && !deletion.own {
+            if !folder.lies_in(dir) || (folder == *dir && !deletion.own) {
                 break;
             }
             // The folders above one already taken were taken with it.
@@ -810,7 +815,15 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
             }
             None if protected.keeps(folder) => {}
             None => {
-                let _ = Disk::local().remove_dir_blocking(folder);
+                // One of the torrent's own two is held to the folder it is
+                // in.
+                let _ = match (&deletion.dir, folder.parent()) {
+                    (Some(dir), _) if folder != dir && folder.lies_in(dir) => {
+                        beneath::remove_dir(dir, folder)
+                    }
+                    (_, Some(above)) => beneath::remove_dir(&above, folder),
+                    (_, None) => Ok(()),
+                };
             }
         }
     }

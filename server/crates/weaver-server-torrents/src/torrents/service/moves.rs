@@ -30,7 +30,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use weaver_server_auth::auth::CallerScope;
-use weaver_server_disk::operations::disk::{NameRules, name_rules};
+use weaver_server_disk::operations::disk::{NameRules, beneath, name_rules};
 use weaver_server_disk::runtime::fs::JobMoves;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model;
@@ -1837,11 +1837,12 @@ pub(in crate::torrents) fn move_listed(
             false => job_moves.move_file(from, to),
         };
         // One copied is still where it was, and its copy goes.
+        let place = &to;
         let move_back = |from: &Location, to: &Location| {
-            let disk = Disk::local();
-            let stayed = shares.copied.contains(to) && disk.stat_entry_blocking(to).is_ok();
+            let stayed =
+                shares.copied.contains(to) && Disk::local().stat_entry_blocking(to).is_ok();
             match stayed {
-                true => Ok(disk.remove_file_blocking(from)?),
+                true => Ok(beneath::remove_file(place, from)?),
                 false => job_moves.move_file(from, to),
             }
         };

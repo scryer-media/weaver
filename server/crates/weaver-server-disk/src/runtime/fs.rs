@@ -8,11 +8,13 @@ use std::path::{Component, Path, PathBuf};
 use std::sync::OnceLock;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
+use crate::operations::disk::beneath;
 use crate::runtime::file_cache;
 #[cfg(unix)]
 use crate::store::Owner;
 use crate::store::{
-    Cause, Disk, DiskError, DiskFile, FileId, LinkTo, Location, LocationRef, OpenMode, Synced,
+    Cause, Disk, DiskError, DiskFile, DiskFolder, EntryKind, FileId, LinkTo, Location, LocationRef,
+    OpenMode, Synced,
 };
 
 // The bytes of a whole `copy` are on the disk before it takes the name of
@@ -222,23 +224,38 @@ impl Drop for UnderWay {
 // Removes from `folder` the hidden copies `job`'s moves left there: only a
 // regular file under one of that job's own names, never another job's, never
 // a folder or a link, and never a copy still under way.
-pub fn sweep_move_copies<'a>(job: u64, folder: impl Into<LocationRef<'a>>) {
+fn sweep_move_copies<'a>(job: u64, folder: impl Into<LocationRef<'a>>) {
     let folder = folder.into();
-    let disk = Disk::local();
+    // One not there has no copy.
+    if let Ok(held) = Disk::local().folder_blocking(&folder.to_location()) {
+        sweep_held(job, &held, folder);
+    }
+}
+
+// The same of `folder`, which lies under `root`, through no link that leads
+// outside that.
+pub fn sweep_move_copies_under(job: u64, root: &Location, folder: &Location) {
+    if let Ok(held) = beneath::folder_inside(root, folder) {
+        sweep_held(job, &held, folder.view());
+    }
+}
+
+// The same of `held`, the folder at `folder`.
+fn sweep_held(job: u64, held: &DiskFolder, folder: LocationRef<'_>) {
     let spelled = as_the_disk_spells(folder);
     for n in 0..MOVE_COPY_TRIES {
-        let copy = folder.join(move_copy_name(job, n));
+        let copy = move_copy_name(job, n);
         // Held over the removal: no copy takes the name meanwhile.
         let under_way = under_way();
-        if under_way.contains(&spelled.join(move_copy_name(job, n))) {
+        if under_way.contains(&spelled.join(&copy)) {
             continue;
         }
-        if disk
-            .stat_entry_blocking(&copy)
-            .is_ok_and(|found| found.is_plain_file())
-            && let Err(error) = disk.remove_file_blocking(&copy)
+        if held
+            .kind_of(&copy)
+            .is_ok_and(|kind| kind == EntryKind::File)
+            && let Err(error) = held.remove_file(&copy)
         {
-            tracing::warn!(path = %copy, error = %error, "a left copy of a moved file could not be removed");
+            tracing::warn!(path = %folder.join(&copy), error = %error, "a left copy of a moved file could not be removed");
         }
     }
 }

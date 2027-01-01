@@ -44,7 +44,7 @@ use weaver_server_cross_seed::matcher::Pair;
 use weaver_server_db::persistence::StateError;
 use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
 use weaver_server_disk::runtime::fs::{Linked, clone_exclusive, hard_link_exclusive};
-use weaver_server_disk::store::{Cause, Disk, DiskError, DiskFile, Location, OpenMode};
+use weaver_server_disk::store::{Cause, Disk, DiskError, DiskFile, Location};
 use weaver_server_jobs::jobs::working_dir::{
     OUTPUT_DIR_MARKER, OutputDirOwner, UNFINISHED_DIR_MARK, finish_output_dir,
     is_unfinished_output_dir, make_under_shared_dirs, mark_unfinished_output_dir, output_dir_owner,
@@ -444,8 +444,8 @@ impl Entries {
     // Takes each away again; whether none stays.
     fn undo(&self) -> bool {
         let mut all = true;
-        let disk = Disk::local();
-        let mut stays = |path: &Location, error: DiskError| {
+        let mut stays = |path: &Location, error: BeneathError| {
+            let error = DiskError::from(error);
             // Its folder went with its torrent.
             if error.cause() != Cause::NotFound {
                 all = false;
@@ -453,12 +453,12 @@ impl Entries {
             }
         };
         for file in &self.files {
-            if let Err(error) = disk.remove_file_blocking(file) {
+            if let Err(error) = beneath::remove_file(&self.dir, file) {
                 stays(file, error);
             }
         }
         for folder in self.folders.iter().rev() {
-            if let Err(error) = disk.remove_dir_blocking(folder) {
+            if let Err(error) = beneath::remove_dir(&self.dir, folder) {
                 stays(folder, error);
             }
         }
@@ -468,7 +468,7 @@ impl Entries {
     // `file`, made empty at `to`, where nothing is.
     fn empty_file(&mut self, file: u32, to: Location) -> Result<(), Refusal> {
         self.folders_of(&to)
-            .and_then(|()| Ok(Disk::local().open_blocking(&to, OpenMode::CreateNew)?))
+            .and_then(|()| Ok(beneath::create_new(&self.dir, &to)?))
             .map_err(|error| not_made(file, &error))?;
         self.empty.push(to.clone());
         self.files.push(to);
@@ -509,7 +509,7 @@ impl Entries {
             }
         }
         for folder in missing.into_iter().rev() {
-            disk.create_dir_blocking(&folder)?;
+            beneath::create_dir(&self.dir, &folder)?;
             self.folders.push(folder);
         }
         Ok(())
@@ -679,13 +679,13 @@ impl ToPlace {
                 return Err(Refusal::OwnerUnread);
             }
         }
-        let disk = Disk::local();
+        let refused_under = |error: BeneathError| refused(error.into());
         for file in &files {
-            disk.remove_file_blocking(file).map_err(refused)?;
+            beneath::remove_file(dir, file).map_err(refused_under)?;
         }
         // Each is found after the one it is in.
         for folder in folders.iter().rev() {
-            disk.remove_dir_blocking(folder).map_err(refused)?;
+            beneath::remove_dir(dir, folder).map_err(refused_under)?;
         }
         if !remove_emptied_output_dir(dir, owner).map_err(failed)? {
             return Err(Refusal::DestinationExists);
@@ -1008,6 +1008,7 @@ mod tests {
 
     use super::super::layout::PieceFile;
     use super::*;
+    use weaver_server_disk::store::OpenMode;
 
     // Mounts as a test has them: which links there are, and the file whose
     // link fails.

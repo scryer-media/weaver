@@ -46,7 +46,10 @@ use crate::pipeline::graph::status::{
 use tokio::sync::mpsc::UnboundedSender;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_base::runtime::panic_trap::JobScope;
-use weaver_server_disk::store::{Cause, Disk, EntryKind, Location, Result as DiskResult, Stat};
+use weaver_server_disk::operations::disk::beneath;
+use weaver_server_disk::store::{
+    Cause, Disk, DiskError, EntryKind, Location, Result as DiskResult, Stat,
+};
 
 #[cfg(test)]
 mod outputs_tests;
@@ -1779,7 +1782,7 @@ pub(crate) fn remove_unwanted_outputs(
         if !policy.removes(&name) {
             continue;
         }
-        if let Err(error) = Disk::local().remove_file_blocking(&work.join(&relative)) {
+        if let Err(error) = beneath::remove_file(work, &work.join(&relative)) {
             return Err(NotRemoved {
                 name,
                 source: error.into(),
@@ -2113,23 +2116,25 @@ impl Names {
                 match self.held(&path) {
                     Holder::Folder => return Ok(self.found_there(placed)),
                     Holder::Other => {}
-                    Holder::Nothing => match Disk::local().create_dir_blocking(&path) {
-                        Ok(()) => {
-                            self.made.insert(placed.clone());
-                            return Ok(placed);
-                        }
-                        Err(error) if error.cause() == Cause::Exists => {
-                            if matches!(self.held(&path), Holder::Folder) {
-                                return Ok(self.found_there(placed));
+                    Holder::Nothing => {
+                        match beneath::create_dir(&self.dir, &path).map_err(DiskError::from) {
+                            Ok(()) => {
+                                self.made.insert(placed.clone());
+                                return Ok(placed);
+                            }
+                            Err(error) if error.cause() == Cause::Exists => {
+                                if matches!(self.held(&path), Holder::Folder) {
+                                    return Ok(self.found_there(placed));
+                                }
+                            }
+                            Err(error) => {
+                                return Err(MoveError {
+                                    path,
+                                    source: error.into(),
+                                });
                             }
                         }
-                        Err(error) => {
-                            return Err(MoveError {
-                                path,
-                                source: error.into(),
-                            });
-                        }
-                    },
+                    }
                 }
             }
             n += 1;

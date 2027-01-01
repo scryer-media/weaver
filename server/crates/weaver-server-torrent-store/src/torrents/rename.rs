@@ -17,6 +17,7 @@ use super::relocate::key_of;
 use super::service::Links;
 use super::shared::{Doubt, Shared};
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::operations::disk::beneath;
 use weaver_server_disk::store::{Disk, Location, Result as DiskResult};
 
 /// Why a rename was refused, as a caller tells it apart.
@@ -162,14 +163,15 @@ struct Undo {
 }
 
 impl Undo {
-    fn undo(self) {
+    // `dir` is the torrent's folder.
+    fn undo(self, dir: &Location) {
         for (from, to) in self.renamed.into_iter().rev() {
             if let Err(error) = rename_replacing(&to, &from) {
                 tracing::warn!(error = %error, "a renamed file could not be given its name back");
             }
         }
         for folder in self.made.into_iter().rev() {
-            let _ = Disk::local().remove_dir_blocking(&folder);
+            let _ = beneath::remove_dir(dir, &folder);
         }
     }
 }
@@ -341,11 +343,11 @@ pub(crate) fn rename(
                 // A file not on disk yet makes no folder: the rest of the
                 // way is made when its pieces come.
                 false if !present => break,
-                false => match Disk::local().create_dir_blocking(&at) {
+                false => match beneath::create_dir(dir, &at) {
                     Ok(()) => undo.made.push(at),
                     Err(error) => {
-                        undo.undo();
-                        return Err(failed(from, to, error.io()));
+                        undo.undo(dir);
+                        return Err(failed(from, to, &error.into()));
                     }
                 },
             }
@@ -364,7 +366,7 @@ pub(crate) fn rename(
             weaver_server_disk::runtime::fs::rename_path_exclusive_in_place(source, target)
         };
         if let Err(error) = renamed {
-            undo.undo();
+            undo.undo(dir);
             return Err(failed(from, to, &error));
         }
         undo.renamed.push((source.clone(), target.clone()));
@@ -372,7 +374,7 @@ pub(crate) fn rename(
 
     let done = Done { names: &next };
     if let Err(refusal) = record(&done) {
-        undo.undo();
+        undo.undo(dir);
         return Err(refusal);
     }
     let sources: Vec<&Location> = plan
