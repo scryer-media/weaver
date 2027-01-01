@@ -2,8 +2,8 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::{
-    AccountTunnel, MAX_VPN_ACCOUNTS, MAX_VPN_SERVER_OPTIONS, ProviderServer, ServerFilter,
-    SessionBlob, VpnAccount, VpnAccountState, VpnProviderRefusal, server_list_digest,
+    AccountTunnel, BuiltinProvider, MAX_VPN_ACCOUNTS, MAX_VPN_SERVER_OPTIONS, ProviderServer,
+    ServerFilter, SessionBlob, VpnAccount, VpnAccountState, VpnProviderRefusal, server_list_digest,
 };
 use crate::database::NetDatabase;
 use std::collections::HashMap;
@@ -23,16 +23,20 @@ const ACCOUNT_COLUMNS: &str = "id, provider, label, state, servers_fetched_at, c
 const SERVER_COLUMNS: &str = "endpoint, entry_ipv4, entry_ipv6, hostname, name, country_code, country, region, city, isp, public_key, port_forward, free, secure_core, tor, stream, owned, dedicated";
 const SERVER_BINDS: usize = 19;
 
-fn account_row(row: &SqlRow) -> Result<VpnAccount, StateError> {
-    Ok(VpnAccount {
+// The account a row holds; none when its provider is not one this build has.
+fn account_row(row: &SqlRow) -> Result<Option<VpnAccount>, StateError> {
+    let Some(provider) = BuiltinProvider::parse(&row.text("provider")?) else {
+        return Ok(None);
+    };
+    Ok(Some(VpnAccount {
         id: u32::try_from(row.i64("id")?).map_err(error)?,
-        provider: row.text("provider")?,
+        provider,
         label: row.text("label")?,
         state: VpnAccountState::parse(&row.text("state")?)
             .ok_or_else(|| error(VpnStoreFault::UnknownState))?,
         servers_fetched_at_ms: row.opt_i64("servers_fetched_at")?,
         created_at_ms: row.i64("created_at")?,
-    })
+    }))
 }
 
 // A server row without its categories, which live in their own table.
@@ -164,7 +168,9 @@ pub enum ServerAttribute {
 }
 
 pub trait VpnProvidersPersistenceQueries {
+    // Every account of a provider this build has; one of another is left out.
     fn list_vpn_accounts(&self) -> Result<Vec<VpnAccount>, StateError>;
+    // Refused when the account's provider is none this build has.
     fn vpn_account(&self, id: u32) -> Result<Option<VpnAccount>, StateError>;
     // Whether any account is linked and its session not rejected.
     fn any_linked_vpn_account(&self) -> Result<bool, StateError>;
@@ -178,7 +184,7 @@ pub trait VpnProvidersPersistenceQueries {
     // under way for an account that went never lands on one linked since.
     fn insert_vpn_account(
         &self,
-        provider: &str,
+        provider: BuiltinProvider,
         label: &str,
         session: Option<&SessionBlob>,
         tunnel: &AccountTunnel,
@@ -248,17 +254,26 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
     fn list_vpn_accounts(&self) -> Result<Vec<VpnAccount>, StateError> {
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking_read(async move {
-            SqlRuntime::fetch_all(
+            let rows = SqlRuntime::fetch_all(
                 store.read_exec(),
                 &format!(
                     "SELECT {ACCOUNT_COLUMNS} FROM vpn_provider_accounts ORDER BY id LIMIT {MAX_VPN_ACCOUNTS}"
                 ),
                 &[],
             )
-            .await?
-            .iter()
-            .map(account_row)
-            .collect()
+            .await?;
+            let accounts: Vec<_> = rows
+                .iter()
+                .filter_map(|row| account_row(row).transpose())
+                .collect::<Result<_, _>>()?;
+            let unknown = rows.len() - accounts.len();
+            if unknown > 0 {
+                tracing::warn!(
+                    accounts = unknown,
+                    "VPN accounts of a provider this build does not have are left out"
+                );
+            }
+            Ok(accounts)
         })
     }
 
@@ -271,8 +286,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                 &[SqlArg::I64(i64::from(id))],
             )
             .await?
-            .as_ref()
-            .map(account_row)
+            .map(|row| account_row(&row)?.ok_or_else(|| VpnProviderRefusal::ProviderUnknown.into()))
             .transpose()
         })
     }
@@ -312,7 +326,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
 
     fn insert_vpn_account(
         &self,
-        provider: &str,
+        provider: BuiltinProvider,
         label: &str,
         session: Option<&SessionBlob>,
         tunnel: &AccountTunnel,
@@ -324,12 +338,11 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
             .map(|session| seal_session(&key, session))
             .transpose()?;
         let tunnel = seal_value(&key, &tunnel.to_sealed_json()).map_err(error)?;
-        let (provider, label) = (provider.to_owned(), label.to_owned());
+        let label = label.to_owned();
         let store = self.borrow().datastore();
         self.borrow().run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&store, WriteLabel::InsertVpnAccount, |tx| {
-                let (provider, label, session, tunnel) =
-                    (provider.clone(), label.clone(), session.clone(), tunnel.clone());
+                let (label, session, tunnel) = (label.clone(), session.clone(), tunnel.clone());
                 Box::pin(async move {
                     let row = tx
                         .fetch_optional(
@@ -352,7 +365,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                         "INSERT INTO vpn_provider_accounts (id, provider, label, session, tunnel, state, servers_fetched_at, servers_digest, created_at) VALUES ({}, {}, {}, {}, {}, {}, NULL, NULL, {})",
                         &[
                             SqlArg::I64(i64::from(id)),
-                            SqlArg::Text(provider.clone()),
+                            SqlArg::Text(provider.as_str().into()),
                             SqlArg::Text(label.clone()),
                             SqlArg::OptText(session),
                             SqlArg::Text(tunnel),

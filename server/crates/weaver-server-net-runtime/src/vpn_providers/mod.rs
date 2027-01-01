@@ -119,50 +119,17 @@ pub trait VpnProvider: Send + Sync {
     ) -> Result<Vec<ProviderServer>, VpnProviderRefusal>;
 }
 
-// The providers Weaver ships.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuiltinProvider {
-    AirVpn,
-    FastestVpn,
-    Ivpn,
-    Mullvad,
-    NordVpn,
-    ProtonVpn,
-    Surfshark,
-    Windscribe,
-}
-
-impl BuiltinProvider {
-    pub const ALL: [Self; 8] = [
-        Self::AirVpn,
-        Self::FastestVpn,
-        Self::Ivpn,
-        Self::Mullvad,
-        Self::NordVpn,
-        Self::ProtonVpn,
-        Self::Surfshark,
-        Self::Windscribe,
-    ];
-
-    pub fn provider(self) -> Arc<dyn VpnProvider> {
-        match self {
-            Self::AirVpn => Arc::new(airvpn::AirVpn),
-            Self::FastestVpn => Arc::new(fastestvpn::FastestVpn),
-            Self::Ivpn => Arc::new(ivpn::Ivpn),
-            Self::Mullvad => Arc::new(mullvad::Mullvad),
-            Self::NordVpn => Arc::new(nordvpn::NordVpn),
-            Self::ProtonVpn => Arc::new(protonvpn::ProtonVpn::default()),
-            Self::Surfshark => Arc::new(surfshark::Surfshark),
-            Self::Windscribe => Arc::new(windscribe::Windscribe),
-        }
-    }
-
-    pub fn id(self) -> &'static str {
-        self.provider().descriptor().id
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|provider| provider.id() == id)
+// The code that reaches `provider`.
+fn implementation(provider: BuiltinProvider) -> Arc<dyn VpnProvider> {
+    match provider {
+        BuiltinProvider::AirVpn => Arc::new(airvpn::AirVpn),
+        BuiltinProvider::FastestVpn => Arc::new(fastestvpn::FastestVpn),
+        BuiltinProvider::Ivpn => Arc::new(ivpn::Ivpn),
+        BuiltinProvider::Mullvad => Arc::new(mullvad::Mullvad),
+        BuiltinProvider::NordVpn => Arc::new(nordvpn::NordVpn),
+        BuiltinProvider::ProtonVpn => Arc::new(protonvpn::ProtonVpn::default()),
+        BuiltinProvider::Surfshark => Arc::new(surfshark::Surfshark),
+        BuiltinProvider::Windscribe => Arc::new(windscribe::Windscribe),
     }
 }
 
@@ -173,17 +140,20 @@ pub struct VpnProviderRegistry(Vec<Arc<dyn VpnProvider>>);
 
 impl VpnProviderRegistry {
     pub fn builtin() -> Self {
-        Self::new(BuiltinProvider::ALL.map(BuiltinProvider::provider).to_vec())
+        Self::new(BuiltinProvider::ALL.map(implementation).to_vec())
     }
     pub fn new(providers: Vec<Arc<dyn VpnProvider>>) -> Self {
         Self(providers)
     }
-    pub fn get(&self, id: &str) -> Option<&Arc<dyn VpnProvider>> {
+    pub fn get(&self, id: BuiltinProvider) -> Option<&Arc<dyn VpnProvider>> {
         self.0
             .iter()
             .find(|provider| provider.descriptor().id == id)
     }
-    pub fn require(&self, id: &str) -> Result<&Arc<dyn VpnProvider>, VpnProviderRefusal> {
+    pub fn require(
+        &self,
+        id: BuiltinProvider,
+    ) -> Result<&Arc<dyn VpnProvider>, VpnProviderRefusal> {
         self.get(id).ok_or(VpnProviderRefusal::ProviderUnknown)
     }
     pub fn all(&self) -> impl Iterator<Item = &Arc<dyn VpnProvider>> {

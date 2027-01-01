@@ -9,21 +9,22 @@ fn every_builtin_provider_has_a_distinct_id_and_declares_its_filters() {
     let mut ids = std::collections::HashSet::new();
     for provider in registry.all() {
         let descriptor = provider.descriptor();
-        assert!(ids.insert(descriptor.id), "{} twice", descriptor.id);
+        assert!(ids.insert(descriptor.id), "{:?} twice", descriptor.id);
         assert!(!descriptor.filters.is_empty());
         assert!(descriptor.wireguard.port > 0);
         assert_eq!(
-            BuiltinProvider::from_id(descriptor.id).map(BuiltinProvider::id),
+            BuiltinProvider::parse(descriptor.id.as_str()),
             Some(descriptor.id)
         );
     }
-    assert!(registry.get("nonesuch").is_none());
+    assert_eq!(ids.len(), BuiltinProvider::ALL.len());
+    assert_eq!(BuiltinProvider::parse("nonesuch"), None);
 }
 
 #[test]
 fn a_filter_the_provider_does_not_declare_is_refused() {
     static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-        id: "test",
+        id: BuiltinProvider::Mullvad,
         name: "Test",
         sign_in: SignInKind::None,
         filters: &[ServerFilterKind::Country],

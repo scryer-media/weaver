@@ -5,14 +5,15 @@
 // is skipped.
 
 use super::{
-    CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,
-    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
-    base_server, bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
+    BuiltinProvider, CountryCodes, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp,
+    ProviderServer, ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal,
+    WireGuardDefaults, base_server, bounded, decode_json, fetch_list, finish_list,
+    parse_off_runtime,
 };
 use serde::Deserialize;
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "mullvad",
+    id: BuiltinProvider::Mullvad,
     name: "Mullvad",
     sign_in: SignInKind::None,
     filters: &[

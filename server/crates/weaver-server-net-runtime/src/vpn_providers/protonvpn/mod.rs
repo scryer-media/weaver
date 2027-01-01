@@ -11,10 +11,10 @@ mod modulus;
 mod srp;
 
 use super::{
-    ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest, ProviderResponse,
-    ProviderServer, ServerFilterKind, SessionBlob, SignInKind, SignInOutcome, SignInRequest,
-    VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded, country_name,
-    finish_list, parse_off_runtime,
+    BuiltinProvider, ProviderDescriptor, ProviderHttp, ProviderMethod, ProviderRequest,
+    ProviderResponse, ProviderServer, ServerFilterKind, SessionBlob, SignInKind, SignInOutcome,
+    SignInRequest, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
+    country_name, finish_list, parse_off_runtime,
 };
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 const DNS: [IpAddr; 1] = [IpAddr::V4(Ipv4Addr::new(10, 2, 0, 1))];
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "protonvpn",
+    id: BuiltinProvider::ProtonVpn,
     name: "Proton VPN",
     sign_in: SignInKind::EmailPassword,
     filters: &[

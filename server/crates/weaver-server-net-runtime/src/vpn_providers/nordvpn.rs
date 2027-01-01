@@ -5,16 +5,17 @@
 // and IPv6 entry addresses kept, and the server's name kept as listed.
 
 use super::{
-    CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind, SessionBlob,
-    SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server, bounded,
-    decode_json, fetch_list, finish_list, is_wireguard_key, parse_off_runtime,
+    BuiltinProvider, CountryCodes, ProviderDescriptor, ProviderHttp, ProviderServer,
+    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
+    base_server, bounded, decode_json, fetch_list, finish_list, is_wireguard_key,
+    parse_off_runtime,
 };
 use serde::Deserialize;
 use std::collections::{BTreeMap, HashMap};
 use std::net::IpAddr;
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "nordvpn",
+    id: BuiltinProvider::NordVpn,
     name: "NordVPN",
     sign_in: SignInKind::None,
     filters: &[

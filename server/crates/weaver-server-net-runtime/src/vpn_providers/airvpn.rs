@@ -5,14 +5,14 @@
 // addresses.
 
 use super::{
-    LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer, ServerFilterKind,
-    SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults, base_server,
-    bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
+    BuiltinProvider, LIST_BODY_LIMIT, ProviderDescriptor, ProviderHttp, ProviderServer,
+    ServerFilterKind, SessionBlob, SignInKind, VpnProvider, VpnProviderRefusal, WireGuardDefaults,
+    base_server, bounded, decode_json, fetch_list, finish_list, parse_off_runtime,
 };
 use serde::Deserialize;
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
-    id: "airvpn",
+    id: BuiltinProvider::AirVpn,
     name: "AirVPN",
     sign_in: SignInKind::None,
     filters: &[

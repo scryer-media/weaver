@@ -5,6 +5,52 @@ use crate::proxies::{ProxyKind, ProxyProfile, ProxySecrets, SYSTEM_DNS_PROFILE_I
 use serde::{Deserialize, Serialize};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 
+// The providers Weaver ships.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum BuiltinProvider {
+    AirVpn,
+    FastestVpn,
+    Ivpn,
+    Mullvad,
+    NordVpn,
+    ProtonVpn,
+    Surfshark,
+    Windscribe,
+}
+
+impl BuiltinProvider {
+    pub const ALL: [Self; 8] = [
+        Self::AirVpn,
+        Self::FastestVpn,
+        Self::Ivpn,
+        Self::Mullvad,
+        Self::NordVpn,
+        Self::ProtonVpn,
+        Self::Surfshark,
+        Self::Windscribe,
+    ];
+
+    // The id stored with each account.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::AirVpn => "airvpn",
+            Self::FastestVpn => "fastestvpn",
+            Self::Ivpn => "ivpn",
+            Self::Mullvad => "mullvad",
+            Self::NordVpn => "nordvpn",
+            Self::ProtonVpn => "protonvpn",
+            Self::Surfshark => "surfshark",
+            Self::Windscribe => "windscribe",
+        }
+    }
+    // The provider a stored id names.
+    pub fn parse(id: &str) -> Option<Self> {
+        Self::ALL
+            .into_iter()
+            .find(|provider| provider.as_str() == id)
+    }
+}
+
 // Whether an account's session still opens the provider's server list.
 // One the provider rejected stays "needs sign-in" until the operator signs
 // in again; its list is not refreshed meanwhile. An account whose provider
@@ -40,8 +86,7 @@ pub const MAX_VPN_ACCOUNT_LABEL: usize = 128;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct VpnAccount {
     pub id: u32,
-    // The provider's stable id.
-    pub provider: String,
+    pub provider: BuiltinProvider,
     pub label: String,
     pub state: VpnAccountState,
     pub servers_fetched_at_ms: Option<i64>,
@@ -381,8 +426,7 @@ pub struct WireGuardDefaults {
 // A provider as the operator and the picker see it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ProviderDescriptor {
-    // Stable: stored with each account and named by the API.
-    pub id: &'static str,
+    pub id: BuiltinProvider,
     pub name: &'static str,
     pub sign_in: SignInKind,
     pub filters: &'static [ServerFilterKind],

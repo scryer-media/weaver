@@ -68,11 +68,6 @@ impl From<BuiltinProvider> for VpnProviderId {
         }
     }
 }
-impl VpnProviderId {
-    fn from_id(id: &str) -> Option<Self> {
-        BuiltinProvider::from_id(id).map(Into::into)
-    }
-}
 
 // What linking an account asks of the operator besides the pasted
 // configuration.
@@ -193,18 +188,15 @@ impl VpnProviderAccountGql {
         Ok(service(ctx)?.last_refreshed_ms(self.id).map(|ms| ms as f64))
     }
 }
-fn account_gql(account: VpnAccount) -> Option<VpnProviderAccountGql> {
-    Some(VpnProviderAccountGql {
+fn account_gql(account: VpnAccount) -> VpnProviderAccountGql {
+    VpnProviderAccountGql {
         id: account.id,
-        provider: VpnProviderId::from_id(&account.provider)?,
+        provider: account.provider.into(),
         label: account.label,
         state: account.state.into(),
         servers_changed_at_epoch_ms: account.servers_fetched_at_ms.map(|ms| ms as f64),
         created_at_epoch_ms: account.created_at_ms as f64,
-    })
-}
-fn require_account_gql(account: VpnAccount) -> Result<VpnProviderAccountGql> {
-    account_gql(account).ok_or_else(|| refusal_error(VpnProviderRefusal::ProviderUnknown))
+    }
 }
 
 #[derive(Clone, Debug, SimpleObject)]
@@ -457,7 +449,7 @@ pub struct VpnSignInResult {
     pub verification_token: Option<String>,
     pub verification_methods: Vec<String>,
 }
-fn sign_in_result(step: SignInStep) -> Result<VpnSignInResult> {
+fn sign_in_result(step: SignInStep) -> VpnSignInResult {
     let empty = |status| VpnSignInResult {
         status,
         account: None,
@@ -465,9 +457,9 @@ fn sign_in_result(step: SignInStep) -> Result<VpnSignInResult> {
         verification_token: None,
         verification_methods: Vec::new(),
     };
-    Ok(match step {
+    match step {
         SignInStep::Done(account) => VpnSignInResult {
-            account: Some(require_account_gql(account)?),
+            account: Some(account_gql(account)),
             ..empty(VpnSignInStatus::Done)
         },
         SignInStep::TotpRequired => empty(VpnSignInStatus::TotpRequired),
@@ -481,7 +473,7 @@ fn sign_in_result(step: SignInStep) -> Result<VpnSignInResult> {
             verification_methods: methods,
             ..empty(VpnSignInStatus::VerificationRequired)
         },
-    })
+    }
 }
 
 #[derive(SimpleObject)]
@@ -505,14 +497,14 @@ fn service(ctx: &Context<'_>) -> Result<VpnAccountsService> {
         })
 }
 
-fn descriptor_gql(descriptor: &ProviderDescriptor) -> Option<VpnProvider> {
-    Some(VpnProvider {
-        id: VpnProviderId::from_id(descriptor.id)?,
+fn descriptor_gql(descriptor: &ProviderDescriptor) -> VpnProvider {
+    VpnProvider {
+        id: descriptor.id.into(),
         name: descriptor.name.to_owned(),
         sign_in: descriptor.sign_in.into(),
         filters: descriptor.filters.iter().map(|k| (*k).into()).collect(),
         default_port: descriptor.wireguard.port,
-    })
+    }
 }
 
 // The account and its provider's descriptor; a missing account is refused.
@@ -527,7 +519,7 @@ async fn account_descriptor(
         .ok_or_else(|| refusal_error(VpnProviderRefusal::AccountNotFound))?;
     let descriptor = service
         .registry()
-        .require(&account.provider)
+        .require(account.provider)
         .map_err(refusal_error)?
         .descriptor();
     Ok((account, descriptor))
@@ -549,7 +541,7 @@ impl VpnProvidersQuery {
         Ok(service(ctx)?
             .registry()
             .all()
-            .filter_map(|provider| descriptor_gql(provider.descriptor()))
+            .map(|provider| descriptor_gql(provider.descriptor()))
             .collect())
     }
 
@@ -560,7 +552,7 @@ impl VpnProvidersQuery {
             spawn_blocking_db("vpn.accounts.list", move || db.list_vpn_accounts())
                 .await?
                 .into_iter()
-                .filter_map(account_gql)
+                .map(account_gql)
                 .collect(),
         )
     }
@@ -695,7 +687,7 @@ impl VpnProvidersMutation {
         input: LinkVpnProviderAccountInput,
     ) -> Result<VpnSignInResult> {
         let service = service(ctx)?;
-        let provider = BuiltinProvider::from(input.provider).id();
+        let provider = BuiltinProvider::from(input.provider);
         let tunnel = input.tunnel.tunnel()?;
         let sign_in = input.sign_in.map(VpnSignInInput::request).transpose()?;
         let label = input.label.unwrap_or_default();
@@ -703,7 +695,7 @@ impl VpnProvidersMutation {
             .link(provider, &label, tunnel, sign_in)
             .await
             .map_err(state_error)?;
-        sign_in_result(step)
+        Ok(sign_in_result(step))
     }
 
     /// Signs an account in again, then reads its list.
@@ -720,7 +712,7 @@ impl VpnProvidersMutation {
             .sign_in_again(account_id, request)
             .await
             .map_err(state_error)?;
-        sign_in_result(step)
+        Ok(sign_in_result(step))
     }
 
     /// Reads an account's list again now.
@@ -735,7 +727,7 @@ impl VpnProvidersMutation {
             .await
             .map_err(state_error)?;
         Ok(VpnRefreshResult {
-            account: require_account_gql(report.account)?,
+            account: account_gql(report.account),
             changed: report.changed,
             updated_proxy_ids: report.updated_proxies,
         })
