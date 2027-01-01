@@ -31,6 +31,23 @@ pub enum DestinationWait {
     ResolutionOrConnect,
 }
 
+// Why a bridge, its streams or a consumer's sockets hand out no connection.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum NotHandedOut {
+    #[error("proxy route was revoked")]
+    RouteRevoked,
+    #[error("consumer route revoked")]
+    ConsumerRevoked,
+    #[error("proxy connection timed out")]
+    TimedOut,
+    #[error("too many direct tunnel connections")]
+    TooManyStreams,
+    #[error("too many bridge connections")]
+    TooManyBridged,
+    #[error("consumer socket limit reached")]
+    TooManySockets,
+}
+
 // A failure Weaver's own hops, lookups and bridges raise. The engine's
 // error type carries it whole, and `fault` reads it back by variant: no
 // reader ever parses what one of these says.

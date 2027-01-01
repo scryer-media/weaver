@@ -127,7 +127,10 @@ impl Drop for PendingDial {
 }
 
 fn revoked() -> io::Error {
-    io::Error::new(io::ErrorKind::ConnectionAborted, "proxy route was revoked")
+    io::Error::new(
+        io::ErrorKind::ConnectionAborted,
+        crate::error::NotHandedOut::RouteRevoked,
+    )
 }
 
 // A tunnel stream whose underlying connection can be synchronously revoked.
