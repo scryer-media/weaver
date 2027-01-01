@@ -258,23 +258,35 @@ pub(super) async fn release_proxy(
         })
         .collect::<Result<Vec<_>, StateError>>()?;
     let now = chrono::Utc::now().timestamp();
-    let dated = format!(", updated_at = {now}");
-    rewrite(tx, "proxy_pools", "id", "member_ids", &dated, pool_rows).await?;
-    rewrite(tx, "proxy_routes", "consumer", "policy", "", route_rows).await?;
+    rewrite(tx, Rewritten::PoolMembers { now }, pool_rows).await?;
+    rewrite(tx, Rewritten::RoutePolicies, route_rows).await?;
     Ok(moved)
 }
 
-// Sets `column` of each stored row, named by its `key`, to the text beside
-// it, and what `also` sets on them all: one statement for every row the bind
-// limit lets into it.
+// What `rewrite` writes again.
+#[derive(Clone, Copy)]
+enum Rewritten {
+    // The members of pools, changed at `now`.
+    PoolMembers { now: i64 },
+    RoutePolicies,
+}
+
+// Sets what `what` names of each stored row, by its key, to the text beside
+// it: one statement for every row the bind limit lets into it.
 async fn rewrite(
     tx: &mut SqlTx<'_>,
-    table: &str,
-    key: &str,
-    column: &str,
-    also: &str,
+    what: Rewritten,
     rows: Vec<(SqlArg, String)>,
 ) -> Result<(), StateError> {
+    let (table, key, column, also) = match what {
+        Rewritten::PoolMembers { now } => (
+            "proxy_pools",
+            "id",
+            "member_ids",
+            format!(", updated_at = {now}"),
+        ),
+        Rewritten::RoutePolicies => ("proxy_routes", "consumer", "policy", String::new()),
+    };
     for rows in rows.chunks(max_rows_for_tx(tx, 3)) {
         let arms = vec!["WHEN {} THEN {}"; rows.len()].join(" ");
         let marks = vec!["{}"; rows.len()].join(", ");
