@@ -3,12 +3,12 @@
 
 import { useCallback } from "react";
 import { useClient } from "urql";
-import { ROUTE_NAMES_QUERY } from "@/graphql/dns";
+import { POOL_NAMES_QUERY, ROUTE_NAMES_QUERY } from "@/graphql/dns";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { ConsumerKind } from "@/lib/networking";
 import {
   refusalMessage,
-  refusalNamesSomething,
+  refusalNamesNeeded,
   type FailedRequest,
 } from "@/lib/refusal";
 import { consumerName } from "./data";
@@ -20,8 +20,8 @@ type RouteNames = {
   servers: { id: number; host: string }[];
   rssFeeds: { id: number; name: string }[];
   proxyProfiles: { id: number; name: string }[];
-  proxyPools: { id: number; name: string }[];
 };
+type PoolNames = { proxyPools: { id: number; name: string }[] };
 
 /**
  * The routes named by what they are, which the flow may not list yet. A
@@ -36,22 +36,31 @@ const STANDING_ROUTES: ReadonlyMap<string, ConsumerKind> = new Map([
 
 /**
  * The sentence for a refusal, on a page that does not hold the routes,
- * proxies or pools it may name. A refusal names them by key and id; their names are
- * read only when one does.
+ * proxies or pools it may name. A refusal names them by key and id; their
+ * names are read only when one does, and the pools' only when it names a pool.
  */
 export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
   const t = useTranslate();
   const client = useClient();
   return useCallback(
     async (failed: FailedRequest) => {
-      if (!refusalNamesSomething(failed)) return refusalMessage(t, failed);
-      const { data: names } = await client
-        .query<RouteNames>(
-          ROUTE_NAMES_QUERY,
-          {},
-          { requestPolicy: "network-only" },
-        )
-        .toPromise();
+      const needed = refusalNamesNeeded(failed);
+      if (!needed.routes && !needed.pools) return refusalMessage(t, failed);
+      const fresh = { requestPolicy: "network-only" } as const;
+      const [names, poolNames] = await Promise.all([
+        needed.routes
+          ? client
+              .query<RouteNames>(ROUTE_NAMES_QUERY, {}, fresh)
+              .toPromise()
+              .then(({ data }) => data)
+          : undefined,
+        needed.pools
+          ? client
+              .query<PoolNames>(POOL_NAMES_QUERY, {}, fresh)
+              .toPromise()
+              .then(({ data }) => data)
+          : undefined,
+      ]);
       const routes = new Map<string, { kind: ConsumerKind; name: string }>([
         ...(names?.servers ?? []).map(
           (server) =>
@@ -74,7 +83,9 @@ export function useNamedRefusal(): (failed: FailedRequest) => Promise<string> {
         ),
       );
       const pools = new Map(
-        (names?.proxyPools ?? []).map((pool) => [pool.id, pool.name] as const),
+        (poolNames?.proxyPools ?? []).map(
+          (pool) => [pool.id, pool.name] as const,
+        ),
       );
       return refusalMessage(t, failed, {
         route: (key) => {

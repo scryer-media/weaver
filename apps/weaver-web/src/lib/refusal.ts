@@ -115,22 +115,24 @@ export type RefusalNames = {
   pool?: (id: number) => string | undefined;
 };
 
-/** Whether a refusal names routes, proxies or pools, which read by name only once their names are known. */
-export function refusalNamesSomething(error: FailedRequest): boolean {
+/** Which names a refusal needs before it can be read: routes and proxies together, and pools. */
+export function refusalNamesNeeded(error: FailedRequest): {
+  routes: boolean;
+  pools: boolean;
+} {
   const params = error.graphQLErrors[0]?.extensions?.params;
-  if (typeof params !== "object" || params === null) return false;
+  if (typeof params !== "object" || params === null)
+    return { routes: false, pools: false };
   const { routes, proxies, pools, proxyId } = params as {
     routes?: unknown;
     proxies?: unknown;
     pools?: unknown;
     proxyId?: unknown;
   };
-  return (
-    Array.isArray(routes) ||
-    Array.isArray(proxies) ||
-    Array.isArray(pools) ||
-    typeof proxyId === "number"
-  );
+  return {
+    routes: named(routes) || named(proxies) || typeof proxyId === "number",
+    pools: named(pools),
+  };
 }
 
 /**

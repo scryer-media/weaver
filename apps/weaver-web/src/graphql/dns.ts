@@ -66,7 +66,7 @@ export const DELETE_DNS_PROFILE = gql`
     deleteDnsProfile(id: $id)
   }
 `;
-/** The names of the routes, proxies and pools a refusal names by key and id: the flow's consumers, or the servers and feeds before it has any. */
+/** The names of the routes and proxies a refusal names by key and id: the flow's consumers, or the servers and feeds before it has any. */
 export const ROUTE_NAMES_QUERY = gql`
   query RouteNames {
     networkFlow {
@@ -88,6 +88,11 @@ export const ROUTE_NAMES_QUERY = gql`
       id
       name
     }
+  }
+`;
+/** The names of the pools a refusal names by id. */
+export const POOL_NAMES_QUERY = gql`
+  query PoolNames {
     proxyPools {
       id
       name

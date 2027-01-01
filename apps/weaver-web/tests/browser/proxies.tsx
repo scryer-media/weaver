@@ -217,6 +217,12 @@ function graphql(name: string, variables: Record<string, unknown>) {
         servers: [],
         rssFeeds: [],
         proxyProfiles: profiles.map(({ id, name }) => ({ id, name })),
+      },
+    };
+  }
+  if (name === "PoolNames") {
+    return {
+      data: {
         proxyPools: pools.proxyPools.map(({ id, name }) => ({ id, name })),
       },
     };
