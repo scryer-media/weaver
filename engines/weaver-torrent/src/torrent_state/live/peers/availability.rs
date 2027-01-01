@@ -10,7 +10,10 @@ use parking_lot::Mutex;
 use crate::{
     chunk_tracker::Moved,
     core::lengths::ValidPieceIndex,
-    torrent_state::utils::{atomic_dec, atomic_inc},
+    torrent_state::{
+        live::peer::Counted,
+        utils::{atomic_dec, atomic_inc},
+    },
     type_aliases::BS,
 };
 
@@ -21,7 +24,8 @@ use crate::{
 /// A bitfield that holds every piece is counted once, in `seeds`, not piece
 /// by piece: a seed joins and leaves at the cost of one count, and moves no
 /// piece in the picker's order (libtorrent `inc_refcount_all`,
-/// `dec_refcount_all`, `break_one_seed`).
+/// `dec_refcount_all`, `break_one_seed`). [`Counted`] says which of the two
+/// a peer is.
 ///
 /// Each change is also logged for the piece picker, which moves the pieces
 /// it names in its order at its next pick (libtorrent `inc_refcount` and
@@ -31,6 +35,9 @@ pub(crate) struct Availability {
     counts: Box<[AtomicU32]>,
     seeds: AtomicU32,
     moved: Mutex<Moved>,
+    // How many times a whole bitfield was counted piece by piece.
+    #[cfg(test)]
+    pub(super) counted_whole: AtomicU32,
 }
 
 impl Availability {
@@ -39,6 +46,8 @@ impl Availability {
             counts: (0..total_pieces).map(|_| AtomicU32::new(0)).collect(),
             seeds: AtomicU32::new(0),
             moved: Mutex::default(),
+            #[cfg(test)]
+            counted_whole: AtomicU32::new(0),
         }
     }
 
@@ -89,6 +98,8 @@ impl Availability {
                 self.log(1, std::iter::once(piece));
             }
             Some(bitfield) => {
+                #[cfg(test)]
+                self.counted_whole.fetch_add(1, Ordering::Relaxed);
                 let others = || bitfield.iter_ones().filter(move |p| *p != piece);
                 for p in others() {
                     atomic_dec(&self.counts[p]);
@@ -115,19 +126,18 @@ impl Availability {
         }
     }
 
-    pub(super) fn add(&self, bitfield: &BS) {
-        if self.whole(bitfield) {
-            self.seed_joins();
-        } else {
-            self.count(bitfield, atomic_inc);
+    pub(super) fn add(&self, bitfield: &BS, counted: Counted) {
+        match counted {
+            Counted::Whole => self.seed_joins(),
+            Counted::Pieces | Counted::Broken => self.count(bitfield, atomic_inc),
         }
     }
 
-    pub(super) fn remove(&self, bitfield: &BS) {
-        if self.whole(bitfield) {
-            self.seed_leaves();
-        } else {
-            self.count(bitfield, atomic_dec);
+    /// `counted` is how the peer's pieces were counted in.
+    pub(super) fn remove(&self, bitfield: &BS, counted: Counted) {
+        match counted {
+            Counted::Whole => self.seed_leaves(),
+            Counted::Pieces | Counted::Broken => self.count(bitfield, atomic_dec),
         }
     }
 
@@ -153,13 +163,10 @@ impl Availability {
         };
     }
 
-    // Whether `bitfield` holds every piece (`LivePeerState::has_full_torrent`).
-    fn whole(&self, bitfield: &BS) -> bool {
-        bitfield.get(..self.counts.len()).is_some_and(BS::all)
-    }
-
     // Moves the count of each piece `bitfield` holds by `step`, and logs them.
     fn count(&self, bitfield: &BS, step: fn(&AtomicU32) -> u32) {
+        #[cfg(test)]
+        self.counted_whole.fetch_add(1, Ordering::Relaxed);
         for piece in bitfield.iter_ones() {
             step(&self.counts[piece]);
         }
@@ -218,15 +225,15 @@ mod tests {
         // A HAVE and a small bitfield, counted in and out: each piece logged
         // after its count moved; taking the log empties it.
         availability.peer_has(5, None);
-        availability.add(&bitfield(8, &[1, 2]));
+        availability.add(&bitfield(8, &[1, 2]), Counted::Pieces);
         assert_eq!(availability.take_moved(), moved(&[5, 1, 2]));
-        availability.remove(&bitfield(8, &[1, 2]));
+        availability.remove(&bitfield(8, &[1, 2]), Counted::Pieces);
         assert_eq!(availability.take_moved(), moved(&[1, 2]));
         assert_eq!(availability.counts(), [0, 0, 0, 0, 0, 1, 0, 0]);
 
         // Past half the pieces the log names them all, and stays so until
         // taken.
-        availability.add(&bitfield(8, &[0, 1, 2]));
+        availability.add(&bitfield(8, &[0, 1, 2]), Counted::Pieces);
         availability.peer_has(3, None);
         availability.peer_has(4, None);
         let all = Moved {
@@ -234,7 +241,7 @@ mod tests {
             all: true,
         };
         assert_eq!(availability.take_moved(), all);
-        availability.add(&bitfield(8, &[0, 1, 2, 3, 4, 5, 6, 7]));
+        availability.add(&bitfield(8, &[0, 1, 2, 3, 4, 5, 6, 7]), Counted::Whole);
         availability.peer_has(6, None);
         assert_eq!(availability.take_moved(), all);
         assert_eq!(availability.take_moved(), Moved::default());

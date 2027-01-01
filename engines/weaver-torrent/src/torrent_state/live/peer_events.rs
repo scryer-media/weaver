@@ -634,10 +634,18 @@ impl PeerHandler {
     /// Have All and Have None stand for a bitfield of every bit set or none
     /// (libtorrent `peer_connection::incoming_have_all`,
     /// `incoming_have_none`), and replace any the peer sent before.
-    pub(super) fn on_have_all_or_none(&self, byte: u8) -> anyhow::Result<()> {
+    /// What the peer said already is not built again: the message is five
+    /// bytes, whatever the torrent holds.
+    pub(super) fn on_have_all_or_none(&self, all: bool) -> anyhow::Result<()> {
         let total_pieces = self.state.lengths.total_pieces();
-        let len = empty_bitfield(total_pieces).as_raw_slice().len();
-        self.on_bitfield(&vec![byte; len])
+        let again = self.state.peers.says_again(self.addr, all);
+        if again == Some(false) {
+            let mut bitfield = empty_bitfield(total_pieces);
+            bitfield[..total_pieces as usize].fill(all);
+            self.state.peers.update_bitfield(self.addr, bitfield);
+        }
+        self.on_bitfield_notify.notify_waiters();
+        Ok(())
     }
 
     /// Whether the connection speaks the fast extension.

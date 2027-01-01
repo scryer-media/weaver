@@ -413,6 +413,19 @@ pub(crate) fn listen_address(addr: SocketAddr, kind: ConnectionKind) -> Option<S
         .then_some(addr)
 }
 
+/// How the availability counts a live peer's pieces.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Counted {
+    /// One by one.
+    Pieces,
+    /// Once, as a seed.
+    Whole,
+    /// One by one, after the peer lost a piece of a whole torrent. It stays
+    /// so if the piece comes back, or a peer that names one piece as lost
+    /// and had in turn would have every piece counted each time.
+    Broken,
+}
+
 /// A pieces stamp no peer took before, in this run of the process; see
 /// `LivePeerState::pieces_stamp`. None is 0.
 pub(crate) fn next_pieces_stamp() -> u64 {
@@ -1609,6 +1622,13 @@ pub(crate) struct LivePeerState {
     // with the bitfield by PeerStates::update_seeder_flag.
     pub seeder: bool,
 
+    // How many pieces the bitfield above holds. Kept in sync with it by
+    // PeerStates, so no change to one piece counts them all.
+    pub(crate) held: usize,
+
+    // How the availability counts the pieces above.
+    pub(crate) counted: Counted,
+
     // A number no peer's pieces stood at before, taken anew with each change
     // to the bitfield above by PeerStates::update_seeder_flag: what a reader
     // learned of the pieces holds while it reads the same.
@@ -1838,6 +1858,8 @@ impl LivePeerState {
             told_listen_port: false,
             bitfield: BF::default(),
             seeder: false,
+            held: 0,
+            counted: Counted::Pieces,
             pieces_stamp: next_pieces_stamp(),
             inflight_requests: Default::default(),
             requests_outstanding: Arc::default(),
@@ -1975,7 +1997,7 @@ impl LivePeerState {
     }
 
     pub fn has_full_torrent(&self, total_pieces: usize) -> bool {
-        self.bitfield.get(0..total_pieces).is_some_and(|s| s.all())
+        self.held == total_pieces && self.bitfield.len() >= total_pieces
     }
 
     /// Whether the peer only uploads: it said so, or has every piece
