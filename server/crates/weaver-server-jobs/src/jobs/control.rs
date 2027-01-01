@@ -9,8 +9,10 @@ use std::collections::{BTreeMap, HashMap};
 
 use crate::jobs::assembly::DetectedArchiveIdentity;
 use crate::jobs::record::ActiveFileIdentity;
+use weaver_server_base::date_text::offset_text;
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_base::local_zone;
 use weaver_server_disk::store::Location;
 
 use crate::jobs::error::SchedulerError;
@@ -391,7 +393,7 @@ impl Default for DownloadBlockState {
             remaining_bytes: 0,
             window_starts_at_epoch_ms: None,
             window_ends_at_epoch_ms: None,
-            timezone_name: chrono::Local::now().offset().to_string(),
+            timezone_name: offset_text(local_zone::now().offset()),
             scheduled_speed_limit: None,
             speed_limit_in_force: None,
             speed_limit_by_schedule: false,

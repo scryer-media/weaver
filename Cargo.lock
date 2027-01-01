@@ -8040,7 +8040,6 @@ version = "0.18.3"
 dependencies = [
  "bitvec",
  "blake3",
- "chrono",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -8230,12 +8229,12 @@ dependencies = [
  "cap-fs-ext",
  "cap-primitives",
  "cap-std",
- "chrono",
  "crc-turbo",
  "flate2",
  "getrandom 0.4.4",
  "hex",
  "http",
+ "jiff 1.2.0",
  "keyring",
  "keyring-core",
  "libc",
@@ -8458,9 +8457,9 @@ dependencies = [
 name = "weaver-server-secrets"
 version = "0.18.3"
 dependencies = [
- "chrono",
  "getrandom 0.4.4",
  "hex",
+ "jiff 1.2.0",
  "serde",
  "thiserror 2.0.27",
  "url",
@@ -8503,8 +8502,8 @@ dependencies = [
 name = "weaver-server-speedtest"
 version = "0.18.3"
 dependencies = [
- "chrono",
  "http",
+ "jiff 1.2.0",
  "serde",
  "tokio",
  "url",
@@ -8578,9 +8577,9 @@ dependencies = [
  "base64 0.23.1",
  "bitvec",
  "bytes",
- "chrono",
  "flate2",
  "hex",
+ "jiff 1.2.0",
  "libc",
  "par2-rs",
  "reqwest",

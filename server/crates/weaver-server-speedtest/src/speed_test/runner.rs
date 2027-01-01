@@ -22,8 +22,9 @@ impl RunClock {
                 moved: moved.clone(),
             },
             None if weaver_server_base::e2e_clock::override_enabled() => Deadline::E2e(
-                weaver_server_base::e2e_clock::utc_now()
-                    + chrono::TimeDelta::from_std(after).expect("bounded speed-test wait"),
+                weaver_server_base::e2e_clock::now()
+                    .checked_add(after)
+                    .expect("bounded speed-test wait"),
             ),
             None => Deadline::Monotonic(tokio::time::Instant::now() + after),
         }
@@ -62,7 +63,7 @@ impl Default for HandClock {
 #[derive(Clone)]
 pub enum Deadline {
     Monotonic(tokio::time::Instant),
-    E2e(chrono::DateTime<chrono::Utc>),
+    E2e(jiff::Timestamp),
     Moved {
         at: Duration,
         moved: watch::Receiver<Duration>,
@@ -73,7 +74,7 @@ impl Deadline {
     pub fn expired(&self) -> bool {
         match self {
             Self::Monotonic(at) => *at <= tokio::time::Instant::now(),
-            Self::E2e(at) => *at <= weaver_server_base::e2e_clock::utc_now(),
+            Self::E2e(at) => *at <= weaver_server_base::e2e_clock::now(),
             Self::Moved { at, moved } => *moved.borrow() >= *at,
         }
     }

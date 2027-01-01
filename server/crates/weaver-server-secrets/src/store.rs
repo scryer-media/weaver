@@ -393,7 +393,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
             .map_err(|error| SecretError::Storage(StateError::Database(error.into())))?;
         let id = hex::encode(entropy);
         let datastore = self.datastore();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         let created = id.clone();
         let outcome = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateSecret, |tx| {
@@ -435,7 +435,7 @@ impl PostProcessingSecretsQueries for SqlDatabase {
         let name = name.map(valid_name).transpose()?;
         let sealed = value.map(|value| self.seal_secret(value)).transpose()?;
         let datastore = self.datastore();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         let target = id.to_string();
         let outcome = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateSecret, |tx| {
