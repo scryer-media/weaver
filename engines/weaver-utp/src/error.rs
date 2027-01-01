@@ -85,6 +85,23 @@ pub enum Error {
     #[error("dispatcher dead")]
     DispatcherDead,
 
+    // What a read or a write on a stream that is over answers.
+    #[error("socket closed")]
+    SocketClosed,
+    #[error("socket died")]
+    SocketDied,
+    #[error("no writing after shutdown")]
+    WriteAfterShutdown,
+    #[error("shutdown was initiated, can't write")]
+    WriterDropped,
+    #[error("bug in UtpStreamReadHalf: payload is empty")]
+    BugEmptyPayload,
+
+    #[error("runtime unavailable during shutdown")]
+    ShutdownWithoutRuntime,
+    #[error("shutdown owner disappeared")]
+    ShutdownOwnerGone,
+
     #[error("error registering the transport: {0}")]
     Register(std::io::Error),
 }

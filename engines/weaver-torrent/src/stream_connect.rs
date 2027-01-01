@@ -398,6 +398,13 @@ impl Failed for weaver_utp::Error {
             | weaver_utp::Error::FinUnacknowledged
             | weaver_utp::Error::ConnectRefused
             | weaver_utp::Error::DispatcherDead
+            | weaver_utp::Error::SocketClosed
+            | weaver_utp::Error::SocketDied
+            | weaver_utp::Error::WriteAfterShutdown
+            | weaver_utp::Error::WriterDropped
+            | weaver_utp::Error::BugEmptyPayload
+            | weaver_utp::Error::ShutdownWithoutRuntime
+            | weaver_utp::Error::ShutdownOwnerGone
             | weaver_utp::Error::Register(_) => Failure::Other,
         }
     }

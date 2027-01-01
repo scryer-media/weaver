@@ -227,9 +227,7 @@ impl UtpStreamReadHalf {
             if let Some(current) = self.current.as_mut() {
                 let payload = &current.payload[current.offset..];
                 if payload.is_empty() {
-                    return Poll::Ready(Err(std::io::Error::other(
-                        "bug in UtpStreamReadHalf: payload is empty",
-                    )));
+                    return Poll::Ready(Err(std::io::Error::other(crate::Error::BugEmptyPayload)));
                 }
 
                 let len = current_buf.len().min(payload.len());
@@ -335,7 +333,7 @@ impl UtpStreamReadHalf {
         }
 
         if dispatcher_dead {
-            return Poll::Ready(Err(std::io::Error::other("dispatcher dead")));
+            return Poll::Ready(Err(std::io::Error::other(crate::Error::DispatcherDead)));
         }
 
         Poll::Pending

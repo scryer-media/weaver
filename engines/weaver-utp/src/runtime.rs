@@ -136,7 +136,7 @@ impl<T: Transport> Runtime<T> {
         while let Some(result) = state.tasks.try_join_next() {
             if let Err(error) = result {
                 drop(state);
-                self.request_shutdown_with_error(io::Error::other(error.to_string()));
+                self.request_shutdown_with_error(io::Error::other(error));
                 return Err(Error::DispatcherDead);
             }
         }
@@ -213,7 +213,7 @@ impl<T: Transport> Runtime<T> {
             drop(transport);
             drop(shards);
             completed.send_replace(Some(Err(Failure::new(io::Error::other(
-                "runtime unavailable during shutdown",
+                Error::ShutdownWithoutRuntime,
             )))));
             return;
         };
@@ -222,8 +222,7 @@ impl<T: Transport> Runtime<T> {
         handle.spawn(async move {
             while let Some(result) = tasks.join_next().await {
                 if let Err(error) = result {
-                    failure
-                        .get_or_insert_with(|| Failure::new(io::Error::other(error.to_string())));
+                    failure.get_or_insert_with(|| Failure::new(io::Error::other(error)));
                 }
             }
             if let Some(transport) = transport {
@@ -239,9 +238,7 @@ impl<T: Transport> Runtime<T> {
                         failure.get_or_insert(error);
                     }
                     Err(error) => {
-                        failure.get_or_insert_with(|| {
-                            Failure::new(io::Error::other(error.to_string()))
-                        });
+                        failure.get_or_insert_with(|| Failure::new(io::Error::other(error)));
                     }
                 }
             }
@@ -261,7 +258,7 @@ impl<T: Transport> Runtime<T> {
             completed
                 .changed()
                 .await
-                .map_err(|_| io::Error::other("shutdown owner disappeared"))?;
+                .map_err(|_| io::Error::other(Error::ShutdownOwnerGone))?;
         }
     }
 }
