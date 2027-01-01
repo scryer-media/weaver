@@ -11,13 +11,13 @@ use graphql_turbo::{Context, Enum, InputObject, MaybeUndefined, Object, Result, 
 use weaver_server_core::secrets::SecretId;
 use weaver_server_core::webhooks::{
     ContentType, DeliveryCause, DeliveryOutcome, DeliveryState, FactKind, HeaderEdit,
-    LoggedDelivery, Method, Preview, QueueEvent, SecretEdit, StoredSecret, TemplateField,
+    LoggedDelivery, Method, Preview, QueueEvent, Saved, SecretEdit, StoredSecret, TemplateField,
     TemplateProblem, TemplateProblemCode, TestResult, Webhook, WebhookEdit, WebhookId,
     WebhookRefusal, WebhookRoute, WebhookSummary, fact_names, new_signing_secret,
 };
 use weaver_server_core::{Database, StateError};
 
-use weaver_server_api_core::auth::{AdminGuard, require_fresh_admin};
+use weaver_server_api_core::auth::{AdminGuard, internal_error, require_fresh_admin};
 use weaver_server_api_core::observability::{spawn_blocking_with, state_error};
 use weaver_server_api_types::post_processing::types::{QueueEventGql, SecretRefGql};
 
@@ -868,11 +868,18 @@ async fn save(
     if prepared.needs_fresh_admin() {
         require_fresh_admin(ctx).await?;
     }
-    blocking(ctx, move |service| {
-        let id = service.save(prepared)?;
-        row(service, id, asked)
-    })
-    .await
+    let saved = match blocking(ctx, move |service| service.save(prepared)).await? {
+        Saved::NeedsFreshAdmin(prepared) => {
+            require_fresh_admin(ctx).await?;
+            blocking(ctx, move |service| service.save(prepared)).await?
+        }
+        saved @ Saved::Saved(_) => saved,
+    };
+    match saved {
+        Saved::Saved(id) => blocking(ctx, move |service| row(service, id, asked)).await,
+        // What needed the check had it: nothing is asked for twice.
+        Saved::NeedsFreshAdmin(_) => Err(internal_error("webhook was not saved")),
+    }
 }
 
 #[derive(Default)]
