@@ -13259,7 +13259,17 @@ type Torrent {
 	The networking route the torrent takes, by its consumer key:
 	`torrent:default`, `torrent:category:<id>` or `torrent:tracker:<id>`.
 	"""
-	routeConsumer: String!
+	routeConsumer: String! @deprecated(reason: "Use routeConsumerKind and routeConsumerId.")
+	"""
+	What the networking route the torrent takes belongs to: the default
+	torrent route, a category's or a tracker rule's.
+	"""
+	routeConsumerKind: NetworkConsumerKind!
+	"""
+	The id of the category or tracker rule that route belongs to; 0 for
+	the default one.
+	"""
+	routeConsumerId: Int!
 	"""
 	Whether its pieces are fetched in order.
 	"""

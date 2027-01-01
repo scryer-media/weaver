@@ -2351,7 +2351,8 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
         reason
       }
       routeKey
-      routeConsumer
+      routeConsumerKind
+      routeConsumerId
       sequential
       firstLastPieceFirst
       crossSeedOf

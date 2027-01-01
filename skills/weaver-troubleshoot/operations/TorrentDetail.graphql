@@ -10,7 +10,8 @@ query TorrentDetail($id: Int!) {
     stateDetail
     routeReason
     routeKey
-    routeConsumer
+    routeConsumerKind
+    routeConsumerId
     private
     progress
     totalBytes

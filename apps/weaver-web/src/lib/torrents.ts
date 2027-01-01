@@ -6,6 +6,7 @@ import type {
   CrossSeedOrigin,
   CrossSeedSourceKind,
 } from "./cross-seeds.ts";
+import type { TorrentConsumerKind } from "./networking.ts";
 import type { Translate } from "@/lib/context/translate-context";
 import type { ResolvedBy } from "./test-via.ts";
 
@@ -431,8 +432,10 @@ export interface TorrentData
   unpacking: TorrentUnpackingData | null;
   /** The key of the torrent route it runs on, as `TorrentRoute.key`. */
   routeKey: string | null;
-  /** The networking route it takes, by consumer key: `torrent:default`, `torrent:category:<id>` or `torrent:tracker:<id>`. */
-  routeConsumer: string;
+  /** What the networking route it takes belongs to. */
+  routeConsumerKind: TorrentConsumerKind;
+  /** The category or tracker rule that route belongs to; 0 for the default one. */
+  routeConsumerId: number;
   /** Whether its pieces are fetched in order. */
   sequential: boolean;
   /** Whether each file's first and last pieces are fetched first. */

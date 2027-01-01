@@ -1777,8 +1777,16 @@ export function JobDetail({
       <JobRouteFlow
         routes={
           torrent !== null
-            ? [torrent.routeConsumer]
-            : providers.map((provider) => `server:${provider.serverId}`)
+            ? [
+                {
+                  kind: torrent.routeConsumerKind,
+                  id: torrent.routeConsumerId,
+                },
+              ]
+            : providers.map((provider) => ({
+                kind: "SERVER" as const,
+                id: provider.serverId,
+              }))
         }
         title={job.displayTitle || job.name}
         onReport={setReport}

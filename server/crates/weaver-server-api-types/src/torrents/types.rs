@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use crate::jobs::types::{decode_offset_cursor, encode_offset_cursor, ms_to_datetime};
-use crate::networking::ResolvedBy;
+use crate::networking::{NetworkConsumerKind, ResolvedBy};
 use crate::settings::types::{
     SeedTimeCountingGql, SeedingActionGql, SeedingGoalModeGql, SeedingPolicyInput,
     SeedingPolicySettings, SettingLevelGql,
@@ -1408,7 +1408,14 @@ pub struct TorrentGql {
     pub route_key: Option<String>,
     /// The networking route the torrent takes, by its consumer key:
     /// `torrent:default`, `torrent:category:<id>` or `torrent:tracker:<id>`.
+    #[graphql(deprecation = "Use routeConsumerKind and routeConsumerId.")]
     pub route_consumer: String,
+    /// What the networking route the torrent takes belongs to: the default
+    /// torrent route, a category's or a tracker rule's.
+    pub route_consumer_kind: NetworkConsumerKind,
+    /// The id of the category or tracker rule that route belongs to; 0 for
+    /// the default one.
+    pub route_consumer_id: u32,
     /// Whether its pieces are fetched in order.
     pub sequential: bool,
     /// Whether each file's first and last pieces are fetched first.
@@ -1603,6 +1610,8 @@ impl TorrentGql {
                 .and_then(|dir| std::path::Path::new(dir).file_name())
                 .map(|name| name.to_string_lossy().into_owned())
         };
+        let route_consumer = weaver_server_core::proxies::Consumer::Torrent(view.scope);
+        let (route_consumer_kind, route_consumer_id) = NetworkConsumerKind::of(route_consumer);
         Self {
             id: view.job_id.0,
             name: view.name,
@@ -1669,7 +1678,9 @@ impl TorrentGql {
             unpack_override: view.unpack_override,
             content_ready: view.content_ready,
             route_key: view.route,
-            route_consumer: weaver_server_core::proxies::Consumer::Torrent(view.scope).key(),
+            route_consumer: route_consumer.key(),
+            route_consumer_kind,
+            route_consumer_id,
             sequential: view.sequential,
             first_last_piece_first: view.first_last_piece_first,
             super_seeding: view.super_seeding,
