@@ -49,25 +49,26 @@ impl<T> Default for StoredWord<T> {
     }
 }
 
-impl ClosedWord for SqlEngine {
-    fn word(self) -> &'static str {
-        self.as_str()
-    }
+// A type with an `as_str` and a `parse` of its own, as a word a record holds.
+#[macro_export]
+macro_rules! closed_word {
+    ($words:ty) => {
+        impl $crate::jobs::stored_word::ClosedWord for $words {
+            fn word(self) -> &'static str {
+                self.as_str()
+            }
 
-    fn of_word(word: &str) -> Option<Self> {
-        Self::parse(word)
-    }
+            fn of_word(word: &str) -> Option<Self> {
+                Self::parse(word)
+            }
+        }
+    };
 }
 
-impl ClosedWord for StorageKind {
-    fn word(self) -> &'static str {
-        self.as_str()
-    }
+pub use closed_word;
 
-    fn of_word(word: &str) -> Option<Self> {
-        Self::parse(word)
-    }
-}
+closed_word!(SqlEngine);
+closed_word!(StorageKind);
 
 impl<T> From<T> for StoredWord<T> {
     fn from(known: T) -> Self {

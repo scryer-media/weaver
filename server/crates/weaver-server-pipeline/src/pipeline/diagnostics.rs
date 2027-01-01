@@ -19,7 +19,10 @@ use serde::{Deserialize, Serialize};
 
 use super::Pipeline;
 use crate::jobs::JobStatus;
-use crate::jobs::stored_word::StoredWord;
+use crate::jobs::stored_word::{StoredWord, closed_word};
+use crate::jobs::wait_reason::WaitCode;
+use crate::pipeline::nzb_admission::SlotCode;
+use weaver_server_base::closed_words::closed_words;
 use weaver_server_base::operations::storage::StorageKind;
 use weaver_server_base::runtime::tuning::TunedParameters;
 
@@ -49,6 +52,33 @@ pub struct PipelineDiagnostics {
     #[serde(default)]
     pub volumes: Vec<VolumeDiagnostics>,
 }
+
+closed_words! {
+    // How the next article's server group was picked.
+    ProviderSelection {
+        // Another selection held the policy.
+        Contended => "selection_contended",
+        NoneEligible => "no_eligible_provider",
+        // Servers that lack the article are left out.
+        ArticleFallback => "article_fallback",
+        HighestPriority => "highest_available_priority",
+    }
+}
+
+closed_words! {
+    // How the restart checkpoint treats the next primary article.
+    CheckpointStanding {
+        NoQueuedPrimary => "no_queued_primary",
+        NotEnforced => "not_enforced",
+        RecoveryExempt => "recovery_exempt",
+        WithinLimit => "within_limit",
+        ProgressArticle => "progress_article",
+        WaitingForPipeline => "waiting_for_pipeline",
+    }
+}
+
+closed_word!(ProviderSelection);
+closed_word!(CheckpointStanding);
 
 // The download slots as the admission walk holds them.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -112,7 +142,7 @@ pub struct JobPipelineDiagnostics {
     #[serde(default)]
     pub reserved_article_demand: usize,
     #[serde(default)]
-    pub provider_selection_reason: Option<String>,
+    pub provider_selection_reason: Option<StoredWord<ProviderSelection>>,
     pub status: JobStatus,
     pub download_queue_len: usize,
     pub recovery_queue_len: usize,
@@ -124,14 +154,12 @@ pub struct JobPipelineDiagnostics {
     pub pending_released_result_bytes: u64,
     pub in_download_pass: bool,
     pub finalizing_download: bool,
-    pub download_wait_reason: Option<String>,
+    pub download_wait_reason: Option<StoredWord<WaitCode>>,
     pub download_wait_pending: Option<usize>,
-    // Where the job stands with its download slot: `held`, or why it has
-    // none (`waiting`, `slot_write_out`, `restoring`, `paused`, `leaving`,
-    // `propagating`, `disk_short`, `disk_unread`, `disk_too_small`). Absent
-    // from older packets.
+    // Where the job stands with its download slot. Absent from older
+    // packets.
     #[serde(default)]
-    pub slot: Option<String>,
+    pub slot: Option<StoredWord<SlotCode>>,
     // For a job kept from starting for the disk: what it needs there, and
     // what the disk leaves, or the most it ever holds.
     #[serde(default)]
@@ -150,7 +178,7 @@ pub struct JobPipelineDiagnostics {
     pub checkpoint_lead_limit_bytes: Option<u64>,
     // Admission for the next primary article; no queue or retry state is changed.
     #[serde(default)]
-    pub checkpoint_admission: Option<String>,
+    pub checkpoint_admission: Option<StoredWord<CheckpointStanding>>,
     // Central infrastructure queue only; ordinary article retries are separate.
     #[serde(default)]
     pub infrastructure_retries_timed: Option<usize>,
@@ -385,15 +413,15 @@ impl Pipeline {
                         .count(),
                     provider_selection_reason: next.map(|work| {
                         if provider_policy.is_none() {
-                            "selection_contended"
+                            ProviderSelection::Contended
                         } else if group.is_none() {
-                            "no_eligible_provider"
+                            ProviderSelection::NoneEligible
                         } else if !work.exclude_servers.is_empty() {
-                            "article_fallback"
+                            ProviderSelection::ArticleFallback
                         } else {
-                            "highest_available_priority"
+                            ProviderSelection::HighestPriority
                         }
-                        .to_string()
+                        .into()
                     }),
                     status: state.status.clone(),
                     download_queue_len: state.articles.queued_download_len(),
@@ -426,9 +454,9 @@ impl Pipeline {
                         .unwrap_or(0),
                     in_download_pass: self.active_download_passes.contains(job_id),
                     finalizing_download: self.jobs_finalizing_download.contains(job_id),
-                    download_wait_reason: wait.map(|wait| wait.reason.as_str().to_string()),
+                    download_wait_reason: wait.map(|wait| wait.reason.into()),
                     download_wait_pending: wait.map(|wait| wait.pending_count),
-                    slot: slots.get(job_id).map(|slot| slot.code().to_string()),
+                    slot: slots.get(job_id).map(|slot| slot.code().into()),
                     slot_disk_need_bytes: slots.get(job_id).and_then(|slot| slot.disk_figures().0),
                     slot_disk_room_bytes: slots.get(job_id).and_then(|slot| slot.disk_figures().1),
                     accepted_download_bytes: Some(state.downloaded_bytes),
@@ -441,10 +469,10 @@ impl Pipeline {
                     ),
                     checkpoint_lead_limit_bytes: Some(Self::restart_durable_lead_limit_bytes()),
                     checkpoint_admission: Some(
-                        next.map_or("no_queued_primary", |work| {
-                            checkpoint.decision(&work, &[]).as_str()
+                        next.map_or(CheckpointStanding::NoQueuedPrimary, |work| {
+                            checkpoint.decision(&work, &[]).into()
                         })
-                        .to_string(),
+                        .into(),
                     ),
                     worst_transport_failure_segment: transport_streaks
                         .get(job_id)

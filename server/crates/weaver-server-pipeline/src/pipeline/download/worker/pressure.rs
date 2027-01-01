@@ -2,6 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use super::*;
+use crate::pipeline::diagnostics::CheckpointStanding;
 
 impl DownloadPipelineBacklog {
     pub(in crate::pipeline::download::worker) fn has_durable_catch_up_work(self) -> bool {
@@ -32,17 +33,19 @@ pub enum CheckpointDecision {
     WaitingForPipeline,
 }
 
-impl CheckpointDecision {
-    pub(in crate::pipeline) fn as_str(self) -> &'static str {
-        match self {
-            Self::NotEnforced => "not_enforced",
-            Self::RecoveryExempt => "recovery_exempt",
-            Self::WithinLimit => "within_limit",
-            Self::ProgressArticle => "progress_article",
-            Self::WaitingForPipeline => "waiting_for_pipeline",
+impl From<CheckpointDecision> for CheckpointStanding {
+    fn from(decision: CheckpointDecision) -> Self {
+        match decision {
+            CheckpointDecision::NotEnforced => Self::NotEnforced,
+            CheckpointDecision::RecoveryExempt => Self::RecoveryExempt,
+            CheckpointDecision::WithinLimit => Self::WithinLimit,
+            CheckpointDecision::ProgressArticle => Self::ProgressArticle,
+            CheckpointDecision::WaitingForPipeline => Self::WaitingForPipeline,
         }
     }
+}
 
+impl CheckpointDecision {
     pub fn allows(self) -> bool {
         self != Self::WaitingForPipeline
     }

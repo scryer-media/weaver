@@ -6,7 +6,9 @@
 // its clock stopped, so a reading's age is what the test makes it.
 
 use super::*;
+use crate::jobs::stored_word::StoredWord;
 use crate::operations::{DiskSpace, StorageCapacity, StorageRoot};
+pub use crate::pipeline::nzb_admission::SlotCode;
 use std::sync::atomic::{AtomicBool, AtomicU64};
 use weaver_server_disk::operations::disk::DiskProbeError;
 
@@ -331,14 +333,15 @@ pub fn dispatch_pass(pipeline: &mut Pipeline) {
 pub fn slot_in_diagnostics(
     pipeline: &Pipeline,
     id: u64,
-) -> (Option<String>, Option<u64>, Option<u64>) {
+) -> (Option<SlotCode>, Option<u64>, Option<u64>) {
     let job = pipeline
         .diagnostics_snapshot()
         .jobs
         .into_iter()
         .find(|job| job.job_id == id)
         .expect("the job is installed");
-    (job.slot, job.slot_disk_need_bytes, job.slot_disk_room_bytes)
+    let slot = job.slot.as_ref().and_then(StoredWord::known);
+    (slot, job.slot_disk_need_bytes, job.slot_disk_room_bytes)
 }
 
 // The slots the diagnostics snapshot counts: held, and writes out to take one.
