@@ -17,7 +17,6 @@ use unrar_rs::{
     RarVolumeFactsDelta, RarVolumeHeaderEncryption,
 };
 use weaver_graph::{ByteRange, Emit, Why};
-use zeroize::Zeroizing;
 
 use super::image::{SparseImage, readable};
 use crate::kept::Kept;
@@ -70,9 +69,6 @@ pub(super) struct Walk {
     // Where the next walk reads on from: every header before it was read
     // whole from bytes that have not changed since.
     pub(super) cursor: RarVolumeFactsCursor,
-    // The password the cursor last stepped with: under another one it
-    // begins again at the signature on its own.
-    keyed: Keyed,
     // Which facts these are: a number no facts any walk read had before,
     // drawn each time they change, so a layout laid on them can tell
     // they did not.
@@ -107,32 +103,51 @@ fn next_stamp() -> u64 {
     STAMPS.fetch_add(1, std::sync::atomic::Ordering::Relaxed) + 1
 }
 
-// A password kept to compare with, never shown.
-#[derive(Default)]
-struct Keyed(Option<Zeroizing<String>>);
-
-impl std::fmt::Debug for Keyed {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("Keyed")
-    }
-}
-
-// Where each walk's image began on this thread, for a test: 0 for every
-// run in hand.
+// What each walk met of the volume before the header it reads on from, on
+// this thread, for a test.
 #[cfg(test)]
-pub(super) mod imaged {
+pub(super) mod behind {
     use std::cell::RefCell;
 
+    use super::{Kept, readable};
+
+    #[derive(Clone, Copy, Debug)]
+    pub(crate) struct Behind {
+        // Where the walk's cursor reads on from, 0 for the signature.
+        pub(crate) at: u64,
+        // Bytes in hand before there, and those of them the walk read.
+        pub(crate) held: u64,
+        pub(crate) read: u64,
+    }
+
     thread_local! {
-        static IMAGED: RefCell<Vec<u64>> = const { RefCell::new(Vec::new()) };
+        static WALKING: RefCell<Option<Behind>> = const { RefCell::new(None) };
+        static WALKED: RefCell<Vec<Behind>> = const { RefCell::new(Vec::new()) };
     }
 
-    pub(crate) fn note(at: u64) {
-        IMAGED.with_borrow_mut(|imaged| imaged.push(at));
+    pub(crate) fn begin(at: u64, kept: &Kept, closed: bool) {
+        let held = kept
+            .runs_from(0)
+            .filter(|(range, _, provenance)| range.start < at && readable(*provenance, closed))
+            .map(|(range, _, _)| range.end.min(at) - range.start)
+            .sum();
+        WALKING.set(Some(Behind { at, held, read: 0 }));
     }
 
-    pub(crate) fn take() -> Vec<u64> {
-        IMAGED.with(RefCell::take)
+    pub(crate) fn read(position: u64, len: u64) {
+        WALKING.with_borrow_mut(|walking| {
+            if let Some(walking) = walking {
+                walking.read += walking.at.saturating_sub(position).min(len);
+            }
+        });
+    }
+
+    pub(crate) fn end() {
+        WALKED.with_borrow_mut(|walked| walked.extend(WALKING.take()));
+    }
+
+    pub(crate) fn take() -> Vec<Behind> {
+        WALKED.take()
     }
 }
 
@@ -302,24 +317,25 @@ enum QuickOpenCrossCheck {
 // The file headers a physical walk finds, with the Quick Open cache
 // suppressed; `None` when the walk does not run cleanly.
 fn physical_member_identities(
-    kept: &Kept,
+    kept: &mut Kept,
     closed: bool,
     password: Option<&str>,
     kdf: &KdfCache,
 ) -> Option<Vec<MemberIdentity>> {
-    let mut image = SparseImage::of(kept, closed);
-    if unrar_rs::signature::read_signature(&mut image).ok()? != ArchiveFormat::Rar5 {
-        return None;
-    }
-    let parsed = unrar_rs::header::parse_all_headers_with_kdf_cache_and_options(
-        &mut image,
-        password,
-        kdf,
-        unrar_rs::header::HeaderParseOptions {
-            allow_quick_open: false,
-        },
-    )
-    .ok()?;
+    let parsed = SparseImage::lend(kept, closed, |mut image| {
+        if unrar_rs::signature::read_signature(&mut image).ok()? != ArchiveFormat::Rar5 {
+            return None;
+        }
+        unrar_rs::header::parse_all_headers_with_kdf_cache_and_options(
+            &mut image,
+            password,
+            kdf,
+            unrar_rs::header::HeaderParseOptions {
+                allow_quick_open: false,
+            },
+        )
+        .ok()
+    })?;
     Some(
         parsed
             .files
@@ -337,7 +353,7 @@ fn physical_member_identities(
 
 fn quick_open_cross_check(
     facts: &RarVolumeFacts,
-    kept: &Kept,
+    kept: &mut Kept,
     closed: bool,
     password: Option<&str>,
     kdf: &KdfCache,
@@ -379,16 +395,18 @@ fn past_length(
     facts: &RarVolumeFacts,
     short_at: u64,
     length: u64,
-    kept: &Kept,
+    kept: &mut Kept,
     password: Option<&str>,
     kdf: &Arc<KdfCache>,
     closed: bool,
 ) -> Option<u64> {
-    let stated = RarArchive::parse_volume_facts_walk_with_shared_kdf_cache(
-        SparseImage::of(kept, closed).ending_at(length),
-        password,
-        Arc::clone(kdf),
-    );
+    let stated = SparseImage::lend(kept, closed, |image| {
+        RarArchive::parse_volume_facts_walk_with_shared_kdf_cache(
+            image.ending_at(length),
+            password,
+            Arc::clone(kdf),
+        )
+    });
     #[cfg(not(test))]
     let _ = facts;
     // Stating the length changes where the walk says it ran short, and
@@ -577,41 +595,6 @@ impl Walk {
         self.successor() == Some(false)
     }
 
-    // Where the next step reads on from under `password`, when it truly
-    // reads on: the cursor holds a resume, and it was keyed with this same
-    // password, since under another one it begins at the signature.
-    pub(super) fn resumes(&self, password: Option<&str>) -> Option<u64> {
-        let keyed = self.keyed.0.as_deref().map(String::as_str);
-        self.cursor.resumes_at().filter(|_| keyed == password)
-    }
-
-    // The first byte the next step can read. A step reading on reads nothing
-    // before its resume, so the runs ending at or before it need not be in
-    // its image. Every run is, from the signature, whenever
-    // (a) the cursor holds no resume (`resumes_at()` is None),
-    // (b) the password differs from the one the cursor last stepped with,
-    // (c) the headers read so far carry a Quick Open locator
-    //     (`has_locator` or `quick_open_offset`), whose records the step may
-    //     read wherever they lie, or
-    // (d) the volume is not known to be RAR5: a RAR4 step can read owner
-    //     records anywhere in the volume, and a RAR 1.4 one reads from the
-    //     signature every time.
-    pub(super) fn image_from(&self, password: Option<&str>) -> u64 {
-        let Some(at) = self.resumes(password) else {
-            return 0;
-        };
-        match &self.facts {
-            Some(facts)
-                if facts.archive_format() == ArchiveFormat::Rar5
-                    && !facts.has_locator
-                    && facts.quick_open_offset.is_none() =>
-            {
-                at
-            }
-            _ => 0,
-        }
-    }
-
     // A kept byte changed from `at` on: a walk that read on past it begins
     // again from the signature, and one short of it reads on.
     pub(super) fn changed_from(&mut self, at: u64) {
@@ -659,17 +642,20 @@ impl Walk {
         }
         #[cfg(test)]
         began::note(self.cursor.resumes_at().unwrap_or(0));
-        let from = self.image_from(password);
         #[cfg(test)]
-        imaged::note(from);
-        let image = SparseImage::past(kept, closed, from);
-        let walked = self.cursor.step_delta(image, password, Arc::clone(kdf));
-        self.keyed = Keyed(password.map(|password| Zeroizing::new(password.to_owned())));
+        behind::begin(self.cursor.resumes_at().unwrap_or(0), kept, closed);
+        let walked = SparseImage::lend(kept, closed, |image| {
+            self.cursor.step_delta(image, password, Arc::clone(kdf))
+        });
+        #[cfg(test)]
+        behind::end();
         let delta = match walked {
             Ok(delta) => delta,
             Err(RarError::EncryptedArchive) => {
-                let image = SparseImage::of(kept, closed);
-                return match RarArchive::parse_volume_header_encryption(image) {
+                let stated = SparseImage::lend(kept, closed, |image| {
+                    RarArchive::parse_volume_header_encryption(image)
+                });
+                return match stated {
                     Ok(encryption) => {
                         self.locked = Some(encryption);
                         Step::Locked(encryption)
@@ -751,11 +737,13 @@ impl Walk {
                 if closed {
                     damaged = Some(ByteRange::new(length, reach));
                 }
-            } else if RarArchive::parse_volume_facts_with_shared_kdf_cache(
-                SparseImage::of(kept, closed),
-                password,
-                Arc::clone(kdf),
-            )
+            } else if SparseImage::lend(kept, closed, |image| {
+                RarArchive::parse_volume_facts_with_shared_kdf_cache(
+                    image,
+                    password,
+                    Arc::clone(kdf),
+                )
+            })
             .is_err()
             {
                 damaged = Some(ByteRange::new(length, short_at.max(length)));
