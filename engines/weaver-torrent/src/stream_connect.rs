@@ -2347,15 +2347,21 @@ mod tests {
     fn a_utp_syn_with_no_route_out_is_unreachable() {
         let no_route = || std::io::Error::from_raw_os_error(no_route_os_error());
         assert!(matches!(
-            weaver_utp::Error::ErrorSendingSyn(no_route()).failure(),
+            weaver_utp::Error::ErrorSendingSyn(no_route().into()).failure(),
             Failure::Unreachable
         ));
         assert!(matches!(
-            weaver_utp::Error::Send(std::io::ErrorKind::HostUnreachable.into()).failure(),
+            weaver_utp::Error::Send(
+                std::io::Error::from(std::io::ErrorKind::HostUnreachable).into()
+            )
+            .failure(),
             Failure::Unreachable
         ));
         assert!(matches!(
-            weaver_utp::Error::ErrorSendingSyn(std::io::ErrorKind::BrokenPipe.into()).failure(),
+            weaver_utp::Error::ErrorSendingSyn(
+                std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()
+            )
+            .failure(),
             Failure::Other
         ));
     }

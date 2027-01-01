@@ -9,26 +9,19 @@ use tokio_util::sync::CancellationToken;
 
 use crate::{Error, traits::Transport};
 
+// Every caller that waits for the shutdown is given the one failure.
 #[derive(Clone)]
-struct Failure {
-    kind: io::ErrorKind,
-    raw: Option<i32>,
-    message: String,
-}
+struct Failure(Arc<io::Error>);
 
 impl Failure {
     fn new(error: io::Error) -> Self {
-        Self {
-            kind: error.kind(),
-            raw: error.raw_os_error(),
-            message: error.to_string(),
-        }
+        Self(Arc::new(error))
     }
 
     fn error(&self) -> io::Error {
-        match self.raw {
+        match self.0.raw_os_error() {
             Some(raw) => io::Error::from_raw_os_error(raw),
-            None => io::Error::new(self.kind, self.message.clone()),
+            None => io::Error::new(self.0.kind(), Arc::clone(&self.0)),
         }
     }
 }
