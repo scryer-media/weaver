@@ -699,6 +699,8 @@ impl RarStore {
         // place it, and is not laid there again on the same headers.
         let broken = match refusal {
             Some(_) => Some(end - 1),
+            // The layout took no volume: none of them breaks it.
+            None if from >= end => None,
             // A chain that closes short of its member's size where a volume
             // is held on trust breaks there too, until the job is quiet with
             // nothing to order the volumes otherwise: the places they are

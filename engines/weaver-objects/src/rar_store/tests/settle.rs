@@ -290,6 +290,53 @@ fn many_members_cost_grows_with_the_set() {
     }
 }
 
+// One delivery that holds the headers of thousands of members is looked at a
+// bounded number of times, whatever it holds, and nothing it looked through
+// of the members' data stays in the store.
+#[test]
+fn a_delivery_packed_with_headers_is_read_in_a_few_looks() {
+    const MEMBERS: usize = 2_000;
+    const SIZE: usize = 40;
+    for version in [Version::Rar5, Version::Rar4] {
+        let items: Vec<Item> = (0..MEMBERS)
+            .map(|at| {
+                let name: &'static str = Box::leak(format!("m{at:05}.bin").into_boxed_str());
+                Item::File(name, payload(at as u64, SIZE))
+            })
+            .collect();
+        let volumes = write(&items, &Options::new(version));
+        let length = volumes[0].len() as u64;
+        let mut owner = Owner::named(store(), volumes);
+        owner.bind(0);
+        counts::take();
+        // Cut inside a header, so the second delivery reads on from the
+        // first's last bytes.
+        owner.deliver(0, ByteRange::new(0, length / 2));
+        owner.deliver(0, ByteRange::new(length / 2, length));
+        let counted = counts::take();
+        assert!(counted.walks <= 64, "{version:?}: {} walks", counted.walks);
+        assert!(counted.syncs <= 64, "{version:?}: {} syncs", counted.syncs);
+        let kept = &owner.object.volumes[&VolumeIndex(0)].kept;
+        let data = (MEMBERS * SIZE) as u64;
+        assert!(
+            kept.len() < length - data + 64 * SIZE as u64,
+            "{version:?}: {} of {length} bytes kept",
+            kept.len()
+        );
+        owner.close(0);
+        no_trouble(&owner);
+        owner.object.assert_laid_as_in_one_go();
+        assert_eq!(owner.members.len(), MEMBERS);
+        for at in 0..MEMBERS {
+            let got = owner.member(&format!("m{at:05}.bin"));
+            assert!(got.closed, "{version:?}: m{at:05}.bin");
+            assert_eq!(got.bytes, payload(at as u64, SIZE), "{version:?}");
+        }
+        assert_eq!(owner.held(), 0, "{version:?}");
+        posted_whole(&owner);
+    }
+}
+
 // Which way a set's articles arrive.
 #[derive(Clone, Copy, Debug)]
 enum Order {
