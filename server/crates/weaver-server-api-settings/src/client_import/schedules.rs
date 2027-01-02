@@ -415,7 +415,14 @@ pub(super) fn rows(
                 }
             };
             for &place in &item.from {
-                let (action, detail) = shown(&schedules[place].action);
+                let (action, takes) = shown(&schedules[place].action);
+                let (mut limit, mut server, mut script) = (None, None, None);
+                match takes {
+                    Takes::Nothing => {}
+                    Takes::Limit(rate) => limit = rate,
+                    Takes::Server(name) => server = Some(name.to_owned()),
+                    Takes::Script(name) => script = Some(name.to_owned()),
+                }
                 found.push((
                     place,
                     clock,
@@ -424,7 +431,9 @@ pub(super) fn rows(
                         time: clock_text(clock),
                         enabled: item.enabled,
                         action,
-                        detail,
+                        limit_bytes_per_sec: limit,
+                        server_name: server,
+                        script_name: script,
                         state,
                     },
                 ));
@@ -435,44 +444,38 @@ pub(super) fn rows(
     found.into_iter().map(|(_, _, row)| row).collect()
 }
 
-fn shown(action: &ImportedScheduleAction) -> (ImportScheduleAction, Option<String>) {
-    let rate = |rate: &Option<u64>| rate.map(|rate| rate.to_string());
+/// What a schedule's action takes.
+enum Takes<'a> {
+    Nothing,
+    /// Bytes per second. None: no limit.
+    Limit(Option<u64>),
+    Server(&'a str),
+    Script(&'a str),
+}
+
+fn shown(action: &ImportedScheduleAction) -> (ImportScheduleAction, Takes<'_>) {
+    use ImportScheduleAction as Shown;
+    use ImportedScheduleAction as Imported;
     match action {
-        ImportedScheduleAction::PauseDownload => (ImportScheduleAction::PauseDownload, None),
-        ImportedScheduleAction::ResumeDownload => (ImportScheduleAction::ResumeDownload, None),
-        ImportedScheduleAction::PausePostProcessing => {
-            (ImportScheduleAction::PausePostProcessing, None)
-        }
-        ImportedScheduleAction::ResumePostProcessing => {
-            (ImportScheduleAction::ResumePostProcessing, None)
-        }
-        ImportedScheduleAction::DownloadLimit(limit) => {
-            (ImportScheduleAction::DownloadLimit, rate(limit))
-        }
-        ImportedScheduleAction::UploadLimit(limit) => {
-            (ImportScheduleAction::UploadLimit, rate(limit))
-        }
-        ImportedScheduleAction::ServerOn(server) => {
-            (ImportScheduleAction::ServerOn, Some(server.name.clone()))
-        }
-        ImportedScheduleAction::ServerOff(server) => {
-            (ImportScheduleAction::ServerOff, Some(server.name.clone()))
-        }
-        ImportedScheduleAction::PauseAll => (ImportScheduleAction::PauseAll, None),
-        ImportedScheduleAction::ResumeAll => (ImportScheduleAction::ResumeAll, None),
-        ImportedScheduleAction::PauseWatchFolder => (ImportScheduleAction::PauseWatchFolder, None),
-        ImportedScheduleAction::ResumeWatchFolder => {
-            (ImportScheduleAction::ResumeWatchFolder, None)
-        }
-        ImportedScheduleAction::ScanWatchFolder => (ImportScheduleAction::ScanWatchFolder, None),
-        ImportedScheduleAction::FetchFeeds => (ImportScheduleAction::FetchFeeds, None),
-        ImportedScheduleAction::RunScript(script) => {
-            (ImportScheduleAction::RunScript, Some(script.clone()))
-        }
-        ImportedScheduleAction::QuotaOn => (ImportScheduleAction::QuotaOn, None),
-        ImportedScheduleAction::QuotaOff => (ImportScheduleAction::QuotaOff, None),
-        ImportedScheduleAction::RemoveFailed => (ImportScheduleAction::RemoveFailed, None),
-        ImportedScheduleAction::RemoveCompleted => (ImportScheduleAction::RemoveCompleted, None),
+        Imported::PauseDownload => (Shown::PauseDownload, Takes::Nothing),
+        Imported::ResumeDownload => (Shown::ResumeDownload, Takes::Nothing),
+        Imported::PausePostProcessing => (Shown::PausePostProcessing, Takes::Nothing),
+        Imported::ResumePostProcessing => (Shown::ResumePostProcessing, Takes::Nothing),
+        Imported::PauseAll => (Shown::PauseAll, Takes::Nothing),
+        Imported::ResumeAll => (Shown::ResumeAll, Takes::Nothing),
+        Imported::PauseWatchFolder => (Shown::PauseWatchFolder, Takes::Nothing),
+        Imported::ResumeWatchFolder => (Shown::ResumeWatchFolder, Takes::Nothing),
+        Imported::ScanWatchFolder => (Shown::ScanWatchFolder, Takes::Nothing),
+        Imported::FetchFeeds => (Shown::FetchFeeds, Takes::Nothing),
+        Imported::QuotaOn => (Shown::QuotaOn, Takes::Nothing),
+        Imported::QuotaOff => (Shown::QuotaOff, Takes::Nothing),
+        Imported::RemoveFailed => (Shown::RemoveFailed, Takes::Nothing),
+        Imported::RemoveCompleted => (Shown::RemoveCompleted, Takes::Nothing),
+        Imported::DownloadLimit(limit) => (Shown::DownloadLimit, Takes::Limit(*limit)),
+        Imported::UploadLimit(limit) => (Shown::UploadLimit, Takes::Limit(*limit)),
+        Imported::ServerOn(server) => (Shown::ServerOn, Takes::Server(&server.name)),
+        Imported::ServerOff(server) => (Shown::ServerOff, Takes::Server(&server.name)),
+        Imported::RunScript(script) => (Shown::RunScript, Takes::Script(script)),
     }
 }
 

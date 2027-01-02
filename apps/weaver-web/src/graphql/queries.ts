@@ -4484,7 +4484,9 @@ export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
         time
         enabled
         action
-        detail
+        limitBytesPerSec
+        serverName
+        scriptName
         state
       }
       scripts {

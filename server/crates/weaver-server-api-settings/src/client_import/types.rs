@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use graphql_turbo::{Enum, InputObject, SimpleObject};
+use graphql_turbo::{ComplexObject, Enum, InputObject, SimpleObject};
 use weaver_server_import::path_map::{PathMapError, PathPair};
 use weaver_server_import::{SkipReason, SourceClient};
 
@@ -170,6 +170,7 @@ pub struct ImportLimitsPreview {
 
 /// One thing the client does at one time of day.
 #[derive(Debug, SimpleObject)]
+#[graphql(complex)]
 pub struct ImportSchedulePreview {
     /// Empty for every day.
     pub days: Vec<WeekdayGql>,
@@ -177,10 +178,29 @@ pub struct ImportSchedulePreview {
     pub time: String,
     pub enabled: bool,
     pub action: ImportScheduleAction,
+    /// The limit `DOWNLOAD_LIMIT` or `UPLOAD_LIMIT` sets; null for no limit,
+    /// and for every other action.
+    pub limit_bytes_per_sec: Option<u64>,
+    /// The server `SERVER_ON` or `SERVER_OFF` names; null for every other
+    /// action.
+    pub server_name: Option<String>,
+    /// The file name of the script `RUN_SCRIPT` runs; null for every other
+    /// action.
+    pub script_name: Option<String>,
+    pub state: ImportScheduleState,
+}
+
+#[ComplexObject]
+impl ImportSchedulePreview {
     /// A limit in bytes per second, null for no limit; the server's name; or
     /// the script's file name.
-    pub detail: Option<String>,
-    pub state: ImportScheduleState,
+    #[graphql(deprecation = "Use limitBytesPerSec, serverName or scriptName.")]
+    async fn detail(&self) -> Option<String> {
+        self.limit_bytes_per_sec
+            .map(|limit| limit.to_string())
+            .or_else(|| self.server_name.clone())
+            .or_else(|| self.script_name.clone())
+    }
 }
 
 /// What a client does on a schedule.

@@ -31,7 +31,7 @@ const PREVIEW: &str = "mutation($input: ClientConfigInput!) { previewClientConfi
     folders { kind path state }
     categories { name folder folderState alreadySaved }
     limits { downloadBytesPerSecond uploadBytesPerSecond }
-    schedules { days time enabled action detail state }
+    schedules { days time enabled action detail limitBytesPerSec serverName scriptName state }
     scripts { fileName triggers optionCount state }
     torrentSettings { setting value }
     skipped { reason count }
@@ -133,12 +133,17 @@ fn scheduled(
     detail: Option<&str>,
     state: &str,
 ) -> Value {
+    let named = |actions: &[&str]| detail.filter(|_| actions.contains(&action));
     json!({
         "days": days,
         "time": time,
         "enabled": enabled,
         "action": action,
         "detail": detail,
+        "limitBytesPerSec": named(&["DOWNLOAD_LIMIT", "UPLOAD_LIMIT"])
+            .map(|limit| limit.parse::<u64>().unwrap()),
+        "serverName": named(&["SERVER_ON", "SERVER_OFF"]),
+        "scriptName": named(&["RUN_SCRIPT"]),
         "state": state,
     })
 }
@@ -360,7 +365,14 @@ async fn client_import_previews_an_nzbget_config() {
     }
     assert_eq!(schedules[26]["time"], "23:30");
     assert_eq!(schedules[26]["detail"], "524288");
+    assert_eq!(schedules[26]["limitBytesPerSec"], 524_288);
+    assert_eq!(schedules[26]["serverName"], Value::Null);
+    assert_eq!(schedules[26]["scriptName"], Value::Null);
     assert_eq!(schedules[27]["action"], "SERVER_OFF");
+    assert_eq!(schedules[27]["detail"], schedules[27]["serverName"]);
+    assert!(schedules[27]["serverName"].is_string());
+    assert_eq!(schedules[27]["limitBytesPerSec"], Value::Null);
+    assert_eq!(schedules[27]["scriptName"], Value::Null);
     assert_eq!(schedules[27]["state"], "CAN_ADD");
     assert_eq!(
         answer["scripts"],
