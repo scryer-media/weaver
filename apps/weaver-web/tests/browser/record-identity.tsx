@@ -30,7 +30,7 @@ const quota = {
   reservedBytes: 0,
   remainingBytes: 1000,
   blocked: false,
-  timezoneName: "UTC",
+  timezone: { name: "UTC", offsetSeconds: 0 },
 };
 const servers = [1, 2].map((id) => ({
   id,

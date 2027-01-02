@@ -125,7 +125,7 @@ function block(
     usedBytes: 0,
     limitBytes: 0,
     remainingBytes: 0,
-    timezoneName: "UTC",
+    timezone: { name: "UTC", offsetSeconds: 0 },
     scheduledSpeedLimit: null,
     ...overrides,
   };

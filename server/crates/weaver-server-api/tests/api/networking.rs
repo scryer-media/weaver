@@ -1364,11 +1364,14 @@ async fn download_block_names_the_egress_whose_quota_holds_downloads() {
             remaining_bytes: 0,
             window_starts_at_epoch_ms: Some(1_000.0),
             window_ends_at_epoch_ms: Some(2_000.0),
-            timezone_name: "UTC".into(),
+            timezone: weaver_server_core::local_zone::WindowZone::new(
+                Some("UTC".into()),
+                &jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+            ),
         }));
     // A server quota does not displace the egress that holds everything back.
     h.shared_state.set_server_quota_blocked(true);
-    let query = "{downloadBlock{kind egressId egressName usedBytes limitBytes remainingBytes windowEndsAtEpochMs timezoneName}}";
+    let query = "{downloadBlock{kind egressId egressName usedBytes limitBytes remainingBytes windowEndsAtEpochMs timezoneName timezone{name offsetSeconds}}}";
     let response = h.execute(query).await;
     assert_no_errors(&response);
     assert_eq!(
@@ -1382,6 +1385,7 @@ async fn download_block_names_the_egress_whose_quota_holds_downloads() {
             "remainingBytes": 0,
             "windowEndsAtEpochMs": 2_000.0,
             "timezoneName": "UTC",
+            "timezone": { "name": "UTC", "offsetSeconds": 0 },
         })
     );
     h.shared_state.set_egress_quota_block(None);

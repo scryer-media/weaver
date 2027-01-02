@@ -10,8 +10,10 @@
 use std::sync::{PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
-use jiff::tz::{AmbiguousOffset, TimeZone};
+use jiff::tz::{AmbiguousOffset, Offset, TimeZone};
 use jiff::{Timestamp, ZonedDateTime, civil};
+
+use crate::date_text::offset_text;
 
 const KEPT_FOR: Duration = Duration::from_secs(5 * 60);
 
@@ -67,6 +69,51 @@ pub fn first_instant(zone: &TimeZone, at: civil::DateTime) -> Option<Timestamp> 
     }
 }
 
+/// The zone a local window is reckoned in, as it stands at one instant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WindowZone {
+    // `TZ` as the operator wrote it, which need name no zone.
+    written: Option<String>,
+    zone: TimeZone,
+    offset: Offset,
+}
+
+impl WindowZone {
+    /// The zone of `now`, labelled with `written` where the operator wrote one.
+    pub fn new(written: Option<String>, now: &ZonedDateTime) -> Self {
+        Self {
+            written,
+            zone: now.time_zone().clone(),
+            offset: now.offset(),
+        }
+    }
+
+    /// The zone of `now`, labelled as `TZ` has it.
+    pub fn from_env(now: &ZonedDateTime) -> Self {
+        Self::new(std::env::var("TZ").ok(), now)
+    }
+
+    /// Its name in the zone database, when it has one.
+    pub fn iana_name(&self) -> Option<&str> {
+        if self.zone.is_unknown() {
+            return None;
+        }
+        self.zone.iana_name()
+    }
+
+    /// How far it is ahead of UTC.
+    pub fn offset_seconds(&self) -> i32 {
+        self.offset.seconds()
+    }
+
+    /// The label the API has always given it: `TZ` as written, else the offset.
+    pub fn label(&self) -> String {
+        self.written
+            .clone()
+            .unwrap_or_else(|| offset_text(self.offset))
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -100,6 +147,38 @@ mod tests {
             assert_eq!(zone_for(Some(named)), host, "{named:?}");
         }
         assert!(!host.is_unknown());
+    }
+
+    #[test]
+    fn a_windows_zone_is_its_name_and_offset_and_keeps_its_label() {
+        // 2026-01-15.
+        let at = Timestamp::from_second(1_768_435_200).unwrap();
+        let denver = zone_for(Some(b"America/Denver"));
+        let rule = zone_for(Some(b"MST7MDT,M3.2.0,M11.1.0"));
+        for (written, zone, name, offset, label) in [
+            (
+                Some("America/Denver"),
+                denver.clone(),
+                Some("America/Denver"),
+                -25_200,
+                "America/Denver",
+            ),
+            (None, denver, Some("America/Denver"), -25_200, "-07:00"),
+            (
+                Some("MST7MDT,M3.2.0,M11.1.0"),
+                rule,
+                None,
+                -25_200,
+                "MST7MDT,M3.2.0,M11.1.0",
+            ),
+            (None, TimeZone::UTC, Some("UTC"), 0, "+00:00"),
+            (None, TimeZone::unknown(), None, 0, "+00:00"),
+        ] {
+            let found = WindowZone::new(written.map(str::to_owned), &at.to_zoned_datetime(zone));
+            assert_eq!(found.iana_name(), name, "{label}");
+            assert_eq!(found.offset_seconds(), offset, "{label}");
+            assert_eq!(found.label(), label);
+        }
     }
 
     #[test]

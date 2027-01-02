@@ -719,7 +719,7 @@ impl SharedPipelineState {
             state.remaining_bytes = block.remaining_bytes;
             state.window_starts_at_epoch_ms = block.window_starts_at_epoch_ms;
             state.window_ends_at_epoch_ms = block.window_ends_at_epoch_ms;
-            state.timezone_name = block.timezone_name;
+            state.timezone = block.timezone;
             if overridable {
                 state.kind = DownloadBlockKind::EgressQuota;
             }

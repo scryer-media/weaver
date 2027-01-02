@@ -1788,7 +1788,10 @@ pub struct DownloadBlock {
     pub remaining_bytes: u64,
     pub window_starts_at_epoch_ms: Option<f64>,
     pub window_ends_at_epoch_ms: Option<f64>,
+    #[graphql(deprecation = "Use timezone.")]
     pub timezone_name: String,
+    /// The zone the window is reckoned in.
+    pub timezone: crate::servers::types::LocalTimeZone,
     pub scheduled_speed_limit: Option<u64>,
     /// Download limit the downloads run under now: the tighter of the
     /// configured one and the schedule's. Absent is unlimited; zero lets
@@ -1829,7 +1832,8 @@ impl From<&DownloadBlockState> for DownloadBlock {
             remaining_bytes: value.remaining_bytes,
             window_starts_at_epoch_ms: value.window_starts_at_epoch_ms,
             window_ends_at_epoch_ms: value.window_ends_at_epoch_ms,
-            timezone_name: value.timezone_name.clone(),
+            timezone_name: value.timezone.label(),
+            timezone: (&value.timezone).into(),
             scheduled_speed_limit: value.scheduled_speed_limit,
             speed_limit_in_force: value.speed_limit_in_force,
             speed_limit_by_schedule: value.speed_limit_by_schedule,

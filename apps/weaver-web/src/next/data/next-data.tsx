@@ -309,7 +309,7 @@ const DEFAULT_DOWNLOAD_BLOCK: DownloadBlockState = {
   remainingBytes: 0,
   windowStartsAtEpochMs: null,
   windowEndsAtEpochMs: null,
-  timezoneName: "",
+  timezone: { name: null, offsetSeconds: 0 },
   scheduledSpeedLimit: null,
   speedLimitInForce: null,
   speedLimitBySchedule: false,

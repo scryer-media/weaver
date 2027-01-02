@@ -245,7 +245,10 @@ const SERVER_FIELDS = `
       blocked
       windowStartsAtEpochMs
       windowEndsAtEpochMs
-      timezoneName
+      timezone {
+        name
+        offsetSeconds
+      }
     }
   }
 `;
@@ -283,7 +286,10 @@ const SERVER_DETAILS_FIELDS = `
       blocked
       windowStartsAtEpochMs
       windowEndsAtEpochMs
-      timezoneName
+      timezone {
+        name
+        offsetSeconds
+      }
     }
   }
 `;
@@ -621,7 +627,10 @@ const DOWNLOAD_BLOCK_FIELDS = `
     remainingBytes
     windowStartsAtEpochMs
     windowEndsAtEpochMs
-    timezoneName
+    timezone {
+      name
+      offsetSeconds
+    }
     scheduledSpeedLimit
     speedLimitInForce
     speedLimitBySchedule

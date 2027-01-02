@@ -236,7 +236,7 @@ const nextData: NextData = {
     remainingBytes: 0,
     windowStartsAtEpochMs: null,
     windowEndsAtEpochMs: null,
-    timezoneName: "",
+    timezone: { name: null, offsetSeconds: 0 },
     scheduledSpeedLimit: null,
     speedLimitInForce: null,
     speedLimitBySchedule: false,

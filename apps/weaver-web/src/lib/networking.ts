@@ -68,6 +68,17 @@ export type QuotaDirectionUsage = {
   remainingBytes: number | null;
   state: QuotaState;
 };
+/** The zone a local window is reckoned in; `name` is null when it has no IANA name. */
+export type LocalTimeZone = { name: string | null; offsetSeconds: number };
+/** A zone by its name, else by its offset from UTC. */
+export function zoneText({ name, offsetSeconds }: LocalTimeZone): string {
+  if (name !== null) {
+    return name;
+  }
+  const minutes = Math.trunc(Math.abs(offsetSeconds) / 60);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${offsetSeconds < 0 ? "-" : "+"}${two(Math.trunc(minutes / 60))}:${two(minutes % 60)}`;
+}
 /** An egress's spend this period in each direction; `state` is the tighter of the two. */
 export type EgressQuotaUsage = {
   down: QuotaDirectionUsage;
@@ -75,7 +86,7 @@ export type EgressQuotaUsage = {
   state: QuotaState;
   periodStartEpochMs: number | null;
   periodEndEpochMs: number | null;
-  timezoneName: string;
+  timezone: LocalTimeZone;
 };
 /** Bytes per second in each direction over every egress together; null is no limit. */
 /** Usenet's percentage of the global download limit; torrents get the rest. */

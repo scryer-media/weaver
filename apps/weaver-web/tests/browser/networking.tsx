@@ -57,7 +57,7 @@ const usage = (usedBytes: number, stopped: boolean) => ({
   state: stopped ? ("STOPPED" as const) : ("NORMAL" as const),
   periodStartEpochMs: null,
   periodEndEpochMs: null,
-  timezoneName: "UTC",
+  timezone: { name: "UTC", offsetSeconds: 0 },
 });
 const egresses: Egress[] = [
   {

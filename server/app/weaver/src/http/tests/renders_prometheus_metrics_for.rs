@@ -317,7 +317,7 @@ fn renders_prometheus_download_observed_limiter_states() {
         remaining_bytes: 0,
         window_starts_at_epoch_ms: None,
         window_ends_at_epoch_ms: None,
-        timezone_name: "MDT".into(),
+        timezone: DownloadBlockState::default().timezone,
         scheduled_speed_limit: None,
         speed_limit_in_force: None,
         speed_limit_by_schedule: false,

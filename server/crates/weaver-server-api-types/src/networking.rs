@@ -379,7 +379,10 @@ pub struct EgressQuotaUsageGql {
     pub state: QuotaStateGql,
     pub period_start_epoch_ms: Option<f64>,
     pub period_end_epoch_ms: Option<f64>,
+    #[graphql(deprecation = "Use timezone.")]
     pub timezone_name: String,
+    /// The zone the window is reckoned in.
+    pub timezone: crate::servers::types::LocalTimeZone,
 }
 
 impl From<weaver_server_core::servers::transfer_policy::EgressQuotaUsage> for EgressQuotaUsageGql {
@@ -392,7 +395,8 @@ impl From<weaver_server_core::servers::transfer_policy::EgressQuotaUsage> for Eg
                 .window_start
                 .map(|start| start.as_millisecond() as f64),
             period_end_epoch_ms: value.window_end.map(|end| end.as_millisecond() as f64),
-            timezone_name: value.timezone,
+            timezone_name: value.timezone.label(),
+            timezone: (&value.timezone).into(),
         }
     }
 }

@@ -1829,7 +1829,10 @@ async fn egress_quota_block_outranks_server_quota_and_yields_to_a_pause() {
         remaining_bytes: 0,
         window_starts_at_epoch_ms: Some(1_000.0),
         window_ends_at_epoch_ms: Some(2_000.0),
-        timezone_name: "UTC".to_string(),
+        timezone: weaver_server_base::local_zone::WindowZone::new(
+            Some("UTC".into()),
+            &jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+        ),
     };
 
     pipeline.shared_state().set_server_quota_blocked(true);
@@ -1898,7 +1901,10 @@ async fn refreshing_the_quota_presentation_without_an_egress_block_takes_no_lock
         remaining_bytes: 0,
         window_starts_at_epoch_ms: None,
         window_ends_at_epoch_ms: None,
-        timezone_name: "UTC".to_string(),
+        timezone: weaver_server_base::local_zone::WindowZone::new(
+            Some("UTC".into()),
+            &jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+        ),
     };
     pipeline
         .shared_state()

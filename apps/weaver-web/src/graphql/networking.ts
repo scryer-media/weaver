@@ -4,7 +4,7 @@
 import { gql } from "urql";
 
 const QUOTA_FIELDS = `quota { downloadBytes uploadSoftBytes uploadTrickleBps uploadHardBytes period resetTimeMinutesLocal weeklyResetWeekday monthlyResetDay }
-  quotaUsage { down { usedBytes remainingBytes state } up { usedBytes remainingBytes state } state periodStartEpochMs periodEndEpochMs timezoneName }`;
+  quotaUsage { down { usedBytes remainingBytes state } up { usedBytes remainingBytes state } state periodStartEpochMs periodEndEpochMs timezone { name offsetSeconds } }`;
 /** An egress as every page reads it: its limits, its quota settings, and how much of each cap is spent. */
 const EGRESS_FIELDS = `id name bindingKind interfaceName sourceAddress addresses enabled downloadBps uploadBps health reason
   ${QUOTA_FIELDS}`;

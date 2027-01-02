@@ -358,7 +358,7 @@ impl Pipeline {
                 .window_start
                 .map(|start| start.as_millisecond() as f64),
             window_ends_at_epoch_ms: snapshot.window_end.map(|end| end.as_millisecond() as f64),
-            timezone_name: snapshot.timezone,
+            timezone: snapshot.timezone,
         })
     }
 

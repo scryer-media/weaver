@@ -1329,7 +1329,7 @@ fn manual_pause_block() -> DownloadBlockState {
         remaining_bytes: 0,
         window_starts_at_epoch_ms: None,
         window_ends_at_epoch_ms: None,
-        timezone_name: "MDT".into(),
+        timezone: DownloadBlockState::default().timezone,
         scheduled_speed_limit: Some(4_096),
         speed_limit_in_force: Some(4_096),
         speed_limit_by_schedule: true,

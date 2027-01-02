@@ -15,6 +15,7 @@ import {
   appendLeg,
   removeLeg,
   torrentRouteFault,
+  zoneText,
   type NetworkRoute,
   type Rung,
 } from "../src/lib/networking.ts";
@@ -344,4 +345,14 @@ test("a torrent route is one leg with one exit", () => {
   }
   for (const [route] of refused)
     assert.equal(routeProblem(route, { pools, kind: "SERVER" }), null);
+});
+
+test("a zone without a name shows its offset", () => {
+  for (const [name, offsetSeconds, shown] of [
+    ["America/Denver", -25_200, "America/Denver"],
+    [null, -25_200, "-07:00"],
+    [null, 20_700, "+05:45"],
+    [null, 0, "+00:00"],
+  ] as const)
+    assert.equal(zoneText({ name, offsetSeconds }), shown);
 });

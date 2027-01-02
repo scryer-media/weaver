@@ -12,6 +12,7 @@ import type {
   QuotaState,
   Weekday,
 } from "@/lib/networking";
+import { zoneText } from "@/lib/networking";
 import { Pie } from "../../components/chrome";
 import { Toggle } from "../../components/controls";
 import { testIds } from "../../testids";
@@ -221,7 +222,7 @@ export function QuotaCell({
 }) {
   const directions = cappedDirections(egress);
   const detail = quotaDetail(t, egress);
-  const zone = egress.quotaUsage?.timezoneName;
+  const zone = egress.quotaUsage ? zoneText(egress.quotaUsage.timezone) : null;
   if (!directions.length) {
     return (
       <Cell mono className="text-wv-muted">
