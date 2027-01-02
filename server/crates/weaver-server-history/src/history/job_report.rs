@@ -49,7 +49,25 @@ impl JobReport {
         match &self.status {
             JobStatus::Failed { error } => Some(error),
             JobStatus::Partial => self.shortfall.as_ref(),
-            _ => None,
+            JobStatus::AwaitingQueueScripts
+            | JobStatus::Queued
+            | JobStatus::Downloading
+            | JobStatus::Checking
+            | JobStatus::Verifying
+            | JobStatus::QueuedRepair
+            | JobStatus::Repairing
+            | JobStatus::QueuedExtract
+            | JobStatus::Extracting
+            | JobStatus::Moving
+            | JobStatus::QueuedPostProcessing
+            | JobStatus::PostProcessing
+            | JobStatus::Sending
+            | JobStatus::Complete
+            | JobStatus::Paused
+            | JobStatus::FetchingMetadata
+            | JobStatus::CheckingFiles
+            | JobStatus::Seeding
+            | JobStatus::Stalled => None,
         }
     }
 

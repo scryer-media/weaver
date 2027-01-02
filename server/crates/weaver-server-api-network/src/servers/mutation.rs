@@ -376,7 +376,8 @@ impl ServersMutation {
                 weaver_server_core::servers::persistence::PostingRouteChange::Save(policy) => {
                     Some(policy)
                 }
-                _ => download,
+                weaver_server_core::servers::persistence::PostingRouteChange::Keep
+                | weaver_server_core::servers::persistence::PostingRouteChange::Clear => download,
             };
             draft_route(ctx, weaver_server_core::proxies::Consumer::Post(0), policy)?
         } else {

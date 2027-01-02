@@ -104,7 +104,22 @@ impl WalkedRow {
     fn download_rank(&self) -> u8 {
         match self.state {
             QueueItemState::Downloading | QueueItemState::FetchingRepairData => 1,
-            _ => 0,
+            QueueItemState::AwaitingQueueScripts
+            | QueueItemState::Queued
+            | QueueItemState::FinalizingDownload
+            | QueueItemState::Checking
+            | QueueItemState::Verifying
+            | QueueItemState::Repairing
+            | QueueItemState::Extracting
+            | QueueItemState::Finalizing
+            | QueueItemState::PostProcessing
+            | QueueItemState::Completed
+            | QueueItemState::Failed
+            | QueueItemState::Paused
+            | QueueItemState::FetchingMetadata
+            | QueueItemState::CheckingFiles
+            | QueueItemState::Seeding
+            | QueueItemState::Stalled => 0,
         }
     }
 

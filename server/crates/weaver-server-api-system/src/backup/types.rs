@@ -6,6 +6,24 @@ use weaver_server_api_types::system::types::DatabaseEngineGql;
 use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_core::operations::BackupServiceError;
 
+// The one place a backup failure gets its code.
+fn backup_refusal(error: &BackupServiceError) -> RefusalCode {
+    match error {
+        BackupServiceError::Busy | BackupServiceError::NotPristine => RefusalCode::Conflict,
+        BackupServiceError::PasswordRequired
+        | BackupServiceError::InvalidPassword
+        | BackupServiceError::UnsupportedFormat(_)
+        | BackupServiceError::UnsupportedScope(_)
+        | BackupServiceError::SchemaMismatch { .. }
+        | BackupServiceError::MissingCategoryRemaps(_)
+        | BackupServiceError::KeyIncompatible(_)
+        | BackupServiceError::Validation(_)
+        | BackupServiceError::Seal(_) => RefusalCode::InvalidInput,
+        BackupServiceError::Io(_) => RefusalCode::Internal,
+    }
+}
+
+// The /api status of a backup failure.
 pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::StatusCode {
     match error {
         BackupServiceError::Busy | BackupServiceError::NotPristine => {
@@ -26,11 +44,7 @@ pub fn backup_error_status_code(error: &BackupServiceError) -> axum::http::Statu
 
 // The GraphQL code of a backup failure: the same kinds the /api status names.
 pub(crate) fn backup_error(error: BackupServiceError) -> graphql_turbo::Error {
-    let code = match backup_error_status_code(&error) {
-        axum::http::StatusCode::CONFLICT => RefusalCode::Conflict,
-        axum::http::StatusCode::BAD_REQUEST => RefusalCode::InvalidInput,
-        _ => RefusalCode::Internal,
-    };
+    let code = backup_refusal(&error);
     weaver_server_api_core::auth::graphql_error(code, error.to_string())
 }
 

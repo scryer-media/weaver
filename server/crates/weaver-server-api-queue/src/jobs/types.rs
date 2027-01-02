@@ -467,7 +467,18 @@ fn wait_reason_for(info: &weaver_server_core::JobInfo) -> Option<QueueWaitReason
         weaver_server_core::PostState::QueuedPostProcessing => {
             Some(QueueWaitReason::PostProcessingCapacity)
         }
-        _ => None,
+        weaver_server_core::PostState::AwaitingQueueScripts
+        | weaver_server_core::PostState::Idle
+        | weaver_server_core::PostState::Repairing
+        | weaver_server_core::PostState::Extracting
+        | weaver_server_core::PostState::WaitingForVolumes
+        | weaver_server_core::PostState::AwaitingRepair
+        | weaver_server_core::PostState::Verifying
+        | weaver_server_core::PostState::Finalizing
+        | weaver_server_core::PostState::PostProcessing
+        | weaver_server_core::PostState::Sending
+        | weaver_server_core::PostState::Completed
+        | weaver_server_core::PostState::Failed => None,
     }
 }
 
@@ -479,7 +490,23 @@ fn attention_for_live_job(
         return Some(QueueAttention {
             code: match state {
                 QueueItemState::Failed => AttentionCode::JobFailed,
-                _ => AttentionCode::Attention,
+                QueueItemState::AwaitingQueueScripts
+                | QueueItemState::Queued
+                | QueueItemState::Downloading
+                | QueueItemState::FetchingRepairData
+                | QueueItemState::FinalizingDownload
+                | QueueItemState::Checking
+                | QueueItemState::Verifying
+                | QueueItemState::Repairing
+                | QueueItemState::Extracting
+                | QueueItemState::Finalizing
+                | QueueItemState::PostProcessing
+                | QueueItemState::Completed
+                | QueueItemState::Paused
+                | QueueItemState::FetchingMetadata
+                | QueueItemState::CheckingFiles
+                | QueueItemState::Seeding
+                | QueueItemState::Stalled => AttentionCode::Attention,
             },
             message: error.clone(),
             lost_bytes: None,
@@ -503,7 +530,19 @@ fn attention_for_live_job(
                 lost_bytes: None,
             });
         }
-        _ => {}
+        weaver_server_core::PostState::AwaitingQueueScripts
+        | weaver_server_core::PostState::Idle
+        | weaver_server_core::PostState::QueuedRepair
+        | weaver_server_core::PostState::Repairing
+        | weaver_server_core::PostState::QueuedExtract
+        | weaver_server_core::PostState::Extracting
+        | weaver_server_core::PostState::Verifying
+        | weaver_server_core::PostState::Finalizing
+        | weaver_server_core::PostState::QueuedPostProcessing
+        | weaver_server_core::PostState::PostProcessing
+        | weaver_server_core::PostState::Sending
+        | weaver_server_core::PostState::Completed
+        | weaver_server_core::PostState::Failed => {}
     }
 
     // A loss recovery may still cover is no reason to act: only one past it,
