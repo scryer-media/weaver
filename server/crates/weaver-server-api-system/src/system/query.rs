@@ -200,11 +200,7 @@ impl SystemQuery {
             resolvable_executable().as_deref(),
             ui_restart_enabled(),
         );
-        ServerRestartCapability {
-            supported: capability.supported,
-            reason: capability.refused.map(|refused| refused.to_string()),
-            deployment: deployment_environment_gql(environment.deployment),
-        }
+        restart_capability_gql(&capability, environment.deployment)
     }
     /// System status facade for integrations.
     #[graphql(guard = "ReadGuard")]
@@ -726,6 +722,18 @@ async fn disk_usage_rows(
         .collect()
 }
 
+fn restart_capability_gql(
+    capability: &weaver_server_core::runtime::restart::RestartCapability,
+    deployment: weaver_server_core::runtime::environment::DeploymentEnvironment,
+) -> ServerRestartCapability {
+    ServerRestartCapability {
+        supported: capability.supported,
+        refusal: capability.refused.map(Into::into),
+        reason: capability.refused.map(|refused| refused.to_string()),
+        deployment: deployment_environment_gql(deployment),
+    }
+}
+
 fn deployment_environment_gql(
     value: weaver_server_core::runtime::environment::DeploymentEnvironment,
 ) -> DeploymentEnvironmentGql {
@@ -1027,5 +1035,57 @@ mod server_tier_tests {
             [ServerTier::Backup, ServerTier::Backup]
         );
         assert!(server_tiers(&[], &[]).is_empty());
+    }
+}
+
+#[cfg(test)]
+mod restart_tests {
+    use super::restart_capability_gql;
+    use graphql_turbo::resolver_utils::enum_value;
+    use weaver_server_core::runtime::environment::DeploymentEnvironment;
+    use weaver_server_core::runtime::restart::{RestartCapability, RestartRefused};
+
+    #[test]
+    fn each_refused_restart_is_named_beside_its_sentence() {
+        for refused in RestartRefused::ALL {
+            let answer = restart_capability_gql(
+                &RestartCapability::unsupported(refused),
+                DeploymentEnvironment::Native,
+            );
+            assert!(!answer.supported);
+            assert_eq!(
+                enum_value(answer.refusal.unwrap()).to_string(),
+                refused.as_str()
+            );
+            let sentence = match refused {
+                RestartRefused::DisabledByOperator => {
+                    "restarting from the UI is disabled by WEAVER_UI_RESTART in this \
+                     deployment's environment. Restart Weaver the way you normally start it."
+                }
+                RestartRefused::DockerContainer => {
+                    "Weaver is running in a Docker container, where the container runtime \
+                     decides restarts. Restart the container instead."
+                }
+                RestartRefused::Container => {
+                    "Weaver is running in a container, where the container runtime decides \
+                     restarts. Restart the container instead."
+                }
+                RestartRefused::NoExecutable => {
+                    "Weaver cannot find its own program file, so it cannot start itself \
+                     again. Restart it the way you normally start it."
+                }
+                RestartRefused::UnknownSystem => {
+                    "Weaver does not know how to restart itself on this operating system. \
+                     Restart it the way you normally start it."
+                }
+            };
+            assert_eq!(answer.reason.as_deref(), Some(sentence));
+        }
+        let able = restart_capability_gql(
+            &RestartCapability::supported(),
+            DeploymentEnvironment::Native,
+        );
+        assert!(able.supported);
+        assert_eq!((able.refusal, able.reason), (None, None));
     }
 }

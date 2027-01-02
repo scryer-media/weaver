@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import { useMutation } from "urql";
+import type { RestartRefusal } from "@/lib/restart-refusal";
 import {
   SET_ACCESS_POLICY_MUTATION,
   SET_HTTP_BIND_ADDRESS_MUTATION,
@@ -27,8 +28,8 @@ export interface SecurityUpgradeState {
   bindEffective: string;
   /** Whether this deployment can restart Weaver from the browser. */
   restartSupported: boolean;
-  /** The server's refusal when it cannot, for the manual instruction. */
-  restartUnsupportedReason: string | null;
+  /** Why it cannot, for the manual instruction. */
+  restartRefusal: RestartRefusal | null;
   /** `native`, `docker`, or `container` — who decides network exposure. */
   deployment: Deployment | null;
 }

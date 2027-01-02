@@ -3421,7 +3421,7 @@ export const SECURITY_SETUP_STATE_QUERY = gql`
     }
     serverRestart {
       supported
-      reason
+      refusal
       deployment
     }
   }

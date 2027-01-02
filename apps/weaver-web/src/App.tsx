@@ -3,6 +3,7 @@
 
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import { deploymentFrom, type SetupEnvironment } from "@/lib/setup-flow";
+import type { RestartRefusal } from "@/lib/restart-refusal";
 import type { SecurityUpgradeState } from "@/lib/security-upgrade";
 import { Provider, useQuery } from "urql";
 import { SECURITY_SETUP_STATE_QUERY } from "@/graphql/queries";
@@ -184,7 +185,7 @@ interface SecuritySetupState {
   };
   serverRestart: {
     supported: boolean;
-    reason: string | null;
+    refusal: RestartRefusal | null;
     deployment: string;
   };
 }
@@ -239,7 +240,7 @@ function SecurityUpgradeGate({ children }: { children: React.ReactNode }) {
       bindEffective:
         data.httpBindAddress.storedAddress ?? data.httpBindAddress.address,
       restartSupported: Boolean(data.serverRestart?.supported),
-      restartUnsupportedReason: data.serverRestart?.reason ?? null,
+      restartRefusal: data.serverRestart?.refusal ?? null,
       deployment: deploymentFrom(data.serverRestart?.deployment),
     };
     const onDone = () => setDecision("app");

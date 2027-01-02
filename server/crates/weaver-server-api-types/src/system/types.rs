@@ -1627,6 +1627,34 @@ impl SystemInfo {
     }
 }
 
+/// Why Weaver does not restart itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ServerRestartRefusal {
+    /// `WEAVER_UI_RESTART` turns it off.
+    DisabledByOperator,
+    /// It runs in a Docker container, whose runtime decides restarts.
+    DockerContainer,
+    /// It runs in a container, whose runtime decides restarts.
+    Container,
+    /// It cannot find its own program file.
+    NoExecutable,
+    /// It does not know how to on this operating system.
+    UnknownSystem,
+}
+
+impl From<weaver_server_core::runtime::restart::RestartRefused> for ServerRestartRefusal {
+    fn from(refused: weaver_server_core::runtime::restart::RestartRefused) -> Self {
+        use weaver_server_core::runtime::restart::RestartRefused;
+        match refused {
+            RestartRefused::DisabledByOperator => Self::DisabledByOperator,
+            RestartRefused::DockerContainer => Self::DockerContainer,
+            RestartRefused::Container => Self::Container,
+            RestartRefused::NoExecutable => Self::NoExecutable,
+            RestartRefused::UnknownSystem => Self::UnknownSystem,
+        }
+    }
+}
+
 /// Whether this deployment can restart Weaver from the browser.
 ///
 /// A container must not be exited from the UI — without a restart policy the
@@ -1635,7 +1663,10 @@ impl SystemInfo {
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct ServerRestartCapability {
     pub supported: bool,
+    /// Why not. Set only when unsupported.
+    pub refusal: Option<ServerRestartRefusal>,
     /// Set only when unsupported: what to do instead.
+    #[graphql(deprecation = "Use refusal.")]
     pub reason: Option<String>,
     /// The packaging that decided this answer. The security wizard reads it
     /// here rather than from `systemInfo`, whose resolver probes storage —

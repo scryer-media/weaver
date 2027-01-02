@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
 import { leaveLayers } from "@/lib/android-back";
 import { androidApp } from "@/lib/android-bridge";
+import type { RestartRefusal } from "@/lib/restart-refusal";
 import { formatSetupCode } from "@/lib/setup-code";
 import { claimSetupCode } from "@/lib/setup-fragment";
 import { offerSetupSignIn } from "@/lib/setup-sign-in";
@@ -43,7 +44,7 @@ interface SetupResponse {
   restartRequiredForBind?: boolean;
   bindIgnoredBecauseEnvPinned?: boolean;
   restartSupported?: boolean;
-  restartUnsupportedReason?: string | null;
+  restartRefusal?: RestartRefusal | null;
   error?: string;
 }
 
@@ -207,7 +208,7 @@ async function requestRestart(): Promise<string | null> {
 
 type SetupOutcome =
   | { kind: "failed"; error: string }
-  | { kind: "restart"; supported: boolean; unsupportedReason: string | null }
+  | { kind: "restart"; supported: boolean; refusal: RestartRefusal | null }
   | { kind: "reloading" };
 
 /** Sends the finished form, and reloads the page once setup is done and no restart is needed. */
@@ -237,7 +238,7 @@ async function requestSetup(
       return {
         kind: "restart",
         supported: Boolean(payload.restartSupported),
-        unsupportedReason: payload.restartUnsupportedReason ?? null,
+        refusal: payload.restartRefusal ?? null,
       };
     }
     window.location.reload();
@@ -267,7 +268,7 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const [submitting, setSubmitting] = useState(false);
   const [restart, setRestart] = useState<{
     supported: boolean;
-    unsupportedReason: string | null;
+    refusal: RestartRefusal | null;
   } | null>(null);
 
   // The bind question is only a question where this deployment leaves the
@@ -326,7 +327,7 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     if (outcome.kind === "restart") {
       setRestart({
         supported: outcome.supported,
-        unsupportedReason: outcome.unsupportedReason,
+        refusal: outcome.refusal,
       });
     }
   };
