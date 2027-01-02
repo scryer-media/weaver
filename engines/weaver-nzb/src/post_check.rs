@@ -3,7 +3,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use crate::error::{NzbError, NzbWriteRefusal};
+use crate::error::{NzbError, NzbField, NzbWriteRefusal};
 use crate::parser::{ParseDiagnostics, parse_nzb_with_diagnostics};
 use crate::types::{Nzb, NzbFile, NzbMeta};
 use crate::writer::{SEGMENT_BYTES_LIMIT, write_nzb};
@@ -274,7 +274,7 @@ fn hex(bytes: &[u8]) -> String {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParseProblem {
-    Refused(String),
+    Refused(NzbError),
     // Segments the parser dropped as malformed.
     DroppedSegments(u32),
     // Files the parser dropped because no segment survived.
@@ -287,8 +287,8 @@ pub enum ParseProblem {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RoundTripBreak {
-    Unwritable(String),
-    Reparse(String),
+    Unwritable(NzbError),
+    Reparse(NzbError),
     ValuesDiffer,
     BytesDiffer,
 }
@@ -395,7 +395,7 @@ fn parse_whole(bytes: &[u8], faults: &mut Vec<NzbCheckFault>) -> Option<(Nzb, Pa
         Err(error) => {
             faults.push(NzbCheckFault::Parse {
                 file: None,
-                problem: ParseProblem::Refused(error.to_string()),
+                problem: ParseProblem::Refused(error),
             });
             return None;
         }
@@ -691,15 +691,15 @@ fn round_trip(nzb: &Nzb) -> Option<RoundTripBreak> {
             ..
         })
         | Err(NzbError::Unwritable {
-            field: "poster" | "groups",
+            field: NzbField::Poster | NzbField::Groups,
             refusal: NzbWriteRefusal::Empty,
             ..
         }) => return None,
-        Err(error) => return Some(RoundTripBreak::Unwritable(error.to_string())),
+        Err(error) => return Some(RoundTripBreak::Unwritable(error)),
     };
     let again = match parse_nzb_with_diagnostics(&first) {
         Ok((again, _)) => again,
-        Err(error) => return Some(RoundTripBreak::Reparse(error.to_string())),
+        Err(error) => return Some(RoundTripBreak::Reparse(error)),
     };
     if again != *nzb {
         return Some(RoundTripBreak::ValuesDiffer);
@@ -707,7 +707,7 @@ fn round_trip(nzb: &Nzb) -> Option<RoundTripBreak> {
     match write_nzb(&again) {
         Ok(second) if second == first => None,
         Ok(_) => Some(RoundTripBreak::BytesDiffer),
-        Err(error) => Some(RoundTripBreak::Unwritable(error.to_string())),
+        Err(error) => Some(RoundTripBreak::Unwritable(error)),
     }
 }
 

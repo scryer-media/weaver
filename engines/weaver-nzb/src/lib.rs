@@ -20,7 +20,7 @@ pub use deobfuscate::{
     contains_protected_media_structure, extract_filename, is_archive_part_name, is_obfuscated,
     is_protected_media_structure,
 };
-pub use error::{NzbError, NzbWriteRefusal};
+pub use error::{LimitFault, LimitSetting, NzbError, NzbField, NzbWriteRefusal, XmlFault};
 pub use parser::{
     FileParseDiagnostics, NzbNames, ParseDiagnostics, parse_nzb, parse_nzb_names_reader,
     parse_nzb_reader, parse_nzb_reader_files, parse_nzb_with_diagnostics,
