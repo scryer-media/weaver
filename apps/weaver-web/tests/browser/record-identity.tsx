@@ -232,7 +232,7 @@ const client = new Client({
                                               downloadBps: null,
                                               uploadBps: null,
                                               health: "UP",
-                                              reason: null,
+                                              reasons: [],
                                             },
                                           ],
                                           proxyProfiles: [],

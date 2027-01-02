@@ -285,7 +285,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
 ];
 const proxies: ProxyProfile[] = [
@@ -346,7 +346,7 @@ const leg = (
   open,
   opening: 0,
   state: "UP",
-  reason: null,
+  reasons: [],
   pinnedAddress: null,
   sourceAddress: "192.0.2.21:45123",
   bytesPerSecond,

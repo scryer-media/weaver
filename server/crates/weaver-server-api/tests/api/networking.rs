@@ -975,7 +975,7 @@ async fn a_leg_through_a_disabled_proxy_reads_down_with_why() {
     assert_no_errors(&h.execute(&format!("mutation{{saveNetworkRoute(kind:TORRENT_DEFAULT,id:0,input:{{legs:[{{egressId:0,weight:100,path:{{ladder:{{rungs:[{{proxy:{proxy}}}],directFallback:false}}}}}}]}}){{consumer}}}}")).await);
     let leg = || async {
         let response = h
-            .execute("{ networkFlow { legs { consumer position state reason } } }")
+            .execute("{ networkFlow { legs { consumer position state reason reasons { code proxyId } } } }")
             .await;
         assert_no_errors(&response);
         let legs = response_data(&response)["networkFlow"]["legs"].clone();
@@ -986,7 +986,11 @@ async fn a_leg_through_a_disabled_proxy_reads_down_with_why() {
             .find(|leg| leg["consumer"] == "torrent:default" && leg["position"] == 0)
             .unwrap_or_else(|| panic!("no default torrent leg in {legs}"))
             .clone();
-        (leg["state"].clone(), leg["reason"].clone())
+        (
+            leg["state"].clone(),
+            leg["reason"].clone(),
+            leg["reasons"].clone(),
+        )
     };
     assert_eq!(leg().await.0, "IDLE");
 
@@ -995,7 +999,8 @@ async fn a_leg_through_a_disabled_proxy_reads_down_with_why() {
         leg().await,
         (
             serde_json::json!("DOWN"),
-            serde_json::json!(format!("proxy {proxy} is disabled"))
+            serde_json::json!(format!("proxy {proxy} is disabled")),
+            serde_json::json!([{ "code": "PROXY_DISABLED", "proxyId": proxy }])
         )
     );
 
@@ -1198,7 +1203,7 @@ async fn quota_harness() -> TestHarness {
     h
 }
 
-const EGRESS_QUOTA_SHAPE: &str = "id health reason downloadBps uploadBps quota{downloadBytes uploadSoftBytes uploadTrickleBps uploadHardBytes period resetTimeMinutesLocal weeklyResetWeekday monthlyResetDay} quotaUsage{down{usedBytes remainingBytes state} up{usedBytes remainingBytes state} state}";
+const EGRESS_QUOTA_SHAPE: &str = "id health reason reasons{code message} downloadBps uploadBps quota{downloadBytes uploadSoftBytes uploadTrickleBps uploadHardBytes period resetTimeMinutesLocal weeklyResetWeekday monthlyResetDay} quotaUsage{down{usedBytes remainingBytes state} up{usedBytes remainingBytes state} state}";
 
 #[tokio::test]
 async fn egress_rates_and_quota_round_trip_and_an_update_keeps_the_quota() {
@@ -1372,6 +1377,10 @@ async fn egress_quota_usage_reports_recorded_bytes_and_a_used_up_quota_takes_the
         .clone();
     assert_eq!(egress["health"], "DOWN");
     assert_eq!(egress["reason"], "Quota reached");
+    assert_eq!(
+        egress["reasons"],
+        serde_json::json!([{ "code": "QUOTA_REACHED", "message": "Quota reached" }])
+    );
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 

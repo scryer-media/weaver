@@ -4,53 +4,9 @@
 use graphql_turbo::{ComplexObject, Enum, SimpleObject};
 use weaver_i2p_router::{
     budget::Class,
-    driver::{Diagnostics, IssueReason, Reason, State},
+    driver::{Diagnostics, IssueReason, State},
 };
-
-#[derive(Clone, Copy, Eq, PartialEq, Enum)]
-#[graphql(name = "I2pState")]
-enum I2pState {
-    Off,
-    Idle,
-    Bootstrapping,
-    Connecting,
-    Building,
-    Ready,
-    Degraded,
-    RouteDown,
-    Blocked,
-    Stopping,
-}
-
-#[derive(Clone, Copy, Eq, PartialEq, Enum)]
-#[graphql(name = "I2pBlockedReason")]
-enum I2pBlockedReason {
-    NeedsSources,
-    NeedsDns,
-    InvalidSources,
-    BootstrapFailed,
-    UnreadableIdentity,
-    NoTransport,
-    Storage,
-    RandomUnavailable,
-    LocalRecord,
-}
-
-impl From<Reason> for I2pBlockedReason {
-    fn from(reason: Reason) -> Self {
-        match reason {
-            Reason::NeedsSources => Self::NeedsSources,
-            Reason::NeedsDns => Self::NeedsDns,
-            Reason::InvalidSources => Self::InvalidSources,
-            Reason::BootstrapFailed => Self::BootstrapFailed,
-            Reason::UnreadableIdentity => Self::UnreadableIdentity,
-            Reason::NoTransport => Self::NoTransport,
-            Reason::Storage => Self::Storage,
-            Reason::RandomUnavailable => Self::RandomUnavailable,
-            Reason::LocalRecord => Self::LocalRecord,
-        }
-    }
-}
+use weaver_server_api_types::network_reason::{I2pBlockedReason, I2pState};
 
 #[derive(SimpleObject)]
 #[graphql(name = "I2pRouterStatus")]
@@ -141,25 +97,13 @@ impl I2pRouterStatus {
         show_counts: bool,
         show_issues: bool,
     ) -> Self {
-        let state_name = match state {
-            State::Off => I2pState::Off,
-            State::Idle => I2pState::Idle,
-            State::Bootstrapping => I2pState::Bootstrapping,
-            State::Connecting => I2pState::Connecting,
-            State::Building => I2pState::Building,
-            State::Ready => I2pState::Ready,
-            State::Degraded => I2pState::Degraded,
-            State::RouteDown => I2pState::RouteDown,
-            State::Blocked(_) => I2pState::Blocked,
-            State::Stopping => I2pState::Stopping,
-        };
         let reason = if let State::Blocked(reason) = state {
             Some(reason.into())
         } else {
             None
         };
         Self {
-            state: state_name,
+            state: state.into(),
             reason,
             supported: weaver_server_core::proxies::BUILT_IN_I2P_SUPPORTED,
             change_pending,

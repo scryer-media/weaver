@@ -35,6 +35,7 @@ import {
   type LegLookup,
   type LookupDestination,
 } from "@/lib/dns";
+import { reasonText } from "@/lib/network-reason";
 import type { ProxyProfile } from "@/lib/proxies";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
@@ -1328,7 +1329,8 @@ export const NetworkFlow = memo(function NetworkFlow({
     let offset = 58;
     const rows: Row[] = [];
     for (const leg of order.legs) {
-      const note = leg.reason ? wrap(leg.reason, LEGS.width - 28, 9.5, 2) : [];
+      const reason = reasonText(t, leg.reasons);
+      const note = reason ? wrap(reason, LEGS.width - 28, 9.5, 2) : [];
       // The host's lookup, or one refused for want of a proxy, stands at the bottom of the leg's own card.
       // Its public address rows stand under its own lines, above its note.
       const publicHeight =
@@ -2458,6 +2460,7 @@ export const NetworkFlow = memo(function NetworkFlow({
             const flowing =
               traffic && leg.open > 0 && (leg.bytesPerSecond ?? 0) > 0;
             const color = stateColor(leg.state);
+            const reason = reasonText(t, leg.reasons);
             const tip = [
               t("next.networking.flow.connections", {
                 open: leg.open,
@@ -2466,7 +2469,7 @@ export const NetworkFlow = memo(function NetworkFlow({
               formatRate(leg.bytesPerSecond),
               sourceText(leg, "next.networking.flow.noSource"),
               ...(publicText(leg) ? [publicText(leg)] : []),
-              ...(leg.reason ? [leg.reason] : []),
+              ...(reason ? [reason] : []),
             ].join(" · ");
             // Every way the leg can take is drawn: a line stops at its slot in a box and resumes past it, and
             // the way with no tunnel crosses the lane, broken where it says so. The one carrying the leg is the ribbon.
@@ -2736,13 +2739,14 @@ export const NetworkFlow = memo(function NetworkFlow({
             );
             const x = EGRESS.x + 14;
             const room = EGRESS.width - 28;
+            const reason = reasonText(t, egress.reasons);
             return (
               <g
                 key={egress.id}
                 opacity={egressLit(egress.id) ? undefined : FADE}
                 {...point({ kind: "egress", id: egress.id })}
               >
-                <title>{egress.reason ?? egress.name}</title>
+                <title>{reason ?? egress.name}</title>
                 {card(
                   { kind: "egress", id: egress.id },
                   EGRESS_PAGE,
@@ -2805,11 +2809,11 @@ export const NetworkFlow = memo(function NetworkFlow({
                         {fit(address, room, 10)}
                       </text>
                     ))}
-                    {down && egress.reason ? (
+                    {down && reason ? (
                       <Note
                         x={x}
                         y={y + shift + 85}
-                        lines={wrap(egress.reason, room, 9.5, 2)}
+                        lines={wrap(reason, room, 9.5, 2)}
                       />
                     ) : (
                       <text
@@ -2913,7 +2917,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                             `${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`,
                           ]
                         : []),
-                      ...(leg.reason ? [leg.reason] : []),
+                      ...[reasonText(t, leg.reasons) ?? []].flat(),
                     ].join(" · ")}
                   </title>
                   {card(

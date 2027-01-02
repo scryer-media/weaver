@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::network_reason::{NetworkReason, NetworkReasonCode, NetworkReasonFault};
 use crate::networking::{
     EgressBindingKind, EgressHealthWord, EgressInterfaceGql, LegState, NetworkConsumerFlow,
     NetworkConsumerKind, NetworkFailingHop, NetworkFlow, NetworkLegFlow, NetworkPoolFlow,
@@ -15,16 +16,22 @@ pub fn egress_gql(
     network: &core::NetworkRuntime,
 ) -> EgressInterfaceGql {
     let usage = network.egress_quota_usage(e.id);
-    let (health, reason) = match interfaces.health(&e, None) {
-        core::EgressHealth::Down(reason) => (EgressHealthWord::Down, Some(reason.to_string())),
+    let (health, reasons) = match interfaces.health(&e, None) {
+        core::EgressHealth::Down(reason) => (EgressHealthWord::Down, NetworkReason::of(&reason)),
         _ if usage.as_ref().is_some_and(|usage| usage.blocked) => (
             EgressHealthWord::Down,
-            Some(core::LegDown::QuotaReached.to_string()),
+            NetworkReason::of(&core::LegDown::QuotaReached),
         ),
-        core::EgressHealth::Up => (EgressHealthWord::Up, None),
+        core::EgressHealth::Up => (EgressHealthWord::Up, Vec::new()),
         core::EgressHealth::Unknown => (
             EgressHealthWord::Unknown,
-            interfaces.error.as_ref().map(ToString::to_string),
+            interfaces
+                .error
+                .iter()
+                .map(|error| {
+                    NetworkReason::new(NetworkReasonCode::InterfacesUnreadable, error.to_string())
+                })
+                .collect(),
         ),
     };
     let quota_usage = network.egress_usage(e.id).map(Into::into);
@@ -70,7 +77,7 @@ pub fn egress_gql(
         quota: e.quota.into(),
         quota_usage,
         health,
-        reason,
+        reasons,
     }
 }
 
@@ -87,7 +94,19 @@ fn settle_unused(leg: &mut NetworkLegFlow, sessions_opening: u64) {
         .flatten();
     match failing {
         Some(hop) => {
-            leg.reason = Some(format!("proxy {}: {}", hop.proxy_id, hop.reason));
+            leg.reasons = vec![NetworkReason {
+                proxy_id: Some(hop.proxy_id),
+                fault: Some(NetworkReasonFault {
+                    proxy_id: None,
+                    code: hop.code,
+                    params: hop.params.clone(),
+                    message: hop.reason.clone(),
+                }),
+                ..NetworkReason::new(
+                    NetworkReasonCode::EveryRungFailing,
+                    format!("proxy {}: {}", hop.proxy_id, hop.reason),
+                )
+            }];
             leg.state = LegState::Down;
         }
         None if sessions_opening > 0 => leg.state = LegState::Opening,
@@ -104,7 +123,7 @@ pub fn router_health(
     state: weaver_i2p_router::driver::State,
     outbound_only: bool,
 ) {
-    use weaver_i2p_router::driver::{Reason, State};
+    use weaver_i2p_router::driver::State;
     let built_in = match leg.selected_proxy_id {
         Some(id) => proxies.contains(&id),
         None => {
@@ -120,45 +139,18 @@ pub fn router_health(
     if !built_in {
         return;
     }
-    let (status, note) = match state {
-        State::Off => (LegState::Blocked, "off"),
-        State::Idle => (LegState::Idle, "idle"),
-        State::Bootstrapping => (LegState::Opening, "bootstrapping"),
-        State::Connecting => (LegState::Opening, "connecting"),
-        State::Building => (LegState::Opening, "building tunnels"),
-        State::Ready => (LegState::Up, "ready"),
-        State::Degraded => (LegState::Up, "degraded"),
-        State::RouteDown => (LegState::Down, "route down"),
-        State::Stopping => (LegState::Blocked, "stopping"),
-        State::Blocked(reason) => (
-            LegState::Blocked,
-            match reason {
-                Reason::NeedsSources => "needs a bootstrap source",
-                Reason::NeedsDns => "needs a DNS profile for its bootstrap sources",
-                Reason::InvalidSources => "invalid bootstrap sources",
-                Reason::BootstrapFailed => "bootstrap failed",
-                Reason::UnreadableIdentity => "unreadable identity",
-                Reason::RandomUnavailable => "random source unavailable",
-                Reason::NoTransport => "no usable transport",
-                Reason::Storage => "storage unavailable",
-                Reason::LocalRecord => "own record cannot be built",
-            },
-        ),
+    let status = match state {
+        State::Idle => LegState::Idle,
+        State::Bootstrapping | State::Connecting | State::Building => LegState::Opening,
+        State::Ready | State::Degraded => LegState::Up,
+        State::RouteDown => LegState::Down,
+        State::Off | State::Stopping | State::Blocked(_) => LegState::Blocked,
     };
     if !matches!(leg.state, LegState::Down | LegState::Blocked) && status != LegState::Up {
         leg.state = status;
     }
-    let reachability = if outbound_only {
-        " (outbound only)"
-    } else {
-        ""
-    };
-    let mut report = format!("I2P router {note}{reachability}");
-    if let Some(existing) = leg.reason.take() {
-        report.push_str(" · ");
-        report.push_str(&existing);
-    }
-    leg.reason = Some(report);
+    leg.reasons
+        .insert(0, NetworkReason::router(state, outbound_only));
 }
 
 // One pool on one egress as its plan and members report it. Members keep
@@ -226,12 +218,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             .collect();
         let unusable: Vec<_> = paths
             .iter()
-            .map(|path| {
-                runtime
-                    .network
-                    .path_unusable(path)
-                    .map(|down| down.to_string())
-            })
+            .map(|path| runtime.network.path_unusable(path))
             .collect();
         let definitions = route.legs.read().expect("route legs");
         for allocation in route.weighted.allocations() {
@@ -255,17 +242,24 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 .cloned()
                 .flatten()
                 .filter(|_| paths.get(allocation.position) == Some(&leg.definition.path));
-            let (state, reason) = match allocation.health {
-                core::LegHealthState::Up if unusable.is_some() => (LegState::Down, unusable),
+            let (state, down) = match allocation.health {
+                core::LegHealthState::Up if unusable.is_some() => {
+                    (LegState::Down, unusable.as_ref().map(NetworkReason::of))
+                }
                 core::LegHealthState::Up if ladder_cooling => (
                     LegState::Down,
-                    Some("every rung is cooling down".to_owned()),
+                    Some(vec![NetworkReason::new(
+                        NetworkReasonCode::RungsCooling,
+                        "every rung is cooling down".to_owned(),
+                    )]),
                 ),
                 core::LegHealthState::Up => (LegState::Up, None),
                 core::LegHealthState::Probing => (LegState::Probing, None),
-                core::LegHealthState::Down(reason) => (LegState::Down, Some(reason.to_string())),
+                core::LegHealthState::Down(reason) => {
+                    (LegState::Down, Some(NetworkReason::of(&reason)))
+                }
                 core::LegHealthState::Blocked(reason) => {
-                    (LegState::Blocked, Some(reason.to_string()))
+                    (LegState::Blocked, Some(NetworkReason::of(&reason)))
                 }
             };
             legs.push(NetworkLegFlow {
@@ -278,7 +272,12 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
                 open: allocation.open,
                 opening: allocation.opening,
                 state,
-                reason: reason.or_else(|| leg.warning.as_ref().map(ToString::to_string)),
+                reasons: down.unwrap_or_else(|| {
+                    leg.warning
+                        .as_ref()
+                        .map(NetworkReason::warned)
+                        .unwrap_or_default()
+                }),
                 path: RouteLegGql::from(leg.definition.clone()).path,
                 pinned_address: leg
                     .address_plan
@@ -318,14 +317,17 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
         let unusable = runtime
             .network
             .path_unusable(&leg.definition.path)
-            .map(|down| down.to_string());
-        let (state, reason) = match leg.health {
+            .as_ref()
+            .map(NetworkReason::of);
+        let (state, reasons) = match leg.health {
             core::LegHealthState::Up | core::LegHealthState::Probing if unusable.is_some() => {
-                (LegState::Down, unusable)
+                (LegState::Down, unusable.unwrap_or_default())
             }
-            core::LegHealthState::Up | core::LegHealthState::Probing => (LegState::Up, None),
-            core::LegHealthState::Down(reason) => (LegState::Down, Some(reason.to_string())),
-            core::LegHealthState::Blocked(reason) => (LegState::Blocked, Some(reason.to_string())),
+            core::LegHealthState::Up | core::LegHealthState::Probing => (LegState::Up, Vec::new()),
+            core::LegHealthState::Down(reason) => (LegState::Down, NetworkReason::of(&reason)),
+            core::LegHealthState::Blocked(reason) => {
+                (LegState::Blocked, NetworkReason::of(&reason))
+            }
         };
         legs.push(NetworkLegFlow {
             consumer: leg.consumer.key(),
@@ -337,7 +339,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             open: 0,
             opening: 0,
             state,
-            reason,
+            reasons,
             path: RouteLegGql::from(leg.definition).path,
             pinned_address: None,
             source_address: None,

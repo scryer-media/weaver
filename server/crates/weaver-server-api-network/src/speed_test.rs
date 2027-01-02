@@ -15,6 +15,7 @@ use weaver_server_api_core::auth::{AdminGuard, graphql_error, require_fresh_admi
 use weaver_server_api_core::observability::{refusal_error, spawn_blocking_with};
 use weaver_server_api_core::refusal_code::RefusalCode;
 use weaver_server_api_core::secret_text::{SecretTextReason, linked_address};
+use weaver_server_api_types::network_reason::NetworkReason;
 use weaver_server_api_types::networking::{
     LegPathGql, NetworkConsumerKind, RouteFailover, RouteInput, RouteLegGql,
 };
@@ -343,14 +344,25 @@ pub struct NamedId {
 }
 
 #[derive(Clone, Debug, SimpleObject)]
+#[graphql(complex)]
 pub struct TestedLeg {
     pub position: u32,
     pub egress_id: u32,
     pub weight: u32,
     pub down: bool,
-    pub down_reason: Option<String>,
+    /// Why the leg was down, when the run saw a reason.
+    pub down_reasons: Vec<NetworkReason>,
     pub path: LegPathGql,
     pub target: u32,
+}
+
+#[ComplexObject]
+impl TestedLeg {
+    /// The leg's reasons as one English text.
+    #[graphql(deprecation = "Use downReasons.")]
+    async fn down_reason(&self) -> Option<String> {
+        NetworkReason::text(&self.down_reasons)
+    }
 }
 
 #[derive(Clone, Debug, SimpleObject)]
@@ -865,7 +877,11 @@ impl From<core::SpeedTestRun> for SpeedTestRun {
                         egress_id: leg.egress_id,
                         weight: u32::from(leg.weight),
                         down: leg.down,
-                        down_reason: leg.down_reason.map(|reason| reason.to_string()),
+                        down_reasons: leg
+                            .down_reason
+                            .as_ref()
+                            .map(NetworkReason::of)
+                            .unwrap_or_default(),
                         path: RouteLegGql::from(core_proxies::RouteLeg {
                             egress_id: leg.egress_id,
                             weight: leg.weight,

@@ -215,7 +215,7 @@ export function plannedFlow(
           open: 0,
           opening: 0,
           state: "IDLE" as const,
-          reason: null,
+          reasons: [],
           pinnedAddress: null,
         };
         return closedPath(sampled.path)

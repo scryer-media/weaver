@@ -188,7 +188,7 @@ const egresses = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
 ];
 const networking = {

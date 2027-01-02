@@ -20,7 +20,7 @@ const egress = (id: number, name: string, address: string) => ({
   downloadBps: null,
   uploadBps: null,
   health: "UP" as const,
-  reason: null,
+  reasons: [],
 });
 const egresses = [
   egress(0, "System", "192.0.2.21"),
@@ -91,7 +91,7 @@ const flowLegs = consumers.flatMap(({ key, kind, route }) =>
     open: 8,
     opening: 0,
     state: "UP",
-    reason: null,
+    reasons: [],
     pinnedAddress: null,
     sourceAddress: "192.0.2.21:45123",
     publicAddress: null,

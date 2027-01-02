@@ -257,7 +257,7 @@ test("a ladder that repeats a proxy, or a leg on a disabled egress, cannot be sa
       downloadBps: null,
       uploadBps: null,
       health: "UP",
-      reason: null,
+      reasons: [],
     },
   ];
   const direct = {

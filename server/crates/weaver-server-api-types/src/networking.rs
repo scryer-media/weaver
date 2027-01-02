@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::network_reason::NetworkReason;
 use crate::proxies::ProxyKind;
 use graphql_turbo::{ComplexObject, Enum, InputObject, OneofObject, Result, SimpleObject};
 use weaver_server_api_core::observability::refusal_error;
@@ -288,7 +289,7 @@ pub enum EgressBindingKind {
 }
 
 #[derive(Clone, Debug, PartialEq, SimpleObject)]
-#[graphql(name = "EgressInterface")]
+#[graphql(name = "EgressInterface", complex)]
 pub struct EgressInterfaceGql {
     pub id: u32,
     pub name: String,
@@ -303,7 +304,17 @@ pub struct EgressInterfaceGql {
     /// Null while this Weaver is not tracking usage.
     pub quota_usage: Option<EgressQuotaUsageGql>,
     pub health: EgressHealthWord,
-    pub reason: Option<String>,
+    /// Why the egress is not up, when it is known.
+    pub reasons: Vec<NetworkReason>,
+}
+
+#[ComplexObject]
+impl EgressInterfaceGql {
+    /// The egress's reasons as one English text.
+    #[graphql(deprecation = "Use reasons.")]
+    async fn reason(&self) -> Option<String> {
+        NetworkReason::text(&self.reasons)
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Enum)]
@@ -535,7 +546,8 @@ pub struct NetworkLegFlow {
     pub open: u16,
     pub opening: u16,
     pub state: LegState,
-    pub reason: Option<String>,
+    /// Why the leg stands as it does, and what it warns of.
+    pub reasons: Vec<NetworkReason>,
     pub path: LegPathGql,
     pub pinned_address: Option<String>,
     pub source_address: Option<String>,
@@ -556,6 +568,12 @@ impl NetworkLegFlow {
     /// What the route's consumer is.
     async fn consumer_kind(&self) -> NetworkConsumerKind {
         NetworkConsumerKind::of(self.owner).0
+    }
+
+    /// The leg's reasons as one English text.
+    #[graphql(deprecation = "Use reasons.")]
+    async fn reason(&self) -> Option<String> {
+        NetworkReason::text(&self.reasons)
     }
 }
 

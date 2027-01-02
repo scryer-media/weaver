@@ -25,6 +25,7 @@ import {
   type SpeedTestRun,
   type SpeedTestNamedKind,
 } from "@/lib/networking";
+import { reasonText } from "@/lib/network-reason";
 import type { ProxyProfile } from "@/lib/proxies";
 import { Chart } from "../../components/Chart";
 import { CheckBox, SecondaryButton, Select } from "../../components/controls";
@@ -113,7 +114,7 @@ function namedAsTested(run: SpeedTestRun, data: NetworkingData) {
         downloadBps: null,
         uploadBps: null,
         health: "UNKNOWN",
-        reason: null,
+        reasons: [],
       });
     }
   }
@@ -549,7 +550,7 @@ function RunDetail({
               ? t("next.networking.speed.downSwitch")
               : bytesLabel(measured?.bytes ?? 0),
             leg.down
-              ? (leg.downReason ?? "—")
+              ? (reasonText(t, leg.downReasons) ?? "—")
               : rateLabel(measured?.averageBps ?? 0),
             leg.down ? "—" : rateLabel(measured?.peakBps ?? 0),
             leg.down ? "0" : String(measured?.connections ?? 0),

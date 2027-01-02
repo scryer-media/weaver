@@ -1303,7 +1303,7 @@ test("a leg's names are looked up where its route's profile says, through the pr
     open: 0,
     opening: 0,
     state: "ACTIVE",
-    reason: null,
+    reasons: [],
     pinnedAddress: null,
     path: {
       kind: "LADDER",
@@ -1436,7 +1436,7 @@ test("an I2P exit's names are resolved by its router, whatever the route's profi
     open: 0,
     opening: 0,
     state: "ACTIVE",
-    reason: null,
+    reasons: [],
     pinnedAddress: null,
     path: {
       kind: "LADDER",

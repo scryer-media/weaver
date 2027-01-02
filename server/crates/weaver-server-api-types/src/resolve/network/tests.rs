@@ -6,6 +6,17 @@ use std::time::{Duration, Instant};
 use weaver_nntp::candidate_plan::CandidatePlan;
 use weaver_server_core::proxies::PoolMemberStatus;
 
+use crate::network_reason::{NetworkReason, NetworkReasonCode};
+
+// What the deprecated text says of a leg.
+fn text(leg: &super::NetworkLegFlow) -> Option<String> {
+    NetworkReason::text(&leg.reasons)
+}
+
+fn codes(leg: &super::NetworkLegFlow) -> Vec<NetworkReasonCode> {
+    leg.reasons.iter().map(|reason| reason.code).collect()
+}
+
 fn status(id: u32) -> PoolMemberStatus {
     PoolMemberStatus {
         id,
@@ -74,7 +85,7 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         open: 0,
         opening: 0,
         state: LegState::Up,
-        reason: None,
+        reasons: Vec::new(),
         path: RouteLegGql::from(RouteLeg {
             egress_id: 0,
             weight: 100,
@@ -96,7 +107,7 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
 
     let mut idle = leg(vec![hop(0, 3)]);
     settle_unused(&mut idle, 0);
-    assert_eq!((idle.state, idle.reason), (LegState::Idle, None));
+    assert_eq!((idle.state, text(&idle)), (LegState::Idle, None));
 
     let mut mixed = leg(vec![]);
     let built_in = std::collections::HashSet::from([3]);
@@ -105,12 +116,12 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         weaver_i2p_router::driver::State::Blocked(weaver_i2p_router::driver::Reason::NeedsSources);
     super::router_health(&mut mixed, &built_in, &pools, blocked, false);
     assert_eq!(mixed.state, LegState::Up);
-    assert!(mixed.reason.is_none());
+    assert!(mixed.reasons.is_empty());
     mixed.selected_proxy_id = Some(3);
     super::router_health(&mut mixed, &built_in, &pools, blocked, false);
     assert_eq!(mixed.state, LegState::Blocked);
     assert_eq!(
-        mixed.reason.as_deref(),
+        text(&mixed).as_deref(),
         Some("I2P router needs a bootstrap source")
     );
     let mut ready = leg(vec![]);
@@ -123,7 +134,7 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
         true,
     );
     assert_eq!(
-        ready.reason.as_deref(),
+        text(&ready).as_deref(),
         Some("I2P router ready (outbound only)")
     );
 
@@ -131,25 +142,51 @@ fn an_unused_leg_whose_every_rung_fails_at_a_hop_is_down_not_idle() {
     settle_unused(&mut down, 0);
     assert_eq!(down.state, LegState::Down);
     assert_eq!(
-        down.reason.as_deref(),
+        text(&down).as_deref(),
         Some("proxy 3: no handshake from proxy 3")
+    );
+    assert_eq!(codes(&down), [NetworkReasonCode::EveryRungFailing]);
+    let told = &down.reasons[0];
+    assert_eq!(told.proxy_id, Some(3));
+    let fault = told.fault.as_ref().expect("the hop's fault");
+    assert_eq!(
+        (fault.code, fault.message.as_str()),
+        (
+            crate::proxies::ProxyFaultCodeGql::WireGuardNoHandshake,
+            "no handshake from proxy 3"
+        )
+    );
+
+    // The router's status reads first, and the leg's own reason after it.
+    down.selected_proxy_id = Some(3);
+    super::router_health(&mut down, &built_in, &pools, blocked, false);
+    assert_eq!(
+        text(&down).as_deref(),
+        Some("I2P router needs a bootstrap source · proxy 3: no handshake from proxy 3")
+    );
+    assert_eq!(
+        codes(&down),
+        [
+            NetworkReasonCode::I2pRouter,
+            NetworkReasonCode::EveryRungFailing
+        ]
     );
 
     // A leg carrying something is as its health says.
     let mut open = leg(vec![hop(0, 3), hop(1, 4)]);
     open.open = 1;
     settle_unused(&mut open, 0);
-    assert_eq!((open.state, open.reason), (LegState::Up, None));
+    assert_eq!((open.state, text(&open)), (LegState::Up, None));
 
     // A leg a session is being built on is opening while a rung of its path
     // may carry, and down for its first failing hop once none may.
     let mut opening = leg(vec![hop(0, 3)]);
     settle_unused(&mut opening, 1);
-    assert_eq!((opening.state, opening.reason), (LegState::Opening, None));
+    assert_eq!((opening.state, text(&opening)), (LegState::Opening, None));
     let mut failed = leg(vec![hop(0, 3), hop(1, 4)]);
     settle_unused(&mut failed, 1);
     assert_eq!(
-        (failed.state, failed.reason.as_deref()),
+        (failed.state, text(&failed).as_deref()),
         (LegState::Down, Some("proxy 3: no handshake from proxy 3"))
     );
 }

@@ -69,7 +69,7 @@ const egress = (id: number, name: string, rest: Partial<Egress>): Egress => ({
   downloadBps: null,
   uploadBps: null,
   health: "UP",
-  reason: null,
+  reasons: [],
   quota: caps({}),
   quotaUsage: {
     down: spent(0, null),
@@ -107,7 +107,7 @@ const egresses: Egress[] = [
       timezone: { name: "UTC", offsetSeconds: 0 },
     },
     health: "DOWN",
-    reason: "Quota reached",
+    reasons: [{ code: "QUOTA_REACHED", message: "Quota reached" }],
   }),
   egress(0, "System", { bindingKind: "SYSTEM", sourceAddress: null }),
 ];
