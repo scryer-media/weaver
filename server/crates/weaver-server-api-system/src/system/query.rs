@@ -15,9 +15,9 @@ use weaver_server_api_types::jobs::types::metrics_from_snapshot;
 use weaver_server_api_types::resolve::queue::global_queue_state;
 use weaver_server_api_types::system::types::{
     ApplicationUpgradeStatus, ConfiguredStorage, DecoderTierGql, DeploymentEnvironmentGql,
-    DiskCapacity, KernelComponentGql, KernelSelectionInfo, MetricsHistoryRangeGql,
-    OperatingSystemGql, ScriptOfferGql, ServerRestartCapability, StorageCapacityCaveat,
-    SystemComputeInfo, SystemInfo, SystemMemoryInfo, SystemStorageProfile,
+    DiskCapacity, KernelComponentGql, KernelSelectionInfo, MetricsHistoryRangeGql, ScriptOfferGql,
+    ServerRestartCapability, StorageCapacityCaveat, SystemComputeInfo, SystemInfo,
+    SystemMemoryInfo, SystemStorageProfile,
 };
 use weaver_server_api_types::system::types::{
     DirectoryBrowseResult, DiskUsage, DownloadBlock, Metrics, MetricsHistoryResult,
@@ -152,7 +152,7 @@ impl SystemQuery {
             version: env!("CARGO_PKG_VERSION").to_string(),
             uptime_seconds: runtime.started_at.elapsed().as_secs_f64(),
             deployment: deployment_environment_gql(environment.deployment),
-            operating_system: operating_system_gql(environment.operating_system),
+            operating_system: environment.operating_system.into(),
             architecture: environment.architecture.to_string(),
             database_engine: database.engine().into(),
             compute: SystemComputeInfo {
@@ -734,18 +734,6 @@ fn deployment_environment_gql(
         DeploymentEnvironment::Native => DeploymentEnvironmentGql::Native,
         DeploymentEnvironment::Docker => DeploymentEnvironmentGql::Docker,
         DeploymentEnvironment::Container => DeploymentEnvironmentGql::Container,
-    }
-}
-
-fn operating_system_gql(
-    value: weaver_server_core::runtime::environment::OperatingSystem,
-) -> OperatingSystemGql {
-    use weaver_server_core::runtime::environment::OperatingSystem;
-    match value {
-        OperatingSystem::Linux => OperatingSystemGql::Linux,
-        OperatingSystem::Macos => OperatingSystemGql::Macos,
-        OperatingSystem::Windows => OperatingSystemGql::Windows,
-        OperatingSystem::Unknown => OperatingSystemGql::Unknown,
     }
 }
 

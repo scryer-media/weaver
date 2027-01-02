@@ -3858,11 +3858,11 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
   }
 `;
 
-/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+/** The operating system the server runs on. */
 export const SERVER_PLATFORM_QUERY = gql`
   query ServerPlatform {
     platformNetworking {
-      platform
+      operatingSystem
     }
   }
 `;

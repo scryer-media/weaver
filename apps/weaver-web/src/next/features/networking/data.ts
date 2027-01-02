@@ -46,7 +46,7 @@ export type NetworkingData = {
     addresses: string[];
   }[];
   platformNetworking: {
-    platform: string;
+    operatingSystem: string;
     egressBindingKinds: Egress["bindingKind"][];
     sourceAddressHint: string | null;
     container: boolean;

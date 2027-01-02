@@ -241,7 +241,7 @@ const client = new Client({
                                           rssFeeds: [],
                                           discoverNetworkInterfaces: [],
                                           platformNetworking: {
-                                            platform: "fixture",
+                                            operatingSystem: "UNKNOWN",
                                             egressBindingKinds: ["SYSTEM"],
                                             sourceAddressHint: null,
                                             container: false,

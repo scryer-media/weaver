@@ -388,7 +388,7 @@ const networking = {
   proxyPools: [],
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM"],
     sourceAddressHint: null,
     container: false,

@@ -71,13 +71,16 @@ export interface MapRow extends PathPair {
 }
 
 export function usePathStyle(): PathStyle {
-  const [{ data }] = useQuery<{ platformNetworking: { platform: string } }>({
+  const [{ data }] = useQuery<{
+    platformNetworking: { operatingSystem: string };
+  }>({
     query: SERVER_PLATFORM_QUERY,
   });
   if (!data) {
     return null;
   }
-  return operatingSystemFrom(data.platformNetworking.platform) === "windows"
+  return operatingSystemFrom(data.platformNetworking.operatingSystem) ===
+    "windows"
     ? "WINDOWS"
     : "POSIX";
 }

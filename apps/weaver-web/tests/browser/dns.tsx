@@ -199,7 +199,7 @@ const networking = {
   servers: [],
   rssFeeds: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM"],
     sourceAddressHint: null,
     container: false,

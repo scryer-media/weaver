@@ -454,7 +454,7 @@ const data: NetworkingData = {
   proxyPools: pools,
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM", "INTERFACE", "SOURCE_ADDRESS"],
     sourceAddressHint: null,
     container: false,

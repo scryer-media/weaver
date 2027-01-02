@@ -166,7 +166,7 @@ export function ScriptConfigurationPanel() {
     requestPolicy: "cache-and-network",
   });
   const [{ data: server }] = useQuery<{
-    platformNetworking: { platform: string };
+    platformNetworking: { operatingSystem: string };
   }>({ query: SERVER_PLATFORM_QUERY });
   const [saveState, saveSettings] = useMutation(
     SET_POST_PROCESSING_SETTINGS_MUTATION,
@@ -328,7 +328,8 @@ export function ScriptConfigurationPanel() {
       ],
     },
     // Only Linux can sandbox a script.
-    ...(operatingSystemFrom(server?.platformNetworking.platform) === "linux"
+    ...(operatingSystemFrom(server?.platformNetworking.operatingSystem) ===
+    "linux"
       ? [
           {
             kind: "section",

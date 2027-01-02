@@ -14,6 +14,7 @@ use weaver_server_core::operations::{
     DirectoryBrowseListing as CoreDirectoryBrowseListing,
 };
 use weaver_server_core::persistence::sql_runtime::SqlEngine;
+use weaver_server_core::runtime::environment::OperatingSystem;
 use weaver_server_core::servers::latency_band::LatencyBand;
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -1379,6 +1380,17 @@ pub enum OperatingSystemGql {
     Unknown,
 }
 
+impl From<OperatingSystem> for OperatingSystemGql {
+    fn from(value: OperatingSystem) -> Self {
+        match value {
+            OperatingSystem::Linux => Self::Linux,
+            OperatingSystem::Macos => Self::Macos,
+            OperatingSystem::Windows => Self::Windows,
+            OperatingSystem::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum DatabaseEngineGql {
     Sqlite,
@@ -1952,5 +1964,23 @@ mod archive_demoted_tests {
             archive_demoted_message("notes.bin", "", GiveUpReason::HoldsBreached),
             "notes.bin: archive given up because its held bytes went over budget (holds_breached)"
         );
+    }
+}
+
+#[cfg(test)]
+mod operating_system_tests {
+    use super::OperatingSystemGql;
+    use weaver_server_core::runtime::environment::OperatingSystem;
+
+    #[test]
+    fn every_operating_system_has_its_own_value() {
+        for (system, value) in [
+            (OperatingSystem::Linux, OperatingSystemGql::Linux),
+            (OperatingSystem::Macos, OperatingSystemGql::Macos),
+            (OperatingSystem::Windows, OperatingSystemGql::Windows),
+            (OperatingSystem::Unknown, OperatingSystemGql::Unknown),
+        ] {
+            assert_eq!(OperatingSystemGql::from(system), value);
+        }
     }
 }

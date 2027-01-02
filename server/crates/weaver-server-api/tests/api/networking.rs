@@ -625,6 +625,29 @@ async fn pool_route_keeps_member_projection_and_prevents_pool_deletion() {
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 
+// The system as its enum, beside the deprecated name Rust gives it.
+#[tokio::test]
+async fn the_platform_is_an_operating_system_beside_its_deprecated_name() {
+    let h = harness().await;
+    let result = h
+        .execute("{ platformNetworking { platform operatingSystem } }")
+        .await;
+    assert_no_errors(&result);
+    let (platform, system) = if cfg!(target_os = "linux") {
+        ("linux", "LINUX")
+    } else if cfg!(target_os = "macos") {
+        ("macos", "MACOS")
+    } else if cfg!(windows) {
+        ("windows", "WINDOWS")
+    } else {
+        (std::env::consts::OS, "UNKNOWN")
+    };
+    assert_eq!(
+        response_data(&result)["platformNetworking"],
+        serde_json::json!({ "platform": platform, "operatingSystem": system })
+    );
+}
+
 #[tokio::test]
 async fn topology_queries_and_subscription_require_admin_scope() {
     use graphql_turbo::futures_util::StreamExt;
