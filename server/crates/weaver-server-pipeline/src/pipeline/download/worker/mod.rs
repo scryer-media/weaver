@@ -950,7 +950,7 @@ impl Pipeline {
                     suppressed_since_last,
                     "dispatch stall: job not eligible"
                 );
-                self.dump_job_debug_ring(job_id, "dispatch stall: job not eligible");
+                self.dump_job_debug_ring(job_id, StallReason::NotEligible);
             }
             // A window kept for a job that has left the pipeline is dropped,
             // so the map holds only jobs that can still stall.

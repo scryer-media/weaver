@@ -5,15 +5,40 @@ use std::io;
 use std::path::Path;
 
 // Unlike std::fs::rename, these APIs never replace an occupied destination.
+// Why an archive was not published, where no system call had failed. Carried
+// inside the `io::Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum PublishFault {
+    #[cfg(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    ))]
+    #[error("NUL in log path")]
+    NulInLog,
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[error("NUL in archive path")]
+    NulInArchive,
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
+    #[error("exclusive archive publication unavailable")]
+    Unsupported,
+}
+
 // Both paths are in the same directory; the source is a closed, synced gzip.
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 pub(super) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<()> {
     use std::ffi::CString;
     use std::os::unix::ffi::OsStrExt;
     let source = CString::new(source.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in log path"))?;
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, PublishFault::NulInLog))?;
     let destination = CString::new(destination.as_os_str().as_bytes())
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "NUL in archive path"))?;
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, PublishFault::NulInArchive))?;
     // Below the Android release that allows the call, an exclusively
     // created copy publishes instead; it never replaces either.
     #[cfg(target_os = "android")]
@@ -117,7 +142,7 @@ pub(super) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<
         if value.contains(&0) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "NUL in log path",
+                PublishFault::NulInLog,
             ));
         }
         value.push(0);
@@ -148,6 +173,6 @@ pub(super) fn rename_exclusive(source: &Path, destination: &Path) -> io::Result<
 pub(super) fn rename_exclusive(_source: &Path, _destination: &Path) -> io::Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "exclusive archive publication unavailable",
+        PublishFault::Unsupported,
     ))
 }

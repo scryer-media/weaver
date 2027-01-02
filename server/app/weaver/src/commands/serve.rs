@@ -116,8 +116,11 @@ pub(crate) async fn run(
             .as_deref(),
     );
     security.listen_for_other_devices();
-    if let Some(reason) = security.bind_fallback.as_deref() {
-        warn!(reason, "stored bind address could not be honored");
+    if let Some(reason) = &security.bind_fallback {
+        warn!(
+            reason = reason.to_string().as_str(),
+            "stored bind address could not be honored"
+        );
     }
     crate::bootstrap::bootstrap_login_if_needed(&db).await?;
     if security.authenticated_access_mode() {
@@ -552,10 +555,11 @@ pub(crate) async fn run(
                 %fallback_addr,
                 "configured bind address is not usable on this host; falling back to loopback"
             );
-            security.note_bind_fallback(format!(
-                "could not bind {desired_addr}: {error}; listening on {fallback_addr} instead — \
-                 fix or clear the address in Settings → Security"
-            ));
+            security.note_bind_fallback(weaver_server_core::security::BindFallback::Unusable {
+                desired: desired_addr,
+                error: std::sync::Arc::new(error),
+                fallback: fallback_addr,
+            });
             tokio::net::TcpListener::bind(fallback_addr)
                 .await
                 .map_err(|fallback_error| {

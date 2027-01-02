@@ -149,7 +149,7 @@ impl Pipeline {
     // Write the job's debug ring out beside a stall report, once per stall
     // episode. The job's downloaded wire bytes are its progress: a report at
     // the same count as the last replay belongs to the same episode.
-    pub(crate) fn dump_job_debug_ring(&self, job_id: JobId, reason: &'static str) {
+    pub(crate) fn dump_job_debug_ring(&self, job_id: JobId, reason: StallReason) {
         let progress = self
             .jobs
             .get(&job_id)

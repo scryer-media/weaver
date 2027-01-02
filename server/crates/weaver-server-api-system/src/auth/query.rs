@@ -258,7 +258,7 @@ pub(crate) async fn http_bind_address_status(
                 pending,
             ),
             restart_required,
-            bind_fallback: security.bind_fallback.clone(),
+            bind_fallback: security.bind_fallback.as_ref().map(ToString::to_string),
         },
     )
 }

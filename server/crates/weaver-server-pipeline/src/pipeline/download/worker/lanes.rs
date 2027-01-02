@@ -1158,10 +1158,7 @@ impl Pipeline {
             excluded_servers = ?lease.dial_exclude_servers,
             "owned blocking download lane could not be acquired"
         );
-        self.dump_job_debug_ring(
-            lease.job_id,
-            "owned blocking download lane could not be acquired",
-        );
+        self.dump_job_debug_ring(lease.job_id, StallReason::NoLane);
     }
 
     // Put an article a lane has given back, unrequested, into its queue. The
