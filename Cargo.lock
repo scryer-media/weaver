@@ -193,14 +193,14 @@ dependencies = [
 
 [[package]]
 name = "application-updater"
-version = "0.1.6"
-source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.6#24609eb1bb7fbea33c2e224cb088ca3dafce8608"
+version = "0.1.7"
+source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.7#4cbe92752cae82936f1755ec7b62afad239e6862"
 dependencies = [
  "artifact-trust",
  "blake3",
- "chrono",
  "flate2",
  "futures-util",
+ "jiff 1.2.0",
  "reqwest",
  "semver",
  "serde",
@@ -242,15 +242,15 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifact-trust"
-version = "0.1.4"
-source = "git+https://github.com/scryer-media/artifact-trust?tag=v0.1.4#174aa0501072a8a9c6371db4347468199a03f949"
+version = "0.1.5"
+source = "git+https://github.com/scryer-media/artifact-trust?tag=v0.1.5#edfba58753d2c4eadc23cf8d5850251e90fd44ca"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
- "chrono",
  "const-oid",
  "der",
  "futures-core",
+ "jiff 1.2.0",
  "reqwest",
  "rustls-pki-types",
  "rustls-webpki",
@@ -998,10 +998,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
- "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
