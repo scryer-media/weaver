@@ -306,7 +306,7 @@ impl TorrentService {
         Placing::Recording(Box::new(UnpackStep {
             job_id,
             stage: Stage::Placed {
-                placement: Placement { placed, work, end },
+                placement: Box::new(Placement { placed, work, end }),
                 complete,
             },
         }))
@@ -518,7 +518,7 @@ impl TorrentService {
                 placement,
                 complete,
             } => {
-                self.placing_recorded(job_id, recorded, placement, complete, to)
+                self.placing_recorded(job_id, recorded, *placement, complete, to)
                     .await
             }
             Stage::Unplaced { end, complete } => {
@@ -1164,7 +1164,7 @@ struct Left {
 pub(super) enum Stage {
     // The placing of its outputs, after their moves.
     Placed {
-        placement: Placement,
+        placement: Box<Placement>,
         complete: bool,
     },
     // A placing of none.
