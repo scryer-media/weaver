@@ -3,17 +3,18 @@
 
 use std::{path::PathBuf, sync::Arc};
 
-use axum::Json;
 use axum::body::Body;
 use axum::extract::{
-    ConnectInfo, Extension, FromRequestParts, Multipart, Path,
+    ConnectInfo, DefaultBodyLimit, Extension, FromRequestParts, Multipart, Path,
     multipart::{Field, MultipartError},
 };
 use axum::http::{HeaderMap, StatusCode, header, request::Parts};
 use axum::response::{IntoResponse, Response};
+use axum::{Json, Router};
 use serde::Deserialize;
 use std::net::SocketAddr;
 use tokio_util::io::ReaderStream;
+use tower_http::limit::RequestBodyLimitLayer;
 
 use weaver_server_api::{
     BackupService, BackupStatus, CategoryRemapInput, RestoreOptions, backup_error_status_code,
@@ -459,27 +460,17 @@ struct ParsedBackupUpload {
     category_remaps: Vec<CategoryRemapInput>,
 }
 
-fn multipart_error_response(error: MultipartError) -> (StatusCode, String) {
-    if error.status() == StatusCode::INTERNAL_SERVER_ERROR
-        && error_source_contains(&error, "length limit exceeded")
-    {
-        return (
-            StatusCode::PAYLOAD_TOO_LARGE,
-            "Request payload is too large".to_string(),
-        );
-    }
-    (error.status(), error.body_text())
+// Routes that take a backup upload of up to `limit` bytes. The extractor's own
+// limit is off: this one stands for it, and a body past it is then an error
+// the extractor names as too large.
+pub(super) fn upload_routes(routes: Router, limit: usize) -> Router {
+    routes
+        .route_layer(DefaultBodyLimit::disable())
+        .route_layer(RequestBodyLimitLayer::new(limit))
 }
 
-fn error_source_contains(error: &dyn std::error::Error, needle: &str) -> bool {
-    let mut source = error.source();
-    while let Some(error) = source {
-        if error.to_string().contains(needle) {
-            return true;
-        }
-        source = error.source();
-    }
-    false
+fn multipart_error_response(error: MultipartError) -> (StatusCode, String) {
+    (error.status(), error.body_text())
 }
 
 struct MultipartByteLimiter {
@@ -669,7 +660,6 @@ mod tests {
     use axum::http::{Request, header};
     use axum::routing::post;
     use tower::ServiceExt;
-    use tower_http::limit::RequestBodyLimitLayer;
 
     #[tokio::test]
     async fn temporary_backup_download_is_cleaned_after_completion_or_disconnect() {
@@ -840,9 +830,7 @@ mod tests {
             }
         }
 
-        let app = axum::Router::new()
-            .route("/backup", post(parses_multipart))
-            .route_layer(RequestBodyLimitLayer::new(8));
+        let app = upload_routes(Router::new().route("/backup", post(parses_multipart)), 8);
         let response = app
             .oneshot(multipart_request_from_parts(&[("file", b"abc")]))
             .await
@@ -861,15 +849,39 @@ mod tests {
         }
 
         let request_limit = 5_usize.saturating_add(BACKUP_MULTIPART_ENVELOPE_ALLOWANCE_BYTES);
-        let app = axum::Router::new()
-            .route("/backup", post(parses_multipart))
-            .route_layer(RequestBodyLimitLayer::new(request_limit));
+        let app = upload_routes(
+            Router::new().route("/backup", post(parses_multipart)),
+            request_limit,
+        );
         let response = app
             .oneshot(multipart_request_from_parts(&[
                 ("file", b"abcde"),
                 ("password", b"secret"),
                 ("data_dir", b"/tmp/weaver"),
             ]))
+            .await
+            .unwrap();
+
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn backup_upload_route_takes_a_file_larger_than_the_extractors_own_limit() {
+        const FILE_BYTES: usize = 3 * 1024 * 1024;
+        async fn parses_multipart(multipart: Multipart) -> StatusCode {
+            match parse_backup_upload(multipart, FILE_BYTES as u64).await {
+                Ok(_) => StatusCode::OK,
+                Err((status, _)) => status,
+            }
+        }
+
+        let file = vec![b'x'; FILE_BYTES];
+        let app = upload_routes(
+            Router::new().route("/backup", post(parses_multipart)),
+            FILE_BYTES + BACKUP_MULTIPART_ENVELOPE_ALLOWANCE_BYTES,
+        );
+        let response = app
+            .oneshot(multipart_request_from_parts(&[("file", file.as_slice())]))
             .await
             .unwrap();
 
