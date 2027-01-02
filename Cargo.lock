@@ -7657,6 +7657,8 @@ dependencies = [
  "weaver-server-api-types",
  "weaver-server-core",
  "weaver-server-db",
+ "weaver-server-torrent-store",
+ "weaver-server-torrents",
 ]
 
 [[package]]

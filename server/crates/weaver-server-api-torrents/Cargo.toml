@@ -30,3 +30,6 @@ graphql-turbo = { workspace = true, features = ["serde_json"] }
 
 [dev-dependencies]
 weaver-server-db = { path = "../weaver-server-db" }
+# The causes a test names in words.
+weaver-server-torrent-store = { path = "../weaver-server-torrent-store", features = ["test-support"] }
+weaver-server-torrents = { path = "../weaver-server-torrents", features = ["test-support"] }
