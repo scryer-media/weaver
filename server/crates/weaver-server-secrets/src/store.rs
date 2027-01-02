@@ -116,10 +116,21 @@ impl<N: AsRef<str>> FromIterator<(N, SecretId)> for NamedSecrets {
     }
 }
 
+// Why a secret cannot be stored.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SecretInvalid {
+    #[error("secret name must be 1 to 128 bytes without control characters")]
+    Name,
+    #[error("secret value is invalid")]
+    Value,
+    #[error("an encryption key is required to store a secret")]
+    NoKey,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum SecretError {
-    #[error("{0}")]
-    Invalid(&'static str),
+    #[error(transparent)]
+    Invalid(SecretInvalid),
     #[error("a secret with that name already exists")]
     NameTaken,
     #[error("the secret is used by {}", in_use_names(.0))]
@@ -149,16 +160,14 @@ pub fn secret_name_key(name: &str) -> String {
 fn valid_name(name: &str) -> Result<String, SecretError> {
     let name = name.trim();
     if name.is_empty() || name.len() > MAX_SECRET_NAME_BYTES || name.chars().any(char::is_control) {
-        return Err(SecretError::Invalid(
-            "secret name must be 1 to 128 bytes without control characters",
-        ));
+        return Err(SecretError::Invalid(SecretInvalid::Name));
     }
     Ok(name.to_string())
 }
 
 fn valid_value(value: &str) -> Result<(), SecretError> {
     if value.len() > MAX_SECRET_VALUE_BYTES || value.contains('\0') {
-        return Err(SecretError::Invalid("secret value is invalid"));
+        return Err(SecretError::Invalid(SecretInvalid::Value));
     }
     Ok(())
 }
@@ -244,9 +253,9 @@ trait PostProcessingSecretsLocalQueries {
 impl PostProcessingSecretsLocalQueries for SqlDatabase {
     fn seal_secret(&self, value: &str) -> Result<String, SecretError> {
         valid_value(value)?;
-        let key = self.encryption_key().ok_or(SecretError::Invalid(
-            "an encryption key is required to store a secret",
-        ))?;
+        let key = self
+            .encryption_key()
+            .ok_or(SecretError::Invalid(SecretInvalid::NoKey))?;
         seal_value(key, value).map_err(|error| SecretError::Storage(error.into()))
     }
 

@@ -17,6 +17,6 @@ pub use linked::{KnownSecrets, LinkFault, TextFault, is_secret, linked_value};
 pub use placeholder::{BraceRule, UnknownSecret};
 pub use reference::{SecretEdit, SecretId, SecretRef, SecretUse, SecretUseKind};
 pub use store::{
-    NamedSecrets, PostProcessingSecretsQueries, Secret, SecretError, SecretUsage, SecretValue,
-    SecretValues,
+    NamedSecrets, PostProcessingSecretsQueries, Secret, SecretError, SecretInvalid, SecretUsage,
+    SecretValue, SecretValues,
 };
