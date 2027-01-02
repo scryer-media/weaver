@@ -3163,7 +3163,7 @@ export const TEST_OIDC_PROVIDER_MUTATION = gql`
   mutation TestOidcProvider($input: OidcProviderInput!) {
     testOidcProvider(input: $input) {
       ok
-      code
+      reason
     }
   }
 `;
