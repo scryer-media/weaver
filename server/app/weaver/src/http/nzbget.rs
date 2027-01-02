@@ -3091,52 +3091,130 @@ fn parse_editqueue_params(params: Option<Value>) -> Result<EditQueueRequest, Rpc
     })
 }
 
-// Commands weaver recognizes but has no backing capability for. NZBGet's
-// editqueue reports per-call success as a bool; answering `false` (instead of
-// an "Invalid action" fault) tells clients the action failed without breaking
-// their RPC plumbing.
-fn is_unsupported_editqueue_command(command: &str) -> bool {
-    matches!(
-        command,
-        // Weaver has no per-file scheduling surface.
-        "filepause" | "fileresume" | "filedelete" | "filesetpriority" | "filemoveoffset"
-        | "filemovetop" | "filemovebottom" | "filepauseallpars" | "filepauseextrapars"
-        // Duplicate settings on a finished job have nothing left to steer.
-        | "historysetdupekey" | "historysetdupescore" | "historysetdupemode"
-    )
+// What an editqueue command asks for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EditCommand {
+    // Recognized, with nothing in Weaver to back it. NZBGet's editqueue
+    // reports per-call success as a bool; answering `false` (instead of an
+    // "Invalid action" fault) tells clients the action failed without
+    // breaking their RPC plumbing.
+    Unbacked,
+    Sort,
+    HoldRecovery,
+    Move(GroupMove),
+    MoveNextTo { after: bool },
+    HistoryDelete,
+    Each(JobEdit),
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum GroupMove {
+    Top,
+    Bottom,
+    Offset,
+}
+
+// A command applied to each id of the request in turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum JobEdit {
+    Pause,
+    Resume,
+    Delete,
+    ParkDelete,
+    DupeDelete,
+    FinalDelete,
+    SetName,
+    SetCategory,
+    SetPriority,
+    SetParameter,
+    SetDupeKey,
+    SetDupeScore,
+    SetDupeMode,
+    HistoryFinalDelete,
+    HistoryRedownload,
+    HistoryProcess,
+    HistoryMark(NzbgetMarkStatus),
+    HistorySetName,
+    HistorySetCategory,
+    HistorySetParameter,
+}
+
+impl EditCommand {
+    // A command by its lowercased name, or none for one NZBGet does not have.
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            // Weaver has no per-file scheduling surface.
+            "filepause" | "fileresume" | "filedelete" | "filesetpriority" | "filemoveoffset"
+            | "filemovetop" | "filemovebottom" | "filepauseallpars" | "filepauseextrapars"
+            // Duplicate settings on a finished job have nothing left to steer.
+            | "historysetdupekey" | "historysetdupescore" | "historysetdupemode" => Self::Unbacked,
+            "groupsort" => Self::Sort,
+            "grouppauseallpars" | "grouppauseextrapars" => Self::HoldRecovery,
+            "groupmovetop" => Self::Move(GroupMove::Top),
+            "groupmovebottom" => Self::Move(GroupMove::Bottom),
+            "groupmoveoffset" => Self::Move(GroupMove::Offset),
+            "groupmovebefore" => Self::MoveNextTo { after: false },
+            "groupmoveafter" => Self::MoveNextTo { after: true },
+            "historydelete" => Self::HistoryDelete,
+            "grouppause" => Self::Each(JobEdit::Pause),
+            "groupresume" => Self::Each(JobEdit::Resume),
+            "groupdelete" => Self::Each(JobEdit::Delete),
+            "groupparkdelete" => Self::Each(JobEdit::ParkDelete),
+            "groupdupedelete" => Self::Each(JobEdit::DupeDelete),
+            "groupfinaldelete" => Self::Each(JobEdit::FinalDelete),
+            "groupsetname" => Self::Each(JobEdit::SetName),
+            "groupsetcategory" | "groupapplycategory" => Self::Each(JobEdit::SetCategory),
+            "groupsetpriority" => Self::Each(JobEdit::SetPriority),
+            "groupsetparameter" => Self::Each(JobEdit::SetParameter),
+            "groupsetdupekey" => Self::Each(JobEdit::SetDupeKey),
+            "groupsetdupescore" => Self::Each(JobEdit::SetDupeScore),
+            "groupsetdupemode" => Self::Each(JobEdit::SetDupeMode),
+            "historyfinaldelete" => Self::Each(JobEdit::HistoryFinalDelete),
+            // Weaver cannot fetch only the articles that failed, so a retry
+            // fetches the job again.
+            "historyreturn" | "historyredownload" | "historyretryfailed" => {
+                Self::Each(JobEdit::HistoryRedownload)
+            }
+            "historyprocess" => Self::Each(JobEdit::HistoryProcess),
+            "historymarkgood" => Self::Each(JobEdit::HistoryMark(NzbgetMarkStatus::Good)),
+            "historymarkbad" => Self::Each(JobEdit::HistoryMark(NzbgetMarkStatus::Bad)),
+            "historymarksuccess" => Self::Each(JobEdit::HistoryMark(NzbgetMarkStatus::Success)),
+            "historysetname" => Self::Each(JobEdit::HistorySetName),
+            "historysetcategory" => Self::Each(JobEdit::HistorySetCategory),
+            "historysetparameter" => Self::Each(JobEdit::HistorySetParameter),
+            _ => return None,
+        })
+    }
 }
 
 async fn editqueue(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<Value, RpcError> {
     let request = parse_editqueue_params(params)?;
-    let command = request.command.to_ascii_lowercase();
-    if is_unsupported_editqueue_command(&command) {
-        return Ok(json!(false));
-    }
+    let word = request.command.to_ascii_lowercase();
+    let command = EditCommand::parse(&word);
     // GroupSort with no ids sorts the whole queue.
-    if command == "groupsort" {
-        return sort_groups(ctx, &request).await;
-    }
-    if request.ids.is_empty() {
+    if request.ids.is_empty() && command != Some(EditCommand::Sort) {
         return Ok(json!(false));
     }
 
     // Commands with whole-request semantics are answered before the per-id
     // loop below.
-    match command.as_str() {
+    let edit = match command {
+        None => return Err(RpcError::invalid_action(&word)),
+        Some(EditCommand::Unbacked) => return Ok(json!(false)),
+        Some(EditCommand::Sort) => return sort_groups(ctx, &request).await,
         // Weaver fetches recovery volumes on demand, so "don't download
         // unneeded pars" already holds for every job.
-        "grouppauseallpars" | "grouppauseextrapars" => return Ok(json!(true)),
-        "groupmovetop" | "groupmovebottom" | "groupmoveoffset" => {
-            return reorder_groups(ctx, &request, &command).await;
+        Some(EditCommand::HoldRecovery) => return Ok(json!(true)),
+        Some(EditCommand::Move(to)) => return reorder_groups(ctx, &request, &word, to).await,
+        Some(EditCommand::MoveNextTo { after }) => {
+            return move_groups_next_to(ctx, &request, after).await;
         }
-        "groupmovebefore" | "groupmoveafter" => {
-            return move_groups_next_to(ctx, &request, command == "groupmoveafter").await;
-        }
-        "groupsetname" | "historysetname" if request.param.trim().is_empty() => {
-            return Ok(json!(false));
-        }
-        "historydelete" => return archive_history(ctx, &request).await,
-        _ => {}
+        Some(EditCommand::HistoryDelete) => return archive_history(ctx, &request).await,
+        Some(EditCommand::Each(edit)) => edit,
+    };
+    if matches!(edit, JobEdit::SetName | JobEdit::HistorySetName) && request.param.trim().is_empty()
+    {
+        return Ok(json!(false));
     }
 
     // NZBGet applies an edit to every id it finds and answers true when it
@@ -3144,26 +3222,24 @@ async fn editqueue(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<V
     let mut applied = 0usize;
     let mut missing = Vec::new();
     for job_id in request.ids {
-        let result = match command.as_str() {
-            "grouppause" => ctx.handle.pause_job(job_id).await,
-            "groupresume" => ctx.handle.resume_job(job_id).await,
-            "groupdelete" => ctx.handle.cancel_job(job_id).await,
+        let result = match edit {
+            JobEdit::Pause => ctx.handle.pause_job(job_id).await,
+            JobEdit::Resume => ctx.handle.resume_job(job_id).await,
+            JobEdit::Delete => ctx.handle.cancel_job(job_id).await,
             // A parked job keeps what it downloaded.
-            "groupparkdelete" => ctx.handle.cancel_job_keeping_files(job_id).await,
-            "groupdupedelete" => delete_as_duplicate(ctx, job_id).await,
-            "groupsetname" => {
+            JobEdit::ParkDelete => ctx.handle.cancel_job_keeping_files(job_id).await,
+            JobEdit::DupeDelete => delete_as_duplicate(ctx, job_id).await,
+            JobEdit::SetName => {
                 let update = JobUpdate {
                     name: Some(request.param.trim().to_string()),
                     ..JobUpdate::default()
                 };
                 ctx.handle.update_job(job_id, update).await
             }
-            "groupfinaldelete" => group_final_delete(ctx, job_id).await,
-            "groupsetcategory" | "groupapplycategory" => {
-                set_job_category(ctx, job_id, &request.param).await
-            }
-            "groupsetpriority" => set_job_priority(ctx, job_id, &request.param).await,
-            "groupsetparameter" => {
+            JobEdit::FinalDelete => group_final_delete(ctx, job_id).await,
+            JobEdit::SetCategory => set_job_category(ctx, job_id, &request.param).await,
+            JobEdit::SetPriority => set_job_priority(ctx, job_id, &request.param).await,
+            JobEdit::SetParameter => {
                 let (name, value) = request.param.split_once('=').ok_or_else(|| {
                     RpcError::invalid_parameter("GroupSetParameter expects Name=Value")
                 })?;
@@ -3176,33 +3252,30 @@ async fn editqueue(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<V
                     set_job_parameter(ctx, job_id, name, value).await
                 }
             }
-            "groupsetdupekey" => {
+            JobEdit::SetDupeKey => {
                 set_job_parameter(ctx, job_id, "nzbget.dupe_key", &request.param).await
             }
-            "groupsetdupescore" => {
+            JobEdit::SetDupeScore => {
                 set_job_parameter(ctx, job_id, "nzbget.dupe_score", &request.param).await
             }
-            "groupsetdupemode" => {
+            JobEdit::SetDupeMode => {
                 set_job_parameter(ctx, job_id, "nzbget.dupe_mode", &request.param).await
             }
-            "historyfinaldelete" => ctx.handle.delete_history(job_id, false).await.map(|_| ()),
-            "historyreturn" | "historyredownload" => ctx.handle.redownload_job(job_id).await,
-            "historyprocess" => ctx.handle.reprocess_job(job_id).await,
-            "historymarkgood" => mark_history(ctx, job_id, NzbgetMarkStatus::Good).await,
-            "historymarkbad" => mark_history(ctx, job_id, NzbgetMarkStatus::Bad).await,
-            "historymarksuccess" => mark_history(ctx, job_id, NzbgetMarkStatus::Success).await,
-            // Weaver cannot fetch only the articles that failed, so a retry
-            // fetches the job again.
-            "historyretryfailed" => ctx.handle.redownload_job(job_id).await,
-            "historysetname" => {
+            JobEdit::HistoryFinalDelete => {
+                ctx.handle.delete_history(job_id, false).await.map(|_| ())
+            }
+            JobEdit::HistoryRedownload => ctx.handle.redownload_job(job_id).await,
+            JobEdit::HistoryProcess => ctx.handle.reprocess_job(job_id).await,
+            JobEdit::HistoryMark(mark) => mark_history(ctx, job_id, mark).await,
+            JobEdit::HistorySetName => {
                 let update = JobUpdate {
                     name: Some(request.param.trim().to_string()),
                     ..JobUpdate::default()
                 };
                 update_history(ctx, job_id, update).await
             }
-            "historysetcategory" => set_history_category(ctx, job_id, &request.param).await,
-            "historysetparameter" => {
+            JobEdit::HistorySetCategory => set_history_category(ctx, job_id, &request.param).await,
+            JobEdit::HistorySetParameter => {
                 let (name, value) = request.param.split_once('=').ok_or_else(|| {
                     RpcError::invalid_parameter("HistorySetParameter expects Name=Value")
                 })?;
@@ -3213,7 +3286,6 @@ async fn editqueue(ctx: &NzbgetFacadeContext, params: Option<Value>) -> Result<V
                 }
                 set_history_parameter(ctx, job_id, name, value).await
             }
-            other => return Err(RpcError::invalid_action(other)),
         };
         match result {
             Ok(()) => applied += 1,
@@ -3285,11 +3357,12 @@ async fn reorder_groups(
     ctx: &NzbgetFacadeContext,
     request: &EditQueueRequest,
     command: &str,
+    to: GroupMove,
 ) -> Result<Value, RpcError> {
-    let target = match command {
-        "groupmovetop" => weaver_server_core::QueueMoveTarget::Top,
-        "groupmovebottom" => weaver_server_core::QueueMoveTarget::Bottom,
-        _ => {
+    let target = match to {
+        GroupMove::Top => weaver_server_core::QueueMoveTarget::Top,
+        GroupMove::Bottom => weaver_server_core::QueueMoveTarget::Bottom,
+        GroupMove::Offset => {
             let offset = if request.offset != 0 {
                 request.offset
             } else {
@@ -3672,6 +3745,30 @@ enum SortDirection {
     Toggle,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SortKey {
+    Name,
+    Size,
+    Left,
+    Priority,
+    Category,
+    Age,
+}
+
+impl SortKey {
+    fn parse(word: &str) -> Option<Self> {
+        Some(match word {
+            "name" => Self::Name,
+            "size" => Self::Size,
+            "left" => Self::Left,
+            "priority" => Self::Priority,
+            "category" => Self::Category,
+            "age" => Self::Age,
+            _ => return None,
+        })
+    }
+}
+
 // GroupSort: Param names the key (name, size, left, priority, category, age)
 // with an optional + (ascending) or - (descending). The listed jobs, or the
 // whole queue when none are listed, are sorted within the places they hold.
@@ -3689,12 +3786,9 @@ async fn sort_groups(
     } else {
         (param.as_str(), SortDirection::Toggle)
     };
-    if !matches!(
-        key,
-        "name" | "size" | "left" | "priority" | "category" | "age"
-    ) {
+    let Some(key) = SortKey::parse(key) else {
         return Ok(json!(false));
-    }
+    };
     let queue = queue_order(ctx);
     let current = queue
         .iter()
@@ -3711,27 +3805,25 @@ async fn sort_groups(
     let compare = |left: &&(QueueItem, String, i64), right: &&(QueueItem, String, i64)| {
         let (left, left_category, left_priority) = left;
         let (right, right_category, right_priority) = right;
-        let ordering = match key {
-            "name" => release_name(&left.original_title, &left.name)
+        match key {
+            SortKey::Name => release_name(&left.original_title, &left.name)
                 .to_lowercase()
                 .cmp(&release_name(&right.original_title, &right.name).to_lowercase()),
-            "size" => left.total_bytes.cmp(&right.total_bytes),
-            "left" => left.remaining_bytes.cmp(&right.remaining_bytes),
-            "priority" => right_priority.cmp(left_priority),
-            "category" => left_category
+            SortKey::Size => left.total_bytes.cmp(&right.total_bytes),
+            SortKey::Left => left.remaining_bytes.cmp(&right.remaining_bytes),
+            SortKey::Priority => right_priority.cmp(left_priority),
+            SortKey::Category => left_category
                 .to_lowercase()
                 .cmp(&right_category.to_lowercase()),
-            "age" => right.created_at.cmp(&left.created_at),
-            _ => return None,
-        };
-        Some(ordering)
+            SortKey::Age => right.created_at.cmp(&left.created_at),
+        }
     };
     let ascending_order = |picked: &mut Vec<&(QueueItem, String, i64)>| {
-        picked.sort_by(|left, right| compare(left, right).unwrap_or(std::cmp::Ordering::Equal));
+        picked.sort_by(|left, right| compare(left, right));
     };
     let already_ascending = picked
         .array_windows()
-        .all(|[left, right]| compare(left, right) != Some(std::cmp::Ordering::Greater));
+        .all(|[left, right]| compare(left, right) != std::cmp::Ordering::Greater);
     ascending_order(&mut picked);
     let descending = match direction {
         SortDirection::Ascending => false,

@@ -276,9 +276,8 @@ pub(super) fn build_archive(
         bytes: 0,
         partial: None,
     });
-    let mut manifest_bytes = weaver_json::to_vec_pretty(&manifest).map_err(|error| {
-        std::io::Error::other(format!("manifest serialization failed: {error}"))
-    })?;
+    let mut manifest_bytes = weaver_json::to_vec_pretty(&manifest)
+        .map_err(|error| std::io::Error::other(ManifestUnwritten(error)))?;
     for _ in 0..4 {
         let measured = manifest_bytes.len() as u64;
         if let Some(entry) = manifest
@@ -291,9 +290,8 @@ pub(super) fn build_archive(
             }
             entry.bytes = measured;
         }
-        manifest_bytes = weaver_json::to_vec_pretty(&manifest).map_err(|error| {
-            std::io::Error::other(format!("manifest serialization failed: {error}"))
-        })?;
+        manifest_bytes = weaver_json::to_vec_pretty(&manifest)
+            .map_err(|error| std::io::Error::other(ManifestUnwritten(error)))?;
     }
     payloads.push((MANIFEST_NAME.to_string(), manifest_bytes));
 
@@ -314,6 +312,18 @@ pub(super) fn build_archive(
 }
 
 pub(super) const MANIFEST_NAME: &str = "manifest.json";
+
+// The package's own manifest could not be written out.
+#[derive(Debug)]
+struct ManifestUnwritten(weaver_json::JsonError);
+
+impl std::fmt::Display for ManifestUnwritten {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "manifest serialization failed: {}", self.0)
+    }
+}
+
+impl std::error::Error for ManifestUnwritten {}
 
 #[cfg(test)]
 mod tests {

@@ -1466,7 +1466,7 @@ pub(super) async fn setup_handler(
                     "Setup is no longer available. Sign in.",
                 );
             }
-            _ => {
+            Ok(Err(_)) | Err(_) => {
                 return failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     RefusalCode::SetupSaveFailed,

@@ -420,18 +420,57 @@ pub(crate) fn canonical(path: &Path) -> std::io::Result<PathBuf> {
         .into_local()
 }
 
+// A folder Weaver runs on that cannot be used. `label` is the folder's name to
+// the operator.
+#[derive(Debug)]
+pub(crate) enum RuntimeFolderFault {
+    NotCreated {
+        label: String,
+        folder: PathBuf,
+        error: DiskError,
+    },
+    NotWritable {
+        label: String,
+        folder: PathBuf,
+        error: DiskError,
+    },
+}
+
+impl std::fmt::Display for RuntimeFolderFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotCreated {
+                label,
+                folder,
+                error,
+            } => write!(
+                f,
+                "cannot create {label} directory ({}): {error}",
+                folder.display()
+            ),
+            Self::NotWritable {
+                label,
+                folder,
+                error,
+            } => write!(f, "{label} is not writable ({}): {error}", folder.display()),
+        }
+    }
+}
+
+impl std::error::Error for RuntimeFolderFault {}
+
 pub(crate) fn ensure_runtime_directories(
     directories: &[(&str, &Path)],
-) -> Result<(), Box<dyn std::error::Error>> {
+) -> Result<(), RuntimeFolderFault> {
     let disk = Disk::local();
     for (label, dir) in directories {
         let folder = Location::local(*dir);
-        disk.create_dir_all_blocking(&folder).map_err(|error| {
-            std::io::Error::other(format!(
-                "cannot create {label} directory ({}): {error}",
-                dir.display()
-            ))
-        })?;
+        disk.create_dir_all_blocking(&folder)
+            .map_err(|error| RuntimeFolderFault::NotCreated {
+                label: (*label).to_owned(),
+                folder: dir.to_path_buf(),
+                error,
+            })?;
 
         // Verify we can actually write into the directory.
         let probe = folder.join(".weaver-write-probe");
@@ -439,11 +478,10 @@ pub(crate) fn ensure_runtime_directories(
             .map(|_| {
                 let _ = disk.remove_file_blocking(&probe);
             })
-            .map_err(|error| {
-                std::io::Error::other(format!(
-                    "{label} is not writable ({}): {error}",
-                    dir.display()
-                ))
+            .map_err(|error| RuntimeFolderFault::NotWritable {
+                label: (*label).to_owned(),
+                folder: dir.to_path_buf(),
+                error,
             })?;
     }
 

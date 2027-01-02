@@ -272,7 +272,12 @@ fn task(
         UploadStatus::Created if seeding_failed => "Failed",
         UploadStatus::Created => "Finished",
         UploadStatus::Failed | UploadStatus::Cancelled => "Failed",
-        _ => "Queued",
+        UploadStatus::Queued
+        | UploadStatus::Posting
+        | UploadStatus::Checking
+        | UploadStatus::Paused
+        | UploadStatus::Held
+        | UploadStatus::Posted => "Queued",
     };
     let mut task = Map::new();
     task.insert("taskID", json!(row.id.to_string()));
@@ -281,7 +286,15 @@ fn task(
     // qBittorrent's task reports its parameters; then the size it has.
     let piece_size = match row.status {
         UploadStatus::Created => options.piece_length,
-        _ => options.requested_piece_length,
+        UploadStatus::Queued
+        | UploadStatus::Preparing
+        | UploadStatus::Posting
+        | UploadStatus::Checking
+        | UploadStatus::Paused
+        | UploadStatus::Held
+        | UploadStatus::Posted
+        | UploadStatus::Failed
+        | UploadStatus::Cancelled => options.requested_piece_length,
     };
     task.insert("pieceSize", json!(piece_size));
     task.insert("ignoreDotfiles", json!(options.ignore_dotfiles));
@@ -342,7 +355,13 @@ fn task(
             let percent = hashed.unwrap_or(0).saturating_mul(100) / total;
             task.insert("progress", json!(percent.min(100)));
         }
-        _ => {}
+        UploadStatus::Queued
+        | UploadStatus::Posting
+        | UploadStatus::Checking
+        | UploadStatus::Paused
+        | UploadStatus::Held
+        | UploadStatus::Posted
+        | UploadStatus::Created => {}
     }
     Value::Object(task)
 }
@@ -373,7 +392,13 @@ async fn torrent_file(
         UploadStatus::Created | UploadStatus::Failed | UploadStatus::Cancelled => {
             return Answer::CreationFailed.response();
         }
-        _ => {
+        UploadStatus::Queued
+        | UploadStatus::Preparing
+        | UploadStatus::Posting
+        | UploadStatus::Checking
+        | UploadStatus::Paused
+        | UploadStatus::Held
+        | UploadStatus::Posted => {
             return Answer::CreationUnfinished.response();
         }
     }
