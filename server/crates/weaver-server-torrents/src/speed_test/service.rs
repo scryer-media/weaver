@@ -664,7 +664,7 @@ impl SpeedTestService {
                 consumer,
                 consumer_name,
                 request: request.clone(),
-                started_at_ms: chrono::Utc::now().timestamp_millis(),
+                started_at_ms: jiff::Timestamp::now().as_millisecond(),
                 tested: snapshot,
                 progress: {
                     let progress = Progress::new(tested.legs.len());
@@ -736,7 +736,10 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
         (SpeedTestKind::Bandwidth { provider, upload }, _) => {
             upload::validate(upload)?;
             match provider {
-                BandwidthProvider::Custom { url } if url.url().scheme() != "https" => {
+                BandwidthProvider::Custom { url }
+                    if weaver_server_base::UrlScheme::of(url.url().scheme())
+                        != weaver_server_base::UrlScheme::Https =>
+                {
                     Err(RunInvalid::CustomUrl.into())
                 }
                 // A list provider run without a server takes the nearest one.
@@ -758,7 +761,9 @@ fn validate_request(request: &SpeedTestRequest) -> Result<(), SpeedTestError> {
                 return Err(RunInvalid::UsenetDuration.into());
             }
             match nzb {
-                TestNzbSource::Url(url) if !matches!(url.url().scheme(), "http" | "https") => {
+                TestNzbSource::Url(url)
+                    if !weaver_server_base::UrlScheme::of(url.url().scheme()).is_http() =>
+                {
                     Err(RunInvalid::NzbUrl.into())
                 }
                 _ => Ok(()),
@@ -824,27 +829,26 @@ fn tested_snapshot(
         }
     }
     let mut names = Vec::new();
-    let mut push =
-        |kind: &'static str, ids: &mut Vec<u32>, name: &dyn Fn(u32) -> Option<String>| {
-            ids.sort_unstable();
-            ids.dedup();
-            for id in ids.iter() {
-                if let Some(found) = name(*id) {
-                    names.push(NamedId {
-                        kind,
-                        id: *id,
-                        name: found,
-                    });
-                }
+    let mut push = |kind: NamedKind, ids: &mut Vec<u32>, name: &dyn Fn(u32) -> Option<String>| {
+        ids.sort_unstable();
+        ids.dedup();
+        for id in ids.iter() {
+            if let Some(found) = name(*id) {
+                names.push(NamedId {
+                    kind,
+                    id: *id,
+                    name: found,
+                });
             }
-        };
-    push("egress", &mut egresses, &|id| {
+        }
+    };
+    push(NamedKind::Egress, &mut egresses, &|id| {
         egress_names.get(&id).cloned()
     });
-    push("proxy", &mut proxies, &|id| {
+    push(NamedKind::Proxy, &mut proxies, &|id| {
         profiles.get(&id).map(|p| p.name.clone())
     });
-    push("pool", &mut pool_ids, &|id| {
+    push(NamedKind::Pool, &mut pool_ids, &|id| {
         pools.get(&id).map(|p| p.name.clone())
     });
     TestedRouteSnapshot {
@@ -1021,7 +1025,9 @@ impl ServiceInner {
         let life = cell.life.lock().expect("speed test run");
         let result = match life.status {
             SpeedTestStatus::Running => cell.result(&life),
-            _ => life.result.clone(),
+            SpeedTestStatus::Completed | SpeedTestStatus::Cancelled | SpeedTestStatus::Failed => {
+                life.result.clone()
+            }
         };
         let draining = (life.phase == Some(SpeedTestPhase::Draining)).then(|| {
             self.handle
@@ -1257,7 +1263,7 @@ async fn finish(inner: Arc<ServiceInner>, cell: Arc<RunCell>, gate: Arc<Gate>, o
         life.status = status;
         life.phase = None;
         life.error = error.clone();
-        life.finished_at_ms = Some(chrono::Utc::now().timestamp_millis());
+        life.finished_at_ms = Some(jiff::Timestamp::now().as_millisecond());
         life.result = result.clone();
         result
     };

@@ -17,7 +17,7 @@ use crate::jobs::class::{
 };
 use crate::jobs::handle::{CancellationOrigin, QueueAction, QueueMoveTarget, SchedulerHandle};
 use crate::jobs::model::Protocol;
-use crate::jobs::model::{FieldUpdate, JobUpdate, PRIORITY_ATTRIBUTE_KEY};
+use crate::jobs::model::{FieldUpdate, JobPriority, JobUpdate, PRIORITY_ATTRIBUTE_KEY};
 use crate::proxies::ProxyRuntime;
 use crate::torrents::admission::Refusal;
 use crate::torrents::cross_seed::Reached;
@@ -722,7 +722,7 @@ pub fn scheduler_error(error: ActionError) -> SchedulerError {
 // The top priority a job can be given.
 pub(super) fn top_priority(value: &str) -> bool {
     use crate::post_processing::scan::numeric_priority;
-    numeric_priority(value) >= numeric_priority("HIGH")
+    numeric_priority(value) >= numeric_priority(JobPriority::High.as_str())
 }
 
 // `order` with each torrent `named` moved to `target`, as one splice of each

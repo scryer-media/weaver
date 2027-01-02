@@ -26,13 +26,18 @@ use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::jobs::handle::{DownloadBlockKind, DownloadBlockState};
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::jobs::model::HistoryStatus;
-use weaver_server_core::operations::metrics::PipelineMetrics;
+use weaver_server_core::operations::metrics::{ExtractionRejectionClass, PipelineMetrics};
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_core::settings::model::{Config, SharedConfig};
 use weaver_server_core::{
     JobInfo, JobStatus, MetricsSnapshot, Par3MetricsSnapshot, SharedPipelineState,
 };
 
+use weaver_server_core::jobs::duplicate::{
+    DuplicateAdmissionMetric, DuplicateAdmissionStatus, SemanticDuplicateLifecycleEvent,
+    SemanticDuplicateLifecycleMetric, SubmissionOrigin,
+};
+use weaver_server_core::operations::disk::{StorageKind, StorageRoot};
 use weaver_server_core::operations::instrumentation as instr;
 
 fn auth_test_router(db: Database, auth_cache: LoginAuthCache) -> Router {
@@ -1057,8 +1062,7 @@ fn sample_script_runs() -> weaver_server_core::post_processing::run_metrics::Scr
 
 fn sample_schedules() -> weaver_server_core::bandwidth::schedule_metrics::ScheduleMetricsSnapshot {
     use weaver_server_core::bandwidth::schedule_metrics::{
-        ActionKind, ActionOutcome, Evaluator, HoldReason, ReplayReason, RuleMetrics,
-        ScheduleMetricsSnapshot,
+        ActionKind, ActionOutcome, Evaluator, ReplayReason, RuleMetrics, ScheduleMetricsSnapshot,
     };
     ScheduleMetricsSnapshot {
         evaluations: 120,
@@ -1088,7 +1092,7 @@ fn sample_schedules() -> weaver_server_core::bandwidth::schedule_metrics::Schedu
             .collect(),
         replays: ReplayReason::ALL.into_iter().map(|r| (r, 1)).collect(),
         clock_jumps: Evaluator::ALL.into_iter().map(|e| (e, 1)).collect(),
-        hold: Some(HoldReason::ActionFailed),
+        hold: Some(weaver_server_core::jobs::control::ScheduleHoldReason::ActionFailed),
         rules_by_action: ActionKind::ALL.into_iter().map(|a| (a, 1, 1)).collect(),
         rules: vec![RuleMetrics {
             id: "night-limit".into(),
@@ -1110,7 +1114,7 @@ fn sample_network() -> weaver_server_core::proxies::network_metrics::NetworkMetr
     NetworkMetricsSnapshot {
         legs: vec![
             LegMetrics {
-                consumer: "server:7".into(),
+                consumer: weaver_server_core::proxies::Consumer::Server(7),
                 position: 0,
                 egress_id: 2,
                 live: true,
@@ -1124,7 +1128,7 @@ fn sample_network() -> weaver_server_core::proxies::network_metrics::NetworkMetr
                 rungs: RungStateLabel::ALL.to_vec(),
             },
             LegMetrics {
-                consumer: "server:7".into(),
+                consumer: weaver_server_core::proxies::Consumer::Server(7),
                 position: 1,
                 egress_id: 0,
                 live: false,
@@ -1325,7 +1329,7 @@ fn manual_pause_block() -> DownloadBlockState {
         remaining_bytes: 0,
         window_starts_at_epoch_ms: None,
         window_ends_at_epoch_ms: None,
-        timezone_name: "MDT".into(),
+        timezone: DownloadBlockState::default().timezone,
         scheduled_speed_limit: Some(4_096),
         speed_limit_in_force: Some(4_096),
         speed_limit_by_schedule: true,
@@ -1415,7 +1419,7 @@ fn sample_server_metrics() -> instr::ServerMetricsSnapshot {
             .flat_map(|outcome| {
                 [true, false].into_iter().map(move |recovery| {
                     instr::ServerAttemptCount {
-                        outcome: outcome.as_str(),
+                        outcome: *outcome,
                         recovery,
                         // Distinct per cell so a mis-keyed label shows up as a
                         // wrong value rather than a coincidental match.
@@ -1433,36 +1437,36 @@ fn sample_server_metrics() -> instr::ServerMetricsSnapshot {
 fn sample_job_lifecycle() -> instr::JobLifecycleMetricsSnapshot {
     instr::JobLifecycleMetricsSnapshot {
         submitted: vec![instr::JobSubmissionCount {
-            origin: "api",
+            origin: SubmissionOrigin::Api,
             category: "tv".to_string(),
             count: 5,
         }],
         finished: vec![instr::JobFinishCount {
-            result: "complete",
+            result: instr::JobResultKind::Complete,
             category: "tv".to_string(),
             count: 4,
         }],
         job_duration: instr::JobResultKind::ALL
             .iter()
-            .map(|result| (result.as_str(), sample_histogram()))
+            .map(|result| (*result, sample_histogram()))
             .collect(),
         stage_duration: instr::JobStageKind::ALL
             .iter()
-            .map(|stage| (stage.as_str(), sample_histogram()))
+            .map(|stage| (*stage, sample_histogram()))
             .collect(),
         verifications: instr::VerificationOutcomeKind::ALL
             .iter()
-            .map(|outcome| (outcome.as_str(), 3u64))
+            .map(|outcome| (*outcome, 3u64))
             .collect(),
         repairs: instr::StageOutcomeKind::ALL
             .iter()
-            .map(|outcome| (outcome.as_str(), 2u64))
+            .map(|outcome| (*outcome, 2u64))
             .collect(),
         repair_slices_repaired_total: 17,
         jobs_repaired_total: 0,
         extractions: instr::StageOutcomeKind::ALL
             .iter()
-            .map(|outcome| (outcome.as_str(), 1u64))
+            .map(|outcome| (*outcome, 1u64))
             .collect(),
         files_missing_total: 6,
         missing_segments_total: 61,
@@ -1480,7 +1484,7 @@ fn sample_pipeline_histograms() -> instr::PipelineHistogramsSnapshot {
 
 fn sample_db_runtime() -> instr::DbRuntimeMetricsSnapshot {
     instr::DbRuntimeMetricsSnapshot {
-        engine: "sqlite",
+        engine: weaver_server_core::persistence::sql_runtime::SqlEngine::Sqlite,
         concurrency: 1,
         in_flight: 2,
         blocked_submissions_total: 9,
@@ -1518,13 +1522,13 @@ fn sample_process_metrics() -> instr::ProcessMetricsSnapshot {
 fn sample_disk_space() -> Vec<instr::DiskSpaceSnapshot> {
     vec![
         instr::DiskSpaceSnapshot {
-            role: "data",
+            role: StorageRoot::Data,
             path: "/var/lib/weaver".to_string(),
             total_bytes: 1_000_000,
             available_bytes: 400_000,
         },
         instr::DiskSpaceSnapshot {
-            role: "complete",
+            role: StorageRoot::Complete,
             path: "/var/lib/weaver/complete".to_string(),
             total_bytes: 2_000_000,
             available_bytes: 50_000,
@@ -1536,7 +1540,7 @@ fn sample_volumes() -> Vec<instr::VolumeSnapshot> {
     vec![
         instr::VolumeSnapshot {
             label: "/mnt/nas".to_string(),
-            kind: "network",
+            kind: StorageKind::Network,
             device: Some(41),
             written_bytes: 8_000_000,
             write_nanos: 2_500_000_000,
@@ -1604,7 +1608,7 @@ fn sample_volumes() -> Vec<instr::VolumeSnapshot> {
         // no buffer limits yet.
         instr::VolumeSnapshot {
             label: "/mnt/scratch".to_string(),
-            kind: "unknown",
+            kind: StorageKind::Unknown,
             device: None,
             written_bytes: 0,
             write_nanos: 0,
@@ -1865,7 +1869,12 @@ fn sample_torrent_metrics() -> weaver_server_core::torrents::metrics::TorrentMet
         peers_established: 6,
         peers_connecting: 2,
         peer_seeders: 1,
-        leg: Some(("torrent:category:3".into(), 1)),
+        leg: Some((
+            weaver_server_core::proxies::Consumer::Torrent(
+                weaver_server_core::proxies::TorrentScope::Category(3),
+            ),
+            1,
+        )),
         fetch: None,
         seeding: SeedingSeries {
             goals: vec![
@@ -2246,9 +2255,19 @@ fn fully_populated_render() -> String {
     let jobs = vec![sample_job(42, "Silver Horizon", JobStatus::Downloading)];
     let server_health = vec![sample_server_health()];
     let transfers = vec![sample_transfer_snapshot()];
-    let duplicates = [("api", "accepted", 3u64)];
-    let lifecycle = [("promoted", 2u64)];
-    let rejections = [("unsafe_path", 1u64), ("ratio", 2u64)];
+    let duplicates = [DuplicateAdmissionMetric {
+        origin: SubmissionOrigin::Api,
+        status: DuplicateAdmissionStatus::Accepted,
+        count: 3,
+    }];
+    let lifecycle = [SemanticDuplicateLifecycleMetric {
+        event: SemanticDuplicateLifecycleEvent::Promote,
+        count: 2,
+    }];
+    let rejections = [
+        (ExtractionRejectionClass::ContentPolicy, 1u64),
+        (ExtractionRejectionClass::Ratio, 2u64),
+    ];
     let post_processing = sample_post_processing_metrics();
     let script_runs = sample_script_runs();
     let schedules = sample_schedules();
@@ -2464,9 +2483,9 @@ async fn key_refused(
         r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#,
     )
     .data(CallerScope::Admin)
-    .data(weaver_server_api::auth::CallerIdentity::Jwt(session_hash(
-        cookie,
-    )));
+    .data(weaver_server_api_core::auth::CallerIdentity::Jwt(
+        session_hash(cookie),
+    ));
     let response = schema.execute(request).await;
     response
         .errors

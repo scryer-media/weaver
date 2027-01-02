@@ -97,7 +97,7 @@ fn request(
             run_id: "run-1".into(),
             instance_id: "instance-1".into(),
             instance_name: script.as_str().into(),
-            trigger: InstanceTrigger::PostProcessing.to_string(),
+            trigger: Some(InstanceTrigger::PostProcessing),
             api_url: None,
             token: None,
             output: Default::default(),

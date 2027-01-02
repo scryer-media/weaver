@@ -16,7 +16,7 @@ use crate::settings::model::{Client, Leaf, TrackerRule};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
-use crate::settings::tracker_file::RuleField;
+use crate::settings::tracker_file::{RuleField, value_text};
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
@@ -302,7 +302,7 @@ fn server_crud() {
             limit_bytes: 50_000_000,
             period: crate::servers::ServerDownloadQuotaPeriod::Weekly,
             reset_time_minutes_local: 7 * 60,
-            weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Wed,
+            weekly_reset_weekday: crate::bandwidth::Weekday::Wed,
             monthly_reset_day: 15,
         },
         tls_ca_cert: None,
@@ -492,7 +492,7 @@ fn config_roundtrip() {
                 limit_bytes: 80_000_000,
                 period: crate::servers::ServerDownloadQuotaPeriod::Monthly,
                 reset_time_minutes_local: 90,
-                weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Fri,
+                weekly_reset_weekday: crate::bandwidth::Weekday::Fri,
                 monthly_reset_day: 31,
             },
             tls_ca_cert: None,
@@ -1317,19 +1317,25 @@ fn a_tracker_file_fills_and_locks_a_rules_encryption_and_transports() {
         None,
     );
     let preview = file.preview(None, String::new());
-    let shown: Vec<(&str, bool, Option<&str>)> = preview
+    let shown: Vec<(&str, bool, Option<String>)> = preview
         .changes
         .iter()
-        .map(|change| (change.field, change.locked, change.new.as_deref()))
+        .map(|change| {
+            (
+                change.setting.as_str(),
+                change.locked,
+                value_text(change.new),
+            )
+        })
         .collect();
     assert_eq!(
         shown,
         [
-            ("peer_tcp", false, Some("true")),
-            ("peer_utp", true, Some("false")),
-            ("encryption", true, Some("disabled")),
-            ("prefer_downloading", false, Some("tcp")),
-            ("prefer_seeding", true, Some("tcp")),
+            ("peer_tcp", false, Some("true".to_owned())),
+            ("peer_utp", true, Some("false".to_owned())),
+            ("encryption", true, Some("disabled".to_owned())),
+            ("prefer_downloading", false, Some("tcp".to_owned())),
+            ("prefer_seeding", true, Some("tcp".to_owned())),
         ]
     );
     let rule = db.apply_tracker_file(&file, 10).unwrap();
@@ -1908,8 +1914,9 @@ fn route_rows(db: &Database) -> Vec<String> {
     let mut keys: Vec<_> = db
         .list_proxy_routes()
         .unwrap()
+        .routes
         .into_iter()
-        .map(|(key, _)| key)
+        .map(|(consumer, _)| consumer.key())
         .collect();
     keys.sort();
     keys

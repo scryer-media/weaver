@@ -1065,7 +1065,10 @@ fn every_error() -> Vec<NntpError> {
         NntpError::PoolExhausted,
         NntpError::PoolShutdown,
         NntpError::Stopped,
-        NntpError::SoftTimeout(1),
+        NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 1,
+        },
         NntpError::AcquireTimeout(1),
         NntpError::QuotaBlocked(rejection()),
         NntpError::BodyNotRequestedDueToQuota {
@@ -1115,7 +1118,7 @@ fn name(error: &NntpError) -> &'static str {
         NntpError::PoolExhausted => "PoolExhausted",
         NntpError::PoolShutdown => "PoolShutdown",
         NntpError::Stopped => "Stopped",
-        NntpError::SoftTimeout(_) => "SoftTimeout",
+        NntpError::SoftTimeout { .. } => "SoftTimeout",
         NntpError::AcquireTimeout(_) => "AcquireTimeout",
         NntpError::QuotaBlocked(_) => "QuotaBlocked",
         NntpError::BodyNotRequestedDueToQuota { .. } => "BodyNotRequestedDueToQuota",

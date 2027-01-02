@@ -19,19 +19,56 @@ use weaver_server_core::jobs::diagnostic_tables::JobsDiagnosticTablesQueries;
 use serde::Serialize;
 
 use weaver_server_core::Database;
+use weaver_server_core::closed_words::{closed_words, serialize_as_word};
 use weaver_server_core::jobs::diagnostic_tables::DiagnosticTableSize;
 use weaver_server_core::persistence::connection::{
     PragmaUnread, SqliteFileSize, SqliteFileSizes, SqlitePageFacts,
 };
+use weaver_server_core::persistence::sql_runtime::SqlEngine;
 
 use super::archive::Component;
-use super::bounded::{self, REASON_READ_FAILED, REASON_TIMED_OUT};
+use super::bounded::{self, ComponentReason};
 
 pub(super) const FILE: &str = "database.json";
 
-// Why a value is missing, beside `timed_out` and `read_failed`:
-// a file's size could not be read.
-pub(super) const REASON_UNREADABLE: &str = "unreadable";
+closed_words! {
+    // The values the file reports, as its errors name them.
+    DatabaseValue {
+        DatabaseBytes => "database_bytes",
+        WalBytes => "wal_bytes",
+        ShmBytes => "shm_bytes",
+        PageSize => "page_size",
+        PageCount => "page_count",
+        FreelistCount => "freelist_count",
+        JournalMode => "journal_mode",
+        Tables => "tables",
+    }
+}
+
+closed_words! {
+    // Whether a database file is there. SQLite keeps no `-wal` or `-shm`
+    // while none is open.
+    FileState {
+        Present => "present",
+        Absent => "absent",
+        Unreadable => "unreadable",
+    }
+}
+
+closed_words! {
+    // Every journal mode SQLite reports.
+    JournalMode {
+        Delete => "delete",
+        Truncate => "truncate",
+        Persist => "persist",
+        Memory => "memory",
+        Wal => "wal",
+        Off => "off",
+    }
+}
+
+serialize_as_word!(DatabaseValue);
+serialize_as_word!(FileState);
 
 pub(super) async fn collect_database_facts(db: &Database) -> Vec<Component> {
     let sizes = {
@@ -119,7 +156,7 @@ pub(super) enum TableOutcome {
 
 #[derive(Serialize)]
 struct DatabaseFacts<'a> {
-    engine: &'static str,
+    engine: SqlEngine,
     files: DatabaseFiles,
     page_size: Option<u64>,
     page_count: Option<u64>,
@@ -139,11 +176,9 @@ struct DatabaseFiles {
     shm: FileSize,
 }
 
-// `state` is `present`, `absent` (no such file: SQLite keeps no `-wal` or
-// `-shm` while none is open) or `unreadable`.
 #[derive(Serialize)]
 struct FileSize {
-    state: &'static str,
+    state: FileState,
     bytes: Option<u64>,
 }
 
@@ -158,15 +193,17 @@ struct TableSize<'a> {
 
 #[derive(Serialize)]
 struct ValueError {
-    value: &'static str,
-    reason: &'static str,
+    value: DatabaseValue,
+    reason: ComponentReason,
     error: String,
 }
 
-// Every journal mode SQLite reports.
-const JOURNAL_MODES: [&str; 6] = ["delete", "truncate", "persist", "memory", "wal", "off"];
-
-const PAGE_VALUES: [&str; 4] = ["page_size", "page_count", "freelist_count", "journal_mode"];
+const PAGE_VALUES: [DatabaseValue; 4] = [
+    DatabaseValue::PageSize,
+    DatabaseValue::PageCount,
+    DatabaseValue::FreelistCount,
+    DatabaseValue::JournalMode,
+];
 
 // The file and its manifest entries. Each also carries its name-free form,
 // which ships when the stand-in table cannot be built: the same numbers,
@@ -194,11 +231,13 @@ enum Sentences {
     Fixed,
 }
 
-fn fixed_sentence(reason: &str) -> &'static str {
+fn fixed_sentence(reason: ComponentReason) -> &'static str {
     match reason {
-        REASON_TIMED_OUT => "the database did not answer in time",
-        REASON_UNREADABLE => "the file's size could not be read",
-        _ => "the value could not be read",
+        ComponentReason::TimedOut => "the database did not answer in time",
+        ComponentReason::Unreadable => "the file's size could not be read",
+        ComponentReason::ReadFailed | ComponentReason::PipelineStopped => {
+            "the value could not be read"
+        }
     }
 }
 
@@ -210,22 +249,32 @@ fn components_with<'a>(
 ) -> Vec<Component> {
     let mut errors = Vec::new();
     let files = DatabaseFiles {
-        database: file_size(&mut errors, "database_bytes", &sizes.database_file),
-        wal: file_size(&mut errors, "wal_bytes", &sizes.wal_file),
-        shm: file_size(&mut errors, "shm_bytes", &sizes.shm_file),
+        database: file_size(
+            &mut errors,
+            DatabaseValue::DatabaseBytes,
+            &sizes.database_file,
+        ),
+        wal: file_size(&mut errors, DatabaseValue::WalBytes, &sizes.wal_file),
+        shm: file_size(&mut errors, DatabaseValue::ShmBytes, &sizes.shm_file),
     };
     let (page_size, page_count, freelist_count, journal_mode) = match pages {
         PageOutcome::Read(facts) => (
-            value_or_error(&mut errors, "page_size", &facts.page_size).copied(),
-            value_or_error(&mut errors, "page_count", &facts.page_count).copied(),
-            value_or_error(&mut errors, "freelist_count", &facts.freelist_count).copied(),
-            value_or_error(&mut errors, "journal_mode", &facts.journal_mode).map(String::as_str),
+            value_or_error(&mut errors, DatabaseValue::PageSize, &facts.page_size).copied(),
+            value_or_error(&mut errors, DatabaseValue::PageCount, &facts.page_count).copied(),
+            value_or_error(
+                &mut errors,
+                DatabaseValue::FreelistCount,
+                &facts.freelist_count,
+            )
+            .copied(),
+            value_or_error(&mut errors, DatabaseValue::JournalMode, &facts.journal_mode)
+                .map(String::as_str),
         ),
         PageOutcome::Failed(error) => {
             for value in PAGE_VALUES {
                 errors.push(ValueError {
                     value,
-                    reason: REASON_READ_FAILED,
+                    reason: ComponentReason::ReadFailed,
                     error: error.to_string(),
                 });
             }
@@ -235,7 +284,7 @@ fn components_with<'a>(
             for value in PAGE_VALUES {
                 errors.push(ValueError {
                     value,
-                    reason: REASON_TIMED_OUT,
+                    reason: ComponentReason::TimedOut,
                     error: format!("the database did not answer within {}ms", wait.as_millis()),
                 });
             }
@@ -255,16 +304,16 @@ fn components_with<'a>(
         ),
         TableOutcome::Failed(error) => {
             errors.push(ValueError {
-                value: "tables",
-                reason: REASON_READ_FAILED,
+                value: DatabaseValue::Tables,
+                reason: ComponentReason::ReadFailed,
                 error: error.to_string(),
             });
             None
         }
         TableOutcome::TimedOut(wait) => {
             errors.push(ValueError {
-                value: "tables",
-                reason: REASON_TIMED_OUT,
+                value: DatabaseValue::Tables,
+                reason: ComponentReason::TimedOut,
                 error: format!("the database did not answer within {}ms", wait.as_millis()),
             });
             None
@@ -277,19 +326,17 @@ fn components_with<'a>(
     // one of SQLite's own modes is let through. One that is not is named in
     // the file's errors only.
     let journal_mode = match (sentences, journal_mode) {
-        (Sentences::Fixed, Some(mode)) => {
-            match JOURNAL_MODES.iter().find(|known| **known == mode) {
-                Some(known) => Some(*known),
-                None => {
-                    errors.push(ValueError {
-                        value: "journal_mode",
-                        reason: REASON_READ_FAILED,
-                        error: String::new(),
-                    });
-                    None
-                }
+        (Sentences::Fixed, Some(mode)) => match JournalMode::parse(mode) {
+            Some(known) => Some(known.as_str()),
+            None => {
+                errors.push(ValueError {
+                    value: DatabaseValue::JournalMode,
+                    reason: ComponentReason::ReadFailed,
+                    error: String::new(),
+                });
+                None
             }
-        }
+        },
         (_, mode) => mode,
     };
     if let Sentences::Fixed = sentences {
@@ -311,7 +358,7 @@ fn components_with<'a>(
     components.push(Component::json(
         FILE,
         &DatabaseFacts {
-            engine: "sqlite",
+            engine: SqlEngine::Sqlite,
             files,
             page_size,
             page_count,
@@ -324,24 +371,28 @@ fn components_with<'a>(
     components
 }
 
-fn file_size(errors: &mut Vec<ValueError>, value: &'static str, size: &SqliteFileSize) -> FileSize {
+fn file_size(
+    errors: &mut Vec<ValueError>,
+    value: DatabaseValue,
+    size: &SqliteFileSize,
+) -> FileSize {
     match size {
         SqliteFileSize::Present(bytes) => FileSize {
-            state: "present",
+            state: FileState::Present,
             bytes: Some(*bytes),
         },
         SqliteFileSize::Absent => FileSize {
-            state: "absent",
+            state: FileState::Absent,
             bytes: None,
         },
         SqliteFileSize::Unreadable(error) => {
             errors.push(ValueError {
                 value,
-                reason: REASON_UNREADABLE,
+                reason: ComponentReason::Unreadable,
                 error: error.to_string(),
             });
             FileSize {
-                state: "unreadable",
+                state: FileState::Unreadable,
                 bytes: None,
             }
         }
@@ -350,7 +401,7 @@ fn file_size(errors: &mut Vec<ValueError>, value: &'static str, size: &SqliteFil
 
 fn value_or_error<'a, T>(
     errors: &mut Vec<ValueError>,
-    value: &'static str,
+    value: DatabaseValue,
     read: &'a Result<T, PragmaUnread>,
 ) -> Option<&'a T> {
     match read {
@@ -358,7 +409,7 @@ fn value_or_error<'a, T>(
         Err(error) => {
             errors.push(ValueError {
                 value,
-                reason: REASON_READ_FAILED,
+                reason: ComponentReason::ReadFailed,
                 error: error.to_string(),
             });
             None

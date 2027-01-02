@@ -29,24 +29,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::{Condvar, Mutex, MutexGuard, PoisonError};
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum StorageKind {
-    Solid,
-    Rotational,
-    Network,
-    Unknown,
-}
-
-impl StorageKind {
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::Solid => "ssd",
-            Self::Rotational => "platter",
-            Self::Network => "network",
-            Self::Unknown => "unknown",
-        }
-    }
-}
+pub use weaver_server_base::operations::storage::StorageKind;
 
 // The kind of storage `path` lies on, read at the nearest of its ancestors
 // that exists.

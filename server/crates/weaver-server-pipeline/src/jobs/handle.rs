@@ -19,7 +19,9 @@ use weaver_server_history::history::async_ops::DuplicateIdentityOnDelete;
 use crate::jobs::error::SchedulerError;
 use crate::jobs::model::{HeldClass, JobSpec, JobStatus, JobUpdate, Protocol};
 use crate::pipeline::queue::{Change, Queue};
-use weaver_server_base::operations::metrics::{MetricsSnapshot, PipelineMetrics};
+use weaver_server_base::operations::metrics::{
+    ExtractionRejectionClass, MetricsSnapshot, PipelineMetrics,
+};
 
 pub use weaver_server_composition::jobs::control::*;
 
@@ -448,7 +450,7 @@ impl SharedPipelineState {
         let disk_limits;
         (state.schedule_hold_reason, disk_limits) = self.queue.read(|inner| {
             (
-                inner.globals.schedule_hold_reason.clone(),
+                inner.globals.schedule_hold_reason,
                 Arc::clone(&inner.globals.disk_limits),
             )
         });
@@ -717,7 +719,7 @@ impl SharedPipelineState {
             state.remaining_bytes = block.remaining_bytes;
             state.window_starts_at_epoch_ms = block.window_starts_at_epoch_ms;
             state.window_ends_at_epoch_ms = block.window_ends_at_epoch_ms;
-            state.timezone_name = block.timezone_name;
+            state.timezone = block.timezone;
             if overridable {
                 state.kind = DownloadBlockKind::EgressQuota;
             }
@@ -1614,7 +1616,9 @@ impl SchedulerHandle {
         self.state.metrics().download_time()
     }
 
-    pub fn get_extraction_rejections(&self) -> [u64; 9] {
+    pub fn get_extraction_rejections(
+        &self,
+    ) -> [(ExtractionRejectionClass, u64); ExtractionRejectionClass::ALL.len()] {
         self.state.metrics().extraction_rejections()
     }
 
@@ -1639,7 +1643,7 @@ impl SchedulerHandle {
         self.state
             .metrics()
             .job_lifecycle
-            .note_submitted(origin.as_str(), category.unwrap_or(""));
+            .note_submitted(origin, category.unwrap_or(""));
     }
 
     // Per-server article attempt counters and latency for the servers of the
@@ -1820,7 +1824,10 @@ impl SchedulerHandle {
 
     // Hold or release download admission for the schedule evaluator. The
     // reason is published with the download block so the hold is visible.
-    pub fn set_schedule_admission_hold(&self, reason: Option<String>) {
+    pub fn set_schedule_admission_hold(
+        &self,
+        reason: Option<crate::jobs::control::ScheduleHoldReason>,
+    ) {
         let held = reason.is_some();
         self.state.queue.write_intent(|inner| {
             inner.globals.schedule_hold_reason = reason;
@@ -2023,7 +2030,14 @@ impl SchedulerHandle {
                     }
                 }
             },
-            _ => tracing::warn!(?action, "service schedule action reached download pipeline"),
+            ScheduleAction::PauseWatchFolderScanning
+            | ScheduleAction::ResumeWatchFolderScanning
+            | ScheduleAction::PauseRss
+            | ScheduleAction::ResumeRss
+            | ScheduleAction::SetServerActive { .. }
+            | ScheduleAction::PruneHistory { .. } => {
+                tracing::warn!(?action, "service schedule action reached download pipeline");
+            }
         }
         Ok(())
     }
@@ -2183,7 +2197,7 @@ impl SchedulerHandle {
     // known when start-up could not learn them in time.
     pub fn update_storage_classification(
         &self,
-        storage_class: weaver_server_base::runtime::system_profile::StorageClass,
+        storage_class: weaver_server_base::runtime::system_profile::StorageKind,
         filesystem: weaver_server_base::runtime::system_profile::FilesystemType,
     ) {
         self.state.queue.write_intent(|inner| {

@@ -111,10 +111,15 @@ impl Stop {
     }
 }
 
-/// What a run tells the system of the reads it is about to make. A hint
-/// the system refuses changes nothing; one that is not given changes
-/// nothing either.
+/// How a run reaches the files it reads: how each is opened, and what it
+/// tells the system of the reads it is about to make. A hint the system
+/// refuses changes nothing; one that is not given changes nothing either.
 pub trait ReadHints: Sync {
+    /// The listed file at `path`, open to read.
+    fn open(&self, path: &Path) -> std::io::Result<File> {
+        File::open(path)
+    }
+
     /// `file` is read front to back.
     fn sequential(&self, _file: &File) {}
 
@@ -606,13 +611,17 @@ impl<'a> Worker<'a> {
     }
 
     // The source file of entry `entry`, open.
-    fn file(&mut self, entry: usize) -> Result<&File, CreateError> {
+    fn file(&mut self, entry: usize, work: &Work<'_, '_>) -> Result<&File, CreateError> {
         if self.open.as_ref().is_none_or(|(open, _)| *open != entry) {
             let source = self.shape.plan.entries[entry]
                 .source
                 .ok_or(CreateError::SourceChanged)?;
             let path = &self.shape.listing.files[source].disk;
-            let file = File::open(path).map_err(|_| CreateError::SourceChanged)?;
+            let file = work
+                .run
+                .hints
+                .open(path)
+                .map_err(|_| CreateError::SourceChanged)?;
             self.open = Some((entry, file));
         }
         match &self.open {
@@ -657,7 +666,7 @@ impl<'a> Worker<'a> {
                 let file_start = shape.ends[entry] - length;
                 let (from, to) = (pos - file_start, entry_end - file_start);
                 let opened = self.open.as_ref().is_none_or(|(open, _)| *open != entry);
-                let file = self.file(entry).map_err(Halt::Failed)?;
+                let file = self.file(entry, work).map_err(Halt::Failed)?;
                 if opened && length > CHECK_MEMORY.slice as u64 {
                     work.run.hints.sequential(file);
                 }
@@ -671,7 +680,7 @@ impl<'a> Worker<'a> {
                     let len = usize::try_from(entry_end - pos)
                         .map_or(self.buf.len(), |l| l.min(self.buf.len()));
                     let mut buf = std::mem::take(&mut self.buf);
-                    let read = self.file(entry).and_then(|file| {
+                    let read = self.file(entry, work).and_then(|file| {
                         file.pread_exact(pos - file_start, &mut buf[..len])
                             .map_err(|_| CreateError::SourceChanged)
                     });
@@ -700,7 +709,7 @@ pub(super) fn in_order(
     run: &HashRun<'_>,
 ) -> Result<Hashes, CreateError> {
     let metadata = stand_in(plan)?;
-    let storage = SourceFiles::new(listing, plan, &metadata, run.read_turns.until(run.stop))?;
+    let storage = SourceFiles::new(listing, plan, &metadata, run)?;
     let made = MadeHashes::new(plan);
     let outcome = FileOps::making(&metadata, &storage, &made)
         .initial_check_from(run.threads, run.progress, &run.stop.0.set, None)
@@ -748,19 +757,20 @@ pub(super) fn load(bytes: &Bytes) -> Result<TorrentMetadata, CreateError> {
 
 /// The source's files, read in place and never written. One file is open
 /// at a time: the check reads them in order on one thread.
-struct SourceFiles {
+struct SourceFiles<'a> {
     /// By the torrent's file index; `None` for padding.
     paths: Vec<Option<PathBuf>>,
     open: Mutex<Option<(usize, Arc<File>)>>,
     turns: ReadTurns,
+    hints: &'a dyn ReadHints,
 }
 
-impl SourceFiles {
+impl<'a> SourceFiles<'a> {
     fn new(
         listing: &Listing,
         plan: &Plan,
         metadata: &TorrentMetadata,
-        turns: ReadTurns,
+        run: &HashRun<'a>,
     ) -> Result<Self, CreateError> {
         let mut files = plan.files();
         let mut paths = Vec::with_capacity(metadata.file_infos.len());
@@ -784,7 +794,8 @@ impl SourceFiles {
         Ok(Self {
             paths,
             open: Mutex::new(None),
-            turns,
+            turns: run.read_turns.until(run.stop),
+            hints: run.hints,
         })
     }
 
@@ -799,14 +810,14 @@ impl SourceFiles {
             .paths
             .get(file_id)
             .and_then(Option::as_ref)
-            .ok_or_else(|| anyhow::anyhow!("no file {file_id}"))?;
-        let file = Arc::new(File::open(path)?);
+            .ok_or_else(|| anyhow::anyhow!(SourceFault::NoFile { file_id }))?;
+        let file = Arc::new(self.hints.open(path)?);
         *open = Some((file_id, file.clone()));
         Ok(file)
     }
 }
 
-impl TorrentStorage for SourceFiles {
+impl TorrentStorage for SourceFiles<'_> {
     fn init(&mut self, _: &ManagedTorrentShared, _: &TorrentMetadata) -> anyhow::Result<()> {
         Ok(())
     }
@@ -816,28 +827,39 @@ impl TorrentStorage for SourceFiles {
     }
 
     fn pwrite_all(&self, _: usize, _: u64, _: &[u8]) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn remove_file(&self, _: usize, _: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn remove_directory_if_empty(&self, _: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn ensure_file_length(&self, _: usize, _: u64) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
-        anyhow::bail!("the source of a new torrent is not handed on")
+        anyhow::bail!(SourceFault::NotHandedOn)
     }
 
     fn read_turns(&self) -> ReadTurns {
         self.turns.clone()
     }
+}
+
+/// What the files a new torrent is made from do not do.
+#[derive(Debug, thiserror::Error)]
+enum SourceFault {
+    #[error("the source of a new torrent is not written")]
+    NotWritten,
+    #[error("the source of a new torrent is not handed on")]
+    NotHandedOn,
+    #[error("no file {file_id}")]
+    NoFile { file_id: usize },
 }
 
 #[cfg(test)]

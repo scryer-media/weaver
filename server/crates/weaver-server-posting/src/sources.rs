@@ -7,7 +7,7 @@
 
 use std::borrow::Cow;
 use std::collections::HashMap;
-use std::ffi::OsString;
+use std::ffi::{OsStr, OsString};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -16,7 +16,10 @@ use weaver_posting::{
     Entry, EntryKind, FileId, JobError, ListedEntry, Listing, Looks, MoveError, SourceFile,
     SourceFiles, StagingFiles, WalkError, WritableFile,
 };
-use weaver_server_disk::store::{self, Disk, DiskFile, Location, OpenMode, Stat, Synced};
+use weaver_server_disk::operations::disk::beneath::{BeneathError, folder_under, resolved_folder};
+use weaver_server_disk::store::{
+    self, Disk, DiskFile, DiskFolder, Location, OpenMode, Stat, Synced,
+};
 
 // Where a path given or saved as text is: one that names a share is on it.
 pub(crate) fn location_of(path: &Path) -> Location {
@@ -31,6 +34,17 @@ pub(crate) struct JobFolder {
     at: Location,
     // As it was given or saved.
     base: PathBuf,
+    reach: Reach,
+}
+
+// How a folder on this machine is come to.
+#[derive(Clone, Copy)]
+enum Reach {
+    // Its path was saved with its links resolved, so a link in any part of
+    // it was put there since and is refused.
+    Resolved,
+    // Weaver's own folder, whose path may lead through the operator's links.
+    AsNamed,
 }
 
 impl JobFolder {
@@ -39,6 +53,7 @@ impl JobFolder {
             disk: Disk::local().clone(),
             at: location_of(base),
             base: base.to_path_buf(),
+            reach: Reach::Resolved,
         }
     }
 
@@ -94,6 +109,39 @@ impl JobFolder {
     fn place(&self, name: &Path) -> Location {
         place(&self.at, name)
     }
+
+    // The folder on this machine `name` below this one is, held open, no link
+    // below this one followed.
+    fn held(&self, name: &Path) -> io::Result<DiskFolder> {
+        let at = self.place(name);
+        match self.reach {
+            Reach::Resolved => resolved_folder(&at),
+            Reach::AsNamed => folder_under(&self.at, &at),
+        }
+        .map_err(|refused| match refused {
+            BeneathError::Outside { .. } | BeneathError::NotUnder { .. } => {
+                io::Error::new(io::ErrorKind::InvalidData, refused)
+            }
+            BeneathError::Io(error) => error,
+        })
+    }
+
+    // `name` split into the folder it is directly in, held open, and its
+    // own name; the empty name is this folder itself.
+    fn entry_in<'a>(&self, name: &'a Path) -> io::Result<(DiskFolder, &'a OsStr)> {
+        let own = name.file_name().ok_or(io::ErrorKind::InvalidInput)?;
+        Ok((self.held(name.parent().unwrap_or(Path::new("")))?, own))
+    }
+
+    // The file `name` on this machine, opened from the folders that lead to
+    // it. A link in its place is refused as what it is.
+    fn open_here(&self, name: &Path) -> io::Result<DiskFile> {
+        let (folder, own) = self.entry_in(name)?;
+        folder.open(own).map_err(|error| match folder.kind_of(own) {
+            Ok(store::EntryKind::Link) => io::ErrorKind::InvalidData.into(),
+            Ok(_) | Err(_) => error.into(),
+        })
+    }
 }
 
 // `name` below `folder`; the empty name is the folder itself.
@@ -128,6 +176,11 @@ impl SourceFiles for JobFolder {
     }
 
     fn look(&self, name: &Path) -> io::Result<Entry> {
+        if self.at.share_key().is_none()
+            && let Some(folder) = name.parent()
+        {
+            self.held(folder)?;
+        }
         Ok(entry_of(&self.disk.stat_entry_blocking(&self.place(name))?))
     }
 
@@ -140,6 +193,9 @@ impl SourceFiles for JobFolder {
     }
 
     fn list(&self, name: &Path) -> io::Result<Listing<'_>> {
+        if self.at.share_key().is_none() {
+            self.held(name)?;
+        }
         let listed = self.disk.list_blocking(&self.place(name))?;
         Ok(Box::new(listed.map(|entry| {
             let entry = entry?;
@@ -152,31 +208,26 @@ impl SourceFiles for JobFolder {
     }
 
     fn open(&self, name: &Path) -> io::Result<Box<dyn SourceFile>> {
+        if self.at.share_key().is_none() {
+            return Ok(Box::new(OpenFile(self.open_here(name)?)));
+        }
         let opened = self
             .disk
             .open_blocking(&self.place(name), OpenMode::Read)
             .map_err(io::Error::from);
         match opened {
             Ok(file) => Ok(Box::new(OpenFile(file))),
-            // A share opens no folder and no link; on this machine either
-            // opens, and is refused by what the open file says it is.
-            Err(error) if self.at.share_key().is_some() && is_no_file(&error) => {
+            // A share opens no folder and no link.
+            Err(error) if is_no_file(&error) => {
                 Err(io::Error::new(io::ErrorKind::InvalidData, error))
             }
             Err(error) => Err(error),
         }
     }
 
-    // A share does not follow a link: what opens there says of itself.
+    // No link is followed: what opens says of itself.
     fn opened(&self, name: &Path) -> io::Result<Entry> {
-        if self.at.share_key().is_some() {
-            return self.open(name)?.entry();
-        }
-        Ok(entry_of(&self.disk.stat_blocking(&self.place(name))?))
-    }
-
-    fn local_path(&self, name: &Path) -> Option<PathBuf> {
-        self.place(name).local_path().map(Path::to_path_buf)
+        self.open(name)?.entry()
     }
 }
 
@@ -254,6 +305,7 @@ impl StagingFolder {
             disk: Disk::local().clone(),
             at: Location::local(dir),
             base: dir.to_path_buf(),
+            reach: Reach::AsNamed,
         })
     }
 }
@@ -281,10 +333,6 @@ impl SourceFiles for StagingFolder {
 
     fn opened(&self, name: &Path) -> io::Result<Entry> {
         self.0.opened(name)
-    }
-
-    fn local_path(&self, name: &Path) -> Option<PathBuf> {
-        Some(self.path(name))
     }
 }
 

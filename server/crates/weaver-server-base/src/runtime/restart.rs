@@ -75,6 +75,28 @@ pub enum RestartRefused {
     UnknownSystem,
 }
 
+impl RestartRefused {
+    pub const ALL: [Self; 5] = [
+        Self::DisabledByOperator,
+        Self::DockerContainer,
+        Self::Container,
+        Self::NoExecutable,
+        Self::UnknownSystem,
+    ];
+
+    // The name an answer gives it, over HTTP and GraphQL alike. Released
+    // names are API: never rename, reuse or repurpose one.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DisabledByOperator => "DISABLED_BY_OPERATOR",
+            Self::DockerContainer => "DOCKER_CONTAINER",
+            Self::Container => "CONTAINER",
+            Self::NoExecutable => "NO_EXECUTABLE",
+            Self::UnknownSystem => "UNKNOWN_SYSTEM",
+        }
+    }
+}
+
 impl RestartCapability {
     pub fn supported() -> Self {
         Self {

@@ -134,7 +134,13 @@ impl BlockingBodyLaneAcquireError {
             Self::CredentialsRefused { server, .. } | Self::GroupsNotCarried { server, .. } => {
                 Some(*server)
             }
-            _ => None,
+            Self::ProviderCapacity(_)
+            | Self::RouteCapacity(_)
+            | Self::LocalCapacity
+            | Self::ServerRecovering
+            | Self::NoEligibleServer
+            | Self::SelectionContended
+            | Self::Other(_) => None,
         }
     }
 

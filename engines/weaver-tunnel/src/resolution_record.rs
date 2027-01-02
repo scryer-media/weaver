@@ -636,7 +636,22 @@ impl LookupCause for TunnelError {
                     Http3Cause::Deadline | Http3Cause::AttemptDeadline | Http3Cause::Initialization,
                 ..
             } => LookupFailure::TimedOut,
-            _ => HopFault::of(self).map_or(LookupFailure::Other, LookupCause::lookup_failure),
+            Self::Configuration(_)
+            | Self::HostKeyMismatch { .. }
+            | Self::Auth { .. }
+            | Self::Http3Connect { .. }
+            | Self::Http3Tls { .. }
+            | Self::Http3ProxyStatus { .. }
+            | Self::AtCapacity { .. }
+            | Self::Engine(_)
+            | Self::ExecRefused { .. }
+            | Self::ForwardRefused { .. }
+            | Self::ChannelClosed { .. }
+            | Self::ConnectionLost { .. }
+            | Self::RemoteExitStatus { .. }
+            | Self::RemoteExitSignal { .. } => {
+                HopFault::of(self).map_or(LookupFailure::Other, LookupCause::lookup_failure)
+            }
         }
     }
 }

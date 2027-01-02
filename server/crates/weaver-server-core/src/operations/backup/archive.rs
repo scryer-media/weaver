@@ -413,10 +413,7 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     if actual_tables.len() != tables.len()
         || actual_tables != manifest.tables.keys().cloned().collect()
     {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "backup table files do not match the manifest",
-        ));
+        return Err(ArchiveFault::TablesDiffer.invalid());
     }
     entries.extend(tables.into_iter().map(|table| {
         (
@@ -497,10 +494,7 @@ pub(crate) fn write_bundle_archive_cancellable(
     let artifact_bytes = Disk::local().stat_blocking(&artifact)?.len;
     if artifact_bytes > upload_limit {
         let _ = Disk::local().remove_file_blocking(&artifact);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("encrypted backup exceeds {upload_limit} bytes"),
-        ));
+        return Err(ArchiveFault::EncryptedTooLarge(upload_limit).invalid());
     }
     Ok(())
 }
@@ -1318,7 +1312,7 @@ mod bundle_envelope_tests {
     // A bundle written before extension packages were removed, complete with
     // the `managed-extensions/` payload and the inventory that declared it.
     fn legacy_package_bundle() -> Vec<u8> {
-        use super::super::manifest::{BACKUP_FORMAT_VERSION, BACKUP_SCOPE};
+        use super::super::manifest::{BACKUP_FORMAT_VERSION, BackupScope};
 
         let table = "settings";
         let rows = b"{\"key\":\"a\",\"value\":\"b\"}\n";
@@ -1329,7 +1323,7 @@ mod bundle_envelope_tests {
         let table_part = format!("tables/{table}.ndjson");
         let manifest = weaver_json::json!({
             "format_version": BACKUP_FORMAT_VERSION,
-            "scope": BACKUP_SCOPE,
+            "scope": BackupScope::StableState.as_str(),
             "created_at_epoch_ms": 0,
             "weaver_schema_version": 0,
             "source_weaver_version": "0.8.3",

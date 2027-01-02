@@ -9,12 +9,15 @@ use std::sync::Arc;
 use sqlx::Connection;
 
 use super::automatic::{AUTO_SETTINGS_KEY, decode_auto_settings};
-use super::manifest::{BackupInstanceSecrets, BackupServiceError, build_bundle_manifest, io_err};
+use super::manifest::{
+    BackupInstanceSecrets, BackupServiceError, RecordedKeySource, build_bundle_manifest, io_err,
+};
 use super::stored::{
     BackupTrigger, STORAGE_KEY, complete_backup, new_backup_info, prune_retained_backups,
     validate_storage_dir, write_metadata,
 };
 use crate::persistence::database_target::DatabaseTarget;
+use crate::persistence::sql_runtime::SqlEngine;
 use weaver_server_disk::store::{Disk, Location};
 
 // Settings key holding the version that last started against this database.
@@ -268,11 +271,13 @@ pub(super) async fn prepare_upgrade_backup_for_target(
             .ok_or(BackupServiceError::PasswordRequired)?,
     )
     .map_err(BackupServiceError::Seal)?;
-    let source_version = previous.map(String::as_str).unwrap_or("unknown");
+    let source_version = previous
+        .map(String::as_str)
+        .unwrap_or(super::stored::UNKNOWN_VERSION);
     let engine = if matches!(target, DatabaseTarget::PostgresUrl(_)) {
-        "postgres"
+        SqlEngine::Postgres
     } else {
-        "sqlite"
+        SqlEngine::Sqlite
     };
     let info = new_backup_info(BackupTrigger::Auto, engine, source_version)?;
     write_metadata(&dir, &info)?;
@@ -288,10 +293,11 @@ pub(super) async fn prepare_upgrade_backup_for_target(
         )?;
         let secrets = BackupInstanceSecrets {
             encryption_master_key: key.to_base64(),
-            key_source: crate::persistence::encryption::backup_key_source_name(
+            key_source: RecordedKeySource(crate::persistence::encryption::backup_key_source(
                 Some(data_dir),
                 &key,
-            ),
+            ))
+            .into(),
         };
         let secrets_path = export.staging.path().join("instance-secrets.json");
         super::service::write_json(&secrets_path, &secrets)?;
@@ -380,7 +386,7 @@ mod tests {
             .unwrap();
         let rows = list_backups(
             &root.path().join("backups"),
-            weaver_server_base::e2e_clock::utc_now(),
+            weaver_server_base::e2e_clock::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
@@ -535,7 +541,7 @@ mod tests {
             .unwrap();
         let rows = list_backups(
             &root.path().join("backups"),
-            weaver_server_base::e2e_clock::utc_now(),
+            weaver_server_base::e2e_clock::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
@@ -575,7 +581,7 @@ mod tests {
         assert_eq!(
             list_backups(
                 &root.path().join("backups"),
-                weaver_server_base::e2e_clock::utc_now()
+                weaver_server_base::e2e_clock::now()
             )
             .unwrap()
             .len(),
@@ -608,7 +614,7 @@ mod tests {
             .unwrap();
         let rows = list_backups(
             &root.path().join("backups"),
-            weaver_server_base::e2e_clock::utc_now(),
+            weaver_server_base::e2e_clock::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);

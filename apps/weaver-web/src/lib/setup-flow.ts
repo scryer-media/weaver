@@ -14,6 +14,7 @@ import { useEffect, useState } from "react";
 import { authHeaders, refreshSessionCookie } from "@/graphql/client";
 import { leaveLayers } from "@/lib/android-back";
 import { androidApp } from "@/lib/android-bridge";
+import type { RestartRefusal } from "@/lib/restart-refusal";
 import { formatSetupCode } from "@/lib/setup-code";
 import { claimSetupCode } from "@/lib/setup-fragment";
 import { offerSetupSignIn } from "@/lib/setup-sign-in";
@@ -25,14 +26,25 @@ import { offerSetupSignIn } from "@/lib/setup-sign-in";
  * lives here in English.
  */
 
-export type AccessMode = "login_required" | "login_except_local" | "no_login";
+export type AccessMode = "LOGIN_REQUIRED" | "LOGIN_EXCEPT_LOCAL" | "NO_LOGIN";
+
+/// The admission in force: a mode the operator chose, or the environment's
+/// own networks, where no mode applies.
+export type PolicyMode = AccessMode | "ENVIRONMENT_PINNED";
+
+/// How `/api/auth/setup` names each mode.
+const SETUP_MODE_WORDS: Record<AccessMode, string> = {
+  LOGIN_REQUIRED: "login_required",
+  LOGIN_EXCEPT_LOCAL: "login_except_local",
+  NO_LOGIN: "no_login",
+};
 
 interface SetupResponse {
   ok?: boolean;
   restartRequiredForBind?: boolean;
   bindIgnoredBecauseEnvPinned?: boolean;
   restartSupported?: boolean;
-  restartUnsupportedReason?: string | null;
+  restartRefusal?: RestartRefusal | null;
   error?: string;
 }
 
@@ -58,15 +70,15 @@ export const MODES: Array<{
   title: string;
 }> = [
   {
-    id: "login_required",
+    id: "LOGIN_REQUIRED",
     title: "Require login",
   },
   {
-    id: "login_except_local",
+    id: "LOGIN_EXCEPT_LOCAL",
     title: "Require login, except my local network",
   },
   {
-    id: "no_login",
+    id: "NO_LOGIN",
     title: "No login",
   },
 ];
@@ -196,7 +208,7 @@ async function requestRestart(): Promise<string | null> {
 
 type SetupOutcome =
   | { kind: "failed"; error: string }
-  | { kind: "restart"; supported: boolean; unsupportedReason: string | null }
+  | { kind: "restart"; supported: boolean; refusal: RestartRefusal | null }
   | { kind: "reloading" };
 
 /** Sends the finished form, and reloads the page once setup is done and no restart is needed. */
@@ -226,7 +238,7 @@ async function requestSetup(
       return {
         kind: "restart",
         supported: Boolean(payload.restartSupported),
-        unsupportedReason: payload.restartUnsupportedReason ?? null,
+        refusal: payload.restartRefusal ?? null,
       };
     }
     window.location.reload();
@@ -256,7 +268,7 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const [submitting, setSubmitting] = useState(false);
   const [restart, setRestart] = useState<{
     supported: boolean;
-    unsupportedReason: string | null;
+    refusal: RestartRefusal | null;
   } | null>(null);
 
   // The bind question is only a question where this deployment leaves the
@@ -269,12 +281,12 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
   const authenticatedAccess = environment?.authenticatedAccess === true;
   const codeRequired =
     authenticatedAccess && environment?.codeRequired === true;
-  const selectedMode = authenticatedAccess ? "login_required" : mode;
+  const selectedMode = authenticatedAccess ? "LOGIN_REQUIRED" : mode;
 
   const needsCredentials =
     authenticatedAccess ||
-    mode === "login_required" ||
-    mode === "login_except_local";
+    mode === "LOGIN_REQUIRED" ||
+    mode === "LOGIN_EXCEPT_LOCAL";
   const passwordsDiffer =
     password.length > 0 && confirm.length > 0 && password !== confirm;
   const credentialsValid =
@@ -292,7 +304,9 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     }
     setError(null);
     setSubmitting(true);
-    const body: Record<string, unknown> = { mode: selectedMode };
+    const body: Record<string, unknown> = {
+      mode: SETUP_MODE_WORDS[selectedMode],
+    };
     if (needsCredentials) {
       body.username = username.trim();
       body.password = password;
@@ -313,7 +327,7 @@ export function useSetupForm(environment?: SetupEnvironment | null) {
     if (outcome.kind === "restart") {
       setRestart({
         supported: outcome.supported,
-        unsupportedReason: outcome.unsupportedReason,
+        refusal: outcome.refusal,
       });
     }
   };

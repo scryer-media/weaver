@@ -14,7 +14,7 @@ fn host(
     cores: usize,
     memory_bytes: u64,
     limit_bytes: Option<u64>,
-    storage: StorageClass,
+    storage: StorageKind,
 ) -> SystemProfile {
     SystemProfile {
         cpu: CpuProfile {
@@ -39,11 +39,11 @@ fn host(
     }
 }
 
-const STORAGE: [StorageClass; 4] = [
-    StorageClass::Ssd,
-    StorageClass::Hdd,
-    StorageClass::Network,
-    StorageClass::Unknown,
+const STORAGE: [StorageKind; 4] = [
+    StorageKind::Solid,
+    StorageKind::Rotational,
+    StorageKind::Network,
+    StorageKind::Unknown,
 ];
 
 // Every container size and host the plan is checked over, from a small pod to
@@ -53,10 +53,10 @@ fn machines() -> Vec<SystemProfile> {
     for storage in STORAGE {
         for cores in [2, 4, 8, 16] {
             for limit_mib in [512, 768, 1024, 1536, 1792, 2048, 3072, 4096, 6144, 8192] {
-                machines.push(host(cores, 8 * GIB, Some(limit_mib * MIB), storage.clone()));
+                machines.push(host(cores, 8 * GIB, Some(limit_mib * MIB), storage));
             }
             for memory_gib in [1, 2, 4, 8, 16, 32, 64, 128] {
-                machines.push(host(cores, memory_gib * GIB, None, storage.clone()));
+                machines.push(host(cores, memory_gib * GIB, None, storage));
             }
         }
     }
@@ -69,7 +69,7 @@ fn machines() -> Vec<SystemProfile> {
 // bounds.
 #[test]
 fn a_1792_mib_pod_on_efficient_plans_half_of_its_limit() {
-    let pod = host(4, 8 * GIB, Some(1792 * MIB), StorageClass::Unknown);
+    let pod = host(4, 8 * GIB, Some(1792 * MIB), StorageKind::Unknown);
     assert_eq!(
         HardwareProfile::recommended(&pod),
         HardwareProfile::Efficient
@@ -131,7 +131,7 @@ fn the_plan_never_raises_a_limit() {
         for profile in HardwareProfile::ALL {
             let tuning = profile.tuning(&machine, Reservations::webrtc(true));
             let named = profile.tuning(
-                &host(16, 1024 * GIB, None, StorageClass::Ssd),
+                &host(16, 1024 * GIB, None, StorageKind::Solid),
                 Reservations::webrtc(true),
             );
             assert!(tuning.sevenz_decode_memory_bytes <= named.sevenz_decode_memory_bytes);
@@ -182,7 +182,7 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
         (64, 128 * MIB, 512 * MIB, Some(GIB)),
         (128, 128 * MIB, 512 * MIB, Some(GIB)),
     ] {
-        let machine = host(8, memory_gib * GIB, None, StorageClass::Ssd);
+        let machine = host(8, memory_gib * GIB, None, StorageKind::Solid);
         let offered = HardwareProfile::available(&machine);
         for (profile, granted) in [
             (HardwareProfile::Efficient, Some(efficient)),
@@ -218,7 +218,7 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
         (8, HardwareProfile::Balanced),
         (16, HardwareProfile::Performance),
     ] {
-        let machine = host(8, memory_gib * GIB, None, StorageClass::Ssd);
+        let machine = host(8, memory_gib * GIB, None, StorageKind::Solid);
         let tuning = profile.tuning(&machine, Reservations::webrtc(true));
         let share = tuning.par3_memory.of(memory_gib * GIB);
         assert!(
@@ -232,7 +232,7 @@ fn each_profile_grants_a_repair_its_share_of_memory_up_to_its_cap() {
 #[test]
 fn webrtc_capacity_is_included_once_across_all_routes() {
     for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
-        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
+        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageKind::Solid);
         let plan = HardwareProfile::recommended(&pod)
             .tuning(&pod, Reservations::webrtc(true))
             .memory_plan;
@@ -263,7 +263,7 @@ fn webrtc_capacity_is_included_once_across_all_routes() {
 #[test]
 fn webrtc_off_counts_no_webrtc_memory() {
     for (cores, mib) in [(1, 512), (2, 1792), (8, 8192)] {
-        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageClass::Ssd);
+        let pod = host(cores, 16 * GIB, Some(mib * MIB), StorageKind::Solid);
         let asked = Asked {
             archive_bytes: 2 * GIB,
             window_bytes: GIB,
@@ -296,7 +296,7 @@ fn webrtc_off_counts_no_webrtc_memory() {
 // one grows. Everything the plan does not fit stays the same.
 #[test]
 fn tuning_with_webrtc_off_gives_its_room_to_the_other_budgets() {
-    let pod = host(2, 16 * GIB, Some(1792 * MIB), StorageClass::Ssd);
+    let pod = host(2, 16 * GIB, Some(1792 * MIB), StorageKind::Solid);
     let mut grew = false;
     for profile in HardwareProfile::available(&pod) {
         let on = profile.tuning(&pod, Reservations::webrtc(true));
@@ -321,7 +321,7 @@ fn tuning_with_webrtc_off_gives_its_room_to_the_other_budgets() {
 // NNTP budget the engine sizes from the same memory.
 #[test]
 fn the_plan_counts_the_limits_sized_elsewhere_as_they_are() {
-    let pod = host(4, 8 * GIB, Some(1792 * MIB), StorageClass::Hdd);
+    let pod = host(4, 8 * GIB, Some(1792 * MIB), StorageKind::Rotational);
     let plan = HardwareProfile::Efficient
         .tuning(&pod, Reservations::webrtc(true))
         .memory_plan;
@@ -336,7 +336,7 @@ fn the_plan_counts_the_limits_sized_elsewhere_as_they_are() {
     let base =
         BacklogSizing::for_runtime_memory(pod.memory.available_bytes, pod.memory.cgroup_limit)
             .base_bytes;
-    let write = backlog_sizing::write_backlog_bytes(&StorageClass::Hdd, ceiling, base) as u64;
+    let write = backlog_sizing::write_backlog_bytes(&StorageKind::Rotational, ceiling, base) as u64;
     assert!(plan.waiting_for_disk_bytes >= write);
     assert!(plan.waiting_for_disk_bytes >= ceiling as u64 / VOLUME_BUFFER_MEMORY_DIVISOR);
     assert!(
@@ -422,7 +422,7 @@ fn the_router_ceiling_is_fitted_with_the_others() {
 fn a_large_machine_gives_the_router_its_ask() {
     use crate::runtime::hardware_profile::I2pMemory;
 
-    let machine = host(16, 64 * GIB, None, StorageClass::Ssd);
+    let machine = host(16, 64 * GIB, None, StorageKind::Solid);
     for profile in HardwareProfile::ALL {
         let disabled = profile.tuning(&machine, Reservations::default());
         let automatic = profile.tuning(
@@ -472,7 +472,7 @@ fn on_a_small_machine_the_router_shrinks_with_the_others() {
     // a sixteenth of memory for each repair.
     let (archive, window, repair) = (512 * MIB, 256 * MIB, 2 * GIB / 16);
     for (memory_gib, mib) in [(1, 512), (1, 2048), (2, 512), (2, 2048)] {
-        let machine = host(4, memory_gib * GIB, None, StorageClass::Ssd);
+        let machine = host(4, memory_gib * GIB, None, StorageKind::Solid);
         let disabled = HardwareProfile::Efficient.tuning(&machine, Reservations::default());
         let tuning = HardwareProfile::Efficient.tuning(
             &machine,
@@ -531,7 +531,7 @@ fn a_disabled_router_leaves_the_plan_as_it_was() {
 fn a_small_pod_can_fund_the_router_and_both_repairs_at_their_floor() {
     use crate::runtime::hardware_profile::I2pMemory;
 
-    let pod = host(4, 8 * GIB, Some(1536 * MIB), StorageClass::Ssd);
+    let pod = host(4, 8 * GIB, Some(1536 * MIB), StorageKind::Solid);
     let plan = HardwareProfile::Efficient
         .tuning(&pod, Reservations::default().with_i2p(I2pMemory::Automatic))
         .memory_plan;
@@ -551,7 +551,7 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
     let cases = [
         // A 1792 MiB pod on an 8 GiB board: shrinks by room / wanted.
         (
-            host(4, 8 * GIB, Some(1792 * MIB), StorageClass::Ssd),
+            host(4, 8 * GIB, Some(1792 * MIB), StorageKind::Solid),
             1792 * MIB,
             (512 * MIB, 256 * MIB, 128 * MIB, 2, Some(256 * MIB)),
             (
@@ -566,7 +566,7 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
         ),
         // A 768 MiB pod: every fitted limit stops at its floor.
         (
-            host(2, 8 * GIB, Some(768 * MIB), StorageClass::Ssd),
+            host(2, 8 * GIB, Some(768 * MIB), StorageKind::Solid),
             768 * MIB,
             (512 * MIB, 256 * MIB, 128 * MIB, 2, Some(256 * MIB)),
             (
@@ -581,7 +581,7 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
         ),
         // An 8 GiB host: everything fits as asked.
         (
-            host(8, 8 * GIB, None, StorageClass::Ssd),
+            host(8, 8 * GIB, None, StorageKind::Solid),
             8 * GIB,
             (GIB, GIB, 512 * MIB, 2, None),
             (
@@ -596,7 +596,7 @@ fn with_the_router_off_the_plan_is_the_released_fit() {
         ),
         // A 64 GiB host: the decode backlog is a twelfth of free memory.
         (
-            host(16, 64 * GIB, None, StorageClass::Ssd),
+            host(16, 64 * GIB, None, StorageKind::Solid),
             64 * GIB,
             (4 * GIB, 4 * GIB, GIB, 4, None),
             (
@@ -654,11 +654,11 @@ fn sized_machines() -> String {
 
     let mut out = String::new();
     let machines = [512, 768, 1024, 1792, 3072, 8192]
-        .map(|limit_mib| host(4, 16 * GIB, Some(limit_mib * MIB), StorageClass::Ssd))
+        .map(|limit_mib| host(4, 16 * GIB, Some(limit_mib * MIB), StorageKind::Solid))
         .into_iter()
         .chain(
             [1, 2, 3, 4, 8, 16, 32, 128]
-                .map(|memory_gib| host(8, memory_gib * GIB, None, StorageClass::Ssd)),
+                .map(|memory_gib| host(8, memory_gib * GIB, None, StorageKind::Solid)),
         );
     for machine in machines {
         let memory = HardwareProfile::effective_memory_bytes(&machine);
@@ -707,9 +707,16 @@ fn sized_machines() -> String {
         for class in STORAGE {
             let write = backlog_sizing::write_backlog_bytes(&class, ceiling, sizing.base_bytes);
             let decode = backlog_sizing::decode_backlog_bytes(ceiling, sizing.base_bytes, write);
+            // As that release named them.
+            let named = match class {
+                StorageKind::Solid => "Ssd",
+                StorageKind::Rotational => "Hdd",
+                StorageKind::Network => "Network",
+                StorageKind::Unknown => "Unknown",
+            };
             writeln!(
                 out,
-                "{} {class:?}: write {write} decode {decode}",
+                "{} {named}: write {write} decode {decode}",
                 memory / MIB
             )
             .unwrap();
@@ -732,7 +739,7 @@ fn off_android_every_limit_is_the_released_one() {
 // The Android plan on a device with `memory_mib` installed, half of it free,
 // in the order the test below lists the figures.
 fn android_tuning(memory_mib: u64, reservations: Reservations) -> ProfileTuning {
-    let device = host(4, memory_mib * MIB, None, StorageClass::Unknown);
+    let device = host(4, memory_mib * MIB, None, StorageKind::Unknown);
     HardwareProfile::Efficient.tuning_on(&device, reservations, true)
 }
 
@@ -871,7 +878,7 @@ fn every_android_plan_holds_its_limit_or_its_floors() {
 // share, never under 24 MiB.
 #[test]
 fn the_android_share_follows_free_memory() {
-    let mut device = host(4, 4 * GIB, None, StorageClass::Unknown);
+    let mut device = host(4, 4 * GIB, None, StorageKind::Unknown);
     for (free_mib, share_mib) in [(2048, 64), (400, 50), (100, 24)] {
         device.memory.available_bytes = free_mib * MIB;
         let own = AndroidMemory::on(&device, true).unwrap();
@@ -883,7 +890,7 @@ fn the_android_share_follows_free_memory() {
 #[test]
 fn android_runs_a_second_extraction_on_a_device_sold_as_four_gigabytes() {
     for (memory_bytes, slots) in [(7 * GIB / 2 - 1, 1), (7 * GIB / 2, 2), (4 * GIB, 2)] {
-        let device = host(4, memory_bytes, None, StorageClass::Unknown);
+        let device = host(4, memory_bytes, None, StorageKind::Unknown);
         let own = AndroidMemory::on(&device, true).unwrap();
         assert_eq!(own.extraction_slots, slots);
     }
@@ -893,10 +900,10 @@ fn android_runs_a_second_extraction_on_a_device_sold_as_four_gigabytes() {
 // Android holds down.
 #[test]
 fn the_nntp_buffers_are_sized_on_what_the_plan_counts() {
-    let device = host(4, 8 * GIB, None, StorageClass::Unknown);
+    let device = host(4, 8 * GIB, None, StorageKind::Unknown);
     let sizing = nntp_sizing_memory_bytes_on(&device.memory, true);
     assert_eq!(nntp_read_budget_bytes(sizing), 16 * MIB);
     assert_eq!(nntp_sizing_memory_bytes_on(&device.memory, false), 4 * GIB);
-    let pod = host(4, 8 * GIB, Some(GIB), StorageClass::Unknown);
+    let pod = host(4, 8 * GIB, Some(GIB), StorageKind::Unknown);
     assert_eq!(nntp_sizing_memory_bytes_on(&pod.memory, false), GIB);
 }

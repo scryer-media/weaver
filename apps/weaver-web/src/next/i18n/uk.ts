@@ -84,6 +84,14 @@ export const nextUk: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} збоїв поспіль",
   "next.attention.quotaReached": "Досягнуто квоти постачальника",
   "next.attention.scheduleHold": "Завантаження утримує розклад",
+  "next.attention.hold.initial_replay":
+    "Завантаження утримуються, доки не застосовано розклади",
+  "next.attention.hold.state_unavailable":
+    "Завантаження утримуються: не вдалося прочитати розклади",
+  "next.attention.hold.action_failed":
+    "Завантаження утримуються: дія розкладу не виконалася",
+  "next.attention.hold.evaluation_failed":
+    "Завантаження утримуються: не вдалося обчислити розклади",
   "next.attention.waitingForWifi": "Очікування Wi-Fi",
   "next.attention.resumes": "продовження {{time}}",
   "next.provider.state.healthy": "справний",
@@ -263,6 +271,7 @@ export const nextUk: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Перетягніть сюди файли NZB або клацніть, щоб вибрати",
   "next.addNzb.unsupportedFile": "Непідтримуване розширення файлу.",
+  "next.addNzb.tooManyWaiting": "Забагато файлів уже очікує на додавання.",
   "next.addNzb.status.queued": "у черзі",
   "next.addNzb.status.staging": "підготовка",
   "next.addNzb.status.staged": "підготовлено",
@@ -495,6 +504,10 @@ export const nextUk: LocaleDictionary = {
   "next.download.reason.too_large": "Потребує забагато пам'яті",
   "next.download.reason.over_machine":
     "Потребує більше пам'яті, ніж має цей комп'ютер",
+  "next.download.reason.unfound": "Бракує тому",
+  "next.download.reason.scattered": "Томи в різних теках",
+  "next.download.reason.packed": "Доставлено як архів",
+  "next.download.reason.too_many": "Містить забагато файлів",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Готово",
   "next.completed.freeOn": "Вільно {{size}} на {{volume}}",
@@ -1073,6 +1086,32 @@ export const nextUk: LocaleDictionary = {
   "next.watchFolder.problems": "Проблеми",
   "next.watchFolder.scanning": "Сканування…",
   "next.watchFolder.scanNow": "Сканувати зараз",
+  "next.watchFolder.reason.unknown_category": "Підтека не є категорією",
+  "next.watchFolder.reason.marked": "Позначено під час попереднього сканування",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Очікування першого тому архіву",
+  "next.watchFolder.reason.unsupported": "Непідтримуваний файл",
+  "next.watchFolder.reason.not_utf8": "Назва файлу не є коректним UTF-8",
+  "next.watchFolder.reason.not_stable": "Ще записується",
+  "next.watchFolder.reason.claim_failed": "Не вдалося зайняти для читання",
+  "next.watchFolder.reason.intake_failed": "Читання несподівано перервано",
+  "next.watchFolder.reason.not_readable": "Не вдалося прочитати",
+  "next.watchFolder.reason.no_nzbs": "Усередині немає NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Усередині забагато NZB",
+  "next.watchFolder.reason.too_large": "Перевищено граничний розмір",
+  "next.watchFolder.reason.damaged": "Пошкоджений архів",
+  "next.watchFolder.reason.unsafe_path": "Небезпечний шлях в архіві",
+  "next.watchFolder.reason.all_refused": "Усі NZB відхилено",
+  "next.watchFolder.reason.entry_refused": "Не додано до черги",
+  "next.watchFolder.reason.all_put_off": "Поки нічого не вдалося додати",
+  "next.watchFolder.reason.put_off_too_long": "Відкладалося надто довго",
+  "next.watchFolder.reason.restore_failed":
+    "Не вдалося повернути початкову назву",
+  "next.watchFolder.reason.mark_failed": "Не вдалося позначити як оброблене",
+  "next.watchFolder.reason.folder_not_readable":
+    "Не вдалося прочитати елемент теки",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Не вдалося відновити залишок попереднього запуску",
   "next.proxies.needsPrivateKey": "WireGuard потребує приватного ключа.",
   "next.proxies.malformedPrivateKey":
     "Приватний ключ не схожий на ключ WireGuard: 32 байти в base64, точно так, як їх виводить wg genkey.",
@@ -1348,7 +1387,13 @@ export const nextUk: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint не має формату host:port.",
   "next.proxies.configBadNumber": "{{key}} не є числом.",
   "next.proxies.removeBody":
-    "Усе, що маршрутизується через цей проксі, переходить на наступний маршрут або на пряме з'єднання, якщо воно дозволене.",
+    "Проксі та його збережені облікові дані буде видалено. Якщо його ще щось використовує, ви виберете, що використовувати замість нього.",
+  "next.proxies.useInstead": "Використовувати замість нього",
+  "next.proxies.chooseInstead": "Виберіть проксі",
+  "next.proxies.takeOut": "Нічого: просто вилучити",
+  "next.proxies.noOther": "Інших проксі немає",
+  "next.proxies.inUseByBoth":
+    "Досі використовує: {{routes}}. Також у пулі: {{pools}}.",
   "next.proxies.forgetKey": "Забути ключ",
   "next.proxies.forgetBody":
     "Наступне з'єднання довірятиме будь-якому ключу, який надасть хост. Робіть це лише тоді, коли знаєте, що хост було перевстановлено.",
@@ -2325,6 +2370,11 @@ export const nextUk: LocaleDictionary = {
   "next.networking.state.unmeasured": "Не виміряно",
   "next.networking.state.disabled": "Вимкнено",
   "next.networking.state.unreached": "Недосяжний",
+  "next.networking.state.opening": "Відкривається",
+  "next.networking.state.holdoff": "Утримується",
+  "next.networking.state.hold": "Призупинено",
+  "next.networking.state.leader": "Лідер",
+  "next.networking.state.healthy": "Справно",
   "next.networking.binding.system": "Системна маршрутизація",
   "next.networking.binding.interface": "Мережевий інтерфейс",
   "next.networking.binding.sourceAddress": "Адреса джерела",
@@ -2609,9 +2659,10 @@ export const nextUk: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Цей проксі змінено деінде. Відкрийте його знову й спробуйте ще раз.",
   "next.refusal.PROXY_NOT_FOUND": "Цього проксі більше не існує.",
-  "next.refusal.PROXY_IN_POOL":
-    "Цей проксі в пулі. Спершу вилучіть його з пулу.",
-  "next.refusal.PROXY_IN_USE": "Маршрут досі використовує цей проксі.",
+  "next.refusal.PROXY_IN_POOL": "Досі в пулі: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Досі використовує: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без проксі залишиться: {{routes}}. Виберіть проксі на заміну або спершу змініть маршрут.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Ключ хоста мають лише SSH-проксі.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Тест швидкості {{runId}} ще виконується.",
@@ -2968,6 +3019,8 @@ export const nextUk: LocaleDictionary = {
   "next.torrents.stated.LINKED_FILES":
     "Зупинено: файли спільні з іншим торентом",
   "next.torrents.stated.LISTED_FILES": "Зупинено: цей файл є в іншого торента",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Зупинено: папка змінилася, потрібна повторна перевірка",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Очікування: перевірка, чи є файли в іншого торента",
   "next.torrents.routesEmpty": "Маршрутів немає.",
@@ -3567,6 +3620,10 @@ export const nextUk: LocaleDictionary = {
     "{{name}} не може позичити свої з'єднання: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер вийшов із пулу з'єднань.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "контроль стану вивів його з роботи",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "він має менше з'єднань ({{configured}}), ніж планує тест ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест швидкості зупинено.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест швидкості несподівано зупинився.",
@@ -3873,6 +3930,12 @@ export const nextUk: LocaleDictionary = {
     "Спершу потрібно знову ввійти в обліковий запис.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Цей постачальник потребує електронної пошти й пароля облікового запису.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Укажіть електронну пошту або ім'я користувача облікового запису, а не обидва.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Цьому постачальнику потрібна конфігурація WireGuard з облікового запису.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Цей постачальник не приймає конфігурацію WireGuard. Weaver реєструє власні ключі.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Цей постачальник не підтримується.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Цей постачальник не приймає вхід.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3920,6 +3983,10 @@ export const nextUk: LocaleDictionary = {
     "Токен перевірки й спосіб перевірки мають бути вказані разом.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Вибраного сервера більше немає в списку. Оновіть список і виберіть знову.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Система не надала випадкових байтів, тому ключ не створено. Спробуйте ще раз.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Список серверів не має дійсного підпису провайдера, тому його не використано.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Виберіть від 1 до {{max}} різних серверів.",
   "next.posting.refusal.POSTING_DISABLED":

@@ -3049,8 +3049,7 @@ async fn connected_from(
     let heard = || {
         peers
             .with_peer(from.into(), |peer| {
-                peer.get_live()
-                    .is_none_or(|live| live.bitfield.count_ones() == bitfield.count_ones() as usize)
+                peer.get_live().is_none_or(|live| live.pieces.told())
             })
             .unwrap_or(true)
     };

@@ -28,7 +28,7 @@ import { copyText } from "@/lib/clipboard";
 import { saveBlobAsDownload } from "@/lib/download";
 import { jobFailureText, type ShareSendFailure } from "@/lib/smb-shares";
 import { cn } from "@/lib/utils";
-import { statusToken } from "@/lib/status-tokens";
+import { statusToken, type JobStatus } from "@/lib/status-tokens";
 import {
   EmptyState,
   MetricCell,
@@ -181,13 +181,15 @@ const TAB_IDS = ["all", "success", "failure"] as const;
 type TabId = (typeof TAB_IDS)[number];
 const isTabId = (kept: unknown): kept is TabId =>
   TAB_IDS.some((id) => id === kept);
+type HistorySortField =
+  "COMPLETED_AT" | "NAME" | "STATE" | "HEALTH" | "SIZE" | "CATEGORY";
 type SortId = "newest" | "largest" | "integrity";
 
 const SORT_OPTIONS: {
   value: SortId;
   /** Translation key. */
   label: string;
-  field: string;
+  field: HistorySortField;
   direction: "ASC" | "DESC";
 }[] = [
   {
@@ -222,7 +224,7 @@ interface HistoryRow {
   protocol?: JobProtocol;
   displayTitle: string;
   originalTitle: string;
-  status: string;
+  status: JobStatus;
   error: string | null;
   failure: ShareSendFailure | null;
   totalBytes: number;
@@ -531,7 +533,7 @@ export function HistoryPage() {
       todayCount: today.length,
       todayBytes: today.reduce((total, row) => total + row.totalBytes, 0),
       rate: seconds > 0 ? bytes / seconds : 0,
-      rateScope: today.length > 0 ? "today" : "recent",
+      ofToday: today.length > 0,
       timedCount: timed.length,
       capped: sample.length >= SAMPLE_SIZE,
     };
@@ -1151,7 +1153,7 @@ export function HistoryPage() {
               note={
                 metrics.rate <= 0
                   ? t("next.completed.nothingFinished")
-                  : metrics.rateScope === "today"
+                  : metrics.ofToday
                     ? t("next.completed.rateToday")
                     : countLabel(
                         t,

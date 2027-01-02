@@ -1665,6 +1665,7 @@ impl TorrentService {
             save_path,
             content_layout: placement.layout,
             files_dir: None,
+            resolved_dir: None,
             seed_mode: false,
             move_to,
             queue_position: self

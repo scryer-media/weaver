@@ -73,7 +73,7 @@ async fn a_member_past_its_byte_cap_fails_naming_member_bytes() {
     let graph = run(&scenario).await;
     assert_refused(&graph, "member_bytes");
     // Counted once, under its reason.
-    assert_eq!(graph.rejections, [0, 0, 1, 0, 0, 0, 0, 0, 0]);
+    assert_eq!(graph.rejections, [1, 0, 0, 0, 0, 0, 0]);
 }
 
 // A stored member whose header declares more than the cap, of which only
@@ -147,6 +147,62 @@ async fn an_archive_past_the_entry_cap_fails_naming_entries() {
         .limits(limits(|limits| limits.max_entries = 3));
     let graph = run(&scenario).await;
     assert_refused(&graph, "entries");
+}
+
+// A link's body is written nowhere, and is decoded all the same: it counts
+// toward what the job may write.
+#[tokio::test]
+async fn a_7z_decoding_past_the_ratio_into_no_member_fails_naming_ratio() {
+    use sevenz_turbo::{ArchiveEntry, ArchiveWriter};
+    use std::io::Cursor;
+    let mut writer = ArchiveWriter::new(Cursor::new(Vec::new())).unwrap();
+    let mut link = ArchiveEntry::new_file("ember");
+    link.has_windows_attributes = true;
+    link.windows_attributes = (0o120_777 << 16) | 0x8000;
+    let body = vec![0; 4 * FLOOR as usize];
+    writer
+        .push_archive_entry(link, Some(Cursor::new(body)))
+        .unwrap();
+    writer
+        .push_archive_entry(
+            ArchiveEntry::new_file("quill.bin"),
+            Some(Cursor::new(payload(ARTICLE, 79))),
+        )
+        .unwrap();
+    let archive = writer.finish().unwrap().into_inner();
+    let scenario =
+        Scenario::new(vec![Post::plain("lantern.7z", archive)]).limits(limits(|limits| {
+            limits.max_ratio = 4;
+            limits.ratio_floor_bytes = FLOOR;
+        }));
+    let graph = run(&scenario).await;
+    assert_refused(&graph, "ratio");
+}
+
+// Links are no members, so nothing of them is announced: the archive that
+// lists them is still held to the job's entry limit.
+#[tokio::test]
+async fn an_archive_of_links_past_the_entry_cap_fails_naming_entries() {
+    let mut writer = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+    let options = ::zip::write::SimpleFileOptions::default();
+    for index in 0..5 {
+        writer
+            .add_symlink(format!("ember{index}"), "ember.bin", options)
+            .unwrap();
+    }
+    let archive = writer.finish().unwrap().into_inner();
+    let scenario = Scenario::new(vec![Post::plain("lantern.zip", archive)])
+        .limits(limits(|limits| limits.max_entries = 3));
+    let graph = run(&scenario).await;
+    assert_refused(&graph, "entries");
+    assert!(
+        graph
+            .failure
+            .as_deref()
+            .is_some_and(|failure| failure.ends_with("archive contains 5 entries, limit is 3")),
+        "{:?}",
+        graph.failure
+    );
 }
 
 // One member in `lantern.tar`, named `levels` directories deep.
@@ -434,6 +490,8 @@ async fn a_member_the_extension_policy_rejects_fails_the_job_at_any_depth() {
             graph.status
         );
         assert_eq!(graph.failure_cause, Some(JobFailureCode::UnwantedContent));
+        // Counted once, under its own reason.
+        assert_eq!(graph.rejections, [0, 0, 0, 0, 0, 0, 1]);
         assert!(graph.files.is_empty(), "{:?}", graph.files.keys());
     }
 }

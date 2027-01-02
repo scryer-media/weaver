@@ -189,6 +189,17 @@ enum Message {
     Done,
 }
 
+// Why the relay gave a par3-rs access nothing back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum Unread {
+    #[error("a PAR3 volume did not read back")]
+    Volume,
+    #[error("the repair stopped serving writes")]
+    Writes,
+    #[error("a member did not read back")]
+    Member,
+}
+
 // The way back to the repair's thread.
 #[derive(Clone)]
 pub(super) struct Relay(Sender<Message>);
@@ -212,7 +223,7 @@ impl Relay {
         let bytes = self
             .ask(Ask::Volume(volume, range))
             .filter(|bytes| bytes.len() as u64 == range.len())
-            .ok_or_else(|| io::Error::other("a PAR3 volume did not read back"))?;
+            .ok_or_else(|| io::Error::other(Unread::Volume))?;
         out[..bytes.len()].copy_from_slice(&bytes);
         Ok(bytes.len())
     }
@@ -240,7 +251,7 @@ impl Members {
         self.relay
             .ask(Ask::Write(member, offset, bytes.to_vec()))
             .map(drop)
-            .ok_or_else(|| io::Error::other("the repair stopped serving writes"))
+            .ok_or_else(|| io::Error::other(Unread::Writes))
     }
 }
 
@@ -273,7 +284,7 @@ impl SourceAccess for Members {
             .relay
             .ask(Ask::Member(member, range))
             .filter(|bytes| bytes.len() as u64 == want)
-            .ok_or_else(|| io::Error::other("a member did not read back"))?;
+            .ok_or_else(|| io::Error::other(Unread::Member))?;
         out[..bytes.len()].copy_from_slice(&bytes);
         Ok(bytes.len())
     }

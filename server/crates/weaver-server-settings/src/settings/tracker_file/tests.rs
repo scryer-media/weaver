@@ -1063,3 +1063,150 @@ fn a_locked_field_is_stored_by_its_name() {
         RuleField::ALL
     );
 }
+
+// A preview names every setting a file gives, each value of its own kind, and
+// the released names and texts beside them are as every release gave them.
+#[test]
+fn a_preview_holds_each_setting_and_value_as_its_type() {
+    let file = read(
+        with(
+            r#"
+[required]
+dht = false
+webrtc = true
+pex = false
+lsd = false
+encryption = "require"
+peer_tcp = true
+prefer_downloading = "utp"
+
+[recommended]
+peer_utp = true
+prefer_seeding = "tcp"
+seeding = { ratio_goal = 1.5, seed_time_goal_minutes = 4320, inactive_goal_minutes = 60, mode = "all", action = "remove_with_data", seed_time_counting = "consecutive" }
+"#,
+        )
+        .as_bytes(),
+        None,
+    )
+    .unwrap();
+    let rule = TrackerRule {
+        dht: Some(true),
+        seeding: Some(SeedingPolicy {
+            ratio_goal: Leaf::Off,
+            inactive_goal_minutes: Leaf::Set(30),
+            ..SeedingPolicy::default()
+        }),
+        ..TrackerRule::default()
+    };
+    let changes = file.preview(Some(&rule), String::new()).changes;
+    let typed: Vec<_> = changes
+        .iter()
+        .map(|change| (change.setting, change.locked, change.old, change.new))
+        .collect();
+    let set = Leaf::Set;
+    // A goal set by hand stays on both sides.
+    let (off, thirty) = (Leaf::Off, set(Value::Minutes(30)));
+    assert_eq!(
+        typed,
+        [
+            (
+                Setting::Dht,
+                true,
+                set(Value::Flag(true)),
+                set(Value::Flag(false))
+            ),
+            (Setting::Webrtc, true, Leaf::Inherit, set(Value::Flag(true))),
+            (Setting::Pex, true, Leaf::Inherit, set(Value::Flag(false))),
+            (Setting::Lsd, true, Leaf::Inherit, set(Value::Flag(false))),
+            (
+                Setting::PeerTcp,
+                true,
+                Leaf::Inherit,
+                set(Value::Flag(true))
+            ),
+            (
+                Setting::PeerUtp,
+                false,
+                Leaf::Inherit,
+                set(Value::Flag(true))
+            ),
+            (
+                Setting::Encryption,
+                true,
+                Leaf::Inherit,
+                set(Value::Encryption(TorrentEncryption::Require)),
+            ),
+            (
+                Setting::PreferDownloading,
+                true,
+                Leaf::Inherit,
+                set(Value::Transport(PeerTransport::Utp)),
+            ),
+            (
+                Setting::PreferSeeding,
+                false,
+                Leaf::Inherit,
+                set(Value::Transport(PeerTransport::Tcp)),
+            ),
+            (Setting::RatioGoal, false, off, off),
+            (
+                Setting::SeedTimeGoal,
+                false,
+                Leaf::Inherit,
+                set(Value::Minutes(4320))
+            ),
+            (Setting::InactiveGoal, false, thirty, thirty),
+            (
+                Setting::GoalMode,
+                false,
+                Leaf::Inherit,
+                set(Value::GoalMode(SeedingGoalMode::All)),
+            ),
+            (
+                Setting::SeedingAction,
+                false,
+                Leaf::Inherit,
+                set(Value::Action(SeedingAction::RemoveWithData)),
+            ),
+            (
+                Setting::SeedTimeCounting,
+                false,
+                Leaf::Inherit,
+                set(Value::Counting(SeedTimeCounting::Consecutive)),
+            ),
+        ]
+    );
+    let said: Vec<_> = changes
+        .iter()
+        .map(|change| {
+            let text = |value| value_text(value).unwrap_or_else(|| "-".to_owned());
+            format!(
+                "{} {} {}",
+                change.setting.as_str(),
+                text(change.old),
+                text(change.new)
+            )
+        })
+        .collect();
+    assert_eq!(
+        said,
+        [
+            "dht true false",
+            "webrtc - true",
+            "pex - false",
+            "lsd - false",
+            "peer_tcp - true",
+            "peer_utp - true",
+            "encryption - require",
+            "prefer_downloading - utp",
+            "prefer_seeding - tcp",
+            "seeding.ratio_goal off off",
+            "seeding.seed_time_goal_minutes - 4320",
+            "seeding.inactive_goal_minutes 30 30",
+            "seeding.mode - all",
+            "seeding.action - remove_with_data",
+            "seeding.seed_time_counting - consecutive",
+        ]
+    );
+}

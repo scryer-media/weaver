@@ -86,6 +86,14 @@ export const nextRu: LocaleDictionary = {
   "next.attention.consecutiveFailures.many": "{{count}} сбоев подряд",
   "next.attention.quotaReached": "Исчерпана квота провайдера",
   "next.attention.scheduleHold": "Загрузки остановлены расписанием",
+  "next.attention.hold.initial_replay":
+    "Загрузки удерживаются, пока не применены расписания",
+  "next.attention.hold.state_unavailable":
+    "Загрузки удерживаются: не удалось прочитать расписания",
+  "next.attention.hold.action_failed":
+    "Загрузки удерживаются: действие расписания не выполнено",
+  "next.attention.hold.evaluation_failed":
+    "Загрузки удерживаются: не удалось вычислить расписания",
   "next.attention.waitingForWifi": "Ожидание Wi-Fi",
   "next.attention.resumes": "возобновление {{time}}",
   "next.provider.state.healthy": "исправен",
@@ -250,6 +258,7 @@ export const nextRu: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Перетащите сюда файлы NZB или нажмите, чтобы выбрать",
   "next.addNzb.unsupportedFile": "Неподдерживаемое расширение файла.",
+  "next.addNzb.tooManyWaiting": "Слишком много файлов уже ожидает добавления.",
   "next.addNzb.status.queued": "в очереди",
   "next.addNzb.status.staging": "подготовка",
   "next.addNzb.status.staged": "подготовлено",
@@ -465,6 +474,10 @@ export const nextRu: LocaleDictionary = {
   "next.download.reason.too_large": "Требует слишком много памяти",
   "next.download.reason.over_machine":
     "Требует больше памяти, чем есть на этом компьютере",
+  "next.download.reason.unfound": "Отсутствует том",
+  "next.download.reason.scattered": "Тома в разных папках",
+  "next.download.reason.packed": "Доставлено как архив",
+  "next.download.reason.too_many": "Содержит слишком много файлов",
   "next.completed.outcome": "Результат",
   "next.completed.done": "Завершено",
   "next.completed.freeOn": "свободно {{size}} на {{volume}}",
@@ -1047,6 +1060,30 @@ export const nextRu: LocaleDictionary = {
   "next.watchFolder.problems": "Проблемы",
   "next.watchFolder.scanning": "Сканирование…",
   "next.watchFolder.scanNow": "Сканировать сейчас",
+  "next.watchFolder.reason.unknown_category": "Подпапка не является категорией",
+  "next.watchFolder.reason.marked": "Помечено при предыдущем сканировании",
+  "next.watchFolder.reason.awaits_first_volume": "Ожидание первого тома архива",
+  "next.watchFolder.reason.unsupported": "Неподдерживаемый файл",
+  "next.watchFolder.reason.not_utf8": "Имя файла не является корректным UTF-8",
+  "next.watchFolder.reason.not_stable": "Ещё записывается",
+  "next.watchFolder.reason.claim_failed": "Не удалось занять для чтения",
+  "next.watchFolder.reason.intake_failed": "Чтение неожиданно прервано",
+  "next.watchFolder.reason.not_readable": "Не удалось прочитать",
+  "next.watchFolder.reason.no_nzbs": "Внутри нет NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Внутри слишком много NZB",
+  "next.watchFolder.reason.too_large": "Превышен предельный размер",
+  "next.watchFolder.reason.damaged": "Повреждённый архив",
+  "next.watchFolder.reason.unsafe_path": "Небезопасный путь в архиве",
+  "next.watchFolder.reason.all_refused": "Все NZB отклонены",
+  "next.watchFolder.reason.entry_refused": "Не добавлено в очередь",
+  "next.watchFolder.reason.all_put_off": "Пока ничего не удалось добавить",
+  "next.watchFolder.reason.put_off_too_long": "Откладывалось слишком долго",
+  "next.watchFolder.reason.restore_failed": "Не удалось вернуть исходное имя",
+  "next.watchFolder.reason.mark_failed": "Не удалось пометить как обработанное",
+  "next.watchFolder.reason.folder_not_readable":
+    "Не удалось прочитать элемент папки",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Не удалось восстановить остаток предыдущего запуска",
   "next.proxies.needsPrivateKey": "Для WireGuard нужен закрытый ключ.",
   "next.proxies.malformedPrivateKey":
     "Закрытый ключ не похож на ключ WireGuard: 32 байта в base64, в точности как их выводит wg genkey.",
@@ -1320,7 +1357,13 @@ export const nextRu: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint не в формате host:port.",
   "next.proxies.configBadNumber": "{{key}} не является числом.",
   "next.proxies.removeBody":
-    "Всё, что направлялось через этот прокси, переходит на его следующий маршрут или на прямое соединение, если оно разрешено.",
+    "Прокси и его сохранённые учётные данные будут удалены. Если его что-то ещё использует, вы выберете, что использовать вместо него.",
+  "next.proxies.useInstead": "Использовать вместо него",
+  "next.proxies.chooseInstead": "Выберите прокси",
+  "next.proxies.takeOut": "Ничего: просто убрать",
+  "next.proxies.noOther": "Других прокси нет",
+  "next.proxies.inUseByBoth":
+    "Ещё используется: {{routes}}. Также входит в пул: {{pools}}.",
   "next.proxies.forgetKey": "Забыть ключ",
   "next.proxies.forgetBody":
     "При следующем соединении будет принят любой ключ, который предъявит хост. Делайте это, только если знаете, что хост был переустановлен.",
@@ -2278,6 +2321,11 @@ export const nextRu: LocaleDictionary = {
   "next.networking.state.unmeasured": "Не измерен",
   "next.networking.state.disabled": "Отключён",
   "next.networking.state.unreached": "Недоступен",
+  "next.networking.state.opening": "Открывается",
+  "next.networking.state.holdoff": "Удерживается",
+  "next.networking.state.hold": "Приостановлено",
+  "next.networking.state.leader": "Лидер",
+  "next.networking.state.healthy": "Исправно",
   "next.networking.binding.system": "Системная маршрутизация",
   "next.networking.binding.interface": "Сетевой интерфейс",
   "next.networking.binding.sourceAddress": "Исходный адрес",
@@ -2569,9 +2617,10 @@ export const nextRu: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Этот прокси был изменён в другом месте. Откройте его заново и повторите.",
   "next.refusal.PROXY_NOT_FOUND": "Этого прокси больше нет.",
-  "next.refusal.PROXY_IN_POOL":
-    "Этот прокси входит в пул. Сначала удалите его из пула.",
-  "next.refusal.PROXY_IN_USE": "Этот прокси ещё использует маршрут.",
+  "next.refusal.PROXY_IN_POOL": "Ещё входит в пул: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ещё используется: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без прокси останется: {{routes}}. Выберите прокси на замену или сначала измените маршрут.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Ключ хоста есть только у прокси SSH.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Тест скорости {{runId}} ещё выполняется.",
@@ -2928,6 +2977,8 @@ export const nextRu: LocaleDictionary = {
     "Остановлен: файлы общие с другим торрентом",
   "next.torrents.stated.LISTED_FILES":
     "Остановлен: этот файл есть у другого торрента",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Остановлен: папка изменилась, нужна перепроверка",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Ожидание: проверка, есть ли файлы у другого торрента",
   "next.torrents.routesEmpty": "Маршрутов нет.",
@@ -3529,6 +3580,10 @@ export const nextRu: LocaleDictionary = {
     "{{name}} не может одолжить свои соединения: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер покинул пул соединений.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "контроль состояния вывел его из работы",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "у него меньше соединений ({{configured}}), чем планирует тест ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест скорости остановлен.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест скорости неожиданно остановился.",
@@ -3835,6 +3890,12 @@ export const nextRu: LocaleDictionary = {
     "Сначала нужно снова войти в учётную запись.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Этому провайдеру нужны адрес эл. почты и пароль учётной записи.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Укажите адрес эл. почты или имя пользователя учётной записи, но не оба сразу.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Этому провайдеру нужна конфигурация WireGuard из учётной записи.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Этот провайдер не принимает конфигурацию WireGuard. Weaver регистрирует собственные ключи.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Этот провайдер не поддерживается.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Этот провайдер не требует входа.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3882,6 +3943,10 @@ export const nextRu: LocaleDictionary = {
     "Токен проверки и способ указываются вместе.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Выбранного сервера больше нет в списке. Обновите список и выберите снова.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Система не предоставила случайные байты, поэтому ключ не создан. Повторите попытку.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "У списка серверов нет действительной подписи провайдера, поэтому он не использован.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Выберите от 1 до {{max}} разных серверов.",
   "next.posting.refusal.POSTING_DISABLED":

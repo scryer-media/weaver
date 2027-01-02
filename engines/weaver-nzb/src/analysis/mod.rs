@@ -741,9 +741,9 @@ fn layout(nzb: &Nzb, files: &[AnalyzedFile<'_>]) -> (Layout, HashMap<FileToken, 
     let mut unclassified_files = 0u32;
 
     // Archive sets keyed by their base name; the key never leaves this function.
-    let mut archives: Vec<(String, Vec<&AnalyzedFile<'_>>)> = Vec::new();
-    let mut par2: Vec<(String, Vec<&AnalyzedFile<'_>>)> = Vec::new();
-    let mut par3: Vec<(String, Vec<&AnalyzedFile<'_>>)> = Vec::new();
+    let mut archives = Groups::default();
+    let mut par2 = Groups::default();
+    let mut par3 = Groups::default();
     let mut direct_bytes = 0u64;
     let mut archive_bytes = 0u64;
 
@@ -757,8 +757,8 @@ fn layout(nzb: &Nzb, files: &[AnalyzedFile<'_>]) -> (Layout, HashMap<FileToken, 
             extras.sample += 1;
         }
         match &file.role {
-            FileRole::Par2 { .. } => push_group(&mut par2, par_base_name(name), file),
-            FileRole::Par3 { .. } => push_group(&mut par3, par_base_name(name), file),
+            FileRole::Par2 { .. } => par2.push(par_base_name(name), file),
+            FileRole::Par3 { .. } => par3.push(par_base_name(name), file),
             FileRole::Standalone => match file.ext.as_str() {
                 "nfo" => extras.nfo += 1,
                 "sfv" => extras.sfv += 1,
@@ -778,13 +778,14 @@ fn layout(nzb: &Nzb, files: &[AnalyzedFile<'_>]) -> (Layout, HashMap<FileToken, 
             role => {
                 let base = archive_base_name(name, role).unwrap_or_else(|| name.to_string());
                 archive_bytes += file.file.total_bytes();
-                push_group(&mut archives, &base, file);
+                archives.push(&base, file);
             }
         }
     }
 
     let mut nested_archive_sets = 0u32;
     let archive_sets: Vec<ArchiveSet> = archives
+        .in_order
         .iter()
         .enumerate()
         .map(|(index, (base, members))| {
@@ -806,22 +807,19 @@ fn layout(nzb: &Nzb, files: &[AnalyzedFile<'_>]) -> (Layout, HashMap<FileToken, 
         })
         .collect();
 
-    let non_recovery: Vec<&AnalyzedFile<'_>> = files
-        .iter()
-        .filter(|file| !matches!(file.role, FileRole::Par2 { .. } | FileRole::Par3 { .. }))
-        .collect();
-    let single_recovery_set = par2.len() + par3.len() == 1;
+    let protected = Protected::of(files);
+    let single_recovery_set = par2.in_order.len() + par3.in_order.len() == 1;
     let par2_sets = recovery_sets(
         SetPrefix::Par2,
-        &par2,
-        &non_recovery,
+        &par2.in_order,
+        &protected,
         single_recovery_set,
         &mut set_of_file,
     );
     let par3_sets = recovery_sets(
         SetPrefix::Par3,
-        &par3,
-        &non_recovery,
+        &par3.in_order,
+        &protected,
         single_recovery_set,
         &mut set_of_file,
     );
@@ -872,15 +870,93 @@ fn layout(nzb: &Nzb, files: &[AnalyzedFile<'_>]) -> (Layout, HashMap<FileToken, 
     )
 }
 
-fn push_group<'f, 'a>(
-    groups: &mut Vec<(String, Vec<&'f AnalyzedFile<'a>>)>,
-    key: &str,
-    file: &'f AnalyzedFile<'a>,
-) {
-    let key = key.to_ascii_lowercase();
-    match groups.iter_mut().find(|(existing, _)| *existing == key) {
-        Some((_, members)) => members.push(file),
-        None => groups.push((key, vec![file])),
+type Group<'f, 'a> = (String, Vec<&'f AnalyzedFile<'a>>);
+
+/// Files by their set's name, whatever its case, in the order each set was
+/// first named. An NZB may name as many sets as it has files.
+#[derive(Default)]
+struct Groups<'f, 'a> {
+    in_order: Vec<Group<'f, 'a>>,
+    by_key: HashMap<String, usize>,
+}
+
+impl<'f, 'a> Groups<'f, 'a> {
+    fn push(&mut self, key: &str, file: &'f AnalyzedFile<'a>) {
+        let key = key.to_ascii_lowercase();
+        let known = self.by_key.get(&key).copied();
+        match known.and_then(|at| self.in_order.get_mut(at)) {
+            Some((_, members)) => members.push(file),
+            None => {
+                self.by_key.insert(key.clone(), self.in_order.len());
+                self.in_order.push((key, vec![file]));
+            }
+        }
+    }
+}
+
+/// How many files a recovery set protects, and their bytes.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+struct Extent {
+    files: usize,
+    bytes: u64,
+}
+
+/// The files recovery sets may protect: every one that is not recovery data.
+struct Protected {
+    // The lowercased names, sorted, so those with one prefix are a run.
+    names: Vec<String>,
+    // The bytes of the names before each, and last of them all.
+    bytes_before: Vec<u64>,
+    all: Extent,
+}
+
+impl Protected {
+    fn of(files: &[AnalyzedFile<'_>]) -> Self {
+        let mut all = Extent::default();
+        let mut named = Vec::new();
+        for file in files {
+            if matches!(file.role, FileRole::Par2 { .. } | FileRole::Par3 { .. }) {
+                continue;
+            }
+            let bytes = file.file.total_bytes();
+            all.files += 1;
+            all.bytes = all.bytes.saturating_add(bytes);
+            if let Some(name) = file.name.as_deref() {
+                named.push((name.to_ascii_lowercase(), bytes));
+            }
+        }
+        named.sort_unstable();
+        let mut before = 0u64;
+        let mut bytes_before = Vec::with_capacity(named.len() + 1);
+        bytes_before.push(0);
+        let mut names = Vec::with_capacity(named.len());
+        for (name, bytes) in named {
+            before = before.saturating_add(bytes);
+            bytes_before.push(before);
+            names.push(name);
+        }
+        Self {
+            names,
+            bytes_before,
+            all,
+        }
+    }
+
+    /// The files whose name starts with `prefix`, which is lowercase; none
+    /// for an empty one.
+    fn starting_with(&self, prefix: &str) -> Extent {
+        if prefix.is_empty() {
+            return Extent::default();
+        }
+        let start = self.names.partition_point(|name| name.as_str() < prefix);
+        let end = self
+            .names
+            .partition_point(|name| name.as_str() < prefix || name.starts_with(prefix));
+        let before = |at: usize| self.bytes_before.get(at).copied().unwrap_or(0);
+        Extent {
+            files: end.saturating_sub(start),
+            bytes: before(end).saturating_sub(before(start)),
+        }
     }
 }
 
@@ -950,8 +1026,8 @@ fn archive_set(token: SetToken, members: &[&AnalyzedFile<'_>]) -> ArchiveSet {
 
 fn recovery_sets(
     prefix: SetPrefix,
-    groups: &[(String, Vec<&AnalyzedFile<'_>>)],
-    non_recovery: &[&AnalyzedFile<'_>],
+    groups: &[Group<'_, '_>],
+    files: &Protected,
     single_recovery_set: bool,
     set_of_file: &mut HashMap<FileToken, SetToken>,
 ) -> Vec<RecoverySet> {
@@ -988,22 +1064,13 @@ fn recovery_sets(
                 .map(|member| member.file.total_bytes())
                 .sum();
 
-            let by_name: Vec<&&AnalyzedFile<'_>> = non_recovery
-                .iter()
-                .filter(|file| {
-                    !base.is_empty()
-                        && file
-                            .name
-                            .as_deref()
-                            .is_some_and(|name| name.to_ascii_lowercase().starts_with(base))
-                })
-                .collect();
-            let protected: Vec<&&AnalyzedFile<'_>> = if by_name.is_empty() && single_recovery_set {
-                non_recovery.iter().collect()
+            let by_name = files.starting_with(base);
+            let protected = if by_name.files == 0 && single_recovery_set {
+                files.all
             } else {
                 by_name
             };
-            let protected_bytes: u64 = protected.iter().map(|f| f.file.total_bytes()).sum();
+            let protected_bytes = protected.bytes;
 
             RecoverySet {
                 token,
@@ -1013,7 +1080,7 @@ fn recovery_sets(
                 declared_blocks,
                 bytes: members.iter().map(|m| m.file.total_bytes()).sum(),
                 recovery_bytes,
-                protected_files: u32::try_from(protected.len()).unwrap_or(u32::MAX),
+                protected_files: u32::try_from(protected.files).unwrap_or(u32::MAX),
                 protected_bytes,
                 estimated_recovery_permille: (protected_bytes > 0)
                     .then(|| permille(recovery_bytes, protected_bytes)),

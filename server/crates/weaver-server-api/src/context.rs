@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use std::sync::{Arc, RwLock};
+use std::sync::Arc;
 use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries;
 
 use graphql_turbo::extensions::{Extension, ExtensionContext, ExtensionFactory, NextValidation};
@@ -10,17 +10,18 @@ use graphql_turbo::{
     ValidationResult,
 };
 use weaver_nntp::pool::NntpPool;
+use weaver_server_api_core::auth::guards::ScriptRunOperations;
 use weaver_server_core::Database;
-use weaver_server_core::auth::ApiKeyCache;
+use weaver_server_core::auth::{ApiKeyCache, LoginAuthCache};
+use weaver_server_core::rss::RssService;
 use weaver_server_core::settings::SharedConfig;
 use weaver_server_core::watch_folder::WatchFolderService;
 
-use crate::auth::LoginAuthCache;
-use crate::auth::guards::ScriptRunOperations;
 use crate::jobs::replay::QueueEventReplay;
 use crate::jobs::staging::StagedUploadManager;
-use crate::rss::RssService;
 use crate::schema::{MutationRoot, QueryRoot, SubscriptionRoot};
+
+pub use weaver_server_api_core::context::SystemRuntimeContext;
 
 pub type WeaverSchema = Schema<QueryRoot, MutationRoot, SubscriptionRoot>;
 pub const GRAPHQL_MAX_COMPLEXITY: usize = 512;
@@ -32,12 +33,6 @@ const GRAPHQL_MAX_SELECTIONS: usize = 250_000;
 const GRAPHQL_MAX_INPUT_VALUES: usize = 10_000_000;
 const GRAPHQL_MAX_EXECUTION_ERRORS: usize = 100_000;
 const GRAPHQL_MAX_RESPONSE_BYTES: usize = 256 * 1024 * 1024;
-
-#[derive(Clone)]
-pub struct SystemRuntimeContext {
-    pub profile: Arc<RwLock<weaver_server_core::runtime::system_profile::SystemProfile>>,
-    pub started_at: std::time::Instant,
-}
 
 // The released answer for a document the schema refuses is a message with no
 // code, and released Scryer clients tell an older schema by that. Every other

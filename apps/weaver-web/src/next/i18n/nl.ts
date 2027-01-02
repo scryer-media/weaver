@@ -85,6 +85,14 @@ export const nextNl: LocaleDictionary = {
   "next.attention.quotaReached": "Providerquotum bereikt",
   "next.attention.scheduleHold":
     "Downloads worden door een planning tegengehouden",
+  "next.attention.hold.initial_replay":
+    "Downloads worden vastgehouden tot de schema’s zijn toegepast",
+  "next.attention.hold.state_unavailable":
+    "Downloads vastgehouden: de schema’s konden niet worden gelezen",
+  "next.attention.hold.action_failed":
+    "Downloads vastgehouden: een schema-actie is mislukt",
+  "next.attention.hold.evaluation_failed":
+    "Downloads vastgehouden: de schema’s konden niet worden geëvalueerd",
   "next.attention.waitingForWifi": "Wacht op wifi",
   "next.attention.resumes": "hervat om {{time}}",
   "next.provider.state.healthy": "gezond",
@@ -252,6 +260,8 @@ export const nextNl: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Sleep NZB-bestanden hierheen, of klik om te kiezen",
   "next.addNzb.unsupportedFile": "Niet-ondersteunde bestandsextensie.",
+  "next.addNzb.tooManyWaiting":
+    "Er wachten al te veel bestanden om te worden toegevoegd.",
   "next.addNzb.status.queued": "in wachtrij",
   "next.addNzb.status.staging": "klaarzetten",
   "next.addNzb.status.staged": "klaargezet",
@@ -450,6 +460,10 @@ export const nextNl: LocaleDictionary = {
   "next.download.reason.too_large": "Vraagt te veel geheugen",
   "next.download.reason.over_machine":
     "Vraagt meer geheugen dan deze machine heeft",
+  "next.download.reason.unfound": "Volume ontbreekt",
+  "next.download.reason.scattered": "Volumes in verschillende mappen",
+  "next.download.reason.packed": "Afgeleverd als archief",
+  "next.download.reason.too_many": "Bevat te veel bestanden",
   "next.completed.outcome": "Resultaat",
   "next.completed.done": "Klaar",
   "next.completed.freeOn": "{{size}} vrij op {{volume}}",
@@ -1010,6 +1024,34 @@ export const nextNl: LocaleDictionary = {
   "next.watchFolder.problems": "Problemen",
   "next.watchFolder.scanning": "Scannen…",
   "next.watchFolder.scanNow": "Nu scannen",
+  "next.watchFolder.reason.unknown_category": "Submap is geen categorie",
+  "next.watchFolder.reason.marked": "Gemarkeerd door een eerdere scan",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Wacht op het eerste archiefvolume",
+  "next.watchFolder.reason.unsupported": "Niet-ondersteund bestand",
+  "next.watchFolder.reason.not_utf8": "Bestandsnaam is geen geldige UTF-8",
+  "next.watchFolder.reason.not_stable": "Wordt nog geschreven",
+  "next.watchFolder.reason.claim_failed":
+    "Kon niet worden gereserveerd om te lezen",
+  "next.watchFolder.reason.intake_failed": "Lezen onverwacht gestopt",
+  "next.watchFolder.reason.not_readable": "Kon niet worden gelezen",
+  "next.watchFolder.reason.no_nzbs": "Geen NZB aanwezig",
+  "next.watchFolder.reason.too_many_nzbs": "Te veel NZB’s aanwezig",
+  "next.watchFolder.reason.too_large": "Boven de groottelimiet",
+  "next.watchFolder.reason.damaged": "Beschadigd archief",
+  "next.watchFolder.reason.unsafe_path": "Onveilig pad in het archief",
+  "next.watchFolder.reason.all_refused": "Elke NZB is geweigerd",
+  "next.watchFolder.reason.entry_refused": "Niet aan de wachtrij toegevoegd",
+  "next.watchFolder.reason.all_put_off": "Er kon nog niets worden toegevoegd",
+  "next.watchFolder.reason.put_off_too_long": "Te lang uitgesteld",
+  "next.watchFolder.reason.restore_failed":
+    "Kon de eigen naam niet terugkrijgen",
+  "next.watchFolder.reason.mark_failed":
+    "Kon niet als verwerkt worden gemarkeerd",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mapitem kon niet worden gelezen",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Restant van een eerdere uitvoering kon niet worden hersteld",
   "next.proxies.needsPrivateKey": "WireGuard heeft een privésleutel nodig.",
   "next.proxies.malformedPrivateKey":
     "De privésleutel lijkt niet op een WireGuard-sleutel: 32 bytes in base64, precies zoals wg genkey ze toont.",
@@ -1278,7 +1320,13 @@ export const nextNl: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint is geen host:port.",
   "next.proxies.configBadNumber": "{{key}} is geen getal.",
   "next.proxies.removeBody":
-    "Alles wat via deze proxy loopt, valt terug op de volgende route, of op een directe verbinding als die is toegestaan.",
+    "De proxy en de opgeslagen inloggegevens worden verwijderd. Als iets hem nog gebruikt, kies je wat er in plaats daarvan wordt gebruikt.",
+  "next.proxies.useInstead": "In plaats daarvan",
+  "next.proxies.chooseInstead": "Kies een proxy",
+  "next.proxies.takeOut": "Niets: alleen eruit halen",
+  "next.proxies.noOther": "Geen andere proxy",
+  "next.proxies.inUseByBoth":
+    "Nog in gebruik door: {{routes}}. Zit ook in een pool: {{pools}}.",
   "next.proxies.forgetKey": "Sleutel vergeten",
   "next.proxies.forgetBody":
     "De volgende verbinding vertrouwt elke sleutel die de host aanbiedt. Doe dit alleen als je weet dat de host opnieuw is opgebouwd.",
@@ -2246,6 +2294,11 @@ export const nextNl: LocaleDictionary = {
   "next.networking.state.unmeasured": "Niet gemeten",
   "next.networking.state.disabled": "Uitgeschakeld",
   "next.networking.state.unreached": "Niet bereikt",
+  "next.networking.state.opening": "Wordt geopend",
+  "next.networking.state.holdoff": "Uitgesteld",
+  "next.networking.state.hold": "In de wacht",
+  "next.networking.state.leader": "Koploper",
+  "next.networking.state.healthy": "Gezond",
   "next.networking.binding.system": "Systeemroutering",
   "next.networking.binding.interface": "Netwerkinterface",
   "next.networking.binding.sourceAddress": "Bronadres",
@@ -2543,9 +2596,10 @@ export const nextNl: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Deze proxy is elders gewijzigd. Open hem opnieuw en probeer het nog eens.",
   "next.refusal.PROXY_NOT_FOUND": "Deze proxy bestaat niet meer.",
-  "next.refusal.PROXY_IN_POOL":
-    "Deze proxy zit in een pool. Haal hem eerst uit de pool.",
-  "next.refusal.PROXY_IN_USE": "Een route gebruikt deze proxy nog.",
+  "next.refusal.PROXY_IN_POOL": "Zit nog in een pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Nog in gebruik door: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dan blijft er geen proxy over voor: {{routes}}. Kies een vervangende proxy of wijzig eerst de route.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Alleen SSH-proxy's hebben een hostsleutel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2897,6 +2951,8 @@ export const nextNl: LocaleDictionary = {
     "Gestopt: deelt bestanden met een andere torrent",
   "next.torrents.stated.LISTED_FILES":
     "Gestopt: een andere torrent heeft hetzelfde bestand",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Gestopt: map gewijzigd, opnieuw controleren nodig",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Wacht: controleert of een andere torrent de bestanden heeft",
   "next.torrents.routesEmpty": "Geen routes.",
@@ -3497,6 +3553,10 @@ export const nextNl: LocaleDictionary = {
     "{{name}} kan zijn verbindingen niet uitlenen: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "De server heeft de verbindingspool verlaten.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "de statusbewaking heeft hem buiten gebruik gesteld",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "hij heeft minder verbindingen ({{configured}}) dan de test plant ({{planned}})",
   "next.networking.speed.failure.STOPPED": "De snelheidstest is gestopt.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "De snelheidstest is onverwacht gestopt.",
@@ -3806,6 +3866,12 @@ export const nextNl: LocaleDictionary = {
     "Het account moet zich eerst opnieuw aanmelden.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Deze provider heeft het e-mailadres en wachtwoord van het account nodig.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Geef het e-mailadres of de gebruikersnaam van het account op, niet beide.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Deze provider heeft een WireGuard-configuratie van het account nodig.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Deze provider gebruikt geen WireGuard-configuratie. Weaver registreert eigen sleutels.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Deze provider wordt niet ondersteund.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Bij deze provider meld je je niet aan.",
@@ -3853,6 +3919,10 @@ export const nextNl: LocaleDictionary = {
     "Geef het verificatietoken en de methode samen op.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Een gekozen server staat niet meer in de lijst. Vernieuw de lijst en kies opnieuw.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Het systeem gaf geen willekeurige bytes, dus er is geen sleutel gemaakt. Probeer het opnieuw.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "De serverlijst heeft geen geldige handtekening van de provider en is daarom niet gebruikt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Kies 1 tot {{max}} verschillende servers.",
   "next.posting.refusal.POSTING_DISABLED":

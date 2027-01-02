@@ -15,11 +15,13 @@ use weaver_graph::{Kind, NodeId, NodeState, Why};
 
 use crate::jobs::download_summary::{
     DOWNLOAD_SUMMARY_VERSION, DownloadSummary, Layout, NODES_KEPT, NodeMode, RECOVERY_KEPT,
-    SETS_KEPT, SummaryNode, SummaryPost, SummaryRecovery, SummarySet, bounded_name,
+    RecoveryOutcome, SETS_KEPT, SummaryNode, SummaryPost, SummaryRecovery, SummarySet,
+    bounded_name,
 };
 use crate::jobs::model::JobState;
+use crate::jobs::stored_word::StoredWord;
 use crate::pipeline::Pipeline;
-use crate::pipeline::graph::checkpoint::{Generations, why_name};
+use crate::pipeline::graph::checkpoint::{Generations, give_up_reason};
 use crate::pipeline::graph::job::GraphJob;
 use weaver_server_base::jobs::ids::JobId;
 
@@ -37,13 +39,13 @@ fn extracts(kind: Kind) -> bool {
     )
 }
 
-fn outcome_name(outcome: RepairOutcome) -> (&'static str, u64) {
+pub(super) fn recovery_outcome(outcome: RepairOutcome) -> (RecoveryOutcome, u64) {
     match outcome {
-        RepairOutcome::Clean => ("clean", 0),
-        RepairOutcome::Repaired { slices } => ("repaired", slices),
-        RepairOutcome::Impossible { .. } => ("impossible", 0),
-        RepairOutcome::Waiting => ("waiting", 0),
-        RepairOutcome::Unread => ("unread", 0),
+        RepairOutcome::Clean => (RecoveryOutcome::Clean, 0),
+        RepairOutcome::Repaired { slices } => (RecoveryOutcome::Repaired, slices),
+        RepairOutcome::Impossible { .. } => (RecoveryOutcome::Impossible, 0),
+        RepairOutcome::Waiting => (RecoveryOutcome::Waiting, 0),
+        RepairOutcome::Unread => (RecoveryOutcome::Unread, 0),
     }
 }
 
@@ -96,16 +98,16 @@ pub(crate) fn graph_summary(job: &GraphJob, keep: usize) -> DownloadSummary {
         job.writer().rulings(tree, object.node, &mut rulings);
         recovery.push(SummaryRecovery {
             node: object.node.0,
-            kind: object.kind.to_string(),
+            kind: object.kind.into(),
             sets: rulings
                 .iter()
                 .take(SETS_KEPT)
                 .map(|ruling| {
-                    let outcome = ruling.outcome.map(outcome_name);
+                    let outcome = ruling.outcome.map(recovery_outcome);
                     SummarySet {
                         blocks_reachable: ruling.blocks_reachable,
                         damaged_slices: ruling.damaged_slices,
-                        outcome: outcome.map(|(name, _)| name.to_owned()),
+                        outcome: outcome.map(|(outcome, _)| outcome.into()),
                         slices_repaired: outcome.map_or(0, |(_, slices)| slices),
                         read_back: ruling.read
                             && matches!(ruling.outcome, Some(RepairOutcome::Clean)),
@@ -115,7 +117,7 @@ pub(crate) fn graph_summary(job: &GraphJob, keep: usize) -> DownloadSummary {
             set_count: rulings.len() as u32,
             outcome: object
                 .outcome
-                .map(|outcome| outcome_name(outcome).0.to_owned()),
+                .map(|outcome| recovery_outcome(outcome).0.into()),
         });
     }
 
@@ -145,7 +147,7 @@ fn summary_node(job: &GraphJob, node: NodeId, parent: NodeId) -> SummaryNode {
     SummaryNode {
         id: node.0,
         parent: (parent != NodeId::ROOT).then_some(parent.0),
-        kind: kind.to_string(),
+        kind: kind.into(),
         name: job.writer().set_name(tree, node).map(bounded_name),
         volumes: tree
             .volumes(node)
@@ -157,14 +159,14 @@ fn summary_node(job: &GraphJob, node: NodeId, parent: NodeId) -> SummaryNode {
             NodeMode::Streamed
         },
         given_up,
-        reason: reason.map(|why| why_name(why).to_owned()),
+        reason: reason.map(|why| give_up_reason(why).into()),
         encrypted: offered || locked,
         encrypted_headers: matches!(reason, Some(Why::EncryptedHeader)),
         password_needed: offered || locked,
         password_source: offered
             .then(|| job.opened_source(node))
             .flatten()
-            .map(|source| source.as_str().to_owned()),
+            .map(StoredWord::Known),
     }
 }
 

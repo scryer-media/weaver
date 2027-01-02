@@ -13,6 +13,7 @@ import { useTranslate } from "@/lib/context/translate-context";
 import {
   downloadPercent,
   installableUpgrade,
+  UPGRADE_PHASE_LABELS,
   type ApplicationUpgradeRun,
   type ApplicationUpgradeStatus,
 } from "@/next/features/updates/application-upgrade";
@@ -87,10 +88,10 @@ export function RunProgress({
   const percent = downloadPercent(run);
   return (
     <div role="status" className={className}>
-      {t(`applicationUpgrade.phase.${run.phase}`, {
-        version: run.targetVersion,
-      })}
-      {run.phase === "downloading" && percent != null ? ` · ${percent}%` : null}
+      {run.phase !== null
+        ? t(UPGRADE_PHASE_LABELS[run.phase], { version: run.targetVersion })
+        : null}
+      {run.phase === "DOWNLOADING" && percent != null ? ` · ${percent}%` : null}
     </div>
   );
 }

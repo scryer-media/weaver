@@ -4,12 +4,14 @@
 import type { Translate } from "@/lib/context/translate-context";
 import {
   codedSentence,
+  refusalCodeOf,
   refusalMessage,
   type FailedRequest,
 } from "../../lib/refusal.ts";
 import { toBase64 } from "../../lib/utils.ts";
 import type { Interests } from "./first-run-steps.ts";
 import { formatRate } from "./format.ts";
+import type { Weekday } from "./schedule-options.ts";
 import {
   pairProblemKey,
   type PairSide,
@@ -158,12 +160,16 @@ export interface ImportScript {
 
 export interface ImportSchedule {
   /** None is every day. */
-  days: string[];
+  days: Weekday[];
   time: string;
   enabled: boolean;
   action: ImportScheduleAction;
-  /** A limit's bytes per second (null lifts it), or the server or script it names. */
-  detail: string | null;
+  /** What a limit action sets; null lifts it. */
+  limitBytesPerSec: number | null;
+  /** The server a server action names. */
+  serverName: string | null;
+  /** The script a script action runs. */
+  scriptName: string | null;
   state: ImportScheduleState;
 }
 
@@ -670,39 +676,44 @@ export function scheduleActionLabelKey(action: ImportScheduleAction): string {
   }
 }
 
-/** What a schedule's action takes: a limit as a rate, a name as sent, or null for nothing. */
+/** What a schedule's action takes: a limit as a rate, a server's or script's name, or null for nothing. */
 export function scheduleDetail(
   t: Translate,
-  { action, detail }: Pick<ImportSchedule, "action" | "detail">,
+  schedule: Pick<
+    ImportSchedule,
+    "action" | "limitBytesPerSec" | "serverName" | "scriptName"
+  >,
 ): string | null {
+  const { action, limitBytesPerSec, serverName, scriptName } = schedule;
   switch (action) {
     case "DOWNLOAD_LIMIT":
     case "UPLOAD_LIMIT":
-      if (detail === null) {
-        return t("next.networking.unlimited");
-      }
-      return /^\d+$/.test(detail) ? formatRate(Number(detail)) : detail;
+      return limitBytesPerSec === null
+        ? t("next.networking.unlimited")
+        : formatRate(limitBytesPerSec);
+    case "SERVER_ON":
+    case "SERVER_OFF":
+      return serverName;
+    case "RUN_SCRIPT":
+      return scriptName;
     case "PAUSE_DOWNLOAD":
     case "RESUME_DOWNLOAD":
     case "PAUSE_POST_PROCESSING":
     case "RESUME_POST_PROCESSING":
-    case "SERVER_ON":
-    case "SERVER_OFF":
     case "PAUSE_ALL":
     case "RESUME_ALL":
     case "SCAN_WATCH_FOLDER":
     case "FETCH_FEEDS":
-    case "RUN_SCRIPT":
     case "PAUSE_WATCH_FOLDER":
     case "RESUME_WATCH_FOLDER":
     case "QUOTA_ON":
     case "QUOTA_OFF":
     case "REMOVE_FAILED":
     case "REMOVE_COMPLETED":
-      return detail;
+      return null;
     default:
       unnamed(action);
-      return detail;
+      return null;
   }
 }
 
@@ -723,7 +734,9 @@ function hourlyMinute(rows: readonly ImportSchedule[]): string | null {
       [...days].sort(),
       rest.enabled,
       rest.action,
-      rest.detail,
+      rest.limitBytesPerSec,
+      rest.serverName,
+      rest.scriptName,
       rest.state,
     ]);
   const [first] = rows;
@@ -942,8 +955,11 @@ export const importRefusalText = (
 /** Why the daemon refused the file: for one it cannot read, what is wrong and at which line. */
 export function configRefusal(t: Translate, error: FailedRequest): string {
   const sentence = refusalMessage(t, error);
-  const { code, reason, line } = error.graphQLErrors[0]?.extensions ?? {};
-  if (code !== "CLIENT_CONFIG_INVALID" || typeof reason !== "string") {
+  const { reason, line } = error.graphQLErrors[0]?.extensions ?? {};
+  if (
+    refusalCodeOf(error) !== "CLIENT_CONFIG_INVALID" ||
+    typeof reason !== "string"
+  ) {
     return sentence;
   }
   const said = codedSentence(

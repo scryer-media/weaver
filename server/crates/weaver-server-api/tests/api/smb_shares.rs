@@ -6,7 +6,7 @@ use std::sync::Arc;
 
 use graphql_turbo::{Request, Response, Value};
 use serde_json::json;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::categories::ShareDestination;
 use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::history::persistence::HistoryPersistenceInsertJobHistoryQueries;

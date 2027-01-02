@@ -64,7 +64,7 @@ fn written(nzb: &Nzb) -> String {
     String::from_utf8(write_nzb(nzb).unwrap()).unwrap()
 }
 
-fn refusal(nzb: &Nzb) -> (&'static str, Option<usize>, NzbWriteRefusal) {
+fn refusal(nzb: &Nzb) -> (NzbField, Option<usize>, NzbWriteRefusal) {
     match write_nzb(nzb) {
         Err(NzbError::Unwritable {
             field,
@@ -212,14 +212,22 @@ fn a_character_xml_forbids_is_refused_with_its_field() {
     nzb.files[1].subject = "bad\u{1}subject".to_owned();
     assert_eq!(
         refusal(&nzb),
-        ("subject", Some(1), NzbWriteRefusal::ForbiddenCharacter(0x1))
+        (
+            NzbField::Subject,
+            Some(1),
+            NzbWriteRefusal::ForbiddenCharacter(0x1)
+        )
     );
 
     let mut nzb = sample();
     nzb.meta.title = Some("bad \u{fffe}".to_owned());
     assert_eq!(
         refusal(&nzb),
-        ("title", None, NzbWriteRefusal::ForbiddenCharacter(0xfffe))
+        (
+            NzbField::Title,
+            None,
+            NzbWriteRefusal::ForbiddenCharacter(0xfffe)
+        )
     );
 
     let mut nzb = sample();
@@ -227,7 +235,7 @@ fn a_character_xml_forbids_is_refused_with_its_field() {
     assert_eq!(
         refusal(&nzb),
         (
-            "password",
+            NzbField::Password,
             None,
             NzbWriteRefusal::ForbiddenCharacter(0xffff)
         )
@@ -239,28 +247,44 @@ fn a_character_xml_forbids_is_refused_with_its_field() {
     nzb.meta.tags = vec![("key\u{1b}".to_owned(), "v".to_owned())];
     assert_eq!(
         refusal(&nzb),
-        ("tag key", None, NzbWriteRefusal::ForbiddenCharacter(0x1b))
+        (
+            NzbField::TagKey,
+            None,
+            NzbWriteRefusal::ForbiddenCharacter(0x1b)
+        )
     );
 
     let mut nzb = sample();
     nzb.meta.tags = vec![("key".to_owned(), "\u{0}".to_owned())];
     assert_eq!(
         refusal(&nzb),
-        ("tag", None, NzbWriteRefusal::ForbiddenCharacter(0x0))
+        (
+            NzbField::Tag,
+            None,
+            NzbWriteRefusal::ForbiddenCharacter(0x0)
+        )
     );
 
     let mut nzb = sample();
     nzb.files[0].poster = "\u{8}".to_owned();
     assert_eq!(
         refusal(&nzb),
-        ("poster", Some(0), NzbWriteRefusal::ForbiddenCharacter(0x8))
+        (
+            NzbField::Poster,
+            Some(0),
+            NzbWriteRefusal::ForbiddenCharacter(0x8)
+        )
     );
 
     let mut nzb = sample();
     nzb.files[0].groups[1] = "alt.\u{1f}".to_owned();
     assert_eq!(
         refusal(&nzb),
-        ("group", Some(0), NzbWriteRefusal::ForbiddenCharacter(0x1f))
+        (
+            NzbField::Group,
+            Some(0),
+            NzbWriteRefusal::ForbiddenCharacter(0x1f)
+        )
     );
 
     let mut nzb = sample();
@@ -268,7 +292,7 @@ fn a_character_xml_forbids_is_refused_with_its_field() {
     assert_eq!(
         refusal(&nzb),
         (
-            "message_id",
+            NzbField::MessageId,
             Some(0),
             NzbWriteRefusal::ForbiddenCharacter(0xc)
         )
@@ -279,15 +303,24 @@ fn a_character_xml_forbids_is_refused_with_its_field() {
 fn an_empty_poster_subject_or_group_list_is_refused() {
     let mut nzb = sample();
     nzb.files[1].poster.clear();
-    assert_eq!(refusal(&nzb), ("poster", Some(1), NzbWriteRefusal::Empty));
+    assert_eq!(
+        refusal(&nzb),
+        (NzbField::Poster, Some(1), NzbWriteRefusal::Empty)
+    );
 
     let mut nzb = sample();
     nzb.files[0].subject.clear();
-    assert_eq!(refusal(&nzb), ("subject", Some(0), NzbWriteRefusal::Empty));
+    assert_eq!(
+        refusal(&nzb),
+        (NzbField::Subject, Some(0), NzbWriteRefusal::Empty)
+    );
 
     let mut nzb = sample();
     nzb.files[1].groups.clear();
-    assert_eq!(refusal(&nzb), ("groups", Some(1), NzbWriteRefusal::Empty));
+    assert_eq!(
+        refusal(&nzb),
+        (NzbField::Groups, Some(1), NzbWriteRefusal::Empty)
+    );
 }
 
 #[test]
@@ -296,7 +329,7 @@ fn a_file_without_segments_is_refused() {
     nzb.files[1].segments.clear();
     assert_eq!(
         refusal(&nzb),
-        ("segments", Some(1), NzbWriteRefusal::NoSegments)
+        (NzbField::Segments, Some(1), NzbWriteRefusal::NoSegments)
     );
 }
 
@@ -307,7 +340,7 @@ fn a_segment_without_a_message_id_is_refused() {
     assert_eq!(
         refusal(&nzb),
         (
-            "message_id",
+            NzbField::MessageId,
             Some(0),
             NzbWriteRefusal::NoMessageId { number: 3 }
         )
@@ -318,7 +351,7 @@ fn a_segment_without_a_message_id_is_refused() {
     assert_eq!(
         refusal(&nzb),
         (
-            "message_id",
+            NzbField::MessageId,
             Some(0),
             NzbWriteRefusal::NoMessageId { number: 7 }
         )
@@ -333,7 +366,7 @@ fn a_segment_of_zero_or_8_mib_is_refused() {
         assert_eq!(
             refusal(&nzb),
             (
-                "bytes",
+                NzbField::Bytes,
                 Some(0),
                 NzbWriteRefusal::SegmentBytes { number: 3, bytes }
             )
@@ -358,7 +391,7 @@ fn more_files_than_the_parser_takes_is_refused() {
     assert_eq!(
         refusal(&nzb),
         (
-            "document",
+            NzbField::Document,
             None,
             NzbWriteRefusal::TooManyFiles {
                 count: MAX_NZB_FILES + 1,
@@ -375,7 +408,7 @@ fn more_message_ids_than_the_parser_takes_is_refused() {
     assert_eq!(
         refusal(&nzb),
         (
-            "document",
+            NzbField::Document,
             None,
             NzbWriteRefusal::TooManySegments {
                 // The sample's other file holds four.
@@ -397,7 +430,7 @@ fn more_declared_bytes_than_the_parser_takes_is_refused() {
     assert_eq!(
         refusal(&nzb),
         (
-            "document",
+            NzbField::Document,
             None,
             NzbWriteRefusal::DeclaredBytes {
                 total: expected,
@@ -413,7 +446,7 @@ fn a_document_larger_than_the_parser_takes_is_refused() {
     nzb.files[1].subject = "s".repeat(MAX_NZB_XML_BYTES);
     match refusal(&nzb) {
         (
-            "document",
+            NzbField::Document,
             None,
             NzbWriteRefusal::DocumentTooLarge {
                 bytes,

@@ -71,16 +71,18 @@ fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
 // Open GraphQL sockets per caller. An entry is removed when its count reaches
 // zero, so the map holds only callers with a socket open.
 static OPEN_SOCKETS: std::sync::LazyLock<
-    std::sync::Mutex<std::collections::HashMap<weaver_server_api::auth::CallerIdentity, usize>>,
+    std::sync::Mutex<
+        std::collections::HashMap<weaver_server_api_core::auth::CallerIdentity, usize>,
+    >,
 > = std::sync::LazyLock::new(Default::default);
 
 // One open socket's place in its caller's count, given back when dropped.
 struct SocketPlace {
-    identity: weaver_server_api::auth::CallerIdentity,
+    identity: weaver_server_api_core::auth::CallerIdentity,
 }
 
 impl SocketPlace {
-    fn claim(identity: &weaver_server_api::auth::CallerIdentity) -> Option<Self> {
+    fn claim(identity: &weaver_server_api_core::auth::CallerIdentity) -> Option<Self> {
         let mut open = lock(&OPEN_SOCKETS);
         let count = open.entry(identity.clone()).or_default();
         if *count >= MAX_SOCKETS_PER_CALLER {
@@ -203,7 +205,7 @@ enum WebSocketCredential {
 struct WebSocketAuthorization {
     credential: WebSocketCredential,
     scope: CallerScope,
-    identity: weaver_server_api::auth::CallerIdentity,
+    identity: weaver_server_api_core::auth::CallerIdentity,
 }
 
 impl WebSocketAuthorization {
@@ -305,7 +307,7 @@ impl WebSocketAuthorization {
         data.insert(self.scope);
         data.insert(self.identity.clone());
         data.insert(
-            weaver_server_api::auth::types::NetworkRequestSecurityContext {
+            weaver_server_api_types::auth::types::NetworkRequestSecurityContext {
                 peer,
                 headers: headers.clone(),
             },
@@ -417,6 +419,18 @@ impl IntoResponse for GraphqlErrorResponse {
     }
 }
 
+// Ends the reading of a body that ran past its limit.
+#[derive(Debug)]
+struct BodyPastLimit;
+
+impl std::fmt::Display for BodyPastLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("request body too large")
+    }
+}
+
+impl std::error::Error for BodyPastLimit {}
+
 // The GraphQL request in `body`, read up to `limit` bytes. A declared length
 // over the limit is refused before any of the body is read; a body that
 // passes the limit as it arrives is cut off there.
@@ -455,7 +469,7 @@ async fn read_request(
             }
             async move {
                 if past {
-                    Err(std::io::Error::other("request body too large"))
+                    Err(std::io::Error::other(BodyPastLimit))
                 } else {
                     Ok(chunk)
                 }
@@ -523,9 +537,9 @@ pub(super) async fn graphql_handler(
     };
     if !matches!(
         resolved.identity,
-        weaver_server_api::auth::CallerIdentity::ApiKey(_)
-            | weaver_server_api::auth::CallerIdentity::ScriptRun(_)
-            | weaver_server_api::auth::CallerIdentity::OauthGrant(_)
+        weaver_server_api_core::auth::CallerIdentity::ApiKey(_)
+            | weaver_server_api_core::auth::CallerIdentity::ScriptRun(_)
+            | weaver_server_api_core::auth::CallerIdentity::OauthGrant(_)
     ) {
         super::auth::validate_browser_csrf(&request_auth.db, &request_auth.security, &headers)
             .await
@@ -536,13 +550,15 @@ pub(super) async fn graphql_handler(
         .data(browser_origin(&headers))
         .data(resolved.scope)
         .data(resolved.identity)
-        .data(weaver_server_api::auth::types::NetworkRequestSecurityContext { peer, headers });
+        .data(
+            weaver_server_api_types::auth::types::NetworkRequestSecurityContext { peer, headers },
+        );
     Ok(GraphqlResponse(schema.execute(request).await))
 }
 
 // The page a request comes from, which is where a passkey is made.
-fn browser_origin(headers: &HeaderMap) -> weaver_server_api::auth::types::BrowserOrigin {
-    weaver_server_api::auth::types::BrowserOrigin(
+fn browser_origin(headers: &HeaderMap) -> weaver_server_api_types::auth::types::BrowserOrigin {
+    weaver_server_api_types::auth::types::BrowserOrigin(
         super::auth::canonical_browser_origin(headers).ok(),
     )
 }

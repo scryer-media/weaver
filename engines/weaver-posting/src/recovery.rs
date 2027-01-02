@@ -501,7 +501,11 @@ pub fn create_par3(
             source: SourceId(index as u64),
         });
     }
-    let access = par3_access(request.source, paths, &execution);
+    let access = Arc::new(FilesAccess {
+        source: Arc::clone(request.source),
+        paths,
+        open: Mutex::new(VecDeque::new()),
+    });
     let options = par3_options(request.shape, execution);
     let mut plan =
         CreationPlan::build_with_directories(access, &sources, empty_dirs, options, None)
@@ -662,37 +666,13 @@ fn place_exclusive(
     }
 }
 
-// How PAR3 creation reads `paths`, source `i` being the `i`th. Files on this
-// machine are read by `par3-rs`'s own disk access, which knows more of a
-// local file than the source tells; files kept elsewhere through the source.
-fn par3_access(
-    source: &Arc<dyn SourceFiles>,
-    paths: Vec<PathBuf>,
-    execution: &par3_rs::runtime::ExecutionOptions,
-) -> Arc<dyn par3_rs::source::SourceAccess> {
-    use par3_rs::source::{DiskSourceAccess, SourceId};
-    let local: Option<Vec<PathBuf>> = paths.iter().map(|path| source.local_path(path)).collect();
-    match local {
-        Some(local) => {
-            let mut access = DiskSourceAccess::with_options(execution.clone());
-            for (index, path) in local.into_iter().enumerate() {
-                access.insert(SourceId(index as u64), path);
-            }
-            Arc::new(access)
-        }
-        None => Arc::new(FilesAccess {
-            source: Arc::clone(source),
-            paths,
-            open: Mutex::new(VecDeque::new()),
-        }),
-    }
-}
-
 // The most source files PAR3 creation keeps open at once.
 const PAR3_OPEN_SOURCES: usize = 16;
 
-// PAR3 creation's reads of files that are not on this machine: each from its
-// open file, the last `PAR3_OPEN_SOURCES` read kept open.
+// PAR3 creation's reads of the source `paths`, source `i` being the `i`th:
+// each from its open file, the last `PAR3_OPEN_SOURCES` read kept open. Every
+// one is opened by the folder it is below, as the article bytes are, and
+// never by its whole path, which a link may lead elsewhere by then.
 struct FilesAccess {
     source: Arc<dyn SourceFiles>,
     paths: Vec<PathBuf>,

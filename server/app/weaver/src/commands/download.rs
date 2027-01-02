@@ -2,15 +2,16 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::io::Read;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use tokio::sync::broadcast;
 use tracing::{error, info};
 
 use crate::{shutdown, wiring};
 use weaver_server_core::Database;
+use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::ingest::{self, SubmissionOptions, SubmitNzbError};
 use weaver_server_core::jobs::{DuplicateMode, JobFailure, JobId, JobStatus, SubmissionOrigin};
@@ -301,7 +302,7 @@ struct DownloadReport<'a> {
 }
 
 fn timestamp_now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true)
+    rfc3339(Timestamp::now(), Fraction::Nanos, UtcMark::Z)
 }
 
 // How a job the command waited on ended, short of failing: whole, or
@@ -318,7 +319,25 @@ impl Ended {
         match status {
             JobStatus::Complete => Some(Self::Complete),
             JobStatus::Partial => Some(Self::Partial),
-            _ => None,
+            JobStatus::AwaitingQueueScripts
+            | JobStatus::Queued
+            | JobStatus::Downloading
+            | JobStatus::Checking
+            | JobStatus::Verifying
+            | JobStatus::QueuedRepair
+            | JobStatus::Repairing
+            | JobStatus::QueuedExtract
+            | JobStatus::Extracting
+            | JobStatus::Moving
+            | JobStatus::QueuedPostProcessing
+            | JobStatus::PostProcessing
+            | JobStatus::Sending
+            | JobStatus::Failed { .. }
+            | JobStatus::Paused
+            | JobStatus::FetchingMetadata
+            | JobStatus::CheckingFiles
+            | JobStatus::Seeding
+            | JobStatus::Stalled => None,
         }
     }
 
@@ -354,6 +373,32 @@ fn write_report(
     Ok(())
 }
 
+// Why the report's acknowledgement was not taken.
+#[derive(Debug)]
+enum AckFault {
+    NotAFile(PathBuf),
+    TimedOut(PathBuf),
+}
+
+impl std::fmt::Display for AckFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAFile(path) => write!(
+                f,
+                "report acknowledgement {} is not a regular file",
+                path.display()
+            ),
+            Self::TimedOut(path) => write!(
+                f,
+                "timed out waiting for report acknowledgement {}",
+                path.display()
+            ),
+        }
+    }
+}
+
+impl std::error::Error for AckFault {}
+
 async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
     const REPORT_ACK_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
     const REPORT_ACK_POLL_INTERVAL: std::time::Duration = std::time::Duration::from_millis(25);
@@ -365,10 +410,7 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
                 Ok(_) => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::InvalidInput,
-                        format!(
-                            "report acknowledgement {} is not a regular file",
-                            path.display()
-                        ),
+                        AckFault::NotAFile(path.to_path_buf()),
                     ));
                 }
                 Err(error) if error.cause() == Cause::NotFound => {}
@@ -382,10 +424,7 @@ async fn wait_for_report_ack(path: &Path) -> std::io::Result<()> {
         Ok(result) => result,
         Err(_) => Err(std::io::Error::new(
             std::io::ErrorKind::TimedOut,
-            format!(
-                "timed out waiting for report acknowledgement {}",
-                path.display()
-            ),
+            AckFault::TimedOut(path.to_path_buf()),
         )),
     }
 }

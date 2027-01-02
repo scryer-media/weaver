@@ -55,6 +55,8 @@ mod completion;
 mod cross_seed;
 mod departures;
 mod disk_room;
+#[cfg(unix)]
+mod folder_changed;
 mod import;
 mod intake;
 mod kept_folders;
@@ -1195,6 +1197,7 @@ fn chain() -> (TorrentRecord, TrackerRule, TorrentSettings) {
         save_path: None,
         content_layout: None,
         files_dir: None,
+        resolved_dir: None,
         seed_mode: false,
         move_to: None,
         queue_position: 0,

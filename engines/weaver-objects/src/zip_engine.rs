@@ -15,7 +15,7 @@ use crate::engine::{EngineObject, Format};
 
 // The directory is rewritten and decoded into entry metadata before any
 // member is emitted. The run reserves this much ahead of it; a directory
-// takes what its own bytes take, however large.
+// that would take more than the run is granted is refused before it is read.
 const ZIP_RUN_WINDOW: u64 = 60 << 20;
 
 pub struct ZipFormat;

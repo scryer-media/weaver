@@ -49,7 +49,8 @@ weaver-torrent = { workspace = true }
 smb-share = { workspace = true }
 async-trait = "0.1"
 bytes = { workspace = true }
-chrono = { workspace = true }
+futures = { workspace = true }
+jiff = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 hex = { workspace = true }
 http = { workspace = true }
@@ -72,6 +73,8 @@ zeroize = { workspace = true }
 [dev-dependencies]
 # `test-util` for the paused clock.
 tokio = { workspace = true, features = ["test-util"] }
+# The clock a test moves by hand.
+weaver-server-base = { path = "../weaver-server-base", features = ["test-support"] }
 # The bundle that shows the built-in list is its release.
 weaver-server-i2p-list = { path = "../weaver-server-i2p-list", features = ["test-support"] }
 weaver-tunnel = { path = "../../../engines/weaver-tunnel", features = ["test-support"] }

@@ -516,6 +516,9 @@ pub async fn apply_version_range<H: SqliteMigrationHooks>(
         && !unapplied.is_empty())
     .then(|| crate::schema_upgrade::UpgradeProgress::start(unapplied.len()));
     for migration in unapplied {
+        if let Some(progress) = &progress {
+            progress.begin(&migration.description);
+        }
         apply_single_migration::<H>(pool, migration, payload_bytes, install_kind).await?;
         if let Some(progress) = progress.as_mut() {
             progress.advance();
@@ -629,7 +632,7 @@ pub async fn mirror_schema_version(
 
 use crate::{MIGRATION_21_BASE_SCHEMA_SQL, MIGRATION_22_SCHEMA_SQL};
 const LEGACY_SCHEMA_VERSION: i64 = 20;
-pub const CURRENT_SCHEMA_VERSION: i64 = 212;
+pub const CURRENT_SCHEMA_VERSION: i64 = 218;
 
 #[expect(
     clippy::disallowed_methods,

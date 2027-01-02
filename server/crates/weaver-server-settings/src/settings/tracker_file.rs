@@ -27,7 +27,10 @@ use super::model::{
     SeedingPolicy, TorrentEncryption, TrackerCertificate, TrackerRule,
 };
 
+mod change;
 mod fault;
+pub use change::{Change, Setting, Value, value_text};
+use change::{given, leaf};
 pub use fault::{
     ArchiveFault, Choices, LockFault, Section, SslMember, TextField, TomlFault, TrackerFileFault,
 };
@@ -478,20 +481,9 @@ pub fn check_locks(rule: &TrackerRule, changed: &TrackerRule) -> Result<(), Lock
     }
 }
 
-// One value a tracker file sets, as the rule holds it now and as the file
-// leaves it; `None` is not set. A recommendation the user changed shows the
-// user's value on both sides.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Change {
-    pub field: &'static str,
-    pub locked: bool,
-    pub old: Option<String>,
-    pub new: Option<String>,
-}
-
 // What applying a tracker file would do, with nothing secret in it: the
 // identity by its subject and expiry, the archive passwords by their count.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct Preview {
     pub name: String,
     pub revision: String,
@@ -513,157 +505,127 @@ impl TrackerFile {
         let applied = self.apply(rule, 0);
         let old = rule.cloned().unwrap_or_default();
         let (required, recommended) = (&self.required, &self.recommended);
-        let mut changes = Vec::new();
-        let mut push = |field, locked: bool, set: bool, old: Option<String>, new| {
-            if set {
-                changes.push(Change {
-                    field,
-                    locked,
-                    old,
-                    new,
-                });
-            }
-        };
-        let flag = |value: Option<bool>| value.map(|value| value.to_string());
-        for (field, required, recommended, old, new) in [
-            (
-                RuleField::Dht.as_str(),
-                required.dht,
-                recommended.dht,
-                old.dht,
-                applied.dht,
-            ),
-            (
-                RuleField::Webrtc.as_str(),
-                required.webrtc,
-                recommended.webrtc,
-                old.webrtc,
-                applied.webrtc,
-            ),
-            (
-                RuleField::Pex.as_str(),
-                required.pex,
-                recommended.pex,
-                old.pex,
-                applied.pex,
-            ),
-            (
-                RuleField::Lsd.as_str(),
-                required.lsd,
-                recommended.lsd,
-                old.lsd,
-                applied.lsd,
-            ),
-            (
-                RuleField::PeerTcp.as_str(),
-                required.peer_tcp,
-                recommended.peer_tcp,
-                old.transports.tcp,
-                applied.transports.tcp,
-            ),
-            (
-                RuleField::PeerUtp.as_str(),
-                required.peer_utp,
-                recommended.peer_utp,
-                old.transports.utp,
-                applied.transports.utp,
-            ),
-        ] {
-            let set = required.is_some() || recommended.is_some();
-            push(field, required.is_some(), set, flag(old), flag(new));
-        }
-        let encryption = |value: Option<TorrentEncryption>| value.map(|e| e.as_str().to_owned());
-        push(
-            RuleField::Encryption.as_str(),
-            required.encryption.is_some(),
-            required.encryption.is_some() || recommended.encryption.is_some(),
-            encryption(old.encryption),
-            encryption(applied.encryption),
+        let seeding = recommended.seeding.unwrap_or_default();
+        let (before, after) = (
+            old.seeding.unwrap_or_default(),
+            applied.seeding.unwrap_or_default(),
         );
-        let transport = |value: Option<PeerTransport>| value.map(|t| t.as_str().to_owned());
-        for (field, required, recommended, old, new) in [
+        let changes = [
             (
-                RuleField::PreferDownloading.as_str(),
-                required.prefer_downloading,
-                recommended.prefer_downloading,
-                old.transports.prefer_downloading,
-                applied.transports.prefer_downloading,
+                Setting::Dht,
+                required.dht.is_some(),
+                recommended.dht.is_some(),
+                given(old.dht, Value::Flag),
+                given(applied.dht, Value::Flag),
             ),
             (
-                RuleField::PreferSeeding.as_str(),
-                required.prefer_seeding,
-                recommended.prefer_seeding,
-                old.transports.prefer_seeding,
-                applied.transports.prefer_seeding,
+                Setting::Webrtc,
+                required.webrtc.is_some(),
+                recommended.webrtc.is_some(),
+                given(old.webrtc, Value::Flag),
+                given(applied.webrtc, Value::Flag),
             ),
-        ] {
-            push(
-                field,
-                required.is_some(),
-                required.is_some() || recommended.is_some(),
-                transport(old),
-                transport(new),
-            );
-        }
-        if let Some(seeding) = recommended.seeding {
-            // A leaf as a change shows it: absent while it inherits.
-            fn text<T>(leaf: Leaf<T>, show: impl Fn(T) -> String) -> Option<String> {
-                match leaf {
-                    Leaf::Inherit => None,
-                    Leaf::Off => Some("off".to_owned()),
-                    Leaf::Set(value) => Some(show(value)),
-                }
-            }
-            let (before, after) = (
-                old.seeding.unwrap_or_default(),
-                applied.seeding.unwrap_or_default(),
-            );
-            let number = |value: f64| value.to_string();
-            let minutes = |value: u32| value.to_string();
-            let mode = |mode: SeedingGoalMode| mode.as_str().to_owned();
-            let action = |action: SeedingAction| action.as_str().to_owned();
-            let counting = |counting: SeedTimeCounting| counting.as_str().to_owned();
-            for (field, set, old, new) in [
-                (
-                    "seeding.ratio_goal",
-                    !seeding.ratio_goal.is_inherit(),
-                    text(before.ratio_goal, number),
-                    text(after.ratio_goal, number),
-                ),
-                (
-                    "seeding.seed_time_goal_minutes",
-                    !seeding.seed_time_goal_minutes.is_inherit(),
-                    text(before.seed_time_goal_minutes, minutes),
-                    text(after.seed_time_goal_minutes, minutes),
-                ),
-                (
-                    "seeding.inactive_goal_minutes",
-                    !seeding.inactive_goal_minutes.is_inherit(),
-                    text(before.inactive_goal_minutes, minutes),
-                    text(after.inactive_goal_minutes, minutes),
-                ),
-                (
-                    "seeding.mode",
-                    !seeding.mode.is_inherit(),
-                    text(before.mode, mode),
-                    text(after.mode, mode),
-                ),
-                (
-                    "seeding.action",
-                    !seeding.action.is_inherit(),
-                    text(before.action, action),
-                    text(after.action, action),
-                ),
-                (
-                    "seeding.seed_time_counting",
-                    !seeding.seed_time_counting.is_inherit(),
-                    text(before.seed_time_counting, counting),
-                    text(after.seed_time_counting, counting),
-                ),
-            ] {
-                push(field, false, set, old, new);
-            }
-        }
+            (
+                Setting::Pex,
+                required.pex.is_some(),
+                recommended.pex.is_some(),
+                given(old.pex, Value::Flag),
+                given(applied.pex, Value::Flag),
+            ),
+            (
+                Setting::Lsd,
+                required.lsd.is_some(),
+                recommended.lsd.is_some(),
+                given(old.lsd, Value::Flag),
+                given(applied.lsd, Value::Flag),
+            ),
+            (
+                Setting::PeerTcp,
+                required.peer_tcp.is_some(),
+                recommended.peer_tcp.is_some(),
+                given(old.transports.tcp, Value::Flag),
+                given(applied.transports.tcp, Value::Flag),
+            ),
+            (
+                Setting::PeerUtp,
+                required.peer_utp.is_some(),
+                recommended.peer_utp.is_some(),
+                given(old.transports.utp, Value::Flag),
+                given(applied.transports.utp, Value::Flag),
+            ),
+            (
+                Setting::Encryption,
+                required.encryption.is_some(),
+                recommended.encryption.is_some(),
+                given(old.encryption, Value::Encryption),
+                given(applied.encryption, Value::Encryption),
+            ),
+            (
+                Setting::PreferDownloading,
+                required.prefer_downloading.is_some(),
+                recommended.prefer_downloading.is_some(),
+                given(old.transports.prefer_downloading, Value::Transport),
+                given(applied.transports.prefer_downloading, Value::Transport),
+            ),
+            (
+                Setting::PreferSeeding,
+                required.prefer_seeding.is_some(),
+                recommended.prefer_seeding.is_some(),
+                given(old.transports.prefer_seeding, Value::Transport),
+                given(applied.transports.prefer_seeding, Value::Transport),
+            ),
+            (
+                Setting::RatioGoal,
+                false,
+                !seeding.ratio_goal.is_inherit(),
+                leaf(before.ratio_goal, Value::Ratio),
+                leaf(after.ratio_goal, Value::Ratio),
+            ),
+            (
+                Setting::SeedTimeGoal,
+                false,
+                !seeding.seed_time_goal_minutes.is_inherit(),
+                leaf(before.seed_time_goal_minutes, Value::Minutes),
+                leaf(after.seed_time_goal_minutes, Value::Minutes),
+            ),
+            (
+                Setting::InactiveGoal,
+                false,
+                !seeding.inactive_goal_minutes.is_inherit(),
+                leaf(before.inactive_goal_minutes, Value::Minutes),
+                leaf(after.inactive_goal_minutes, Value::Minutes),
+            ),
+            (
+                Setting::GoalMode,
+                false,
+                !seeding.mode.is_inherit(),
+                leaf(before.mode, Value::GoalMode),
+                leaf(after.mode, Value::GoalMode),
+            ),
+            (
+                Setting::SeedingAction,
+                false,
+                !seeding.action.is_inherit(),
+                leaf(before.action, Value::Action),
+                leaf(after.action, Value::Action),
+            ),
+            (
+                Setting::SeedTimeCounting,
+                false,
+                !seeding.seed_time_counting.is_inherit(),
+                leaf(before.seed_time_counting, Value::Counting),
+                leaf(after.seed_time_counting, Value::Counting),
+            ),
+        ]
+        .into_iter()
+        .filter(|(_, required, recommended, ..)| *required || *recommended)
+        .map(|(setting, locked, _, old, new)| Change {
+            setting,
+            locked,
+            old,
+            new,
+        })
+        .collect();
         Preview {
             name: self.name.clone(),
             revision: self.revision.clone(),

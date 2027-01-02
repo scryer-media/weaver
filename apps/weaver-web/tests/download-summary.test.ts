@@ -19,7 +19,7 @@ import { englishTranslate as t } from "./english-translate.ts";
 const node = (id: number, parentId: number | null): DownloadNodeData => ({
   id,
   parentId,
-  kind: "rar_store",
+  kind: "RAR_STORE",
   name: `n${id}`,
   volumes: 1,
   extracted: false,
@@ -105,9 +105,12 @@ test("a node opened from a source a newer server names is not one that needs a p
 });
 
 test("server words are named, and an unknown one passes through", () => {
-  assert.equal(downloadKindLabel(t, "sevenz_engine"), "7z");
-  assert.equal(downloadOutcomeLabel(t, "impossible"), "Cannot repair");
-  assert.equal(giveUpReasonLabel(t, "too_deep"), "Nested too deep");
+  assert.equal(downloadKindLabel(t, "SEVEN_ZIP_ENGINE"), "7z");
+  assert.equal(downloadOutcomeLabel(t, "IMPOSSIBLE"), "Cannot repair");
+  assert.equal(giveUpReasonLabel(t, "TOO_DEEP"), "Nested too deep");
+  for (const reason of ["UNFOUND", "SCATTERED", "PACKED"]) {
+    assert.doesNotMatch(giveUpReasonLabel(t, reason), /^Unknown|^next\./);
+  }
   assert.equal(downloadKindLabel(t, "future_kind"), "Unknown: future_kind");
 });
 

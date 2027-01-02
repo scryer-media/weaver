@@ -93,7 +93,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
         // As a Piece message first (see `on_received_message`).
         if !self.first_message_received.swap(true, Ordering::Relaxed) {
             self.state.peers.connection_delivered(self.addr);
-            self.on_have_all_or_none(0).context("on_have_none")?;
+            self.on_have_all_or_none(false).context("on_have_none")?;
             // Its pieces are known: none.
             self.super_seed();
         }
@@ -140,7 +140,7 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                 &message,
                 Message::Bitfield(..) | Message::HaveAll | Message::HaveNone
             ) {
-                self.on_have_all_or_none(0).context("on_have_none")?;
+                self.on_have_all_or_none(false).context("on_have_none")?;
             }
         }
 
@@ -150,8 +150,8 @@ impl PeerConnectionHandler for &'_ PeerHandler {
                     .context("on_download_request")?;
             }
             Message::Bitfield(b) => self.on_bitfield(b.as_ref()).context("on_bitfield")?,
-            Message::HaveAll => self.on_have_all_or_none(0xff).context("on_have_all")?,
-            Message::HaveNone => self.on_have_all_or_none(0).context("on_have_none")?,
+            Message::HaveAll => self.on_have_all_or_none(true).context("on_have_all")?,
+            Message::HaveNone => self.on_have_all_or_none(false).context("on_have_none")?,
             Message::Choke => self.on_i_am_choked().context("on_i_am_choked")?,
             Message::Reject(request) => self.on_rejected(request).context("on_rejected")?,
             Message::Unchoke => self.on_i_am_unchoked(),

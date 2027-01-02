@@ -401,7 +401,7 @@ async fn read_metainfo_over(
         () = handshaken.notified(), if in_hand => None,
         () = standing.evict.notified() => return Ok(Fetched::Evicted),
         whatever = &mut connection_runner => match whatever {
-            Ok(_) => anyhow::bail!("connection runner completed first"),
+            Ok(_) => anyhow::bail!(FetchFault::RunnerEnded),
             Err(e) => {
                 closing.reason = CloseReason::of(Some(&e));
                 // The peer may hang up as soon as it sent the last piece:
@@ -437,7 +437,7 @@ async fn read_metainfo_over(
                 () = standing.evict.notified() => return Ok(Fetched::Evicted),
                 whatever = &mut connection_runner => {
                     let e = match whatever {
-                        Ok(_) => anyhow::anyhow!("connection runner completed first"),
+                        Ok(_) => anyhow::anyhow!(FetchFault::RunnerEnded),
                         Err(e) => {
                             closing.reason = CloseReason::of(Some(&e));
                             e.into()
@@ -1166,7 +1166,7 @@ impl PieceSet {
         }
         let piece = d.piece();
         match self.pieces.get(piece as usize) {
-            None => anyhow::bail!("metadata piece {piece} is past the end"),
+            None => anyhow::bail!(FetchFault::PastEnd { piece }),
             Some(p) if p.source.is_some() => return Ok(Recorded::Incomplete),
             Some(_) => {}
         }
@@ -1174,9 +1174,11 @@ impl PieceSet {
         let range = start..self.buffer.len().min(start + CHUNK_SIZE as usize);
         anyhow::ensure!(
             d.len() == range.len(),
-            "expected length of piece {piece} to be {}, but got {}",
-            range.len(),
-            d.len()
+            FetchFault::PieceLength {
+                piece,
+                want: range.len(),
+                got: d.len(),
+            }
         );
         d.copy_to_slice(&mut self.buffer[range]);
         self.pieces[piece as usize].source = Some(Arc::downgrade(source));
@@ -1334,7 +1336,7 @@ impl Requests {
                 if let Some(oldest) = oldest
                     && now >= oldest + REQUEST_TIMEOUT
                 {
-                    anyhow::bail!("a metadata request went unanswered for {REQUEST_TIMEOUT:?}");
+                    anyhow::bail!(FetchFault::Unanswered);
                 }
                 let mut pieces = Vec::new();
                 if let Some(set) = state.set.clone()
@@ -1382,7 +1384,7 @@ impl Requests {
             };
             for piece in pieces {
                 if !writer_tx.request_metadata(piece) {
-                    return anyhow::anyhow!("the connection's writer is gone");
+                    return anyhow::anyhow!(FetchFault::WriterGone);
                 }
             }
         }
@@ -1550,7 +1552,7 @@ impl PeerConnectionHandler for Handler {
         // There are no file trees to exchange hashes over before the
         // metadata is in (libtorrent `bt_peer_connection::on_hash_request`:
         // `!t->valid_metadata()`).
-        anyhow::ensure!(!msg.is_v2_only(), "a hash message before the metadata");
+        anyhow::ensure!(!msg.is_v2_only(), FetchFault::EarlyHash);
 
         let utdata = match msg {
             Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Data(utdata))) => utdata,
@@ -1575,10 +1577,7 @@ impl PeerConnectionHandler for Handler {
             Message::Extended(ExtendedMessage::UtMetadata(UtMetadata::Request(piece))) => {
                 if self.peer_ut_metadata.load(Ordering::Relaxed) {
                     let reject = Answer::Metadata(UtMetadata::Reject(piece));
-                    anyhow::ensure!(
-                        self.writer_tx.answer(reject),
-                        "the connection's writer is gone"
-                    );
+                    anyhow::ensure!(self.writer_tx.answer(reject), FetchFault::WriterGone);
                 }
                 return Ok(());
             }
@@ -1618,9 +1617,9 @@ impl PeerConnectionHandler for Handler {
         self.result_tx
             .lock()
             .take()
-            .ok_or_else(|| anyhow::anyhow!("oneshot is consumed"))?
+            .ok_or_else(|| anyhow::anyhow!(FetchFault::Consumed))?
             .send(info)
-            .map_err(|_| anyhow::anyhow!("torrent info deserialized, but consumer closed"))?;
+            .map_err(|_| anyhow::anyhow!(FetchFault::ConsumerGone))?;
         Ok(())
     }
 
@@ -1631,7 +1630,7 @@ impl PeerConnectionHandler for Handler {
     fn on_uploaded_bytes(&self, _bytes: u32) {}
 
     fn read_chunk(&self, _chunk: &ChunkInfo, _buf: &mut [u8]) -> anyhow::Result<()> {
-        anyhow::bail!("the peer is not supposed to be requesting chunks")
+        anyhow::bail!(FetchFault::ChunkAsked)
     }
 
     fn on_extended_handshake(
@@ -1751,3 +1750,26 @@ impl PeerConnectionHandler for Handler {
 
 #[cfg(test)]
 pub(crate) mod tests;
+
+/// Why a peer gave no metadata.
+#[derive(Debug, thiserror::Error)]
+enum FetchFault {
+    #[error("connection runner completed first")]
+    RunnerEnded,
+    #[error("the connection's writer is gone")]
+    WriterGone,
+    #[error("a hash message before the metadata")]
+    EarlyHash,
+    #[error("oneshot is consumed")]
+    Consumed,
+    #[error("torrent info deserialized, but consumer closed")]
+    ConsumerGone,
+    #[error("the peer is not supposed to be requesting chunks")]
+    ChunkAsked,
+    #[error("metadata piece {piece} is past the end")]
+    PastEnd { piece: u32 },
+    #[error("expected length of piece {piece} to be {want}, but got {got}")]
+    PieceLength { piece: u32, want: usize, got: usize },
+    #[error("a metadata request went unanswered for {REQUEST_TIMEOUT:?}")]
+    Unanswered,
+}

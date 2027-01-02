@@ -84,6 +84,14 @@ export const nextEl: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} διαδοχικές αποτυχίες",
   "next.attention.quotaReached": "Εξαντλήθηκε η ποσόστωση του παρόχου",
   "next.attention.scheduleHold": "Οι λήψεις έχουν ανασταλεί από χρονοπρόγραμμα",
+  "next.attention.hold.initial_replay":
+    "Οι λήψεις αναστέλλονται μέχρι να εφαρμοστούν τα προγράμματα",
+  "next.attention.hold.state_unavailable":
+    "Οι λήψεις αναστέλλονται: δεν ήταν δυνατή η ανάγνωση των προγραμμάτων",
+  "next.attention.hold.action_failed":
+    "Οι λήψεις αναστέλλονται: μια προγραμματισμένη ενέργεια απέτυχε",
+  "next.attention.hold.evaluation_failed":
+    "Οι λήψεις αναστέλλονται: δεν ήταν δυνατή η αξιολόγηση των προγραμμάτων",
   "next.attention.waitingForWifi": "Αναμονή για Wi-Fi",
   "next.attention.resumes": "συνέχιση {{time}}",
   "next.provider.state.healthy": "υγιής",
@@ -250,6 +258,8 @@ export const nextEl: LocaleDictionary = {
     "Αφήστε εδώ αρχεία NZB ή torrent ή κάντε κλικ για επιλογή",
   "next.addNzb.dropZoneNzb": "Αφήστε εδώ αρχεία NZB ή κάντε κλικ για επιλογή",
   "next.addNzb.unsupportedFile": "Μη υποστηριζόμενη επέκταση αρχείου.",
+  "next.addNzb.tooManyWaiting":
+    "Πάρα πολλά αρχεία περιμένουν ήδη να προστεθούν.",
   "next.addNzb.status.queued": "σε ουρά",
   "next.addNzb.status.staging": "προετοιμασία",
   "next.addNzb.status.staged": "έτοιμο",
@@ -450,6 +460,10 @@ export const nextEl: LocaleDictionary = {
   "next.download.reason.too_large": "Απαιτεί υπερβολική μνήμη",
   "next.download.reason.over_machine":
     "Απαιτεί περισσότερη μνήμη από όση έχει αυτό το μηχάνημα",
+  "next.download.reason.unfound": "Λείπει τόμος",
+  "next.download.reason.scattered": "Τόμοι σε διαφορετικούς φακέλους",
+  "next.download.reason.packed": "Παραδόθηκε ως αρχείο συμπίεσης",
+  "next.download.reason.too_many": "Περιέχει πάρα πολλά αρχεία",
   "next.completed.outcome": "Αποτέλεσμα",
   "next.completed.done": "Ολοκλήρωση",
   "next.completed.freeOn": "{{volume}}: {{size}} ελεύθερα",
@@ -1019,6 +1033,35 @@ export const nextEl: LocaleDictionary = {
   "next.watchFolder.problems": "Προβλήματα",
   "next.watchFolder.scanning": "Σάρωση…",
   "next.watchFolder.scanNow": "Σάρωση τώρα",
+  "next.watchFolder.reason.unknown_category":
+    "Ο υποφάκελος δεν είναι κατηγορία",
+  "next.watchFolder.reason.marked": "Επισημάνθηκε από προηγούμενη σάρωση",
+  "next.watchFolder.reason.awaits_first_volume": "Αναμονή για τον πρώτο τόμο",
+  "next.watchFolder.reason.unsupported": "Μη υποστηριζόμενο αρχείο",
+  "next.watchFolder.reason.not_utf8": "Το όνομα αρχείου δεν είναι έγκυρο UTF-8",
+  "next.watchFolder.reason.not_stable": "Εγγράφεται ακόμη",
+  "next.watchFolder.reason.claim_failed":
+    "Δεν ήταν δυνατή η δέσμευση για ανάγνωση",
+  "next.watchFolder.reason.intake_failed": "Η ανάγνωση διακόπηκε απροσδόκητα",
+  "next.watchFolder.reason.not_readable": "Δεν ήταν δυνατή η ανάγνωση",
+  "next.watchFolder.reason.no_nzbs": "Δεν περιέχει NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Περιέχει πάρα πολλά NZB",
+  "next.watchFolder.reason.too_large": "Πάνω από το όριο μεγέθους",
+  "next.watchFolder.reason.damaged": "Κατεστραμμένο αρχείο συμπίεσης",
+  "next.watchFolder.reason.unsafe_path":
+    "Μη ασφαλής διαδρομή στο αρχείο συμπίεσης",
+  "next.watchFolder.reason.all_refused": "Όλα τα NZB απορρίφθηκαν",
+  "next.watchFolder.reason.entry_refused": "Δεν προστέθηκε στην ουρά",
+  "next.watchFolder.reason.all_put_off": "Δεν ήταν δυνατή ακόμη καμία προσθήκη",
+  "next.watchFolder.reason.put_off_too_long": "Αναβλήθηκε για πολύ καιρό",
+  "next.watchFolder.reason.restore_failed":
+    "Δεν ήταν δυνατή η επαναφορά του ονόματος",
+  "next.watchFolder.reason.mark_failed":
+    "Δεν ήταν δυνατή η επισήμανση ως ολοκληρωμένο",
+  "next.watchFolder.reason.folder_not_readable":
+    "Δεν ήταν δυνατή η ανάγνωση στοιχείου του φακέλου",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Δεν ήταν δυνατή η ανάκτηση υπολείμματος προηγούμενης εκτέλεσης",
   "next.proxies.needsPrivateKey": "Το WireGuard χρειάζεται ιδιωτικό κλειδί.",
   "next.proxies.malformedPrivateKey":
     "Το ιδιωτικό κλειδί δεν μοιάζει με κλειδί WireGuard: 32 byte σε base64, ακριβώς όπως τα εμφανίζει το wg genkey.",
@@ -1294,7 +1337,13 @@ export const nextEl: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Το Endpoint δεν έχει τη μορφή host:port.",
   "next.proxies.configBadNumber": "Το πεδίο {{key}} δεν είναι αριθμός.",
   "next.proxies.removeBody":
-    "Ό,τι δρομολογείται μέσω αυτού του proxy περνά στην επόμενη διαδρομή του ή σε απευθείας σύνδεση, όταν επιτρέπεται.",
+    "Το proxy και τα αποθηκευμένα διαπιστευτήριά του διαγράφονται. Αν κάτι το χρησιμοποιεί ακόμα, επιλέγετε τι θα χρησιμοποιεί στη θέση του.",
+  "next.proxies.useInstead": "Χρήση στη θέση του",
+  "next.proxies.chooseInstead": "Επιλέξτε proxy",
+  "next.proxies.takeOut": "Τίποτα: απλώς αφαίρεση",
+  "next.proxies.noOther": "Κανένα άλλο proxy",
+  "next.proxies.inUseByBoth":
+    "Χρησιμοποιείται ακόμα από: {{routes}}. Βρίσκεται επίσης σε δεξαμενή: {{pools}}.",
   "next.proxies.forgetKey": "Διαγραφή κλειδιού",
   "next.proxies.forgetBody":
     "Η επόμενη σύνδεση θα εμπιστευτεί όποιο κλειδί παρουσιάσει ο κεντρικός υπολογιστής. Κάντε το μόνο όταν γνωρίζετε ότι ο κεντρικός υπολογιστής στήθηκε ξανά.",
@@ -2280,6 +2329,11 @@ export const nextEl: LocaleDictionary = {
   "next.networking.state.unmeasured": "Χωρίς μέτρηση",
   "next.networking.state.disabled": "Απενεργοποιημένο",
   "next.networking.state.unreached": "Μη προσβάσιμο",
+  "next.networking.state.opening": "Ανοίγει",
+  "next.networking.state.holdoff": "Σε αναστολή",
+  "next.networking.state.hold": "Σε παύση",
+  "next.networking.state.leader": "Επικεφαλής",
+  "next.networking.state.healthy": "Υγιές",
   "next.networking.binding.system": "Δρομολόγηση συστήματος",
   "next.networking.binding.interface": "Διεπαφή δικτύου",
   "next.networking.binding.sourceAddress": "Διεύθυνση προέλευσης",
@@ -2591,9 +2645,10 @@ export const nextEl: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Αυτό το proxy άλλαξε αλλού. Ανοίξτε το ξανά και δοκιμάστε ξανά.",
   "next.refusal.PROXY_NOT_FOUND": "Αυτό το proxy δεν υπάρχει πλέον.",
-  "next.refusal.PROXY_IN_POOL":
-    "Αυτό το proxy βρίσκεται σε δεξαμενή. Αφαιρέστε το πρώτα από τη δεξαμενή.",
-  "next.refusal.PROXY_IN_USE": "Μια διαδρομή χρησιμοποιεί ακόμα αυτό το proxy.",
+  "next.refusal.PROXY_IN_POOL": "Βρίσκεται ακόμα σε δεξαμενή: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Χρησιμοποιείται ακόμα από: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Δεν θα έμενε proxy για: {{routes}}. Επιλέξτε ένα proxy στη θέση του ή αλλάξτε πρώτα τη διαδρομή.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Μόνο τα proxy SSH έχουν κλειδί κεντρικού υπολογιστή.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2958,6 +3013,8 @@ export const nextEl: LocaleDictionary = {
     "Σταμάτησε: κοινά αρχεία με άλλο torrent",
   "next.torrents.stated.LISTED_FILES":
     "Σταμάτησε: άλλο torrent έχει το ίδιο αρχείο",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Σταμάτησε: ο φάκελος άλλαξε, απαιτείται επανέλεγχος",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Αναμονή: έλεγχος αν άλλο torrent έχει τα αρχεία",
   "next.torrents.routesEmpty": "Δεν υπάρχουν διαδρομές.",
@@ -3571,6 +3628,10 @@ export const nextEl: LocaleDictionary = {
     "Δεν είναι δυνατός ο δανεισμός συνδέσεων από {{name}}: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Ο διακομιστής αποχώρησε από τη δεξαμενή συνδέσεων.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "η παρακολούθηση κατάστασης τον έχει θέσει εκτός λειτουργίας",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "έχει λιγότερες συνδέσεις ({{configured}}) από όσες προβλέπει η δοκιμή ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Η δοκιμή ταχύτητας διακόπηκε.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Η δοκιμή ταχύτητας σταμάτησε απροσδόκητα.",
@@ -3881,6 +3942,12 @@ export const nextEl: LocaleDictionary = {
     "Ο λογαριασμός πρέπει πρώτα να συνδεθεί ξανά.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Αυτός ο πάροχος χρειάζεται το email και τον κωδικό πρόσβασης του λογαριασμού.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Δώστε το email ή το όνομα χρήστη του λογαριασμού, όχι και τα δύο.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Αυτός ο πάροχος χρειάζεται μια διαμόρφωση WireGuard από τον λογαριασμό.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Αυτός ο πάροχος δεν δέχεται διαμόρφωση WireGuard. Το Weaver καταχωρίζει δικά του κλειδιά.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Αυτός ο πάροχος δεν υποστηρίζεται.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Αυτός ο πάροχος δεν δέχεται σύνδεση.",
@@ -3930,6 +3997,10 @@ export const nextEl: LocaleDictionary = {
     "Το διακριτικό επαλήθευσης και η μέθοδος δίνονται μαζί.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Ένας επιλεγμένος διακομιστής δεν εμφανίζεται πλέον στη λίστα. Ανανεώστε τη λίστα και επιλέξτε ξανά.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Το σύστημα δεν έδωσε τυχαία byte, οπότε δεν δημιουργήθηκε κλειδί. Δοκιμάστε ξανά.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Η λίστα διακομιστών δεν φέρει έγκυρη υπογραφή του παρόχου, οπότε δεν χρησιμοποιήθηκε.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Επιλέξτε από 1 έως {{max}} διαφορετικούς διακομιστές.",
   "next.posting.refusal.POSTING_DISABLED":

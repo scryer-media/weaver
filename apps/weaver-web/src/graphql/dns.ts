@@ -73,6 +73,7 @@ export const ROUTE_NAMES_QUERY = gql`
       consumers {
         key
         name
+        kind
       }
     }
     servers {
@@ -84,6 +85,15 @@ export const ROUTE_NAMES_QUERY = gql`
       name
     }
     proxyProfiles {
+      id
+      name
+    }
+  }
+`;
+/** The names of the pools a refusal names by id. */
+export const POOL_NAMES_QUERY = gql`
+  query PoolNames {
+    proxyPools {
       id
       name
     }

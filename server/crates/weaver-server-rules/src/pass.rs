@@ -572,7 +572,12 @@ async fn act<S, A: JobActions, C: Clock, D>(
     let results = if planned.is_empty() {
         Vec::new()
     } else {
-        shared.actions.apply(planned.clone()).await
+        let acted = acts
+            .iter()
+            .flat_map(|act| act.decided.iter().map(|(owner, _)| (*owner, act.job)))
+            .map(|(owner, job)| Match::Acted.candidate(owner, job, now_ms))
+            .collect();
+        shared.actions.apply(planned.clone(), acted).await
     };
     let at_ms = shared.clock.now_ms();
     // One left without an answer is taken as failed.

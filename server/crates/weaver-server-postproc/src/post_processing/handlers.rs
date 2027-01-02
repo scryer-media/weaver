@@ -446,7 +446,7 @@ struct SystemClock;
 
 impl QueueClock for SystemClock {
     fn now_ms(&self) -> i64 {
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     }
 
     fn until(&self, due_ms: i64) -> HandlerFuture<()> {

@@ -85,6 +85,14 @@ export const nextRo: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} eșecuri consecutive",
   "next.attention.quotaReached": "Cota furnizorului a fost atinsă",
   "next.attention.scheduleHold": "Descărcările sunt reținute de un program",
+  "next.attention.hold.initial_replay":
+    "Descărcările sunt reținute până la aplicarea programărilor",
+  "next.attention.hold.state_unavailable":
+    "Descărcări reținute: programările nu au putut fi citite",
+  "next.attention.hold.action_failed":
+    "Descărcări reținute: o acțiune programată a eșuat",
+  "next.attention.hold.evaluation_failed":
+    "Descărcări reținute: programările nu au putut fi evaluate",
   "next.attention.waitingForWifi": "Se așteaptă Wi-Fi",
   "next.attention.resumes": "se reia {{time}}",
   "next.provider.state.healthy": "funcțional",
@@ -257,6 +265,8 @@ export const nextRo: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Plasați aici fișiere NZB sau faceți clic pentru a alege",
   "next.addNzb.unsupportedFile": "Extensie de fișier neacceptată.",
+  "next.addNzb.tooManyWaiting":
+    "Prea multe fișiere așteaptă deja să fie adăugate.",
   "next.addNzb.status.queued": "în coadă",
   "next.addNzb.status.staging": "pregătire",
   "next.addNzb.status.staged": "pregătit",
@@ -470,6 +480,10 @@ export const nextRo: LocaleDictionary = {
   "next.download.reason.too_large": "Necesită prea multă memorie",
   "next.download.reason.over_machine":
     "Necesită mai multă memorie decât are acest computer",
+  "next.download.reason.unfound": "Volum lipsă",
+  "next.download.reason.scattered": "Volume în dosare diferite",
+  "next.download.reason.packed": "Livrat ca arhivă",
+  "next.download.reason.too_many": "Conține prea multe fișiere",
   "next.completed.outcome": "Rezultat",
   "next.completed.done": "Gata",
   "next.completed.freeOn": "{{size}} liber pe {{volume}}",
@@ -1048,6 +1062,32 @@ export const nextRo: LocaleDictionary = {
   "next.watchFolder.problems": "Probleme",
   "next.watchFolder.scanning": "Se scanează…",
   "next.watchFolder.scanNow": "Scanează acum",
+  "next.watchFolder.reason.unknown_category": "Subdosarul nu este o categorie",
+  "next.watchFolder.reason.marked": "Marcat de o scanare anterioară",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Se așteaptă primul volum al arhivei",
+  "next.watchFolder.reason.unsupported": "Fișier neacceptat",
+  "next.watchFolder.reason.not_utf8": "Numele fișierului nu este UTF-8 valid",
+  "next.watchFolder.reason.not_stable": "Încă se scrie",
+  "next.watchFolder.reason.claim_failed":
+    "Nu a putut fi rezervat pentru citire",
+  "next.watchFolder.reason.intake_failed": "Citirea s-a oprit neașteptat",
+  "next.watchFolder.reason.not_readable": "Nu a putut fi citit",
+  "next.watchFolder.reason.no_nzbs": "Niciun NZB în interior",
+  "next.watchFolder.reason.too_many_nzbs": "Prea multe NZB-uri în interior",
+  "next.watchFolder.reason.too_large": "Peste limita de dimensiune",
+  "next.watchFolder.reason.damaged": "Arhivă deteriorată",
+  "next.watchFolder.reason.unsafe_path": "Cale nesigură în arhivă",
+  "next.watchFolder.reason.all_refused": "Toate NZB-urile au fost refuzate",
+  "next.watchFolder.reason.entry_refused": "Neadăugat în coadă",
+  "next.watchFolder.reason.all_put_off": "Încă nu s-a putut adăuga nimic",
+  "next.watchFolder.reason.put_off_too_long": "Amânat prea mult timp",
+  "next.watchFolder.reason.restore_failed": "Numele nu i-a putut fi redat",
+  "next.watchFolder.reason.mark_failed": "Nu a putut fi marcat ca finalizat",
+  "next.watchFolder.reason.folder_not_readable":
+    "Un element din dosar nu a putut fi citit",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Restul unei rulări anterioare nu a putut fi recuperat",
   "next.proxies.needsPrivateKey": "WireGuard are nevoie de o cheie privată.",
   "next.proxies.malformedPrivateKey":
     "Cheia privată nu arată ca o cheie WireGuard: 32 de octeți în base64, exact cum îi afișează wg genkey.",
@@ -1322,7 +1362,13 @@ export const nextRo: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint nu are forma host:port.",
   "next.proxies.configBadNumber": "{{key}} nu este un număr.",
   "next.proxies.removeBody":
-    "Tot ce este rutat prin acest proxy trece la următoarea rută sau la o conexiune directă, când aceasta este permisă.",
+    "Proxy-ul și datele sale de autentificare salvate sunt șterse. Dacă ceva încă îl folosește, alegeți ce se folosește în locul lui.",
+  "next.proxies.useInstead": "Folosește în loc",
+  "next.proxies.chooseInstead": "Alegeți un proxy",
+  "next.proxies.takeOut": "Nimic: doar scoate-l",
+  "next.proxies.noOther": "Niciun alt proxy",
+  "next.proxies.inUseByBoth":
+    "Încă folosit de: {{routes}}. Este și într-un pool: {{pools}}.",
   "next.proxies.forgetKey": "Uită cheia",
   "next.proxies.forgetBody":
     "Următoarea conexiune va avea încredere în orice cheie prezintă gazda. Faceți asta doar când știți că gazda a fost reconstruită.",
@@ -2302,6 +2348,11 @@ export const nextRo: LocaleDictionary = {
   "next.networking.state.unmeasured": "Nemăsurat",
   "next.networking.state.disabled": "Dezactivat",
   "next.networking.state.unreached": "Necontactat",
+  "next.networking.state.opening": "Se deschide",
+  "next.networking.state.holdoff": "Reținut",
+  "next.networking.state.hold": "În așteptare",
+  "next.networking.state.leader": "Lider",
+  "next.networking.state.healthy": "Funcțional",
   "next.networking.binding.system": "Rutarea sistemului",
   "next.networking.binding.interface": "Interfață de rețea",
   "next.networking.binding.sourceAddress": "Adresă sursă",
@@ -2599,9 +2650,10 @@ export const nextRo: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Acest proxy a fost modificat în altă parte. Redeschideți-l și încercați din nou.",
   "next.refusal.PROXY_NOT_FOUND": "Acest proxy nu mai există.",
-  "next.refusal.PROXY_IN_POOL":
-    "Acest proxy este într-un pool. Eliminați-l mai întâi din pool.",
-  "next.refusal.PROXY_IN_USE": "O rută încă folosește acest proxy.",
+  "next.refusal.PROXY_IN_POOL": "Încă într-un pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Încă folosit de: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Ar rămâne fără proxy: {{routes}}. Alegeți un proxy de înlocuire sau modificați mai întâi ruta.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Doar proxy-urile SSH au o cheie de gazdă.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2962,6 +3014,8 @@ export const nextRo: LocaleDictionary = {
     "Oprit: datele unui fișier nu au putut fi copiate",
   "next.torrents.stated.LINKED_FILES": "Oprit: fișiere comune cu alt torrent",
   "next.torrents.stated.LISTED_FILES": "Oprit: alt torrent are același fișier",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Oprit: dosarul s-a schimbat, trebuie reverificat",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "În așteptare: se verifică dacă alt torrent are fișierele",
   "next.torrents.routesEmpty": "Nicio rută.",
@@ -3566,6 +3620,10 @@ export const nextRo: LocaleDictionary = {
     "{{name}} nu își poate împrumuta conexiunile: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serverul a părăsit pool-ul de conexiuni.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "monitorizarea stării l-a scos din funcțiune",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "are mai puține conexiuni ({{configured}}) decât prevede testul ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Testul de viteză a fost oprit.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Testul de viteză s-a oprit neașteptat.",
@@ -3873,6 +3931,12 @@ export const nextRo: LocaleDictionary = {
     "Contul trebuie mai întâi să se autentifice din nou.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Acest furnizor are nevoie de e-mailul și parola contului.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indică e-mailul sau numele de utilizator al contului, nu ambele.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Acest furnizor are nevoie de o configurație WireGuard din cont.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Acest furnizor nu acceptă o configurație WireGuard. Weaver își înregistrează propriile chei.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Acest furnizor nu este acceptat.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Acest furnizor nu folosește autentificare.",
@@ -3921,6 +3985,10 @@ export const nextRo: LocaleDictionary = {
     "Tokenul de verificare și metoda merg împreună.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Un server ales nu mai este listat. Reîmprospătați lista și alegeți din nou.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Sistemul nu a oferit octeți aleatori, așa că nu s-a creat nicio cheie. Încercați din nou.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Lista de servere nu are o semnătură validă a furnizorului, așa că nu a fost folosită.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Alegeți între 1 și {{max}} servere diferite.",
   "next.posting.refusal.POSTING_DISABLED":

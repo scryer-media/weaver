@@ -198,7 +198,20 @@ impl Pipeline {
                 DownloadState::Complete
             }
             JobStatus::Failed { .. } => DownloadState::Failed,
-            _ => {
+            JobStatus::AwaitingQueueScripts
+            | JobStatus::Downloading
+            | JobStatus::Verifying
+            | JobStatus::QueuedRepair
+            | JobStatus::Repairing
+            | JobStatus::QueuedExtract
+            | JobStatus::Extracting
+            | JobStatus::QueuedPostProcessing
+            | JobStatus::PostProcessing
+            | JobStatus::Paused
+            | JobStatus::FetchingMetadata
+            | JobStatus::CheckingFiles
+            | JobStatus::Seeding
+            | JobStatus::Stalled => {
                 if nothing_queued {
                     DownloadState::Complete
                 } else {
@@ -227,7 +240,25 @@ impl Pipeline {
         paused_resume_status.map(|status| match status {
             JobStatus::Queued => JobStatus::Queued,
             JobStatus::Sending => JobStatus::Sending,
-            _ => JobStatus::Downloading,
+            JobStatus::AwaitingQueueScripts
+            | JobStatus::Downloading
+            | JobStatus::Checking
+            | JobStatus::Verifying
+            | JobStatus::QueuedRepair
+            | JobStatus::Repairing
+            | JobStatus::QueuedExtract
+            | JobStatus::Extracting
+            | JobStatus::Moving
+            | JobStatus::QueuedPostProcessing
+            | JobStatus::PostProcessing
+            | JobStatus::Complete
+            | JobStatus::Partial
+            | JobStatus::Failed { .. }
+            | JobStatus::Paused
+            | JobStatus::FetchingMetadata
+            | JobStatus::CheckingFiles
+            | JobStatus::Seeding
+            | JobStatus::Stalled => JobStatus::Downloading,
         })
     }
 
@@ -1471,7 +1502,17 @@ impl Pipeline {
                     JobStatus::Sending => PostState::Sending,
                     JobStatus::Complete | JobStatus::Partial => PostState::Completed,
                     JobStatus::Failed { .. } => PostState::Failed,
-                    _ => PostState::Idle,
+                    JobStatus::AwaitingQueueScripts
+                    | JobStatus::Queued
+                    | JobStatus::Downloading
+                    | JobStatus::Checking
+                    | JobStatus::QueuedPostProcessing
+                    | JobStatus::PostProcessing
+                    | JobStatus::Paused
+                    | JobStatus::FetchingMetadata
+                    | JobStatus::CheckingFiles
+                    | JobStatus::Seeding
+                    | JobStatus::Stalled => PostState::Idle,
                 })
             }),
             failure_error: match status {

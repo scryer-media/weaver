@@ -30,7 +30,7 @@ use crate::model::{
     CandidateState, Confirmed, DryRunReason, JobId, KEPT_REVISIONS, LoadedSource,
     MAX_BUILDER_MODEL_BYTES, MAX_NAME_BYTES, MAX_PAGE, MAX_REGO_BYTES, MAX_RULES,
     MAX_VALUE_TEXT_BYTES, NewAction, PRUNE_BATCH, Revision, RuleFamily, RuleId, RuleMode, RuleRow,
-    RuleSource, RulesStoreError, StoredColumn, StoredValue,
+    RuleSource, RulesStoreError, ScriptRun, StoredColumn, StoredValue,
 };
 
 type Settled<T> = Result<T, RulesStoreError>;
@@ -42,6 +42,7 @@ const RULE_COLUMNS: &str = "id, name, family, mode, dry_run_reason, revision, po
 const SOURCE_COLUMNS: &str =
     "s.rule_id, s.revision, s.rego, s.source_hash, s.builder_model, s.created_at_ms";
 const CANDIDATE_COLUMNS: &str = "rule_id, job_id, revision, state, first_match_ms, due_ms";
+const SCRIPT_RUN_COLUMNS: &str = "rule_id, job_id, instance_id";
 const ACTION_COLUMNS: &str =
     "id, rule_id, revision, job_id, kind, value_uint, value_text, result, at_ms";
 
@@ -213,6 +214,22 @@ fn candidate_from_row(row: &SqlRow) -> Settled<Candidate> {
         first_match_ms: row.i64("first_match_ms")?,
         due_ms: row.opt_i64("due_ms")?,
     })
+}
+
+fn script_run_from_row(row: &SqlRow) -> Settled<ScriptRun> {
+    Ok(ScriptRun {
+        job: JobId(number(row, StoredColumn::ScriptRunJobId)?),
+        rule: RuleId(number(row, StoredColumn::ScriptRunRuleId)?),
+        instance_id: row.text("instance_id")?.into(),
+    })
+}
+
+fn script_run_args(run: &ScriptRun) -> Settled<[SqlArg; 3]> {
+    Ok([
+        int(run.rule.0),
+        SqlArg::I64(stored(StoredColumn::ScriptRunJobId, run.job.0)?),
+        SqlArg::Text(run.instance_id.as_ref().to_owned()),
+    ])
 }
 
 fn action_from_row(row: &SqlRow) -> Settled<Action> {
@@ -425,26 +442,105 @@ async fn revisions_tx(
     tx: &mut SqlTx<'_>,
     rules: &BTreeSet<RuleId>,
 ) -> Settled<BTreeMap<RuleId, Revision>> {
-    let placeholders = vec!["{}"; rules.len()].join(", ");
-    let args: Vec<SqlArg> = rules.iter().map(|rule| int(rule.0)).collect();
-    let in_force = tx
-        .fetch_all(
-            &format!("SELECT id, revision FROM rules WHERE id IN ({placeholders})"),
-            &args,
-        )
-        .await?
-        .iter()
-        .map(|row| {
-            Ok((
-                RuleId(number(row, StoredColumn::RuleId)?),
-                Revision(number(row, StoredColumn::RuleRevision)?),
-            ))
-        })
-        .collect::<Settled<BTreeMap<_, _>>>()?;
+    let in_force = known_revisions_tx(tx, rules).await?;
     if in_force.len() == rules.len() {
         Ok(in_force)
     } else {
         Err(RulesStoreError::NotFound)
+    }
+}
+
+// The revision in force of those of `rules` there are.
+async fn known_revisions_tx(
+    tx: &mut SqlTx<'_>,
+    rules: &BTreeSet<RuleId>,
+) -> Settled<BTreeMap<RuleId, Revision>> {
+    let placeholders = vec!["{}"; rules.len()].join(", ");
+    let args: Vec<SqlArg> = rules.iter().map(|rule| int(rule.0)).collect();
+    tx.fetch_all(
+        &format!("SELECT id, revision FROM rules WHERE id IN ({placeholders})"),
+        &args,
+    )
+    .await?
+    .iter()
+    .map(|row| {
+        Ok((
+            RuleId(number(row, StoredColumn::RuleId)?),
+            Revision(number(row, StoredColumn::RuleRevision)?),
+        ))
+    })
+    .collect()
+}
+
+// The matches to write, and the rules they are of.
+struct Matches {
+    rules: BTreeSet<RuleId>,
+    rows: BTreeMap<(RuleId, i64, Revision), Candidate>,
+}
+
+impl Matches {
+    // One statement may touch a row only once. A rule has one revision in
+    // force, so with the rest left out no job is there twice for a rule. A
+    // match given twice counts as recorded once and then again.
+    fn of(candidates: &[Candidate]) -> Settled<Self> {
+        let mut rows: BTreeMap<(RuleId, i64, Revision), Candidate> = BTreeMap::new();
+        for candidate in candidates {
+            check_due(candidate)?;
+            let job = stored(StoredColumn::CandidateJobId, candidate.job_id.0)?;
+            rows.entry((candidate.rule_id, job, candidate.revision))
+                .and_modify(|row| {
+                    *row = Candidate {
+                        first_match_ms: row.first_match_ms,
+                        ..candidate.clone()
+                    };
+                })
+                .or_insert_with(|| candidate.clone());
+        }
+        let rules: BTreeSet<RuleId> = rows.keys().map(|(rule, _, _)| *rule).collect();
+        // More than there can be: one of them does not exist.
+        if rules.len() > MAX_RULES {
+            return Err(RulesStoreError::NotFound);
+        }
+        Ok(Self { rules, rows })
+    }
+
+    // Writes those of a revision `in_force`. Which they are, by rule and job.
+    async fn put_tx(
+        &self,
+        tx: &mut SqlTx<'_>,
+        in_force: &BTreeMap<RuleId, Revision>,
+    ) -> Settled<BTreeSet<(RuleId, i64)>> {
+        let rows: Vec<(i64, &Candidate)> = self
+            .rows
+            .iter()
+            .filter(|((rule, _, revision), _)| in_force.get(rule) == Some(revision))
+            .map(|((_, job, _), row)| (*job, row))
+            .collect();
+        for chunk in rows.chunks(max_rows_for_tx(tx, 6)) {
+            let mut args = Vec::with_capacity(chunk.len() * 6);
+            for (job, row) in chunk {
+                args.extend([
+                    int(row.rule_id.0),
+                    SqlArg::I64(*job),
+                    int(row.revision.0),
+                    SqlArg::Text(row.state.as_str().to_owned()),
+                    SqlArg::I64(row.first_match_ms),
+                    SqlArg::OptI64(row.due_ms),
+                ]);
+            }
+            tx.execute(
+                &format!(
+                    "INSERT INTO rule_candidates ({CANDIDATE_COLUMNS}) VALUES {} \
+                     ON CONFLICT(rule_id, job_id) DO UPDATE SET \
+                     revision = excluded.revision, state = excluded.state, \
+                     due_ms = excluded.due_ms",
+                    value_rows(chunk.len(), 6)
+                ),
+                &args,
+            )
+            .await?;
+        }
+        Ok(rows.iter().map(|(job, row)| (row.rule_id, *job)).collect())
     }
 }
 
@@ -1012,66 +1108,18 @@ where
     // given twice counts as recorded once and then again. How many were
     // written.
     pub fn put_candidates(&self, candidates: &[Candidate]) -> Settled<u32> {
-        // One statement may touch a row only once. A rule has one revision in
-        // force, so with the rest left out no job is there twice for a rule.
-        let mut rows: BTreeMap<(RuleId, i64, Revision), Candidate> = BTreeMap::new();
-        for candidate in candidates {
-            check_due(candidate)?;
-            let job = stored(StoredColumn::CandidateJobId, candidate.job_id.0)?;
-            rows.entry((candidate.rule_id, job, candidate.revision))
-                .and_modify(|row| {
-                    *row = Candidate {
-                        first_match_ms: row.first_match_ms,
-                        ..candidate.clone()
-                    };
-                })
-                .or_insert_with(|| candidate.clone());
-        }
-        if rows.is_empty() {
+        let matches = Matches::of(candidates)?;
+        if matches.rows.is_empty() {
             return Ok(0);
         }
-        let rules: BTreeSet<RuleId> = rows.keys().map(|(rule, _, _)| *rule).collect();
-        // More than there can be: one of them does not exist.
-        if rules.len() > MAX_RULES {
-            return Err(RulesStoreError::NotFound);
-        }
-        let given = Arc::new((rules, rows));
+        let matches = Arc::new(matches);
         self.write(WriteLabel::RulesPutCandidates, move |tx| {
-            let given = Arc::clone(&given);
+            let matches = Arc::clone(&matches);
             Box::pin(async move {
-                let (rules, rows) = &*given;
                 hold_revisions_tx(tx).await?;
-                let in_force = revisions_tx(tx, rules).await?;
-                let rows: Vec<(i64, &Candidate)> = rows
-                    .iter()
-                    .filter(|((rule, _, revision), _)| in_force.get(rule) == Some(revision))
-                    .map(|((_, job, _), row)| (*job, row))
-                    .collect();
-                for chunk in rows.chunks(max_rows_for_tx(tx, 6)) {
-                    let mut args = Vec::with_capacity(chunk.len() * 6);
-                    for (job, row) in chunk {
-                        args.extend([
-                            int(row.rule_id.0),
-                            SqlArg::I64(*job),
-                            int(row.revision.0),
-                            SqlArg::Text(row.state.as_str().to_owned()),
-                            SqlArg::I64(row.first_match_ms),
-                            SqlArg::OptI64(row.due_ms),
-                        ]);
-                    }
-                    tx.execute(
-                        &format!(
-                            "INSERT INTO rule_candidates ({CANDIDATE_COLUMNS}) VALUES {} \
-                             ON CONFLICT(rule_id, job_id) DO UPDATE SET \
-                             revision = excluded.revision, state = excluded.state, \
-                             due_ms = excluded.due_ms",
-                            value_rows(chunk.len(), 6)
-                        ),
-                        &args,
-                    )
-                    .await?;
-                }
-                Ok(u32::try_from(rows.len()).unwrap_or(u32::MAX))
+                let in_force = revisions_tx(tx, &matches.rules).await?;
+                let written = matches.put_tx(tx, &in_force).await?;
+                Ok(u32::try_from(written.len()).unwrap_or(u32::MAX))
             })
         })
     }
@@ -1177,6 +1225,97 @@ where
             vec![SqlArg::I64(stored(StoredColumn::CandidateJobId, job_id.0)?)],
             candidate_from_row,
         )
+    }
+
+    // Hold `runs` until each begins, after those held already, and record
+    // `acted`, the matches they come of, all at once. A run held already keeps
+    // its place. Matches of a rule that is gone, or of a revision no longer in
+    // force, are left out, and with them the runs they decided. The rules whose
+    // runs are held.
+    pub fn take_script_runs(
+        &self,
+        runs: &[ScriptRun],
+        acted: &[Candidate],
+    ) -> Settled<BTreeSet<RuleId>> {
+        let matches = Matches::of(acted)?;
+        if matches.rows.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let runs = runs
+            .iter()
+            .map(|run| {
+                let job = stored(StoredColumn::ScriptRunJobId, run.job.0)?;
+                Ok(((run.rule, job), script_run_args(run)?))
+            })
+            .collect::<Settled<Vec<_>>>()?;
+        let given = Arc::new((runs, matches));
+        self.write(WriteLabel::RulesTakeScriptRuns, move |tx| {
+            let given = Arc::clone(&given);
+            Box::pin(async move {
+                let (runs, matches) = &*given;
+                hold_revisions_tx(tx).await?;
+                let in_force = known_revisions_tx(tx, &matches.rules).await?;
+                let written = matches.put_tx(tx, &in_force).await?;
+                let runs: Vec<_> = runs
+                    .iter()
+                    .filter(|(decided, _)| written.contains(decided))
+                    .collect();
+                for chunk in runs.chunks(max_rows_for_tx(tx, 3)) {
+                    let args: Vec<SqlArg> = chunk
+                        .iter()
+                        .flat_map(|(_, args)| args.iter().cloned())
+                        .collect();
+                    tx.execute(
+                        &format!(
+                            "INSERT INTO rule_script_runs ({SCRIPT_RUN_COLUMNS}) VALUES {} \
+                             ON CONFLICT(rule_id, job_id, instance_id) DO NOTHING",
+                            value_rows(chunk.len(), 3)
+                        ),
+                        &args,
+                    )
+                    .await?;
+                }
+                Ok(runs.iter().map(|((rule, _), _)| *rule).collect())
+            })
+        })
+    }
+
+    // The first `limit` runs held, in the order they were added.
+    pub fn script_runs(&self, limit: u32) -> Settled<Vec<ScriptRun>> {
+        self.read(
+            format!("SELECT {SCRIPT_RUN_COLUMNS} FROM rule_script_runs ORDER BY id LIMIT {{}}"),
+            vec![page_limit(limit)?],
+            script_run_from_row,
+        )
+    }
+
+    // Hold `runs` no longer: they begin, or cannot be made.
+    pub fn remove_script_runs(&self, runs: &[ScriptRun]) -> Settled<()> {
+        if runs.is_empty() {
+            return Ok(());
+        }
+        let rows = runs
+            .iter()
+            .map(script_run_args)
+            .collect::<Settled<Vec<_>>>()?;
+        let rows = Arc::new(rows);
+        self.write(WriteLabel::RulesRemoveScriptRuns, move |tx| {
+            let rows = Arc::clone(&rows);
+            Box::pin(async move {
+                for chunk in rows.chunks(max_rows_for_tx(tx, 3)) {
+                    tx.execute(
+                        &format!(
+                            "DELETE FROM rule_script_runs \
+                             WHERE ({SCRIPT_RUN_COLUMNS}) IN (VALUES {})",
+                            value_rows(chunk.len(), 3)
+                        ),
+                        &chunk.concat(),
+                    )
+                    .await?;
+                }
+                Ok(())
+            })
+        })
     }
 
     // Add to the record of what was done. How many rows were added.

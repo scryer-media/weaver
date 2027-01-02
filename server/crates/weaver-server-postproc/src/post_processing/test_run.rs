@@ -28,7 +28,7 @@ use super::confinement::Confinement;
 use super::directives::{Directive, ScriptOutputEvent};
 use super::events::{About, EventContext};
 use super::instances::InstanceTrigger;
-use super::listing::resolve_script;
+use super::listing::{ListingError, resolve_script};
 use super::model::{
     PipelineOutcome, QueueEvent, ScriptAdapter, ScriptEventLabel, ScriptName, ScriptStatus, vars,
 };
@@ -112,15 +112,15 @@ pub enum ScriptTestError {
     #[error("the script job does not exist")]
     NotFound,
     #[error("{0}")]
-    Unavailable(String),
+    Unavailable(ListingError),
     #[error("{RUNNING_TESTS} test runs are already in progress")]
     Busy,
     #[error("could not prepare the test run: {0}")]
-    Setup(String),
+    Setup(Box<dyn std::error::Error + Send + Sync>),
 }
 
-fn setup(error: impl std::fmt::Display) -> ScriptTestError {
-    ScriptTestError::Setup(error.to_string())
+fn setup(error: impl Into<Box<dyn std::error::Error + Send + Sync>>) -> ScriptTestError {
+    ScriptTestError::Setup(error.into())
 }
 
 // How a test run ended.
@@ -352,8 +352,7 @@ fn prepare<D: PostprocDatabase>(
         .ok_or(ScriptTestError::NotFound)?;
     let mut confinement = db.confinement_policy(&settings).map_err(setup)?;
     let root = db.post_processing_script_directory().map_err(setup)?;
-    let script = resolve_script(&root, &instance.script)
-        .map_err(|error| ScriptTestError::Unavailable(error.to_string()))?;
+    let script = resolve_script(&root, &instance.script).map_err(ScriptTestError::Unavailable)?;
     let event = test_event(instance.trigger);
     // Held to the limit a real run of the instance would have.
     let time_limit = instance.time_limit(&settings);
@@ -466,7 +465,7 @@ fn prepare<D: PostprocDatabase>(
                 script: instance.script,
                 event,
                 adapter,
-                started_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+                started_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
                 timeout_seconds,
                 inputs,
                 arguments,

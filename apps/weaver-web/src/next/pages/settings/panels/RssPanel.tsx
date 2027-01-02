@@ -75,6 +75,7 @@ import { SecretTextInput } from "../../../features/secrets/SecretInserts";
 import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
 import { aroundSlot, countLabel, knownLabel } from "../../../i18n/labels";
 import {
+  choiceControl,
   PanelControls,
   SettingsBlocks,
   usePanelStatus,
@@ -202,14 +203,20 @@ const ACTION_LABELS: Record<RuleAction, string> = {
 const ACTIONS: readonly RuleAction[] = ["ACCEPT", "REJECT", "MATCH"];
 
 type RssDecision =
-  "submitted" | "accepted" | "rejected" | "ignored" | "error" | "waiting";
-const DECISION_LABELS: Record<RssDecision, string> = {
-  submitted: "next.rss.decision.submitted",
-  accepted: "next.rss.decision.accepted",
-  rejected: "next.rss.decision.rejected",
-  ignored: "next.rss.decision.ignored",
-  error: "next.rss.decision.error",
-  waiting: "next.rss.decision.waiting",
+  | "SUBMITTED"
+  | "ACCEPTED"
+  | "REJECTED"
+  | "IGNORED"
+  | "ERROR"
+  | "WAITING"
+  | "UNKNOWN";
+const DECISION_LABELS: Record<Exclude<RssDecision, "UNKNOWN">, string> = {
+  SUBMITTED: "next.rss.decision.submitted",
+  ACCEPTED: "next.rss.decision.accepted",
+  REJECTED: "next.rss.decision.rejected",
+  IGNORED: "next.rss.decision.ignored",
+  ERROR: "next.rss.decision.error",
+  WAITING: "next.rss.decision.waiting",
 };
 
 function splitCommaList(value: string): string[] {
@@ -1116,7 +1123,7 @@ export function RssPanel() {
     {
       id: "action",
       label: t("next.rss.action"),
-      control: {
+      control: choiceControl({
         kind: "segmented",
         value: ruleForm.action,
         // Match makes cross-seeds of torrents alone; a rule that has it keeps it.
@@ -1126,8 +1133,8 @@ export function RssPanel() {
             (torrents && crossSeeds) ||
             ruleForm.action === "MATCH",
         ).map((action) => ({ value: action, label: t(ACTION_LABELS[action]) })),
-        onChange: (next) => patchRule({ action: next as RuleAction }),
-      },
+        onChange: (next) => patchRule({ action: next }),
+      }),
     },
     {
       id: "enabled",

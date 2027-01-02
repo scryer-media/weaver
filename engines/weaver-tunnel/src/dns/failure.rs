@@ -5,7 +5,12 @@
 // the wire to the account the rest of Weaver reads: what went wrong, at
 // which server, which failure is told when every server fails, and the
 // words and outcome each comes to.
-use super::{DnsServer, INVALID, SERVER_TIMEOUT, judge::validating, probe::SOCKET_WAIT};
+use super::{
+    DnsServer, INVALID, SERVER_TIMEOUT,
+    exchange::{StreamFault, TlsFault},
+    judge::validating,
+    probe::SOCKET_WAIT,
+};
 use crate::{
     TunnelError,
     resolution::{
@@ -26,8 +31,8 @@ pub(super) enum Exchanged {
     // The connection closed before any byte of the reply came.
     Closed,
     // In plain DNS, the stream failed before any byte of the reply came,
-    // for this fixed reason: reset by the server, or another I/O error.
-    Io(&'static str),
+    // for this reason: reset by the server, or another I/O error.
+    Io(StreamFault),
     // The connection closed part way through the reply.
     Cut,
     // The server reset the HTTP/2 stream carrying the query.
@@ -38,8 +43,8 @@ pub(super) enum Exchanged {
     // The server answered with this error code instead of an answer.
     Rcode(u16),
     Invalid,
-    // The TLS handshake or certificate check failed, for this fixed reason.
-    Tls(&'static str),
+    // The TLS handshake or certificate check failed, for this reason.
+    Tls(TlsFault),
     // The HTTPS server answered with this status instead of 200.
     Http(u16),
     // Under `Validate`, the signatures failed the check for this reason, and
@@ -56,13 +61,13 @@ impl Exchanged {
         match self {
             Self::Unreached(error) => Self::Unreached(error.clone()),
             Self::Closed => Self::Closed,
-            Self::Io(reason) => Self::Io(reason),
+            Self::Io(reason) => Self::Io(*reason),
             Self::Cut => Self::Cut,
             Self::Reset => Self::Reset,
             Self::Refused => Self::Refused,
             Self::Rcode(rcode) => Self::Rcode(*rcode),
             Self::Invalid => Self::Invalid,
-            Self::Tls(reason) => Self::Tls(reason),
+            Self::Tls(reason) => Self::Tls(*reason),
             Self::Http(status) => Self::Http(*status),
             Self::Bogus(reason, codes) => Self::Bogus(*reason, codes.clone()),
             Self::Stripped(codes) => Self::Stripped(codes.clone()),
@@ -383,13 +388,13 @@ mod tests {
             )))
             .into(),
             Exchanged::Closed.into(),
-            Exchanged::Io("connection reset").into(),
+            Exchanged::Io(StreamFault::Reset).into(),
             Exchanged::Cut.into(),
             Exchanged::Reset.into(),
             Exchanged::Refused.into(),
             Exchanged::Rcode(2).into(),
             Exchanged::Invalid.into(),
-            Exchanged::Tls("unknown issuer").into(),
+            Exchanged::Tls(TlsFault::UnknownIssuer).into(),
             Exchanged::Http(503).into(),
             Exchanged::Bogus(BogusReason::SignatureInvalid, Vec::new()).into(),
             Exchanged::Stripped(Vec::new()).into(),
@@ -458,7 +463,7 @@ mod tests {
         let words = [
             "egress connection failed: no route",
             "192.0.2.53: the connection closed without a reply",
-            "192.0.2.53: connection reset",
+            "192.0.2.53: connection reset by the server",
             "192.0.2.53: the connection closed part way through a reply",
             "192.0.2.53: the server reset the query",
             "192.0.2.53: the server reset the query",
@@ -590,7 +595,7 @@ mod tests {
         ];
         for (server, named) in cases {
             assert_eq!(server.to_string(), named, "{server:?}");
-            let failure = Failure::new(Exchanged::Tls("unknown issuer").into(), &server);
+            let failure = Failure::new(Exchanged::Tls(TlsFault::UnknownIssuer).into(), &server);
             assert_eq!(
                 failure.detail(),
                 format!("{named}: TLS failed: unknown issuer"),
@@ -647,7 +652,7 @@ mod tests {
         worst.consider(Failed::TimedOut, &server);
         worst.consider(Exchanged::Rcode(2).into(), &other);
         worst.consider(Exchanged::Http(500).into(), &server);
-        worst.consider(Exchanged::Tls("unknown issuer").into(), &other);
+        worst.consider(Exchanged::Tls(TlsFault::UnknownIssuer).into(), &other);
         worst.consider(
             Exchanged::Unreached(stage_said(crate::pipe::DialError::SessionBudget)).into(),
             &server,

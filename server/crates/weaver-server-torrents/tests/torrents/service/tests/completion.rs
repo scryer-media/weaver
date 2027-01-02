@@ -13,12 +13,12 @@ use crate::jobs::model::HistoryStatus;
 use crate::jobs::repository::JobsRepositoryQueries;
 use crate::operations::async_ops::OperationsAsyncOpsQueries;
 use crate::persistence::WriteLabel;
-use crate::torrents::persistence::OwedMove;
 use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceJobHistoryFilesInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
+use crate::torrents::persistence::{FolderRecord, OwedMove};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::service::cause::InvalidCause;
@@ -1700,6 +1700,42 @@ fn a_recorded_folder_that_is_a_link_is_not_managed() {
     assert!(real.join("a.bin").exists());
 }
 
+// A file also listed in a folder listed whole counts as removed when it is
+// listed before the folder, and went with it when after; either way the files
+// of other folders between them count.
+#[test]
+fn a_history_removal_counts_a_file_listed_before_its_whole_folder() {
+    let removed = |order: [&str; 5]| {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("torrent");
+        std::fs::create_dir_all(dir.join("made/in")).unwrap();
+        std::fs::create_dir_all(dir.join("z")).unwrap();
+        for file in ["made/a.bin", "made/in/b.bin", "top.bin", "z/c.bin"] {
+            std::fs::write(dir.join(file), b"x").unwrap();
+        }
+        // With no marker its folder stays, and is not counted.
+        let removal = remove_history_files(
+            JobId(1),
+            &Location::local(root.path().join("work")),
+            &Location::local(&dir),
+            &Location::local(&dir),
+            &order.map(|name| HistoryFile {
+                path: dir.join(name).to_string_lossy().into_owned(),
+                whole: name == "made",
+            }),
+            &LiveHeld::default(),
+            &Default::default(),
+        );
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        removal.removed
+    };
+    let (a, b, top, c) = ("made/a.bin", "made/in/b.bin", "top.bin", "z/c.bin");
+    assert_eq!(removed([a, b, "made", top, c]), 5);
+    assert_eq!(removed([c, a, top, b, "made"]), 5);
+    assert_eq!(removed([top, a, "made", b, c]), 4);
+    assert_eq!(removed(["made", a, c, b, top]), 3);
+}
+
 // A removal of a history entry's files takes the hidden copies a move of
 // its job left beside them, as a live removal does: a regular file under
 // one of that job's own names, never another job's and never a folder of
@@ -2065,6 +2101,7 @@ async fn a_row_with_its_files_known_and_no_held_paths_is_written_at_the_next_sta
             &dir.to_string_lossy(),
             Carried::Renamed,
             OwedMove::Stays,
+            FolderRecord::AsFound,
         )
         .unwrap();
     assert!(!held_set(&rig, job_id), "a folder's write marks it");
@@ -2722,6 +2759,18 @@ async fn counting_tracker(
     String,
     tokio::sync::mpsc::UnboundedReceiver<(Told, u64, u64)>,
 ) {
+    telling_tracker(peer, |event, [_, downloaded, left]| {
+        (event, downloaded, left)
+    })
+    .await
+}
+
+// `answering_tracker` telling what `read` makes of each announce it answered,
+// in order: its event, and its `uploaded`, `downloaded` and `left`.
+pub(super) async fn telling_tracker<T: Send + 'static>(
+    peer: std::net::SocketAddrV4,
+    read: fn(Told, [u64; 3]) -> T,
+) -> (String, tokio::sync::mpsc::UnboundedReceiver<T>) {
     use tokio::io::AsyncWriteExt;
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -2737,11 +2786,9 @@ async fn counting_tracker(
                     .filter_map(|pair| pair.split_once('='))
                     .find_map(|(key, value)| (key == name).then_some(value))
             };
-            let announce = (
-                Told::of(param("event")),
-                param("downloaded").unwrap().parse().unwrap(),
-                param("left").unwrap().parse().unwrap(),
-            );
+            let counts = ["uploaded", "downloaded", "left"]
+                .map(|name| param(name).unwrap().parse().unwrap());
+            let announce = read(Told::of(param("event")), counts);
             let mut body = b"d8:intervali1800e5:peers6:".to_vec();
             body.extend_from_slice(&peer.ip().octets());
             body.extend_from_slice(&peer.port().to_be_bytes());
@@ -3165,6 +3212,7 @@ pub(super) fn hold_graph_checkpoint(
     tokio::sync::oneshot::Receiver<Result<(), Arc<crate::StateError>>>,
 ) {
     use crate::jobs::graph_checkpoint::{Delta, NodeRow};
+    use crate::jobs::graph_words::{NodeKind, NodeState};
     use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
     use crate::persistence::sql_runtime::SqlRuntime;
 
@@ -3196,8 +3244,8 @@ pub(super) fn hold_graph_checkpoint(
                     parent_member: None,
                     volumes: None,
                     window: None,
-                    kind: "root".into(),
-                    state: "open".into(),
+                    kind: NodeKind::Root.into(),
+                    state: NodeState::Live.into(),
                     reason: None,
                     facts_version: 1,
                     facts: vec![0],

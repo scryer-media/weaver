@@ -28,6 +28,9 @@ mod commands;
 mod copy_file_range;
 #[cfg(windows)]
 mod crash_dump;
+// The proof the desktop wrapper asks the server it started for. Both binaries
+// compile the same file, for the same reason.
+mod desktop_proof;
 mod heartbeat;
 mod http;
 mod job_debug_layer;
@@ -149,7 +152,7 @@ fn main() {
 
     // Rayon's global pool runs the archive engines' data-parallel loops. Give
     // its workers the same 8 MiB the tokio threads get below: under this
-    // binary's fat-LTO profile the optimizer inlines a `par_iter` closure into
+    // binary's LTO profile the optimizer inlines a `par_iter` closure into
     // rayon's recursive splitting helper, so a closure with a few tens of KiB
     // of locals is multiplied by the recursion depth — a RAR3 recovery-volume
     // restore aborted the whole server that way on a default 2 MiB worker.
@@ -326,13 +329,18 @@ async fn async_main() {
         .with(job_debug_layer::layer())
         .with(slow_statement_layer::layer())
         .init();
-    weaver_server_core::runtime::log_filter::install(
+    use weaver_server_core::runtime::log_filter::{self, ApplyFault};
+    log_filter::install(
         startup_directives,
         Box::new(move |directives| {
-            let filter = EnvFilter::try_new(directives).map_err(|error| error.to_string())?;
+            let filter = EnvFilter::try_new(directives).map_err(|error| ApplyFault::Malformed {
+                said: error.to_string(),
+            })?;
             env_filter_handle
                 .reload(filter)
-                .map_err(|error| error.to_string())
+                .map_err(|error| ApplyFault::NotReloaded {
+                    said: error.to_string(),
+                })
         }),
     );
     install_panic_hook();
@@ -365,6 +373,19 @@ async fn async_main() {
 
     let restore_locator_dir =
         weaver_server_core::persistence::setup::default_data_dir_for_config_path(&config_path);
+    // Taken before anything can bind the port: whatever answers on it must be
+    // able to prove itself to the desktop app.
+    let desktop_secret = match &command {
+        Command::Serve { .. } => match desktop_proof::ProofSecret::received() {
+            Ok(secret) => secret,
+            Err(error) => {
+                error!("{error}");
+                drop(log_guards.take());
+                std::process::exit(1);
+            }
+        },
+        _ => None,
+    };
     // A schema upgrade can take long enough that a browser would give up on a
     // Weaver that is not answering, so the address answers with a holding page
     // for as long as one runs.
@@ -373,6 +394,7 @@ async fn async_main() {
             config_path.clone(),
             *port,
             base_url,
+            desktop_secret.clone(),
         )),
         _ => None,
     };
@@ -657,9 +679,10 @@ async fn async_main() {
                 &base_url,
                 log_ring_buffer.clone(),
                 seeded_probe_latencies,
+                desktop_secret.clone(),
             )
             .await
-            .and_then(|stop| stop.finish(|| drop(log_guards.take())))
+            .and_then(|stop| stop.finish(desktop_secret.as_ref(), || drop(log_guards.take())))
             {
                 error!("server failed: {error}");
                 drop(log_guards.take());

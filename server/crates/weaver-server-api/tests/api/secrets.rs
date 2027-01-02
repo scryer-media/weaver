@@ -5,7 +5,8 @@
 // them.
 
 use serde_json::{Value, json};
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::auth::{BrowserSession, SignInMethod};
 use weaver_server_core::post_processing::instances::{
@@ -695,6 +696,50 @@ async fn moving_what_links_a_secret_needs_a_recent_password_check() {
         allowed(&save(true, "https://last.test", cleared), browser()).await;
         assert!(place(webhook).await.starts_with("https://last.test/"));
     }
+}
+
+// An edit is judged against the source it replaces: one that only repeats the
+// link its source had sends the secret anew once a save before it took the link
+// away.
+#[tokio::test]
+async fn a_source_changed_ahead_of_an_edit_is_what_the_edit_is_judged_against() {
+    let h = signed_in_an_hour_ago().await;
+    h.db.create_secret("Token", SIGNING).unwrap();
+    let linked = save_source(
+        false,
+        r#"url: "https://chat.test/{query}", headers: [{ name: "X-A", value: "{secret:Token}" }]"#,
+    );
+    assert_no_errors(&run_as(&h, &linked, api_key()).await);
+    let again = linked.replace(
+        "addCrossSeedSearchSource(input:",
+        "updateCrossSeedSearchSource(id: 1, input:",
+    );
+    assert_no_errors(&run_as(&h, &again, browser()).await);
+
+    let runtime = h.handle.proxy_runtime().unwrap();
+    let other_save = runtime.mutations.lock().await;
+    let (answered, ()) = tokio::join!(biased; run_as(&h, &again, browser()), async {
+        let edited = h.db.edit_cross_seed_search_source(
+            1,
+            SearchSourceEdit {
+                name: "Files".into(),
+                enabled: true,
+                method: SearchMethod::Get,
+                url: "https://other.test/{query}".into(),
+                headers: vec![],
+                body: None,
+                secret: SecretEdit::Keep,
+                needs_secret: false,
+                linked: vec![],
+            },
+        );
+        assert_eq!(edited.unwrap(), EditedSource::Edited);
+        drop(other_save);
+    });
+    assert_has_errors(&answered);
+    assert_eq!(extension(&answered, "code"), "REAUTH_REQUIRED");
+    let kept = h.db.cross_seed_search_source(1).unwrap().unwrap();
+    assert_eq!(kept.url, "https://other.test/{query}");
 }
 
 // Whether there is a webhook, or a search source, 1.

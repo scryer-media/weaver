@@ -14,7 +14,7 @@ use crate::Database;
 #[cfg(test)]
 use crate::bandwidth::{Direction, QuotaState};
 #[cfg(test)]
-use chrono::Utc;
+use jiff::Timestamp;
 #[cfg(test)]
 use weaver_nntp::transfer::{
     QuotaRuntimeConfig, ServerTransferConfig, StableServerId, TransferScope,

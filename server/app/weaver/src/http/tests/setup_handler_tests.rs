@@ -538,6 +538,11 @@ async fn setup_reports_whether_the_wizard_may_offer_a_restart() {
     assert!(outcome.payload["restartSupported"].is_boolean());
     if outcome.payload["restartSupported"] == false {
         assert!(outcome.payload["restartUnsupportedReason"].is_string());
+        assert!(
+            weaver_server_core::runtime::restart::RestartRefused::ALL
+                .iter()
+                .any(|refused| outcome.payload["restartRefusal"] == refused.as_str())
+        );
     }
 }
 

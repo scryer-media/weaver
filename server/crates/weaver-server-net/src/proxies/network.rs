@@ -243,6 +243,34 @@ pub enum EgressBinding {
     SourceAddress { address: IpAddr },
 }
 
+// How an egress binding is stored, beside the value it binds to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum EgressBindingKind {
+    System,
+    Interface,
+    SourceAddress,
+}
+
+impl EgressBindingKind {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::System => "system",
+            Self::Interface => "interface",
+            Self::SourceAddress => "sourceAddress",
+        }
+    }
+
+    // None for a stored word that names no kind.
+    pub fn parse(stored: &str) -> Option<Self> {
+        match stored {
+            "system" => Some(Self::System),
+            "interface" => Some(Self::Interface),
+            "sourceAddress" => Some(Self::SourceAddress),
+            _ => None,
+        }
+    }
+}
+
 // The largest byte count or rate the database can hold.
 pub const MAX_STORED_BANDWIDTH: u64 = i64::MAX as u64;
 
@@ -321,7 +349,7 @@ pub struct EgressQuota {
     pub upload_hard_bytes: Option<u64>,
     pub period: crate::servers::ServerDownloadQuotaPeriod,
     pub reset_time_minutes_local: u16,
-    pub weekly_reset_weekday: crate::bandwidth::QuotaWeekday,
+    pub weekly_reset_weekday: crate::bandwidth::Weekday,
     pub monthly_reset_day: u8,
 }
 
@@ -334,7 +362,7 @@ impl Default for EgressQuota {
             upload_hard_bytes: None,
             period: crate::servers::ServerDownloadQuotaPeriod::OneTime,
             reset_time_minutes_local: 0,
-            weekly_reset_weekday: crate::bandwidth::QuotaWeekday::Mon,
+            weekly_reset_weekday: crate::bandwidth::Weekday::Mon,
             monthly_reset_day: 1,
         }
     }
@@ -497,6 +525,23 @@ pub enum Rung {
     Chain { ids: Vec<u32> },
 }
 
+impl Rung {
+    fn names_proxy(&self, id: u32) -> bool {
+        match self {
+            Self::Proxy { id: named } => *named == id,
+            Self::Chain { ids } => ids.contains(&id),
+            Self::Pool { .. } => false,
+        }
+    }
+
+    fn names_pool(&self, pools: &HashSet<u32>) -> bool {
+        match self {
+            Self::Pool { id } => pools.contains(id),
+            Self::Proxy { .. } | Self::Chain { .. } => false,
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum LegPath {
@@ -557,7 +602,81 @@ impl ProxyPool {
     }
 }
 
+// What deleting a proxy does about the routes and pools that still use it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ProxyRemoval {
+    // The delete is refused, and names all of them.
+    Refused,
+    // This proxy takes its place in each.
+    Replaced(u32),
+    // It is taken out of each. The delete is refused where that would leave a
+    // route with no proxy: a route goes direct only when a save says so.
+    TakenOut,
+}
+
+impl ProxyPool {
+    // Puts proxy `with` where `id` is, or only takes `id` out. A proxy that
+    // is a member already keeps its place.
+    pub fn swap_proxy(&mut self, id: u32, with: Option<u32>) {
+        let with = with.filter(|with| !self.member_ids.contains(with));
+        self.member_ids = self
+            .member_ids
+            .iter()
+            .filter_map(|&member| if member == id { with } else { Some(member) })
+            .collect();
+    }
+}
+
 impl Route {
+    // Whether a rung or a chain names proxy `id`, or a rung one of `pools`.
+    pub fn names_any(&self, id: u32, pools: &HashSet<u32>) -> bool {
+        self.legs.iter().any(|leg| match &leg.path {
+            LegPath::Direct => false,
+            LegPath::Ladder { rungs, .. } => rungs
+                .iter()
+                .any(|rung| rung.names_proxy(id) || rung.names_pool(pools)),
+        })
+    }
+
+    // Puts proxy `with` on every rung and chain hop `id` is on. A ladder that
+    // has `with` on a rung of its own already loses the rung `id` was on.
+    // Whether the direct fallback is allowed stays as saved.
+    pub fn replace_proxy(&mut self, id: u32, with: u32) {
+        for leg in &mut self.legs {
+            let LegPath::Ladder { rungs, .. } = &mut leg.path else {
+                continue;
+            };
+            let listed = rungs.contains(&Rung::Proxy { id: with });
+            rungs.retain(|rung| !(listed && *rung == Rung::Proxy { id }));
+            for rung in rungs {
+                match rung {
+                    Rung::Proxy { id: named } if *named == id => *named = with,
+                    Rung::Chain { ids } => {
+                        for hop in ids.iter_mut().filter(|hop| **hop == id) {
+                            *hop = with;
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // Takes out every rung that names proxy `id`, a chain through it whole:
+    // a chain short of a hop is not the path that was saved. A rung of one of
+    // `emptied`, the pools that held no other proxy, goes as well. False, and
+    // nothing to save, when that leaves a ladder with no rung.
+    pub fn take_out_proxy(&mut self, id: u32, emptied: &HashSet<u32>) -> bool {
+        self.legs.iter_mut().all(|leg| {
+            let LegPath::Ladder { rungs, .. } = &mut leg.path else {
+                return true;
+            };
+            let before = rungs.len();
+            rungs.retain(|rung| !rung.names_proxy(id) && !rung.names_pool(emptied));
+            rungs.len() == before || !rungs.is_empty()
+        })
+    }
+
     // Old rows, including v1 restores, keep their exact direct-fallback policy.
     pub fn from_legacy(policy: &RoutingPolicy) -> Self {
         let path = if policy.proxy_ids.is_empty() && policy.allow_direct {

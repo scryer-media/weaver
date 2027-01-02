@@ -34,7 +34,7 @@ use weaver_server_core::rss::persistence::RssPersistenceQueries;
 use weaver_server_core::secrets::SecretId;
 use weaver_server_core::webhooks::{
     BasicField, ContentType, Credential, DeliveryCause, DeliveryOutcome, DeliveryState, HeaderEdit,
-    HeaderReason, Method, Preview, QueueEvent, SecretEdit, StoredSecret, TemplateField,
+    HeaderReason, Method, Preview, QueueEvent, Saved, SecretEdit, StoredSecret, TemplateField,
     TemplateProblemCode, WebhookEdit, WebhookId, WebhookRefusal, WebhookRoute, WebhookService,
     bounds, webhook_identities,
 };
@@ -1104,6 +1104,39 @@ async fn a_linked_secret_is_sent_and_told_nowhere() {
     ] {
         assert_eq!(rig.count(sql), 0, "{sql}");
     }
+}
+
+// An edit that moves a webhook was prepared while it linked nothing. Once
+// another links a secret in it, the move would send that secret elsewhere:
+// the edit is not saved as what it was judged to be.
+#[tokio::test]
+async fn an_edit_is_judged_over_the_webhook_it_is_saved_on() {
+    let rig = Rig::new().await;
+    let token = rig.db.create_secret("Token", "l1nkedvalue").unwrap().id;
+    let plain = rig.edit("/hook", &[QueueEvent::RouteDown]);
+    let id = rig.service.add(plain.clone()).unwrap();
+    let mut elsewhere = plain.clone();
+    elsewhere.address = "https://elsewhere.example.org/hook".into();
+
+    let prepared = rig.service.prepare(Some(id), elsewhere).unwrap();
+    assert!(!prepared.needs_fresh_admin());
+    let mut linking = plain;
+    linking.username = Some("operator".into());
+    linking.password = SecretEdit::Link(SecretId::new(&token));
+    rig.service.update(id, linking).unwrap();
+    let before = rig.service.webhook(id).unwrap().unwrap();
+
+    let Saved::NeedsFreshAdmin(judged) = rig.service.save(prepared).unwrap() else {
+        panic!("a linked secret was sent elsewhere");
+    };
+    assert!(judged.needs_fresh_admin());
+    let kept = rig.service.webhook(id).unwrap().unwrap();
+    assert_eq!(kept.destination, before.destination);
+
+    // With the check it asks for, it is saved.
+    assert!(matches!(rig.service.save(*judged).unwrap(), Saved::Saved(saved) if saved == id));
+    let moved = rig.service.webhook(id).unwrap().unwrap();
+    assert_ne!(moved.destination, before.destination);
 }
 
 #[tokio::test]

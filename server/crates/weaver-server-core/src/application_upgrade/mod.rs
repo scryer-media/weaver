@@ -17,7 +17,8 @@ mod service;
 pub(crate) mod trust;
 
 pub use error::{
-    ApplicationUpgradeError, ApplicationUpgradeResult, map_updater_error, to_updater_error,
+    ApplicationUpgradeError, ApplicationUpgradeFailure, ApplicationUpgradeResult,
+    map_updater_error, to_updater_error,
 };
 pub use product::{
     APPLICATION_UPGRADE_HELPER_PLAN_SCHEMA, JOURNAL_SCHEMA, UPGRADE_MANIFEST_SCHEMA_VERSION,
@@ -28,7 +29,7 @@ pub use trust::{install_default_rustls_provider, spawn_sigstore_trust_root_primi
 pub use service::{
     ApplicationUpgradeRun, ApplicationUpgradeRunStatus, ApplicationUpgradeService,
     ApplicationUpgradeSnapshot, ApplicationUpgradeStartRequest,
-    application_upgrade_helper_update_journal, phases,
+    application_upgrade_helper_update_journal,
 };
 
 // When the operating system last booted, where the platform can say.
@@ -39,16 +40,17 @@ pub use service::{
 // `GetTickCount64`; other platforms have no reboot-required path, so they
 // answer `None` and the journal keeps waiting as it did.
 #[cfg(windows)]
-pub fn operating_system_boot_time() -> Option<std::time::SystemTime> {
+pub fn operating_system_boot_time() -> Option<jiff::Timestamp> {
     // SAFETY: `GetTickCount64` reads a counter and takes no arguments.
     let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
-    std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(uptime_ms))
+    let uptime = jiff::SignedDuration::from_millis(i64::try_from(uptime_ms).ok()?);
+    jiff::Timestamp::now().checked_sub(uptime).ok()
 }
 
 // When the operating system last booted. Not reported off Windows, which is
 // the only platform with a reboot-required upgrade phase.
 #[cfg(not(windows))]
-pub fn operating_system_boot_time() -> Option<std::time::SystemTime> {
+pub fn operating_system_boot_time() -> Option<jiff::Timestamp> {
     None
 }
 
@@ -73,14 +75,15 @@ pub use application_updater::helper_plan::{
     APPLICATION_UPGRADE_HELPER_WAIT_BUDGET, ApplicationUpgradeHelperMode,
     ApplicationUpgradeHelperOwner, ApplicationUpgradeHelperPlan, ApplicationUpgradeHelperRelaunch,
     ApplicationUpgradeHelperReplacement, MsiHelperJournalTransition, PortableReplacementOperations,
-    WRITE_PROBE_PERMISSION_DENIED, WriteProbeOutcome, classify_write_probe_error,
-    helper_wait_remaining, helper_write_probe_required, msi_exit_code_transition,
-    msi_install_succeeded, open_process_failure_means_exited, path_is_within,
-    portable_replacement_operations, portable_replacement_rollback_operations,
-    reboot_required_completion_allowed, should_restore_tray_startup,
+    WriteProbeOutcome, classify_write_probe_error, helper_wait_remaining,
+    helper_write_probe_required, msi_exit_code_transition, msi_install_succeeded,
+    open_process_failure_means_exited, path_is_within, portable_replacement_operations,
+    portable_replacement_rollback_operations, reboot_required_completion_allowed,
+    should_restore_tray_startup,
 };
 pub use application_updater::installation::{
     EligibilityReason, InstallationAssessment, InstallationEvidence, InstallationKind,
     InstallationOs, ManagementOwner, classify_installation, macos_app_bundle_path,
 };
 pub use application_updater::journal::ApplicationUpgradeJournal;
+pub use application_updater::phases::UpgradePhase as ApplicationUpgradePhase;

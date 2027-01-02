@@ -304,7 +304,10 @@ fn infrastructure_admission_failures_do_not_poison_server_health() {
     client.record_blocking_connect_failure(
         0,
         crate::pool::FreshConnectAdmission::Open,
-        &NntpError::SoftTimeout(15),
+        &NntpError::SoftTimeout {
+            reading: crate::SoftRead::ArticleBody,
+            seconds: 15,
+        },
         ticket,
     );
     assert_eq!(
@@ -1052,7 +1055,13 @@ fn transient_failure_recording_counts_soft_timeouts() {
         health: None,
         hold: None,
     };
-    assert_eq!(lane_booking(&NntpError::SoftTimeout(15)), path);
+    for reading in crate::SoftRead::ALL {
+        let error = NntpError::SoftTimeout {
+            reading,
+            seconds: 15,
+        };
+        assert_eq!(lane_booking(&error), path, "{error}");
+    }
     assert_eq!(lane_booking(&NntpError::TooManyConnections), nothing);
     assert_eq!(lane_booking(&NntpError::PoolExhausted), nothing);
     assert_eq!(lane_booking(&NntpError::Timeout), path);
@@ -1098,8 +1107,17 @@ fn acquire_timeout_is_capacity_not_transport() {
 
 #[test]
 fn soft_timeout_display() {
-    let err = NntpError::SoftTimeout(15);
-    assert_eq!(err.to_string(), "article fetch soft timeout (15s)");
+    for (reading, text) in crate::SoftRead::ALL.into_iter().zip([
+        "article fetch soft timeout (15s)",
+        "timed out reading the server's capability listing (15s)",
+        "timed out checking whether the server has an article (15s)",
+    ]) {
+        let err = NntpError::SoftTimeout {
+            reading,
+            seconds: 15,
+        };
+        assert_eq!(err.to_string(), text);
+    }
 }
 
 #[test]
@@ -1687,7 +1705,7 @@ async fn blocking_soft_timeout_on_the_primary_does_not_unlock_a_healthy_lower_gr
         assert!(
             matches!(
                 trace.result,
-                Err(DecodedBodyError::Nntp(NntpError::SoftTimeout(_)))
+                Err(DecodedBodyError::Nntp(NntpError::SoftTimeout { .. }))
             ),
             "reauth={reauth}: {:?}",
             trace.result.as_ref().err()

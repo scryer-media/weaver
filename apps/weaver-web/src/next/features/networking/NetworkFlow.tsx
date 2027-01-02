@@ -17,9 +17,7 @@ import { cn } from "@/lib/utils";
 import {
   closedPath,
   isDown,
-  CROSS_SEED_SEARCH_CONSUMER,
-  OUTBOUND_CONSUMER,
-  SIGN_IN_CONSUMER,
+  type ConsumerKind,
   type DownTarget,
   type Egress,
   type LegFlow,
@@ -37,6 +35,7 @@ import {
   type LegLookup,
   type LookupDestination,
 } from "@/lib/dns";
+import { reasonText } from "@/lib/network-reason";
 import type { ProxyProfile } from "@/lib/proxies";
 import { networkIds } from "@/next/testids";
 import { EmptyState } from "../../components/chrome";
@@ -86,7 +85,13 @@ import {
   stackLane,
   type LaneBox,
 } from "./proxy-lane";
-import { formatRate, stateColor, stateLabel, stateTone } from "./presentation";
+import {
+  formatRate,
+  stateColor,
+  stateLabel,
+  stateTone,
+  type FlowState,
+} from "./presentation";
 
 export type { FlowEndpoint, FlowTarget } from "./flow-facts";
 
@@ -527,10 +532,8 @@ const ENDPOINT_GAP = 20;
 // search's are their names, which already say it.
 const FEED_HEIGHT = 56;
 const OUTBOUND_HEIGHT = 38;
-const nameOnly = (consumer: string) =>
-  consumer === OUTBOUND_CONSUMER ||
-  consumer === SIGN_IN_CONSUMER ||
-  consumer === CROSS_SEED_SEARCH_CONSUMER;
+const nameOnly = (kind: ConsumerKind) =>
+  kind === "OUTBOUND" || kind === "SIGN_IN" || kind === "CROSS_SEED_SEARCH";
 
 type EndpointCard = {
   cap: number;
@@ -542,7 +545,7 @@ type EndpointCard = {
 };
 
 /** Whether a route's card is a small one: a feed's or a share's, which counts no connections. */
-const brief = (consumer: string) => !nameOnly(consumer) && !sustained(consumer);
+const brief = (kind: ConsumerKind) => !nameOnly(kind) && !sustained(kind);
 
 /**
  * Where each route card sits, and where its legs meet it: halfway down, or on
@@ -560,9 +563,9 @@ function endpointCards(
     const cap = consumer.cap ?? own.reduce((sum, leg) => sum + leg.target, 0);
     const cells = Math.min(cap, MAX_CELLS);
     const rows = Math.max(1, Math.ceil(cells / CELLS_PER_ROW));
-    const height = nameOnly(consumer.key)
+    const height = nameOnly(consumer.kind)
       ? OUTBOUND_HEIGHT
-      : brief(consumer.key)
+      : brief(consumer.kind)
         ? FEED_HEIGHT
         : ENDPOINT_HEIGHT + (rows - 1) * CELL_ROW_PITCH;
     cards.set(consumer.key, {
@@ -653,7 +656,7 @@ const StateText = memo(function StateText({
 }: {
   x: number;
   y: number;
-  state: string;
+  state: FlowState;
   label: string;
   size?: number;
   testId?: string;
@@ -679,7 +682,7 @@ const StateBar = memo(function StateBar({
   x: number;
   y: number;
   height: number;
-  state: string;
+  state: FlowState;
 }) {
   return (
     <rect x={x} y={y} width="3" height={height} fill={stateColor(state)} />
@@ -735,7 +738,7 @@ function HopBox({
   title: string;
   /** A figure set against the right edge of the title's line. */
   aside?: string;
-  state: string;
+  state: FlowState;
   label: string;
   note?: string[];
   active: boolean;
@@ -1326,7 +1329,8 @@ export const NetworkFlow = memo(function NetworkFlow({
     let offset = 58;
     const rows: Row[] = [];
     for (const leg of order.legs) {
-      const note = leg.reason ? wrap(leg.reason, LEGS.width - 28, 9.5, 2) : [];
+      const reason = reasonText(t, leg.reasons);
+      const note = reason ? wrap(reason, LEGS.width - 28, 9.5, 2) : [];
       // The host's lookup, or one refused for want of a proxy, stands at the bottom of the leg's own card.
       // Its public address rows stand under its own lines, above its note.
       const publicHeight =
@@ -1989,11 +1993,11 @@ export const NetworkFlow = memo(function NetworkFlow({
 
   /** Whether a leg's route is split across several: only then are its legs told apart by number. */
   const isSplit = (leg: LegFlow) =>
-    sustained(leg.consumer) && (legCounts.get(leg.consumer) ?? 1) > 1;
+    sustained(leg.consumerKind) && (legCounts.get(leg.consumer) ?? 1) > 1;
   /** A leg's name as its card has it, the route's own name cut so the whole fits `room`. */
   const legName = (leg: LegFlow, room: number, size: number) => {
     const position = leg.position + 1;
-    if (single && sustained(leg.consumer)) {
+    if (single && sustained(leg.consumerKind)) {
       return t("next.networking.flow.legShort", { position });
     }
     if (!isSplit(leg)) return fit(consumerName(leg), room, size);
@@ -2456,6 +2460,7 @@ export const NetworkFlow = memo(function NetworkFlow({
             const flowing =
               traffic && leg.open > 0 && (leg.bytesPerSecond ?? 0) > 0;
             const color = stateColor(leg.state);
+            const reason = reasonText(t, leg.reasons);
             const tip = [
               t("next.networking.flow.connections", {
                 open: leg.open,
@@ -2464,7 +2469,7 @@ export const NetworkFlow = memo(function NetworkFlow({
               formatRate(leg.bytesPerSecond),
               sourceText(leg, "next.networking.flow.noSource"),
               ...(publicText(leg) ? [publicText(leg)] : []),
-              ...(leg.reason ? [leg.reason] : []),
+              ...(reason ? [reason] : []),
             ].join(" · ");
             // Every way the leg can take is drawn: a line stops at its slot in a box and resumes past it, and
             // the way with no tunnel crosses the lane, broken where it says so. The one carrying the leg is the ribbon.
@@ -2734,13 +2739,14 @@ export const NetworkFlow = memo(function NetworkFlow({
             );
             const x = EGRESS.x + 14;
             const room = EGRESS.width - 28;
+            const reason = reasonText(t, egress.reasons);
             return (
               <g
                 key={egress.id}
                 opacity={egressLit(egress.id) ? undefined : FADE}
                 {...point({ kind: "egress", id: egress.id })}
               >
-                <title>{egress.reason ?? egress.name}</title>
+                <title>{reason ?? egress.name}</title>
                 {card(
                   { kind: "egress", id: egress.id },
                   EGRESS_PAGE,
@@ -2803,11 +2809,11 @@ export const NetworkFlow = memo(function NetworkFlow({
                         {fit(address, room, 10)}
                       </text>
                     ))}
-                    {down && egress.reason ? (
+                    {down && reason ? (
                       <Note
                         x={x}
                         y={y + shift + 85}
-                        lines={wrap(egress.reason, room, 9.5, 2)}
+                        lines={wrap(reason, room, 9.5, 2)}
                       />
                     ) : (
                       <text
@@ -2894,7 +2900,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                 >
                   <title>
                     {[
-                      ...(sustained(leg.consumer)
+                      ...(sustained(leg.consumerKind)
                         ? [
                             t("next.networking.flow.detailConnectionsValue", {
                               open: leg.open,
@@ -2911,7 +2917,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                             `${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`,
                           ]
                         : []),
-                      ...(leg.reason ? [leg.reason] : []),
+                      ...[reasonText(t, leg.reasons) ?? []].flat(),
                     ].join(" · ")}
                   </title>
                   {card(
@@ -2936,7 +2942,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                         {/* A feed, Default outbound or any route on one leg has no split to number it by. */}
                         {!split
                           ? fit(
-                              single && sustained(leg.consumer)
+                              single && sustained(leg.consumerKind)
                                 ? t("next.networking.flow.legShort", {
                                     position: 1,
                                   })
@@ -2976,7 +2982,7 @@ export const NetworkFlow = memo(function NetworkFlow({
                         state={leg.state}
                         testId={networkIds.flowLeg(leg.position, leg.state)}
                         label={fit(
-                          sustained(leg.consumer)
+                          sustained(leg.consumerKind)
                             ? `${stateLabel(t, leg.state)} · ${t("next.networking.flow.connections", { open, target: leg.target })} · ${formatRate(leg.bytesPerSecond)}`
                             : stateLabel(t, leg.state),
                           room - 13,
@@ -2991,7 +2997,8 @@ export const NetworkFlow = memo(function NetworkFlow({
                             9.5,
                           )}
                         </text>
-                      ) : leg.state === "DOWN" || sustained(leg.consumer) ? (
+                      ) : leg.state === "DOWN" ||
+                        sustained(leg.consumerKind) ? (
                         <text
                           x={x}
                           y={y + 54}
@@ -3232,9 +3239,9 @@ export const NetworkFlow = memo(function NetworkFlow({
                 188,
               );
               // A feed or a share says under its name what it is.
-              const small = brief(consumer.key);
-              const rss = consumer.key.startsWith("rss:");
-              const outbound = nameOnly(consumer.key);
+              const small = brief(consumer.kind);
+              const rss = consumer.kind === "RSS";
+              const outbound = nameOnly(consumer.kind);
               // Only a server's card counts its connections.
               const server = !small && !outbound;
               const x = endpoints.x + 14;

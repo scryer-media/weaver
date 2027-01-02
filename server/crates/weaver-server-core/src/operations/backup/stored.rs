@@ -4,9 +4,11 @@
 use super::faults::BackupFault;
 use super::manifest::{BACKUP_FORMAT_VERSION, io_err};
 use super::{BackupArtifact, BackupService, BackupServiceError};
+use crate::jobs::stored_word::StoredWord;
+use crate::persistence::sql_runtime::SqlEngine;
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write;
@@ -15,6 +17,8 @@ use std::sync::Arc;
 use weaver_server_disk::store::{Cause, Disk, EntryKind, Location};
 
 pub const BACKUP_EXECUTION_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+// When a backup was made, in its file name: UTC.
+const FILENAME_STAMP: &str = "%Y%m%d_%H%M%S";
 pub(super) const STORAGE_KEY: &str = "backup.custom_path";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -34,10 +38,11 @@ pub enum BackupArtifactStatus {
 pub struct BackupInfo {
     pub filename: String,
     pub size_bytes: u64,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "weaver_server_base::date_text::stored")]
+    pub created_at: Timestamp,
     pub format_version: String,
     pub source_weaver_version: String,
-    pub source_engine: String,
+    pub source_engine: StoredWord<SqlEngine>,
     pub encrypted: bool,
     pub row_counts: BTreeMap<String, u64>,
     pub trigger: BackupTrigger,
@@ -51,12 +56,15 @@ pub struct BackupSettings {
     pub backup_path: String,
 }
 
+// What a backup holds for the version it was made from where none was recorded.
+pub(super) const UNKNOWN_VERSION: &str = "unknown";
+
 pub(super) fn new_backup_info(
     trigger: BackupTrigger,
-    source_engine: &str,
+    source_engine: SqlEngine,
     version: &str,
 ) -> Result<BackupInfo, BackupServiceError> {
-    let now = weaver_server_base::e2e_clock::utc_now();
+    let now = weaver_server_base::e2e_clock::now();
     let mut suffix = [0u8; 8];
     getrandom::fill(&mut suffix).map_err(io_err)?;
     let suffix = suffix
@@ -64,7 +72,10 @@ pub(super) fn new_backup_info(
         .map(|byte| format!("{byte:02x}"))
         .collect::<String>();
     Ok(BackupInfo {
-        filename: format!("weaver_backup_{}_{suffix}.enc", now.format("%Y%m%d_%H%M%S")),
+        filename: format!(
+            "weaver_backup_{}_{suffix}.enc",
+            now.strftime(FILENAME_STAMP)
+        ),
         size_bytes: 0,
         created_at: now,
         format_version: BACKUP_FORMAT_VERSION.into(),
@@ -172,7 +183,7 @@ pub(super) fn cleanup_stale_files(
 
 pub(super) fn list_backups(
     dir: &Path,
-    now: DateTime<Utc>,
+    now: Timestamp,
 ) -> Result<Vec<BackupInfo>, BackupServiceError> {
     let disk = Disk::local();
     let folder = Location::local(dir);
@@ -225,14 +236,14 @@ pub(super) fn list_backups(
                 Some("backup bundle is missing")
             }
             BackupArtifactStatus::Creating
-                if now
-                    .signed_duration_since(info.created_at)
-                    .to_std()
+                if std::time::Duration::try_from(now.duration_since(info.created_at))
                     .is_ok_and(|age| age > BACKUP_EXECUTION_TIMEOUT) =>
             {
                 Some("backup timed out")
             }
-            _ => None,
+            BackupArtifactStatus::Ready
+            | BackupArtifactStatus::Creating
+            | BackupArtifactStatus::Failed => None,
         };
         if let Some(error) = error {
             info.status = BackupArtifactStatus::Failed;
@@ -328,7 +339,7 @@ pub(super) fn complete_backup(
 }
 
 pub(super) fn prune_retained_backups(dir: &Path, current_version: &str) {
-    match list_backups(dir, weaver_server_base::e2e_clock::utc_now()) {
+    match list_backups(dir, weaver_server_base::e2e_clock::now()) {
         Ok(backups) => {
             for info in retention_victims(&backups, current_version) {
                 if let Err(error) = delete_artifact(dir, info) {
@@ -386,7 +397,7 @@ pub(super) fn retention_victims<'a>(
                 current_kept > 3
             } else if (previous.is_some()
                 && semver::Version::parse(&info.source_weaver_version).ok() == previous)
-                || (previous.is_none() && info.source_weaver_version == "unknown")
+                || (previous.is_none() && info.source_weaver_version == UNKNOWN_VERSION)
             {
                 previous_kept += 1;
                 previous_kept > 1
@@ -462,7 +473,7 @@ impl BackupService {
     pub async fn backups(&self) -> Result<Vec<BackupInfo>, BackupServiceError> {
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         tokio::task::spawn_blocking(move || {
-            list_backups(&dir, weaver_server_base::e2e_clock::utc_now())
+            list_backups(&dir, weaver_server_base::e2e_clock::now())
         })
         .await
         .map_err(io_err)?
@@ -478,7 +489,7 @@ impl BackupService {
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         let list_dir = dir.clone();
         let info = tokio::task::spawn_blocking(move || {
-            list_backups(&list_dir, weaver_server_base::e2e_clock::utc_now())
+            list_backups(&list_dir, weaver_server_base::e2e_clock::now())
         })
         .await
         .map_err(io_err)??
@@ -583,11 +594,7 @@ impl BackupService {
         {
             return Err(BackupServiceError::Validation(BackupFault::ShuttingDown));
         }
-        let info = new_backup_info(
-            trigger,
-            self.inner.db.engine_name(),
-            env!("CARGO_PKG_VERSION"),
-        )?;
+        let info = new_backup_info(trigger, self.inner.db.engine(), env!("CARGO_PKG_VERSION"))?;
         let dir = PathBuf::from(self.backup_settings().await?.backup_path);
         let write_dir = dir.clone();
         let creating = info.clone();
@@ -665,23 +672,38 @@ impl BackupService {
 mod tests {
     use super::*;
 
+    // The metadata file as 0.18 wrote it reads back, and writes the same.
+    #[test]
+    fn metadata_keeps_its_stored_form_and_the_file_name_its_stamp() {
+        let at = Timestamp::new(1_767_323_045, 120_000_000).unwrap();
+        assert_eq!(at.strftime(FILENAME_STAMP).to_string(), "20260102_030405");
+        let mut info = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.18.2").unwrap();
+        info.created_at = at;
+        let json = weaver_json::to_string(&info).unwrap();
+        assert!(
+            json.contains(r#""created_at":"2026-01-02T03:04:05.120Z""#),
+            "{json}"
+        );
+        let read: BackupInfo = weaver_json::from_str(&json).unwrap();
+        assert_eq!(read.created_at, at);
+    }
+
     #[test]
     fn metadata_recovers_missing_and_stale_artifacts_without_invalidating_old_versions() {
         let dir = tempfile::tempdir().unwrap();
-        let now = weaver_server_base::e2e_clock::utc_now();
-        let mut missing = new_backup_info(BackupTrigger::Manual, "sqlite", "0.1.0").unwrap();
+        let now = weaver_server_base::e2e_clock::now();
+        let mut missing =
+            new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "0.1.0").unwrap();
         missing.status = BackupArtifactStatus::Ready;
         write_metadata(dir.path(), &missing).unwrap();
-        let mut stale = new_backup_info(BackupTrigger::Auto, "sqlite", "0.1.0").unwrap();
-        stale.created_at = now
-            - chrono::Duration::from_std(BACKUP_EXECUTION_TIMEOUT).unwrap()
-            - chrono::Duration::seconds(1);
+        let mut stale = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.1.0").unwrap();
+        stale.created_at = now - BACKUP_EXECUTION_TIMEOUT - std::time::Duration::from_secs(1);
         write_metadata(dir.path(), &stale).unwrap();
-        let mut old = new_backup_info(BackupTrigger::Auto, "sqlite", "0.1.0").unwrap();
+        let mut old = new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, "0.1.0").unwrap();
         old.status = BackupArtifactStatus::Ready;
         std::fs::write(dir.path().join(&old.filename), b"retained").unwrap();
         write_metadata(dir.path(), &old).unwrap();
-        let current = new_backup_info(BackupTrigger::Manual, "sqlite", "0.2.0").unwrap();
+        let current = new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "0.2.0").unwrap();
         write_metadata(dir.path(), &current).unwrap();
         let rows = list_backups(dir.path(), now).unwrap();
         let row = |filename: &str| rows.iter().find(|row| row.filename == filename).unwrap();
@@ -716,7 +738,7 @@ mod tests {
 
     #[test]
     fn retention_keeps_three_current_one_previous_and_all_non_ready_or_manual() {
-        let now = weaver_server_base::e2e_clock::utc_now();
+        let now = weaver_server_base::e2e_clock::now();
         let mut rows = Vec::new();
         for (index, version) in [
             "1.0.0", "1.0.0", "1.0.0", "1.0.0", "0.9.0", "0.9.0", "0.8.0",
@@ -724,9 +746,10 @@ mod tests {
         .into_iter()
         .enumerate()
         {
-            let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+            let mut info =
+                new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
             info.status = BackupArtifactStatus::Ready;
-            info.created_at = now - chrono::Duration::minutes(index as i64);
+            info.created_at = now - jiff::SignedDuration::from_mins(index as i64);
             rows.push(info);
         }
         for (trigger, status) in [
@@ -734,7 +757,7 @@ mod tests {
             (BackupTrigger::Auto, BackupArtifactStatus::Failed),
             (BackupTrigger::Auto, BackupArtifactStatus::Creating),
         ] {
-            let mut info = new_backup_info(trigger, "sqlite", "0.0.1").unwrap();
+            let mut info = new_backup_info(trigger, SqlEngine::Sqlite, "0.0.1").unwrap();
             info.status = status;
             rows.push(info);
         }
@@ -747,14 +770,15 @@ mod tests {
 
     #[test]
     fn retention_selects_the_highest_older_version_after_a_downgrade() {
-        let now = weaver_server_base::e2e_clock::utc_now();
+        let now = weaver_server_base::e2e_clock::now();
         let rows: Vec<_> = ["2.0.0", "0.8.0", "0.9.0", "0.9.0", "1.0.0"]
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
-                let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+                let mut info =
+                    new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
                 info.status = BackupArtifactStatus::Ready;
-                info.created_at = now - chrono::Duration::minutes(index as i64);
+                info.created_at = now - jiff::SignedDuration::from_mins(index as i64);
                 info
             })
             .collect();
@@ -767,14 +791,15 @@ mod tests {
 
     #[test]
     fn retention_keeps_the_newest_failure_and_all_newer_version_backups() {
-        let now = weaver_server_base::e2e_clock::utc_now();
+        let now = weaver_server_base::e2e_clock::now();
         let rows: Vec<_> = ["1.0.0", "1.0.0", "2.0.0", "2.0.0"]
             .into_iter()
             .enumerate()
             .map(|(index, version)| {
-                let mut info = new_backup_info(BackupTrigger::Auto, "sqlite", version).unwrap();
+                let mut info =
+                    new_backup_info(BackupTrigger::Auto, SqlEngine::Sqlite, version).unwrap();
                 info.status = BackupArtifactStatus::Failed;
-                info.created_at = now - chrono::Duration::minutes(index as i64);
+                info.created_at = now - jiff::SignedDuration::from_mins(index as i64);
                 info
             })
             .collect();
@@ -814,17 +839,17 @@ mod tests {
     #[test]
     fn completed_archive_stat_failure_publishes_failed_metadata() {
         let dir = tempfile::tempdir().unwrap();
-        let info = new_backup_info(BackupTrigger::Manual, "sqlite", "1.0.0").unwrap();
+        let info = new_backup_info(BackupTrigger::Manual, SqlEngine::Sqlite, "1.0.0").unwrap();
         write_metadata(dir.path(), &info).unwrap();
         let manifest = super::super::manifest::BackupManifest {
             format_version: super::super::manifest::BackupFormatVersion::Named(
-                BACKUP_FORMAT_VERSION.into(),
+                super::super::manifest::BundleFormat::V2.into(),
             ),
-            scope: String::new(),
+            scope: Default::default(),
             created_at_epoch_ms: 0,
             weaver_schema_version: 0,
             source_weaver_version: "1.0.0".into(),
-            source_engine: "sqlite".into(),
+            source_engine: SqlEngine::Sqlite.into(),
             included_tables: Vec::new(),
             tables: BTreeMap::new(),
             part_checksums: BTreeMap::new(),

@@ -13,6 +13,7 @@ import {
 import { androidApp } from "@/lib/android-bridge";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import { refusalCodeOf } from "@/lib/refusal";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
 import { Dialog } from "../../../components/Dialog";
 import { QrCode } from "../../../components/QrCode";
@@ -49,7 +50,7 @@ interface Enrolment {
 
 function refusalText(t: Translate, error: CombinedError): string {
   const refusal = error.graphQLErrors[0];
-  return refusal?.extensions?.code === "ONE_TIME_CODE_INVALID"
+  return refusalCodeOf(error) === "ONE_TIME_CODE_INVALID"
     ? t("next.login.codeInvalid")
     : (refusal?.message ?? error.message);
 }

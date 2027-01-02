@@ -20,11 +20,15 @@ export type VpnProviderId =
   | "IVPN"
   | "MULLVAD"
   | "NORDVPN"
+  | "PIA"
   | "PROTONVPN"
   | "SURFSHARK"
   | "WINDSCRIBE";
 
-export type VpnSignInKind = "NONE" | "EMAIL_PASSWORD";
+export type VpnSignInKind = "NONE" | "EMAIL_PASSWORD" | "USERNAME_PASSWORD";
+
+/** Where a proxy's key comes from: the configuration pasted when linking, or one the daemon registers at the server. */
+export type VpnTunnelSource = "CONFIGURATION" | "REGISTERED";
 
 export type VpnServerFilterKind =
   | "COUNTRY"
@@ -74,8 +78,24 @@ export type VpnProvider = {
   id: VpnProviderId;
   name: string;
   signIn: VpnSignInKind;
+  tunnelSource: VpnTunnelSource;
   filters: VpnServerFilterKind[];
 };
+
+/** What the link form asks for: nothing until a provider is chosen. */
+export function linkNeeds(
+  provider: Pick<VpnProvider, "signIn" | "tunnelSource"> | undefined,
+): { configuration: boolean; signIn: "email" | "username" | null } {
+  return {
+    configuration: provider?.tunnelSource === "CONFIGURATION",
+    signIn:
+      provider?.signIn === "EMAIL_PASSWORD"
+        ? "email"
+        : provider?.signIn === "USERNAME_PASSWORD"
+          ? "username"
+          : null,
+  };
+}
 
 export type VpnAccountState = "LINKED" | "NEEDS_SIGN_IN";
 
@@ -111,12 +131,21 @@ export type VpnProxyLink = {
 export type VpnSignInStatus =
   "DONE" | "TOTP_REQUIRED" | "VERIFICATION_REQUIRED";
 
+/** What a check that a person is signing in asks for. */
+export type VpnVerificationKind = "CAPTCHA" | "EMAIL" | "OTHER";
+
+/** A check the provider offers: its own word, sent back as it came and never compared, and what it asks for. */
+export type VpnVerificationOption = {
+  method: string;
+  kind: VpnVerificationKind;
+};
+
 export type VpnSignInResult = {
   status: VpnSignInStatus;
   account: { id: number } | null;
   verificationUrl: string | null;
   verificationToken: string | null;
-  verificationMethods: string[];
+  verificationOptions: VpnVerificationOption[];
 };
 
 /** The daemon turns at most this many servers into proxies at once. */
@@ -195,7 +224,7 @@ export const EMPTY_PICKER_FILTER: VpnPickerFilter = {
   flags: [],
 };
 
-const FLAG_FIELDS: Record<VpnFlagFilter, string> = {
+const FLAG_FIELDS = {
   PORT_FORWARD: "portForward",
   FREE: "free",
   SECURE_CORE: "secureCore",
@@ -203,7 +232,7 @@ const FLAG_FIELDS: Record<VpnFlagFilter, string> = {
   STREAM: "stream",
   OWNED: "owned",
   DEDICATED: "dedicated",
-};
+} as const satisfies Record<VpnFlagFilter, keyof VpnServer>;
 
 /**
  * The filter the daemon is sent: only the kinds the provider supports, and
@@ -252,9 +281,7 @@ export function toggleServer(
 
 /** The flags a server has, in the picker's order. */
 export function serverFlags(server: VpnServer): VpnFlagFilter[] {
-  return FLAG_FILTERS.filter(
-    (flag) => server[FLAG_FIELDS[flag] as keyof VpnServer] === true,
-  );
+  return FLAG_FILTERS.filter((flag) => server[FLAG_FIELDS[flag]] === true);
 }
 
 /** Where a proxy came from: its account's name and its server's, or that the server is gone. */

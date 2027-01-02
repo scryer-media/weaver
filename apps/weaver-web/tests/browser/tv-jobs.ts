@@ -173,7 +173,8 @@ const torrent = (
     unpacking: null,
     seedingGoalLeft: null,
     routeKey: "direct",
-    routeConsumer: "torrent:default",
+    routeConsumerKind: "TORRENT_DEFAULT",
+    routeConsumerId: 0,
     seedingOverride: inherited,
     seedingPolicy: {
       ratioGoal: 2,

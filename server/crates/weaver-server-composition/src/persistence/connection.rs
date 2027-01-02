@@ -137,8 +137,8 @@ enum DbWriteCommand {
         retires: bool,
         // The files the torrent's job wrote, listed with its row.
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
-        // The files it held whole, from its own file list.
-        completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
+        // What it had of its files as it ended.
+        ended: Arc<crate::torrents::persistence::EndedFiles>,
         committed: oneshot::Sender<()>,
         kept: oneshot::Sender<()>,
     },
@@ -200,7 +200,7 @@ struct TorrentArchive {
     status: crate::jobs::model::CopiedHistoryStatus,
     retires: bool,
     files: Arc<[crate::torrents::persistence::HistoryFile]>,
-    completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
+    ended: Arc<crate::torrents::persistence::EndedFiles>,
     committed: oneshot::Sender<()>,
     kept: oneshot::Sender<()>,
 }
@@ -211,14 +211,14 @@ pub(crate) type HistoryWaits = (oneshot::Receiver<()>, oneshot::Receiver<()>);
 
 // One torrent's history row as `Database::queue_torrent_histories` takes it:
 // its job, the row, the status the row is written with, whether it retires
-// the job, its files and its completed list.
+// the job, its files and what it had of them as it ended.
 pub(crate) type TorrentHistory = (
     weaver_server_base::jobs::ids::JobId,
     crate::history::JobHistoryRow,
     crate::jobs::model::CopiedHistoryStatus,
     bool,
     Vec<crate::torrents::persistence::HistoryFile>,
-    Option<crate::torrents::persistence::CompletedList>,
+    crate::torrents::persistence::EndedFiles,
 );
 
 // The most kept archives one pass tries, so one pass does not hold the
@@ -251,7 +251,7 @@ enum ArchiveOf {
         status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         files: Arc<[crate::torrents::persistence::HistoryFile]>,
-        completed: Option<Arc<crate::torrents::persistence::CompletedList>>,
+        ended: Arc<crate::torrents::persistence::EndedFiles>,
     },
 }
 
@@ -366,9 +366,9 @@ fn archive_one(
             status,
             retires,
             files,
-            completed,
+            ended,
         } => writer
-            .write_torrent_history(history, status, *retires, files, completed.as_ref())
+            .write_torrent_history(history, status, *retires, files, ended)
             .map(|()| Some((**history).clone())),
     };
     let archived = archived.inspect_err(|error| {
@@ -571,7 +571,7 @@ async fn execute_write_command(
             status,
             retires,
             files,
-            completed,
+            ended,
             committed,
             kept,
         } => {
@@ -581,7 +581,7 @@ async fn execute_write_command(
                 status,
                 retires,
                 files,
-                completed,
+                ended,
                 committed,
                 kept,
             };
@@ -840,7 +840,7 @@ async fn archive_torrent(
         status,
         retires,
         files,
-        completed,
+        ended,
         committed,
         kept,
     } = archive;
@@ -856,7 +856,7 @@ async fn archive_torrent(
                 status,
                 retires,
                 files,
-                completed,
+                ended,
             },
         };
         archive_kept(&blocking, &failures, &mut archive, false)
@@ -905,7 +905,7 @@ fn archive_torrents_at_once(
                 archive.status.clone(),
                 archive.retires,
                 Arc::clone(&archive.files),
-                archive.completed.clone(),
+                Arc::clone(&archive.ended),
             )
         })
         .collect();
@@ -1283,7 +1283,7 @@ impl LaneNode {
                 // Sent and gone between the two reads, or dropped unsent.
                 match *self.done.borrow() {
                     LaneSignal::Freed => LaneSignal::Freed,
-                    _ => LaneSignal::LeftOut,
+                    LaneSignal::Waiting | LaneSignal::LeftOut => LaneSignal::LeftOut,
                 }
             }
             signal => signal,
@@ -2009,8 +2009,8 @@ impl Database {
     // Queue a torrent's job's history row through the writer's archives:
     // written in its turn, or, refused for want of room, kept and tried
     // again as an NZB job's archive is. `retires` removes the torrent in the
-    // same transaction. `completed` lists the files it held whole, or is
-    // none when that is not known. The row is written with `status`. The
+    // same transaction. `ended` says which files it held whole, when that is
+    // known, and where its folder led. The row is written with `status`. The
     // first receiver fires once the row is written; the second once it is
     // kept. A row lost any other way drops both.
     pub fn queue_torrent_history(
@@ -2020,7 +2020,7 @@ impl Database {
         status: crate::jobs::model::CopiedHistoryStatus,
         retires: bool,
         files: Vec<crate::torrents::persistence::HistoryFile>,
-        completed: Option<crate::torrents::persistence::CompletedList>,
+        ended: impl Into<crate::torrents::persistence::EndedFiles>,
     ) -> Result<(oneshot::Receiver<()>, oneshot::Receiver<()>), StateError> {
         let (committed, written) = oneshot::channel();
         let (kept, held) = oneshot::channel();
@@ -2031,7 +2031,7 @@ impl Database {
                 status,
                 retires,
                 files: files.into(),
-                completed: completed.map(Arc::new),
+                ended: Arc::new(ended.into()),
                 committed,
                 kept,
             },
@@ -2049,7 +2049,7 @@ impl Database {
     ) -> Result<Vec<HistoryWaits>, StateError> {
         let mut archives = Vec::with_capacity(rows.len());
         let mut waits = Vec::with_capacity(rows.len());
-        for (job_id, history, status, retires, files, completed) in rows {
+        for (job_id, history, status, retires, files, ended) in rows {
             let (committed, written) = oneshot::channel();
             let (kept, held) = oneshot::channel();
             archives.push(TorrentArchive {
@@ -2058,7 +2058,7 @@ impl Database {
                 status,
                 retires,
                 files: files.into(),
-                completed: completed.map(Arc::new),
+                ended: Arc::new(ended),
                 committed,
                 kept,
             });

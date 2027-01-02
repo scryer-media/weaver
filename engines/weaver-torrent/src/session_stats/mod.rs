@@ -11,7 +11,6 @@ use std::{
 };
 
 use crate::core::speed_estimator::SpeedEstimator;
-use anyhow::Context;
 use snapshot::SessionStatsSnapshot;
 use tracing::debug_span;
 
@@ -88,7 +87,7 @@ impl Session {
                     let mut i = tokio::time::interval(Duration::from_secs(1));
                     loop {
                         i.tick().await;
-                        let s = s.upgrade().context("session is dead")?;
+                        let s = s.upgrade().ok_or(crate::Error::SessionDestroyed)?;
                         let now = Instant::now();
                         let fetched = s.stats.counters.fetched_bytes.load(Ordering::Relaxed);
                         let uploaded = s.stats.counters.uploaded_bytes.load(Ordering::Relaxed);

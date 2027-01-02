@@ -103,6 +103,7 @@ impl Pipeline {
                 .lifted(crate::history::attributes::no_memory_limit(
                     &state.spec.metadata,
                 ))
+                .within(&self.extraction_limits)
                 .on_intermediate(&self.storage_capacity),
             metrics: Some(Arc::clone(&self.metrics)),
             disk: Some(crate::pipeline::graph::disk::job_disk(

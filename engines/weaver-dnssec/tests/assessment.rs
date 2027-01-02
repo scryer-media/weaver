@@ -155,7 +155,6 @@ fn drive_parallel(
                     }
                 }
             }
-            step => panic!("unexpected step {step:?}"),
         }
     }
 }
@@ -629,7 +628,6 @@ fn drive_from(
                     None => validation.supply_failure(&query).unwrap(),
                 }
             }
-            step => panic!("unexpected step {step:?}"),
         }
     }
 }
@@ -907,7 +905,6 @@ fn a_caller_that_ignores_ahead_still_reaches_a_verdict() {
                     None => validation.supply_failure(&awaited).unwrap(),
                 }
             }
-            step => panic!("unexpected step {step:?}"),
         }
     };
     secure(&verdict, records("news.example.com"));

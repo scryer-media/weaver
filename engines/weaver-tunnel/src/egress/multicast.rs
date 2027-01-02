@@ -148,7 +148,7 @@ impl SocketEgress {
             return Err(joined_v4.err().or(joined_v6.err()).unwrap_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::AddrNotAvailable,
-                    "joined the multicast groups on no interface",
+                    super::EgressFault::NoMulticastInterface,
                 )
             }));
         }

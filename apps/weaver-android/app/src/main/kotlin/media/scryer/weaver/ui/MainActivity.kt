@@ -43,6 +43,7 @@ import media.scryer.weaver.WeaverApplication
 import media.scryer.weaver.core.Bridge
 import media.scryer.weaver.core.FilePickers
 import media.scryer.weaver.core.HiddenRelease
+import media.scryer.weaver.core.InboundReads
 import media.scryer.weaver.core.KeyboardInset
 import media.scryer.weaver.core.NetworkCarriers
 import media.scryer.weaver.core.Origins
@@ -423,19 +424,30 @@ class MainActivity : ComponentActivity(), DeviceActions, WebScreen.Events {
             toast(R.string.incoming_unsupported)
             return
         }
-        background.execute {
-            val outcome = Incoming.read(this, sources)
+        val admission = app.inboundReads.submit(asksSender = sources.any { it is Incoming.Source.Content }) {
+            val outcome = Incoming.read(app, app.inboundReads.watch, sources)
             main.post {
-                when {
-                    outcome.tooLarge -> toast(R.string.incoming_too_large)
-                    outcome.unreadable > 0 -> toast(R.string.incoming_unreadable)
-                    outcome.refused > 0 -> toast(R.string.incoming_unsupported)
+                when (outcome.ending) {
+                    Incoming.Ending.TOO_LARGE -> toast(R.string.incoming_too_large)
+                    Incoming.Ending.SENDER_STOPPED -> toast(R.string.incoming_unreadable)
+                    Incoming.Ending.ALL_READ -> when {
+                        outcome.unreadable > 0 -> toast(R.string.incoming_unreadable)
+                        outcome.refused > 0 -> toast(R.string.incoming_unsupported)
+                    }
                 }
                 if (outcome.items.isEmpty()) return@post
-                model.queueOpen(outcome.items)
+                if (!model.queueOpen(outcome.items)) {
+                    toast(R.string.incoming_full)
+                    return@post
+                }
                 if (!model.state.running) start()
                 flushPending()
             }
+        }
+        when (admission) {
+            InboundReads.Admission.TAKEN -> Unit
+            InboundReads.Admission.FULL -> toast(R.string.incoming_full)
+            InboundReads.Admission.SENDERS_STUCK -> toast(R.string.incoming_unreadable)
         }
     }
 

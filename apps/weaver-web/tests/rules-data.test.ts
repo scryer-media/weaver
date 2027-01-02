@@ -9,6 +9,7 @@ import {
   modelSource,
   readActionKind,
   readActionOutcome,
+  heldPage,
   readAgain,
   readAnswer,
   readCandidateState,
@@ -562,20 +563,64 @@ const page = (ids: string, next: number | null): Page<Row, number> => ({
   next,
 });
 
+const shownOf = ({ rows, next }: Page<Row, number>) => ({ rows, next });
+
 test("a page goes under the rows held, and an empty one ends the list", () => {
-  const held = withNextPage(page("1 2", 2), page("3 4", 4));
-  assert.deepEqual(held, page("1 2 3 4", 4));
+  const held = withNextPage(heldPage(page("1 2", 2)), page("3 4", 4));
+  assert.deepEqual(shownOf(held), page("1 2 3 4", 4));
   // A full last page has a cursor with nothing behind it.
-  assert.deepEqual(withNextPage(held, page("", 4)), page("1 2 3 4", null));
+  assert.deepEqual(
+    shownOf(withNextPage(held, page("", 4))),
+    page("1 2 3 4", null),
+  );
 });
 
 test("new actions go on top of the ones held", () => {
-  const held = page("5 4 3 2", 2);
-  assert.deepEqual(withNewest(held, page("7 6 5", 5)), page("7 6 5 4 3 2", 2));
-  assert.equal(withNewest(held, page("5 4 3", 3)), held);
+  // All there is, so no row is past what was paged to.
+  const held = heldPage(page("5 4", null));
+  assert.deepEqual(
+    shownOf(withNewest(held, page("6 5 4", null))),
+    page("6 5 4", null),
+  );
+  assert.equal(withNewest(held, page("5 4", null)), held);
   // More happened than one page holds: the rows between are not known.
-  assert.deepEqual(withNewest(held, page("9 8 7", 7)), page("9 8 7", 7));
-  assert.deepEqual(withNewest(held, page("", null)), page("", null));
+  const newer = withNewest(held, page("9 8 7", 7));
+  assert.deepEqual(newer, heldPage(page("9 8 7", 7)));
+  assert.deepEqual(shownOf(withNewest(held, page("", null))), page("", null));
+});
+
+// A log of `count` actions, newest first, read in pages of `size`; the cursor
+// is the last id of a page.
+const log = (count: number, size: number) => (before: number | null) => {
+  const from = (before ?? count + 1) - 1;
+  const rows = Array.from({ length: Math.min(size, from) }, (_, at) => ({
+    id: String(from - at),
+  }));
+  return { rows, next: rows.length === size ? from - size + 1 : null };
+};
+
+test("a log that grows holds no more than was paged to and a page", () => {
+  const SIZE = 50;
+  for (const paged of [1, 3]) {
+    let count = 400;
+    let held = heldPage(log(count, SIZE)(null));
+    for (let more = 1; more < paged; more += 1) {
+      held = withNextPage(held, log(count, SIZE)(held.next));
+    }
+    const wanted = paged * SIZE;
+    for (let turn = 0; turn < 1_000; turn += 1) {
+      count += 1 + (turn % 49);
+      held = withNewest(held, log(count, SIZE)(null));
+      assert.ok(held.rows.length >= wanted);
+      assert.ok(held.rows.length < wanted + SIZE);
+      assert.ok(held.ends.length <= held.rows.length);
+      assert.equal(held.rows[0]?.id, String(count));
+    }
+    // What went is read again from where the rows now end, with none left out.
+    const under = withNextPage(held, log(count, SIZE)(held.next));
+    assert.equal(under.rows.length, held.rows.length + SIZE);
+    under.rows.forEach((row, at) => assert.equal(row.id, String(count - at)));
+  }
 });
 
 test("rows are read again up to as many as were held", async () => {
@@ -594,7 +639,7 @@ test("rows are read again up to as many as were held", async () => {
   };
   const again = await readAgain(3, read);
   assert.ok(again.ok);
-  assert.deepEqual(again.value, page("1 2 3 4", 4));
+  assert.deepEqual(shownOf(again.value), page("1 2 3 4", 4));
   assert.deepEqual(asked, [null, 2]);
   const failed = { ok: false, failure: { kind: "GONE" } } as const;
   assert.equal(await readAgain(3, async () => failed), failed);

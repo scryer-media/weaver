@@ -851,6 +851,7 @@ impl GraphJob {
             self.writer.unrefuse_made(&self.tree, node);
         }
         if let Some(extraction) = self.tree.start(node) {
+            self.writer.run_starts(node);
             let shelf = self.writer.shelf(node);
             self.runs.start(node, extraction, shelf);
         }

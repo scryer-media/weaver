@@ -3,8 +3,8 @@
 
 use anyhow::{Context, Result, anyhow, bail};
 use base64::{Engine as _, engine::general_purpose::STANDARD as BASE64_STANDARD};
-use chrono::{NaiveDate, Utc};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use jiff::{Timestamp, civil::Date};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -33,6 +33,7 @@ mod par2_kit;
 mod perf;
 mod pgo;
 mod profile_local;
+mod stamp;
 mod upgrade_manifest;
 
 const BLUE: &str = "\x1b[0;34m";
@@ -522,71 +523,85 @@ fn local_rustflags_for_host(host_arch: &str, host_os: &str) -> String {
     flags.join(" ")
 }
 
-fn ci_rustflags_for_target(target: &str, lane: ReleaseLane) -> Result<String> {
-    if !release_lane_supported_for_target(target, lane) {
-        bail!(
-            "unsupported lane {} for rustflags target {target}",
-            lane.as_suffix()
-        );
+/// The targets Weaver ships for with its native crypto.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum NativeTarget {
+    X86Mac,
+    ArmMac,
+    X86Linux,
+    ArmLinux,
+    X86Windows,
+    ArmWindows,
+}
+
+impl NativeTarget {
+    /// The target a triple names, or none for one Weaver does not ship.
+    pub(crate) fn parse(triple: &str) -> Option<Self> {
+        Some(match triple {
+            "x86_64-apple-darwin" => Self::X86Mac,
+            "aarch64-apple-darwin" => Self::ArmMac,
+            "x86_64-unknown-linux-musl" => Self::X86Linux,
+            "aarch64-unknown-linux-musl" => Self::ArmLinux,
+            "x86_64-pc-windows-msvc" => Self::X86Windows,
+            "aarch64-pc-windows-msvc" => Self::ArmWindows,
+            _ => return None,
+        })
     }
 
+    fn supports(self, lane: ReleaseLane) -> bool {
+        match lane {
+            ReleaseLane::Portable => true,
+            ReleaseLane::CortexA76 => self == Self::ArmLinux,
+            ReleaseLane::AppleM1 => self == Self::ArmMac,
+        }
+    }
+}
+
+fn ci_rustflags_for_target(triple: &str, lane: ReleaseLane) -> Result<String> {
+    let Some(target) = NativeTarget::parse(triple).filter(|target| target.supports(lane)) else {
+        bail!(
+            "unsupported lane {} for rustflags target {triple}",
+            lane.as_suffix()
+        );
+    };
+
     let mut flags = Vec::new();
-    if target.starts_with("x86_64-pc-windows-") {
-        flags.push("-C target-feature=+crt-static");
-        flags.push("-C linker=rust-lld");
-    } else if target.starts_with("x86_64-") {
+    match target {
+        NativeTarget::X86Windows => {
+            flags.push("-C target-feature=+crt-static");
+            flags.push("-C linker=rust-lld");
+        }
         // No flags: rustc's default CPU.
-    } else if target.starts_with("aarch64-apple-") {
-        if lane == ReleaseLane::AppleM1 {
-            flags.push("-C target-cpu=apple-m1");
+        NativeTarget::X86Mac | NativeTarget::X86Linux => {}
+        NativeTarget::ArmMac => {
+            if lane == ReleaseLane::AppleM1 {
+                flags.push("-C target-cpu=apple-m1");
+            }
+            flags.push("--cfg aes_armv8");
+            flags.push("--cfg chacha20_force_neon");
         }
-        flags.push("--cfg aes_armv8");
-        flags.push("--cfg chacha20_force_neon");
-    } else if target.starts_with("aarch64-") && target.contains("-windows-") {
-        if lane == ReleaseLane::CortexA76 {
-            flags.push("-C target-cpu=cortex-a76");
+        NativeTarget::ArmWindows => {
+            flags.push("--cfg aes_armv8");
+            flags.push("-C target-feature=+crt-static");
+            flags.push("-C linker=rust-lld");
         }
-        flags.push("--cfg aes_armv8");
-        flags.push("-C target-feature=+crt-static");
-        flags.push("-C linker=rust-lld");
-    } else if target.starts_with("aarch64-") && target.contains("-linux-") {
-        if lane == ReleaseLane::CortexA76 {
-            flags.push("-C target-cpu=cortex-a76");
+        NativeTarget::ArmLinux => {
+            if lane == ReleaseLane::CortexA76 {
+                flags.push("-C target-cpu=cortex-a76");
+            }
+            flags.push("--cfg aes_armv8");
+            flags.push("--cfg chacha20_force_neon");
         }
-        flags.push("--cfg aes_armv8");
-        flags.push("--cfg chacha20_force_neon");
-    } else {
-        bail!("unsupported target for rustflags: {target}");
     }
 
     Ok(flags.join(" "))
 }
 
-fn native_crypto_supported_target(target: &str) -> bool {
-    matches!(
-        target,
-        "x86_64-apple-darwin"
-            | "aarch64-apple-darwin"
-            | "x86_64-unknown-linux-musl"
-            | "aarch64-unknown-linux-musl"
-            | "x86_64-pc-windows-msvc"
-            | "aarch64-pc-windows-msvc"
-    )
-}
-
-fn release_lane_supported_for_target(target: &str, lane: ReleaseLane) -> bool {
-    match lane {
-        ReleaseLane::Portable => native_crypto_supported_target(target),
-        ReleaseLane::CortexA76 => target.starts_with("aarch64-unknown-linux-musl"),
-        ReleaseLane::AppleM1 => target.starts_with("aarch64-apple-"),
-    }
-}
-
 fn verify_crypto_target(target: &str, lane: ReleaseLane) -> Result<()> {
-    if !native_crypto_supported_target(target) {
+    let Some(native) = NativeTarget::parse(target) else {
         bail!("unsupported native crypto target: {target}");
-    }
-    if !release_lane_supported_for_target(target, lane) {
+    };
+    if !native.supports(lane) {
         bail!(
             "unsupported lane {} for native crypto target {target}",
             lane.as_suffix()
@@ -601,67 +616,71 @@ fn verify_crypto_target(target: &str, lane: ReleaseLane) -> Result<()> {
             .any(|token| token.starts_with(prefix))
     };
 
-    if target.starts_with("x86_64-apple-") || target.starts_with("x86_64-unknown-linux-musl") {
-        if has_prefix("target-cpu=") {
-            bail!("unexpected x86_64 optimized target-cpu for {target}: {flags}");
+    match native {
+        NativeTarget::X86Mac | NativeTarget::X86Linux => {
+            if has_prefix("target-cpu=") {
+                bail!("unexpected x86_64 optimized target-cpu for {target}: {flags}");
+            }
+            if has("aes_armv8") || has("chacha20_force_neon") || has("linker=rust-lld") {
+                bail!("unexpected ARM or Windows flags for {target}: {flags}");
+            }
         }
-        if has("aes_armv8") || has("chacha20_force_neon") || has("linker=rust-lld") {
-            bail!("unexpected ARM or Windows flags for {target}: {flags}");
+        NativeTarget::X86Windows => {
+            if !has("linker=rust-lld") {
+                bail!("missing Windows x86_64 linker flag for {target}: {flags}");
+            }
+            if !has("target-feature=+crt-static") {
+                bail!("missing Windows x86_64 static CRT flag for {target}: {flags}");
+            }
+            if has_prefix("target-cpu=") {
+                bail!("unexpected Windows x86_64 optimized target-cpu for {target}: {flags}");
+            }
+            if has("aes_armv8") || has("chacha20_force_neon") {
+                bail!("unexpected ARM flags for {target}: {flags}");
+            }
         }
-    } else if target.starts_with("x86_64-pc-windows-") {
-        if !has("linker=rust-lld") {
-            bail!("missing Windows x86_64 linker flag for {target}: {flags}");
+        NativeTarget::ArmMac => {
+            if !has("aes_armv8") || !has("chacha20_force_neon") {
+                bail!("missing Apple ARM crypto flags for {target}: {flags}");
+            }
+            if lane == ReleaseLane::AppleM1 && !has("target-cpu=apple-m1") {
+                bail!("missing Apple ARM crypto flags for {target}: {flags}");
+            }
+            if lane == ReleaseLane::Portable && has("target-cpu=apple-m1") {
+                bail!("unexpected Apple ARM optimized target-cpu for {target}: {flags}");
+            }
+            if has("linker=rust-lld") {
+                bail!("unexpected Windows linker flag for {target}: {flags}");
+            }
         }
-        if !has("target-feature=+crt-static") {
-            bail!("missing Windows x86_64 static CRT flag for {target}: {flags}");
+        NativeTarget::ArmLinux => {
+            if !has("aes_armv8") || !has("chacha20_force_neon") {
+                bail!("missing Linux ARM crypto flags for {target}: {flags}");
+            }
+            if lane == ReleaseLane::CortexA76 && !has("target-cpu=cortex-a76") {
+                bail!("missing Linux ARM optimized target-cpu for {target}: {flags}");
+            }
+            if lane == ReleaseLane::Portable && has("target-cpu=cortex-a76") {
+                bail!("unexpected Linux ARM optimized target-cpu for {target}: {flags}");
+            }
+            if has("linker=rust-lld") {
+                bail!("unexpected Windows linker flag for {target}: {flags}");
+            }
         }
-        if has_prefix("target-cpu=") {
-            bail!("unexpected Windows x86_64 optimized target-cpu for {target}: {flags}");
+        NativeTarget::ArmWindows => {
+            if !has("aes_armv8") || !has("linker=rust-lld") {
+                bail!("missing Windows ARM crypto/linker flags for {target}: {flags}");
+            }
+            if !has("target-feature=+crt-static") {
+                bail!("missing Windows ARM static CRT flag for {target}: {flags}");
+            }
+            if has_prefix("target-cpu=") {
+                bail!("unexpected Windows ARM optimized target-cpu for {target}: {flags}");
+            }
+            if has("chacha20_force_neon") {
+                bail!("unexpected non-Windows ARM neon flag for {target}: {flags}");
+            }
         }
-        if has("aes_armv8") || has("chacha20_force_neon") {
-            bail!("unexpected ARM flags for {target}: {flags}");
-        }
-    } else if target.starts_with("aarch64-apple-") {
-        if !has("aes_armv8") || !has("chacha20_force_neon") {
-            bail!("missing Apple ARM crypto flags for {target}: {flags}");
-        }
-        if lane == ReleaseLane::AppleM1 && !has("target-cpu=apple-m1") {
-            bail!("missing Apple ARM crypto flags for {target}: {flags}");
-        }
-        if lane == ReleaseLane::Portable && has("target-cpu=apple-m1") {
-            bail!("unexpected Apple ARM optimized target-cpu for {target}: {flags}");
-        }
-        if has("linker=rust-lld") {
-            bail!("unexpected Windows linker flag for {target}: {flags}");
-        }
-    } else if target.starts_with("aarch64-unknown-linux-musl") {
-        if !has("aes_armv8") || !has("chacha20_force_neon") {
-            bail!("missing Linux ARM crypto flags for {target}: {flags}");
-        }
-        if lane == ReleaseLane::CortexA76 && !has("target-cpu=cortex-a76") {
-            bail!("missing Linux ARM optimized target-cpu for {target}: {flags}");
-        }
-        if lane == ReleaseLane::Portable && has("target-cpu=cortex-a76") {
-            bail!("unexpected Linux ARM optimized target-cpu for {target}: {flags}");
-        }
-        if has("linker=rust-lld") {
-            bail!("unexpected Windows linker flag for {target}: {flags}");
-        }
-    } else if target.starts_with("aarch64-pc-windows-") {
-        if !has("aes_armv8") || !has("linker=rust-lld") {
-            bail!("missing Windows ARM crypto/linker flags for {target}: {flags}");
-        }
-        if !has("target-feature=+crt-static") {
-            bail!("missing Windows ARM static CRT flag for {target}: {flags}");
-        }
-        if has_prefix("target-cpu=") {
-            bail!("unexpected Windows ARM optimized target-cpu for {target}: {flags}");
-        }
-        if has("chacha20_force_neon") {
-            bail!("unexpected non-Windows ARM neon flag for {target}: {flags}");
-        }
-    } else {
-        bail!("no crypto verification rules for {target}");
     }
 
     Ok(())
@@ -1787,7 +1806,7 @@ fn run_ci_winget(ctx: &TaskContext, args: WingetArgs) -> Result<()> {
     let repository = normalize_github_repository(&args.repository)?;
     let release_date = args
         .release_date
-        .unwrap_or_else(|| Utc::now().date_naive().to_string());
+        .unwrap_or_else(|| stamp::utc_now().date().to_string());
     validate_winget_release_date(&release_date)?;
 
     let artifacts_dir = if args.artifacts_dir.is_absolute() {
@@ -1844,7 +1863,7 @@ fn normalize_github_repository(raw: &str) -> Result<String> {
 }
 
 fn validate_winget_release_date(release_date: &str) -> Result<()> {
-    NaiveDate::parse_from_str(release_date, "%Y-%m-%d")
+    Date::strptime("%Y-%m-%d", release_date)
         .with_context(|| format!("release date must be YYYY-MM-DD, got {release_date}"))?;
     Ok(())
 }
@@ -2105,7 +2124,7 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
             ctx,
             &ReleaseDryRunCache {
                 success: false,
-                created_at: Utc::now().to_rfc3339(),
+                created_at: stamp::for_record(&stamp::utc_now()),
                 git_commit: git_commit.clone(),
                 validated_tree: None,
                 branch: branch.clone(),
@@ -2235,7 +2254,7 @@ fn run_release(ctx: &TaskContext, args: ReleaseArgs) -> Result<()> {
                         ctx,
                         &ReleaseDryRunCache {
                             success: true,
-                            created_at: Utc::now().to_rfc3339(),
+                            created_at: stamp::for_record(&stamp::utc_now()),
                             git_commit: git_commit.clone(),
                             validated_tree: Some(prepared_tree),
                             branch: branch.clone(),
@@ -2615,10 +2634,10 @@ fn run_weaver_web_build(ctx: &TaskContext, prefix: &'static str) -> Result<()> {
 }
 
 fn release_allowed_cargo_audit_ids() -> Result<Vec<&'static str>> {
-    let today = Utc::now().date_naive();
+    let today = stamp::utc_now().date();
     let mut ids = Vec::with_capacity(RELEASE_ALLOWED_CARGO_AUDIT_IDS.len());
     for advisory in RELEASE_ALLOWED_CARGO_AUDIT_IDS {
-        let expires_on = NaiveDate::parse_from_str(advisory.expires_on, "%Y-%m-%d")
+        let expires_on = Date::strptime("%Y-%m-%d", advisory.expires_on)
             .with_context(|| format!("invalid expiry for {}", advisory.id))?;
         if today > expires_on {
             bail!(
@@ -3167,7 +3186,7 @@ fn provision_local_agent_api_key(db_path: &Path, key: &str) -> Result<()> {
         );
     }
 
-    let now = Utc::now().timestamp_millis();
+    let now = Timestamp::now().as_millisecond();
     let sql = format!(
         "BEGIN IMMEDIATE; \
          DELETE FROM api_keys WHERE name = '{LOCAL_AGENT_API_KEY_NAME}' AND key_hash != X'{key_hash}'; \
@@ -3577,7 +3596,7 @@ fn run_deploy_local(ctx: &TaskContext, args: DeployLocalArgs) -> Result<()> {
         fs::create_dir_all(&backup_dir)?;
         let backup = backup_dir.join(format!(
             "weaver.toml.{}",
-            Utc::now().format("%Y%m%d-%H%M%S")
+            stamp::for_file(&stamp::utc_now())
         ));
         fs::copy(&config_file, backup)?;
         let mut backups = fs::read_dir(&backup_dir)?

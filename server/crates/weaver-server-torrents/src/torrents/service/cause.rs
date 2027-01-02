@@ -95,6 +95,8 @@ pub enum InvalidCause {
     BeingRemoved,
     #[error("the torrent's files are not where they were")]
     FilesMissing,
+    #[error("the torrent's save folder leads elsewhere than it did; it needs a recheck")]
+    FolderChanged,
     #[error("the torrent has no files to move yet")]
     NoFilesToMove,
     #[error("the torrent has no files to rename yet")]
@@ -273,7 +275,7 @@ pub enum WebSeedUrlRefusal {
     // By the URL without its user name, password, query and fragment.
     #[error("\"{0}\" is not a valid URL")]
     NotAUrl(String),
-    #[error("URL scheme must be one of [{}]", WEB_SEED_SCHEMES.join(", "))]
+    #[error("URL scheme must be one of [{}]", WEB_SEED_SCHEMES.map(weaver_server_base::UrlScheme::as_str).join(", "))]
     Scheme,
 }
 

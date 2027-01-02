@@ -31,5 +31,5 @@ pub use settings::{
 };
 pub use store::{
     MAX_JOB_TAGS, MAX_TAG_BYTES, MAX_TORRENT_TASKS, PostingProfile, PostingStore, StoreError,
-    check_tags, check_torrent_texts,
+    TagsFault, TorrentTextsFault, check_tags, check_torrent_texts,
 };

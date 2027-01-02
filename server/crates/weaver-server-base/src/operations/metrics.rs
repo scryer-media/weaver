@@ -57,6 +57,20 @@ impl DownloadPressureState {
     }
 }
 
+crate::closed_words::closed_words! {
+    // What the extraction guards refuse an archive for, as the exported
+    // counter tells its reasons apart.
+    ExtractionRejectionClass {
+        MemberBytes => "member_bytes",
+        JobBytes => "job_bytes",
+        Ratio => "ratio",
+        Entries => "entries",
+        Deadline => "deadline",
+        Memory => "memory",
+        ContentPolicy => "content_policy",
+    }
+}
+
 // A clause of the article scheduler's "may this server fetch this article"
 // answer, as the per-clause hot-job block counters name it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -479,7 +493,7 @@ pub struct PipelineMetrics {
     pub verify_active: AtomicUsize,
     pub repair_active: AtomicUsize,
     pub extract_active: AtomicUsize,
-    extraction_rejections: [AtomicU64; 9],
+    extraction_rejections: [AtomicU64; ExtractionRejectionClass::ALL.len()],
 
     // Retry tracking
     pub segments_retried: AtomicU64,
@@ -563,7 +577,18 @@ impl PipelineMetrics {
             PostState::Verifying => Some(&self.verify_active),
             PostState::Repairing => Some(&self.repair_active),
             PostState::Extracting => Some(&self.extract_active),
-            _ => None,
+            PostState::AwaitingQueueScripts
+            | PostState::Idle
+            | PostState::QueuedRepair
+            | PostState::QueuedExtract
+            | PostState::WaitingForVolumes
+            | PostState::AwaitingRepair
+            | PostState::Finalizing
+            | PostState::QueuedPostProcessing
+            | PostState::PostProcessing
+            | PostState::Sending
+            | PostState::Completed
+            | PostState::Failed => None,
         }
     }
 
@@ -707,25 +732,20 @@ impl PipelineMetrics {
         });
     }
 
-    pub fn note_extraction_rejection(&self, reason: &str) {
-        const REASONS: [&str; 9] = [
-            "unsafe_path",
-            "unsupported_entry",
-            "member_bytes",
-            "job_bytes",
-            "ratio",
-            "entries",
-            "deadline",
-            "memory",
-            "disk_reserve",
-        ];
-        if let Some(index) = REASONS.iter().position(|candidate| *candidate == reason) {
-            self.extraction_rejections[index].fetch_add(1, Ordering::Relaxed);
-        }
+    pub fn note_extraction_rejection(&self, class: ExtractionRejectionClass) {
+        self.extraction_rejections[class as usize].fetch_add(1, Ordering::Relaxed);
     }
 
-    pub fn extraction_rejections(&self) -> [u64; 9] {
-        std::array::from_fn(|index| self.extraction_rejections[index].load(Ordering::Relaxed))
+    // The counts, each with the class it is of.
+    pub fn extraction_rejections(
+        &self,
+    ) -> [(ExtractionRejectionClass, u64); ExtractionRejectionClass::ALL.len()] {
+        std::array::from_fn(|index| {
+            (
+                ExtractionRejectionClass::ALL[index],
+                self.extraction_rejections[index].load(Ordering::Relaxed),
+            )
+        })
     }
 
     pub fn note_decode_work_queued(&self, raw_bytes: u64) {

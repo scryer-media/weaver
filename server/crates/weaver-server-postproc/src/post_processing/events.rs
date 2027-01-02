@@ -1044,7 +1044,7 @@ async fn run_entry<D: PostprocDatabase>(
         output_tail: String::new(),
         output_truncated,
         error_message,
-        finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        finished_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
         confinement,
     };
     super::run_metrics::record_finished(&result, !not_started);
@@ -1208,7 +1208,7 @@ pub(super) async fn record_log_batch<D: PostprocDatabase>(
     match tokio::task::spawn_blocking(move || {
         db.insert_job_event(
             job_id,
-            chrono::Utc::now().timestamp_millis(),
+            jiff::Timestamp::now().as_millisecond(),
             severity.event_kind(),
             &logs,
             None,

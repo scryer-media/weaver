@@ -344,7 +344,7 @@ const state = {
         instance("6", "Nightly report", "nightly.py", "SCHEDULER", {
           timeoutSeconds: 3600,
           schedule: {
-            days: ["sat", "sun"],
+            days: ["SAT", "SUN"],
             times: ["*:20", "04:00"],
             runAtStartup: true,
           },
@@ -1102,7 +1102,9 @@ function graphql(name: string, variables: Record<string, any>) {
   return {
     data: structuredClone({
       postProcessingSettings: state.settings,
-      platformNetworking: { platform: has("linux") ? "linux" : "macos" },
+      platformNetworking: {
+        operatingSystem: has("linux") ? "LINUX" : "MACOS",
+      },
       scriptRuntimes: state.scriptRuntimes,
       categories: state.categories,
       scriptInstances: state.instances.map(view),

@@ -193,14 +193,14 @@ dependencies = [
 
 [[package]]
 name = "application-updater"
-version = "0.1.6"
-source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.6#24609eb1bb7fbea33c2e224cb088ca3dafce8608"
+version = "0.2.0"
+source = "git+https://github.com/scryer-media/application-updater?tag=v0.2.0#ee665a1e1e862a240fddd3f6291a91f547bb4d99"
 dependencies = [
  "artifact-trust",
  "blake3",
- "chrono",
  "flate2",
  "futures-util",
+ "jiff 1.2.0",
  "reqwest",
  "semver",
  "serde",
@@ -242,15 +242,15 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifact-trust"
-version = "0.1.4"
-source = "git+https://github.com/scryer-media/artifact-trust?tag=v0.1.4#174aa0501072a8a9c6371db4347468199a03f949"
+version = "0.2.0"
+source = "git+https://github.com/scryer-media/artifact-trust?tag=v0.2.0#e6dd7bc252a8894876bb528b1e6031a1eb5b7ce4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
- "chrono",
  "const-oid",
  "der",
  "futures-core",
+ "jiff 1.2.0",
  "reqwest",
  "rustls-pki-types",
  "rustls-webpki",
@@ -998,10 +998,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5431821880927e54cba8ee9780c01a498b96e7ae3e8fc9916bdd85c073c1e8cb"
 dependencies = [
  "iana-time-zone",
- "js-sys",
  "num-traits",
- "serde",
- "wasm-bindgen",
  "windows-link 0.2.1",
 ]
 
@@ -2325,6 +2322,7 @@ dependencies = [
  "graphql-turbo-value",
  "http",
  "indexmap",
+ "jiff 1.2.0",
  "lru",
  "mime",
  "pin-project-lite",
@@ -2431,7 +2429,7 @@ dependencies = [
 [[package]]
 name = "h3"
 version = "0.0.8"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.9.0#28d741626556ab1bda69d10a47bc369ebdb3174f"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.10.0#abb7ed6b4839705158c4f6a97fcc6d7674309949"
 dependencies = [
  "bytes",
  "fastrand",
@@ -2444,7 +2442,7 @@ dependencies = [
 [[package]]
 name = "h3-quinn"
 version = "0.0.10"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.9.0#28d741626556ab1bda69d10a47bc369ebdb3174f"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.10.0#abb7ed6b4839705158c4f6a97fcc6d7674309949"
 dependencies = [
  "bytes",
  "futures",
@@ -2978,16 +2976,18 @@ dependencies = [
 
 [[package]]
 name = "jiff"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
+checksum = "a0555a5f2ac759c253a55f129e234c771e6fc23d9c904f4ac86b58a6628f1318"
 dependencies = [
- "jiff-core 1.1.1",
- "jiff-static 1.1.1",
+ "jiff-core 1.1.2",
+ "jiff-static 1.2.0",
+ "jiff-tzdb 1.0.1",
  "log",
  "portable-atomic",
  "portable-atomic-util",
  "serde_core",
+ "windows-link 0.2.1",
 ]
 
 [[package]]
@@ -3001,9 +3001,9 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "1.1.1"
+version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
+checksum = "5696afae4d60b0c721d361e00360451209d2319fcf23867ad0563e6931f04726"
 dependencies = [
  "log",
 ]
@@ -3022,11 +3022,11 @@ dependencies = [
 
 [[package]]
 name = "jiff-static"
-version = "1.1.1"
+version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
+checksum = "d9a9558b2642928ea592329a003faa905f360fd458e4abf7d5e9b801c67d300b"
 dependencies = [
- "jiff-core 1.1.1",
+ "jiff-core 1.1.2",
  "proc-macro2",
  "quote",
  "syn 3.0.12",
@@ -3039,12 +3039,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
 
 [[package]]
+name = "jiff-tzdb"
+version = "1.0.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "888d6a9739e031c3a0e4ee8626f186744a8dde82dd0d4904fe8a7cf748ddf40f"
+
+[[package]]
 name = "jiff-tzdb-platform"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
 dependencies = [
- "jiff-tzdb",
+ "jiff-tzdb 0.1.10",
 ]
 
 [[package]]
@@ -4034,7 +4040,7 @@ dependencies = [
 [[package]]
 name = "pageant"
 version = "0.2.5"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.5#cdd61566081653aeb0fa8861cf6f6c088e8d89b7"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.7#7100085feeb3fab6193851de67d37080f587fe42"
 dependencies = [
  "base16ct",
  "byteorder",
@@ -4504,8 +4510,8 @@ dependencies = [
 
 [[package]]
 name = "proxy-tunnels"
-version = "0.9.0"
-source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.9.0#28d741626556ab1bda69d10a47bc369ebdb3174f"
+version = "0.10.0"
+source = "git+https://github.com/scryer-media/proxy-tunnels.git?tag=v0.10.0#abb7ed6b4839705158c4f6a97fcc6d7674309949"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
@@ -4991,7 +4997,7 @@ dependencies = [
  "http-body",
  "http-body-util",
  "indexmap",
- "jiff 1.1.1",
+ "jiff 1.2.0",
  "libc",
  "pastey",
  "percent-encoding",
@@ -5052,8 +5058,8 @@ dependencies = [
 
 [[package]]
 name = "russh"
-version = "0.66.0+scryer.5"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.5#cdd61566081653aeb0fa8861cf6f6c088e8d89b7"
+version = "0.66.0+scryer.7"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.7#7100085feeb3fab6193851de67d37080f587fe42"
 dependencies = [
  "aws-lc-rs",
  "aws-lc-sys",
@@ -5081,7 +5087,7 @@ dependencies = [
 [[package]]
 name = "russh-cryptovec"
 version = "0.62.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.5#cdd61566081653aeb0fa8861cf6f6c088e8d89b7"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.7#7100085feeb3fab6193851de67d37080f587fe42"
 dependencies = [
  "log",
  "nix 0.31.4",
@@ -5092,7 +5098,7 @@ dependencies = [
 [[package]]
 name = "russh-ssh-key"
 version = "0.7.0-rc.12"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.5#cdd61566081653aeb0fa8861cf6f6c088e8d89b7"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.7#7100085feeb3fab6193851de67d37080f587fe42"
 dependencies = [
  "argon2",
  "aws-lc-rs",
@@ -5109,7 +5115,7 @@ dependencies = [
 [[package]]
 name = "russh-util"
 version = "0.52.0"
-source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.5#cdd61566081653aeb0fa8861cf6f6c088e8d89b7"
+source = "git+https://github.com/scryer-media/russh.git?tag=v0.66.0-scryer.7#7100085feeb3fab6193851de67d37080f587fe42"
 dependencies = [
  "tokio",
  "wasm-bindgen",
@@ -5957,7 +5963,6 @@ dependencies = [
  "base64 0.22.1",
  "bytes",
  "cfg-if",
- "chrono",
  "crc",
  "crossbeam-queue",
  "either",
@@ -6033,7 +6038,6 @@ dependencies = [
  "bitflags 2.13.3",
  "byteorder",
  "bytes",
- "chrono",
  "crc",
  "digest 0.11.3",
  "dotenvy",
@@ -6061,7 +6065,6 @@ dependencies = [
  "base64 0.22.1",
  "bitflags 2.13.3",
  "byteorder",
- "chrono",
  "crc",
  "dotenvy",
  "etcetera",
@@ -6094,7 +6097,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "88b6b78a34ddcb1db4046d462db8f79cee811019d7297b99fca8fac5de26672e"
 dependencies = [
  "atoi 2.0.0",
- "chrono",
  "flume",
  "form_urlencoded",
  "futures-channel",
@@ -7176,7 +7178,6 @@ dependencies = [
  "brotli",
  "bytes",
  "bzip2",
- "chrono",
  "clap",
  "dotenvy",
  "embed-resource",
@@ -7185,6 +7186,7 @@ dependencies = [
  "getrandom 0.4.4",
  "graphql-turbo",
  "graphql-turbo-axum",
+ "jiff 1.2.0",
  "libc",
  "libmimalloc-sys",
  "lol_html",
@@ -7226,6 +7228,8 @@ dependencies = [
  "weaver-nntp",
  "weaver-nzb",
  "weaver-server-api",
+ "weaver-server-api-core",
+ "weaver-server-api-types",
  "weaver-server-core",
  "weaver-server-disk",
  "weaver-server-import",
@@ -7457,23 +7461,99 @@ dependencies = [
 name = "weaver-server-api"
 version = "0.18.3"
 dependencies = [
- "async-stream",
  "async-trait",
  "aws-lc-rs",
  "axum",
  "base64 0.23.1",
  "brotli",
- "chrono",
  "flate2",
  "graphql-turbo",
  "hex",
- "lzma-turbo",
+ "jiff 1.2.0",
  "rcgen",
- "regex",
+ "reqwest",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "weaver-json",
+ "weaver-nntp",
+ "weaver-posting",
+ "weaver-server-api-core",
+ "weaver-server-api-network",
+ "weaver-server-api-queue",
+ "weaver-server-api-settings",
+ "weaver-server-api-shared",
+ "weaver-server-api-system",
+ "weaver-server-api-torrents",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "weaver-server-import",
+ "weaver-server-oidc",
+ "weaver-server-rules-jobs",
+ "weaver-tunnel",
+ "zip",
+ "zstd",
+]
+
+[[package]]
+name = "weaver-server-api-core"
+version = "0.18.3"
+dependencies = [
+ "graphql-turbo",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-json",
+ "weaver-server-core",
+ "weaver-server-db",
+ "weaver-server-disk",
+]
+
+[[package]]
+name = "weaver-server-api-network"
+version = "0.18.3"
+dependencies = [
+ "async-stream",
+ "axum",
+ "base64 0.23.1",
+ "graphql-turbo",
+ "jiff 1.2.0",
  "reqwest",
  "serde",
  "serde_json",
- "sha2",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "weaver-i2p-router",
+ "weaver-json",
+ "weaver-nntp",
+ "weaver-server-api-core",
+ "weaver-server-api-shared",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "zstd",
+]
+
+[[package]]
+name = "weaver-server-api-queue"
+version = "0.18.3"
+dependencies = [
+ "async-stream",
+ "base64 0.23.1",
+ "graphql-turbo",
+ "hex",
+ "jiff 1.2.0",
+ "lzma-turbo",
+ "reqwest",
+ "serde",
+ "serde_json",
  "tempfile",
  "thiserror 2.0.27",
  "tokio",
@@ -7481,23 +7561,129 @@ dependencies = [
  "tracing",
  "weaver-i2p-router",
  "weaver-json",
- "weaver-nntp",
  "weaver-nzb",
- "weaver-posting",
+ "weaver-server-api-core",
+ "weaver-server-api-shared",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-db",
+ "weaver-server-disk",
+ "zstd",
+]
+
+[[package]]
+name = "weaver-server-api-settings"
+version = "0.18.3"
+dependencies = [
+ "base64 0.23.1",
+ "graphql-turbo",
+ "jiff 1.2.0",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-json",
  "weaver-rules",
+ "weaver-server-api-core",
+ "weaver-server-api-shared",
+ "weaver-server-api-types",
  "weaver-server-core",
  "weaver-server-db",
  "weaver-server-disk",
  "weaver-server-import",
- "weaver-server-oidc",
  "weaver-server-rules",
  "weaver-server-rules-jobs",
  "weaver-server-rules-store",
+]
+
+[[package]]
+name = "weaver-server-api-shared"
+version = "0.18.3"
+dependencies = [
+ "base64 0.23.1",
+ "brotli",
+ "flate2",
+ "graphql-turbo",
+ "jiff 1.2.0",
+ "lzma-turbo",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-json",
+ "weaver-server-api-core",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-disk",
+ "zstd",
+]
+
+[[package]]
+name = "weaver-server-api-system"
+version = "0.18.3"
+dependencies = [
+ "async-stream",
+ "axum",
+ "graphql-turbo",
+ "hex",
+ "jiff 1.2.0",
+ "serde",
+ "tokio",
+ "tokio-stream",
+ "tracing",
+ "weaver-json",
+ "weaver-nntp",
+ "weaver-server-api-core",
+ "weaver-server-api-shared",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-disk",
+ "weaver-yenc",
+]
+
+[[package]]
+name = "weaver-server-api-torrents"
+version = "0.18.3"
+dependencies = [
+ "async-stream",
+ "base64 0.23.1",
+ "graphql-turbo",
+ "hex",
+ "jiff 1.2.0",
+ "regex",
+ "reqwest",
+ "serde",
+ "tokio-stream",
+ "weaver-server-api-core",
+ "weaver-server-api-shared",
+ "weaver-server-api-types",
+ "weaver-server-core",
+ "weaver-server-db",
+ "weaver-server-torrent-store",
+ "weaver-server-torrents",
+]
+
+[[package]]
+name = "weaver-server-api-types"
+version = "0.18.3"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "graphql-turbo",
+ "jiff 1.2.0",
+ "serde",
+ "serde_json",
+ "sha2",
+ "thiserror 2.0.27",
+ "tokio",
+ "tracing",
+ "weaver-i2p-router",
+ "weaver-json",
+ "weaver-nntp",
+ "weaver-server-api-core",
+ "weaver-server-core",
  "weaver-torrent",
  "weaver-tunnel",
- "weaver-yenc",
- "zip",
- "zstd",
 ]
 
 [[package]]
@@ -7528,11 +7714,11 @@ dependencies = [
 name = "weaver-server-base"
 version = "0.18.3"
 dependencies = [
- "chrono",
  "crc-turbo",
  "flate2",
  "http",
  "ipnet",
+ "jiff 1.2.0",
  "libc",
  "par2-rs",
  "par3-rs",
@@ -7568,12 +7754,12 @@ dependencies = [
  "cap-fs-ext",
  "cap-primitives",
  "cap-std",
- "chrono",
  "crc-turbo",
  "flate2",
  "getrandom 0.4.4",
  "hex",
  "http",
+ "jiff 1.2.0",
  "keyring",
  "keyring-core",
  "libc",
@@ -7652,13 +7838,13 @@ dependencies = [
  "blake3",
  "blake3-scryer-media",
  "bytes",
- "chrono",
  "criterion",
  "flate2",
  "getrandom 0.4.4",
  "hex",
  "http",
  "httpdate",
+ "jiff 1.2.0",
  "pbkdf2",
  "reqwest",
  "rmp-serde",
@@ -7723,7 +7909,6 @@ dependencies = [
  "aes-gcm",
  "aws-lc-rs",
  "base64 0.23.1",
- "chrono",
  "getrandom 0.4.4",
  "hmac",
  "keyring",
@@ -7852,7 +8037,6 @@ version = "0.18.3"
 dependencies = [
  "bitvec",
  "blake3",
- "chrono",
  "rmp-serde",
  "serde",
  "serde_json",
@@ -7877,9 +8061,9 @@ name = "weaver-server-migrations"
 version = "0.18.3"
 dependencies = [
  "blake3",
- "chrono",
  "getrandom 0.4.4",
  "hex",
+ "jiff 1.2.0",
  "serde",
  "serde_json",
  "sqlx",
@@ -7907,10 +8091,10 @@ version = "0.18.3"
 dependencies = [
  "async-trait",
  "base64 0.23.1",
- "chrono",
  "hex",
  "http",
  "if-addrs",
+ "jiff 1.2.0",
  "serde",
  "serde_json",
  "sha1 0.11.0",
@@ -7935,11 +8119,12 @@ dependencies = [
  "base64 0.23.1",
  "blowfish",
  "bytes",
- "chrono",
  "crypto-bigint",
+ "futures",
  "getrandom 0.4.4",
  "hex",
  "http",
+ "jiff 1.2.0",
  "quick-xml",
  "regex",
  "reqwest",
@@ -7999,9 +8184,9 @@ dependencies = [
  "async-trait",
  "axum",
  "base64 0.23.1",
- "chrono",
  "flate2",
  "getrandom 0.4.4",
+ "jiff 1.2.0",
  "notify",
  "reqwest",
  "serde",
@@ -8042,12 +8227,12 @@ dependencies = [
  "cap-fs-ext",
  "cap-primitives",
  "cap-std",
- "chrono",
  "crc-turbo",
  "flate2",
  "getrandom 0.4.4",
  "hex",
  "http",
+ "jiff 1.2.0",
  "keyring",
  "keyring-core",
  "libc",
@@ -8151,9 +8336,9 @@ name = "weaver-server-postproc"
 version = "0.18.3"
 dependencies = [
  "blake3",
- "chrono",
  "getrandom 0.4.4",
  "hex",
+ "jiff 1.2.0",
  "landlock",
  "libc",
  "rmp-serde",
@@ -8270,9 +8455,9 @@ dependencies = [
 name = "weaver-server-secrets"
 version = "0.18.3"
 dependencies = [
- "chrono",
  "getrandom 0.4.4",
  "hex",
+ "jiff 1.2.0",
  "serde",
  "thiserror 2.0.27",
  "url",
@@ -8315,8 +8500,8 @@ dependencies = [
 name = "weaver-server-speedtest"
 version = "0.18.3"
 dependencies = [
- "chrono",
  "http",
+ "jiff 1.2.0",
  "serde",
  "tokio",
  "url",
@@ -8390,9 +8575,9 @@ dependencies = [
  "base64 0.23.1",
  "bitvec",
  "bytes",
- "chrono",
  "flate2",
  "hex",
+ "jiff 1.2.0",
  "libc",
  "par2-rs",
  "reqwest",
@@ -9076,12 +9261,12 @@ dependencies = [
  "anyhow",
  "base64 0.23.1",
  "blake3-scryer-media",
- "chrono",
  "clap",
  "flate2",
  "getrandom 0.4.4",
  "graphql-turbo",
  "hex",
+ "jiff 1.2.0",
  "libc",
  "semver",
  "serde",
@@ -9136,9 +9321,9 @@ dependencies = [
 
 [[package]]
 name = "zbus"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ab2f4ff70bd33dde7eeb4f4cc8d227d919fdbb45227c26ea72e4e343fb9ffd7b"
+checksum = "02fe17943936ef422f1e867126531aff27e0380c0d7e4485deb083601536085b"
 dependencies = [
  "async-broadcast",
  "async-executor",
@@ -9182,9 +9367,9 @@ dependencies = [
 
 [[package]]
 name = "zbus_macros"
-version = "5.19.2"
+version = "5.19.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7c03dd632319a517712c52b4839b3ea69b4fe702dc4d695886db808dc5307bd"
+checksum = "3d49a8f2c32a21402df58d0ac294716baf057c957baddef07664074211a2c7cf"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",

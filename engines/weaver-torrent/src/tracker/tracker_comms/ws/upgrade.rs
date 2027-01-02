@@ -5,22 +5,29 @@ use aws_lc_rs::digest::{SHA1_FOR_LEGACY_USE_ONLY, digest};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use tokio_tungstenite::tungstenite::protocol::{Role, WebSocketConfig};
 use tracker_comms_http as http;
+use weaver_model::UrlScheme;
 
 pub(super) type Stream = tokio_tungstenite::WebSocketStream<reqwest::Upgraded>;
 
 fn http_url(mut url: Url, secure: bool) -> anyhow::Result<Url> {
-    let scheme = match url.scheme() {
-        "wss" | "https" => "https",
-        "ws" | "http" if !secure => "http",
-        _ => anyhow::bail!("tracker upgrade scheme refused"),
+    let scheme = match UrlScheme::of(url.scheme()) {
+        UrlScheme::Wss | UrlScheme::Https => UrlScheme::Https,
+        UrlScheme::Ws | UrlScheme::Http if !secure => UrlScheme::Http,
+        UrlScheme::Ws
+        | UrlScheme::Http
+        | UrlScheme::Ftp
+        | UrlScheme::File
+        | UrlScheme::Magnet
+        | UrlScheme::Udp
+        | UrlScheme::Other => anyhow::bail!(UpgradeRefusal::Scheme),
     };
-    url.set_scheme(scheme)
-        .map_err(|_| anyhow::anyhow!("invalid tracker scheme"))?;
+    url.set_scheme(scheme.as_str())
+        .map_err(|_| anyhow::anyhow!(UpgradeRefusal::BadScheme))?;
     anyhow::ensure!(
         url.fragment().is_none()
             && !protocol::on_i2p(&url)
             && !url.query().is_some_and(http::has_tracker_query),
-        "invalid WebSocket tracker URL"
+        UpgradeRefusal::Url
     );
     Ok(url)
 }
@@ -40,7 +47,7 @@ impl Route {
         for _ in 0..=http::MAX_REDIRECTS {
             anyhow::ensure!(
                 self.allow_idna || !url.host_str().is_some_and(is_idna),
-                "tracker hostname refused"
+                UpgradeRefusal::Host
             );
             let (client, _) = http::reach(
                 self.clients.as_ref(),
@@ -69,9 +76,12 @@ impl Route {
                 let location = response
                     .headers()
                     .get("location")
-                    .context("missing tracker redirect")?
+                    .context(UpgradeRefusal::NoLocation)?
                     .to_str()?;
-                let mut target = http_url(url.join(location)?, url.scheme() == "https")?;
+                let mut target = http_url(
+                    url.join(location)?,
+                    UrlScheme::of(url.scheme()) == UrlScheme::Https,
+                )?;
                 if url.origin() != target.origin() {
                     let _ = target.set_username("");
                     let _ = target.set_password(None);
@@ -120,8 +130,25 @@ impl Route {
                 client,
             ));
         }
-        anyhow::bail!("too many tracker redirects")
+        anyhow::bail!(UpgradeRefusal::TooManyRedirects)
     }
+}
+
+/// Why a WebSocket tracker's upgrade is not asked for, or not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum UpgradeRefusal {
+    #[error("tracker upgrade scheme refused")]
+    Scheme,
+    #[error("invalid tracker scheme")]
+    BadScheme,
+    #[error("invalid WebSocket tracker URL")]
+    Url,
+    #[error("tracker hostname refused")]
+    Host,
+    #[error("missing tracker redirect")]
+    NoLocation,
+    #[error("too many tracker redirects")]
+    TooManyRedirects,
 }
 
 #[cfg(test)]

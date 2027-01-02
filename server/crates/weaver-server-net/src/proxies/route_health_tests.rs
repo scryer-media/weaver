@@ -42,6 +42,7 @@ fn wireguard(id: u32, revision: u64) -> ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision,
+        registered_dns_servers: None,
         secrets: ProxySecrets::default(),
     }
 }
@@ -50,7 +51,7 @@ fn configured(
     egresses: &[EgressInterface],
     profiles: &[ProxyProfile],
 ) -> (Arc<RouteHealth>, mpsc::UnboundedReceiver<RouteEvent>) {
-    let (health, events, _) = clocked(egresses, profiles, &[], vec![]);
+    let (health, events, _) = clocked(egresses, profiles, &[], every_path(egresses, profiles));
     (health, events)
 }
 
@@ -72,7 +73,25 @@ fn clocked(
 }
 
 fn configure(health: &RouteHealth, egresses: &[EgressInterface], profiles: &[ProxyProfile]) {
-    configure_with(health, egresses, profiles, &[], vec![]);
+    let routes = every_path(egresses, profiles);
+    configure_with(health, egresses, profiles, &[], routes);
+}
+
+// A route on each egress through each proxy alone and atop each other one.
+fn every_path(egresses: &[EgressInterface], profiles: &[ProxyProfile]) -> Vec<Route> {
+    let mut rungs = Vec::new();
+    for top in profiles {
+        rungs.push(Rung::Proxy { id: top.id });
+        for beneath in profiles.iter().filter(|beneath| beneath.id != top.id) {
+            rungs.push(Rung::Chain {
+                ids: vec![beneath.id, top.id],
+            });
+        }
+    }
+    egresses
+        .iter()
+        .map(|egress| route(egress.id, rungs.clone()))
+        .collect()
 }
 
 fn configure_with(
@@ -429,7 +448,7 @@ fn a_proxy_is_silent_while_its_egress_is_down() {
     hop.working();
     hop.failing(&ProxyFault::NoRouteVia { via: "eth3".into() });
     hop.failing(&ProxyFault::EgressUnusable {
-        detail: "no such device".into(),
+        cause: std::io::Error::other("no such device").into(),
     });
     assert_eq!(told(&mut events), vec![]);
 
@@ -781,4 +800,245 @@ fn a_chain_fails_now_when_any_of_its_hops_does() {
         health.hops_failing(3, &chain, interval),
         Some(ProxyFault::ConnectionClosed)
     );
+}
+
+fn no_handshake() -> ProxyFault {
+    ProxyFault::WireGuardNoHandshake {
+        seconds: 30,
+        public_key: "KEY".into(),
+    }
+}
+
+// A proxy is told while a hop's key goes unanswered and none works. A hop above one
+// that fails, or on an egress that is down, says nothing of its own proxy.
+#[tokio::test]
+async fn a_failing_proxy_is_told_with_whether_it_worked_until_then() {
+    let egresses = [interface(1), interface(2)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = no_handshake();
+    let worked = |id: u32| health.proxies_failing().get(&id).map(|proxy| proxy.worked);
+    let alone = health.watcher(1, &[], 4, 1);
+    let chained = health.watcher(1, &[5], 4, 1);
+    let carrier = health.watcher(1, &[], 5, 1);
+
+    alone.failing(&fault);
+    health.failing_told().notified().await;
+    assert_eq!(worked(4), Some(false));
+    alone.working();
+    assert_eq!(worked(4), None);
+    alone.failing(&fault);
+    assert_eq!(worked(4), Some(true));
+    // It works on another path, so its key is good.
+    chained.working();
+    assert_eq!(worked(4), None);
+
+    configure(&health, &egresses, &[wireguard(4, 2), wireguard(5, 1)]);
+    let chained = health.watcher(1, &[5], 4, 2);
+    carrier.failing(&fault);
+    chained.failing(&fault);
+    assert_eq!(worked(4), None);
+    assert_eq!(worked(5), Some(false));
+    health.egress(1, &down(LegDown::InterfaceDown));
+    assert!(health.proxies_failing().is_empty());
+}
+
+// A hop that says again that it fails wakes the follower no more, and is
+// told as the one failure it is; the reason a test reads stays fresh. Each
+// turn from working or unknown wakes it once.
+#[test]
+fn a_failure_said_again_wakes_nothing() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = no_handshake();
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let hop = health.watcher(1, &[], 4, 1);
+    assert!(!woken());
+
+    hop.failing(&fault);
+    assert!(woken());
+    let first = health.proxies_failing()[&4];
+    for _ in 0..50 {
+        // A hop built again for the same path is the same hop.
+        health.watcher(1, &[], 4, 1).failing(&fault);
+        assert!(!woken());
+    }
+    assert_eq!(health.proxies_failing()[&4], first);
+
+    hop.working();
+    assert!(!woken());
+    hop.failing(&fault);
+    hop.failing(&fault);
+    assert!(woken());
+    assert!(!woken());
+    assert!(health.proxies_failing()[&4].worked);
+
+    // An edit makes it unknown again.
+    configure(&health, &egresses, &[wireguard(4, 2), wireguard(5, 1)]);
+    health.watcher(1, &[], 4, 2).failing(&fault);
+    assert!(woken());
+}
+
+// A failing proxy hidden by the one beneath it, or by its egress, is told
+// when what hid it works again: its own next failure would wake nothing.
+#[test]
+fn a_failing_proxy_is_told_when_what_hid_it_works() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let fault = no_handshake();
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let carrier = health.watcher(1, &[], 5, 1);
+    carrier.failing(&fault);
+    health.watcher(1, &[5], 4, 1).failing(&fault);
+    assert!(woken());
+    assert!(!health.proxies_failing().contains_key(&4));
+    carrier.working();
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+
+    health.egress(1, &down(LegDown::InterfaceDown));
+    assert!(health.proxies_failing().is_empty());
+    assert!(!woken());
+    health.egress(1, &EgressHealth::Up);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+}
+
+// Only a key that goes unanswered is told. A hop that fails for another
+// cause is not, until it fails for that one: then once, and dated from when
+// it began to fail.
+#[test]
+fn only_a_key_that_goes_unanswered_is_told() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let hop = health.watcher(1, &[], 4, 1);
+    let silent = ProxyFault::WireGuardPeerSilent { seconds: 30 };
+    hop.working();
+    for fault in [
+        ProxyFault::NameNotResolved,
+        ProxyFault::ConnectionRefused,
+        ProxyFault::Beneath(Box::new(no_handshake())),
+    ] {
+        hop.failing(&fault);
+        assert!(!woken(), "{fault:?}");
+        assert!(health.proxies_failing().is_empty(), "{fault:?}");
+    }
+    for _ in 0..2 {
+        hop.failing(&silent);
+        assert!(woken());
+        for _ in 0..50 {
+            hop.failing(&silent);
+            hop.failing(&no_handshake());
+            assert!(!woken());
+        }
+        assert!(health.proxies_failing()[&4].worked);
+        hop.failing(&ProxyFault::NameNotResolved);
+        assert!(!woken());
+        assert!(health.proxies_failing().is_empty());
+    }
+
+    // What is beneath it, or its egress, working again shows nothing when
+    // its key is not what goes unanswered.
+    let carrier = health.watcher(1, &[], 5, 1);
+    carrier.failing(&ProxyFault::ConnectionRefused);
+    health
+        .watcher(1, &[5], 4, 1)
+        .failing(&ProxyFault::ConnectionRefused);
+    carrier.working();
+    assert!(!woken());
+    health.egress(1, &down(LegDown::InterfaceDown));
+    health.egress(1, &EgressHealth::Up);
+    assert!(!woken());
+}
+
+// A proxy that works on one path is hidden whatever its key does on another.
+// That path failing shows it, for whichever cause it fails.
+#[test]
+fn an_unanswered_key_is_told_when_the_path_that_worked_fails() {
+    let egresses = [interface(1)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let alone = health.watcher(1, &[], 4, 1);
+    let chained = health.watcher(1, &[5], 4, 1);
+    chained.working();
+    alone.failing(&no_handshake());
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+    chained.failing(&ProxyFault::NameNotResolved);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    chained.failing(&ProxyFault::NameNotResolved);
+    assert!(!woken());
+}
+
+// What worked on a path that cannot be dialled now says nothing of the key:
+// not on an egress that is down, and not above a hop that fails.
+#[test]
+fn a_path_that_cannot_be_dialled_hides_no_failing_proxy() {
+    let egresses = [interface(1), interface(2)];
+    let (health, _events) = configured(&egresses, &[wireguard(4, 1), wireguard(5, 1)]);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    health.watcher(1, &[], 4, 1).working();
+    health.watcher(2, &[], 4, 1).failing(&no_handshake());
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+    health.egress(1, &down(LegDown::InterfaceDown));
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    health.egress(1, &EgressHealth::Up);
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+
+    let carrier = health.watcher(1, &[], 5, 1);
+    health.watcher(1, &[5], 4, 1).working();
+    health.watcher(1, &[], 4, 1).failing(&no_handshake());
+    assert!(!woken());
+    carrier.failing(&ProxyFault::ConnectionRefused);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    carrier.working();
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+}
+
+// A route moved to another egress takes what its proxy said on the first
+// with it. A late word from a session still up there hides nothing.
+#[test]
+fn a_path_no_route_uses_hides_no_failing_proxy() {
+    let egresses = [interface(1), interface(2)];
+    let profiles = [wireguard(4, 1)];
+    let through = |egress| route(egress, vec![Rung::Proxy { id: 4 }]);
+    let routes = vec![through(1), through(2)];
+    let (health, _events, _) = clocked(&egresses, &profiles, &[], routes);
+    let told = health.failing_told();
+    let woken = || std::pin::pin!(told.notified()).as_mut().enable();
+    let left = health.watcher(1, &[], 4, 1);
+    left.working();
+    health.watcher(2, &[], 4, 1).failing(&no_handshake());
+    assert!(!woken());
+    assert!(health.proxies_failing().is_empty());
+
+    configure_with(&health, &egresses, &profiles, &[], vec![through(2)]);
+    assert!(woken());
+    assert!(health.proxies_failing().contains_key(&4));
+    left.working();
+    assert!(!woken());
+    assert!(health.proxies_failing().contains_key(&4));
+
+    // A route back through the first finds nothing said there before it
+    // left.
+    configure_with(&health, &egresses, &profiles, &[], vec![through(2)]);
+    configure_with(
+        &health,
+        &egresses,
+        &profiles,
+        &[],
+        vec![through(1), through(2)],
+    );
+    assert!(health.proxies_failing().contains_key(&4));
 }

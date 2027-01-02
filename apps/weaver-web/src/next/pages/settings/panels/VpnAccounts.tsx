@@ -24,12 +24,14 @@ import {
   VPN_SERVER_PAGE,
   accountConfigProblems,
   clearsWithCountry,
+  linkNeeds,
   pageRange,
   serverFilterInput,
   serverFlags,
   toggleServer,
   tunnelInputFromConfig,
   type VpnAccount,
+  type VpnVerificationOption,
   type VpnFlagFilter,
   type VpnPickerFilter,
   type VpnProvider,
@@ -37,6 +39,7 @@ import {
   type VpnSignInResult,
   type VpnTextFilter,
 } from "@/lib/vpn-accounts";
+import { refusalCodeOf } from "@/lib/refusal";
 import { parseWireguardConfig } from "@/lib/wireguard-config";
 import { testIds } from "@/next/testids";
 import { useNamedRefusal } from "../../../features/networking/refusal-names";
@@ -59,7 +62,11 @@ import { onTv } from "../../../components/tv-frame";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";
-import type { FieldSpec, SettingsBlock } from "../framework";
+import {
+  choiceControl,
+  type FieldSpec,
+  type SettingsBlock,
+} from "../framework";
 
 /** The settings block id of the Provider accounts section. */
 export const PROVIDER_ACCOUNTS_BLOCK = "providerAccounts";
@@ -207,7 +214,7 @@ export function useProviderAccountsBlock({
               >
                 {t("next.vpn.refresh")}
               </SecondaryButton>
-              {provider?.signIn === "EMAIL_PASSWORD" ? (
+              {linkNeeds(provider).signIn ? (
                 <SecondaryButton
                   icon="lock"
                   onClick={() => setLinking(account)}
@@ -263,7 +270,7 @@ export function useProviderAccountsBlock({
             >
               {t("next.vpn.refresh")}
             </SecondaryButton>
-            {provider?.signIn === "EMAIL_PASSWORD" ? (
+            {linkNeeds(provider).signIn ? (
               <SecondaryButton
                 icon="lock"
                 className="h-7 px-2"
@@ -329,8 +336,9 @@ export function useProviderAccountsBlock({
 
 /**
  * Link an account, or sign a linked one in again. A provider with no sign-in
- * takes its configuration alone; one with a sign-in also takes an email and
- * password, then a two-factor code or a verification when it asks for one.
+ * takes its configuration alone; one with a sign-in also takes an email or a
+ * username and a password, then a two-factor code or a verification when it
+ * asks for one. One whose servers are given their keys takes no configuration.
  * What is typed to sign in is sent once and kept nowhere.
  */
 export function LinkAccountDialog({
@@ -353,15 +361,15 @@ export function LinkAccountDialog({
   );
   const [label, setLabel] = useState("");
   const [config, setConfig] = useState("");
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [totpAsked, setTotpAsked] = useState(false);
   const [verification, setVerification] = useState<{
     url: string;
     token: string;
-    kind: string;
-    methods: string[];
+    method: string;
+    options: VpnVerificationOption[];
   } | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -382,10 +390,13 @@ export function LinkAccountDialog({
   };
 
   const provider = providers.find((entry) => entry.id === providerId);
-  const signsIn = provider?.signIn === "EMAIL_PASSWORD";
+  const needs = linkNeeds(provider);
+  const signsIn = needs.signIn !== null;
+  const byUsername = needs.signIn === "username";
+  const configures = account === null && needs.configuration;
   const parsed = config.trim() ? parseWireguardConfig(config) : null;
   const configProblems =
-    account !== null || !config.trim()
+    !configures || !config.trim()
       ? []
       : config.length > CONFIG_MAX
         ? [t("next.proxies.configTooLarge")]
@@ -417,8 +428,8 @@ export function LinkAccountDialog({
     setVerification({
       url: result.verificationUrl ?? "",
       token: result.verificationToken ?? "",
-      kind: result.verificationMethods[0] ?? "",
-      methods: result.verificationMethods,
+      method: result.verificationOptions[0]?.method ?? "",
+      options: result.verificationOptions,
     });
     setError(t("next.vpn.verificationNeeded"));
   };
@@ -428,21 +439,27 @@ export function LinkAccountDialog({
       setError(t("next.vpn.providerRequired"));
       return;
     }
-    if (account === null && (!parsed || configProblems.length > 0)) {
+    if (configures && (!parsed || configProblems.length > 0)) {
       setError(configProblems[0] ?? t("next.vpn.configRequired"));
       return;
     }
-    if (signsIn && (!email.trim() || !password)) {
-      setError(t("next.vpn.credentialsRequired"));
+    if (signsIn && (!username.trim() || !password)) {
+      setError(
+        t(
+          byUsername
+            ? "next.security.credentialsRequired"
+            : "next.vpn.credentialsRequired",
+        ),
+      );
       return;
     }
     const signIn = signsIn
       ? {
-          email: email.trim(),
+          username: username.trim(),
           password,
           totp: totp.trim() || null,
           verificationToken: verification?.token || null,
-          verificationKind: verification ? verification.kind || null : null,
+          verificationKind: verification?.method || null,
         }
       : null;
     setBusy(true);
@@ -453,14 +470,21 @@ export function LinkAccountDialog({
             input: {
               provider: provider.id,
               label: label.trim() || null,
-              tunnel: tunnelInputFromConfig(parsed!),
+              tunnel: configures ? tunnelInputFromConfig(parsed!) : null,
               signIn,
             },
           })
         : await signInAgain({ accountId: account.id, signIn });
     setBusy(false);
     if (result.error) {
-      setError(await namedRefusal(result.error));
+      // The refusal's own sentence names an email.
+      const refusedUsername =
+        byUsername && refusalCodeOf(result.error) === "VPN_SIGN_IN_REFUSED";
+      setError(
+        refusedUsername
+          ? t("next.login.invalid")
+          : await namedRefusal(result.error),
+      );
       return;
     }
     const answer: VpnSignInResult | undefined =
@@ -482,12 +506,12 @@ export function LinkAccountDialog({
       ? {
           id: "vpnProvider",
           label: t("next.vpn.provider"),
-          control: {
+          control: choiceControl({
             kind: "select",
             value: providerId,
             options: [
               ...(providerId === ""
-                ? [{ value: "", label: t("next.vpn.chooseProvider") }]
+                ? [{ value: "" as const, label: t("next.vpn.chooseProvider") }]
                 : []),
               ...providers.map((entry) => ({
                 value: entry.id,
@@ -495,12 +519,12 @@ export function LinkAccountDialog({
               })),
             ],
             onChange: (next) => {
-              setProviderId(next as VpnProvider["id"]);
+              setProviderId(next);
               setTotpAsked(false);
               setVerification(null);
               setError(null);
             },
-          },
+          }),
         }
       : {
           id: "vpnAccount",
@@ -520,6 +544,10 @@ export function LinkAccountDialog({
               onChange: setLabel,
             },
           },
+        ]
+      : []),
+    ...(configures
+      ? [
           {
             id: "vpnConfig",
             label: t("next.vpn.config"),
@@ -577,13 +605,13 @@ export function LinkAccountDialog({
     ? [
         {
           id: "vpnEmail",
-          label: t("next.vpn.email"),
+          label: t(byUsername ? "next.proxies.username" : "next.vpn.email"),
           control: {
             kind: "text",
             mono: false,
             secret: true,
-            value: email,
-            onChange: setEmail,
+            value: username,
+            onChange: setUsername,
           },
         },
         {
@@ -652,14 +680,14 @@ export function LinkAccountDialog({
                 label: t("next.vpn.verificationKind"),
                 control: {
                   kind: "select" as const,
-                  value: verification.kind,
-                  options: verification.methods.map((method) => ({
+                  value: verification.method,
+                  options: verification.options.map(({ method }) => ({
                     value: method,
                     label: method,
                   })),
                   onChange: (next: string) =>
                     setVerification((current) =>
-                      current ? { ...current, kind: next } : current,
+                      current ? { ...current, method: next } : current,
                     ),
                 },
               },

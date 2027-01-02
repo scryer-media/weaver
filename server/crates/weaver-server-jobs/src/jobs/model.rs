@@ -243,6 +243,44 @@ impl<T> FieldUpdate<T> {
 // The metadata key a job's priority is kept under.
 pub const PRIORITY_ATTRIBUTE_KEY: &str = "priority";
 
+// A job's place among the others: the one set of levels its metadata holds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum JobPriority {
+    Low,
+    Normal,
+    High,
+}
+
+impl JobPriority {
+    pub const ALL: [Self; 3] = [Self::High, Self::Normal, Self::Low];
+
+    // The word a job's priority attribute holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::High => "HIGH",
+            Self::Normal => "NORMAL",
+            Self::Low => "LOW",
+        }
+    }
+
+    // The level a word names, in any case.
+    pub fn parse(word: &str) -> Option<Self> {
+        let word = word.trim();
+        Self::ALL
+            .into_iter()
+            .find(|level| word.eq_ignore_ascii_case(level.as_str()))
+    }
+
+    // A job with no level, or a word that names none, is a normal one.
+    pub fn of_metadata(metadata: &[(String, String)]) -> Self {
+        metadata
+            .iter()
+            .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
+            .and_then(|(_, word)| Self::parse(word))
+            .unwrap_or(Self::Normal)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct JobUpdate {
     pub category: FieldUpdate<String>,

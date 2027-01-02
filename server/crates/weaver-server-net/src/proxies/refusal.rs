@@ -130,17 +130,26 @@ pub enum NetworkRefusal {
     BuiltInRouterUnconfirmed,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
-    ProxyTunnel(String),
+    ProxyTunnel(super::leg_down::Held<weaver_tunnel::TunnelError>),
     ProxyKindImmutable,
     ProxyKindLockedByPool,
     ProxyLimitReached,
     ProxyRevisionChanged,
     ProxyGone,
     ProxyNotFound,
+    // What still uses a proxy whose delete was refused: every pool it is a
+    // member of, and every route that names it.
     ProxyInPool {
-        pool: u32,
+        pools: Vec<u32>,
+        routes: Vec<Consumer>,
     },
-    ProxyInUse(Consumer),
+    ProxyInUse {
+        routes: Vec<Consumer>,
+    },
+    // Taking a deleted proxy out would leave these routes with none.
+    ProxyLastOnRoute {
+        routes: Vec<Consumer>,
+    },
     // The feed cannot go while this webhook is sent on its route.
     FeedRouteInUse {
         webhook: String,
@@ -407,7 +416,8 @@ impl NetworkRefusal {
             Self::ProxyRevisionChanged => NetworkRefusalCode::ProxyRevisionChanged,
             Self::ProxyGone | Self::ProxyNotFound => NetworkRefusalCode::ProxyNotFound,
             Self::ProxyInPool { .. } => NetworkRefusalCode::ProxyInPool,
-            Self::ProxyInUse(_) => NetworkRefusalCode::ProxyInUse,
+            Self::ProxyInUse { .. } => NetworkRefusalCode::ProxyInUse,
+            Self::ProxyLastOnRoute { .. } => NetworkRefusalCode::ProxyLastOnRoute,
             Self::FeedRouteInUse { .. } => NetworkRefusalCode::FeedRouteInUse,
             Self::ProxyHostKeyNotSsh => NetworkRefusalCode::ProxyHostKeyNotSsh,
 
@@ -474,16 +484,13 @@ impl NetworkRefusal {
                 server,
                 name,
                 reason,
-            } => {
-                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
-            }
+            } => reason.params(*server, name),
             Self::TestPathCount { limit } => weaver_json::json!({ "limit": limit }),
             Self::ProxyAddressCount => weaver_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
             Self::ProxyDnsServerCount => weaver_json::json!({ "limit": super::MAX_DNS_SERVERS }),
             Self::EgressInUse(holder)
             | Self::PoolInUse(holder)
             | Self::PoolInUseEmpty(holder)
-            | Self::ProxyInUse(holder)
             | Self::RouteI2pTorrentOnly(holder) => weaver_json::json!({ "consumer": holder.key() }),
             Self::FeedRouteInUse { webhook } => weaver_json::json!({ "webhook": webhook }),
             Self::ProxyI2pQuantityRange => weaver_json::json!({
@@ -498,7 +505,17 @@ impl NetworkRefusal {
                 "min": super::I2pTunnels::VARIANCE.start(),
                 "max": super::I2pTunnels::VARIANCE.end(),
             }),
-            Self::ProxyInPool { pool } => weaver_json::json!({ "poolId": pool }),
+            // `poolId` and `consumer` name the first of each, as before a
+            // refusal named them all.
+            Self::ProxyInPool { pools, routes } => weaver_json::json!({
+                "poolId": pools.first(),
+                "pools": pools,
+                "routes": keys(routes),
+            }),
+            Self::ProxyInUse { routes } => weaver_json::json!({
+                "consumer": routes.first().map(|route| route.key()),
+                "routes": keys(routes),
+            }),
             Self::DnsListInUse { profiles } => weaver_json::json!({ "profiles": profiles }),
             Self::ProxyDnsUrlSecretUnknown { name: Some(name) }
             | Self::ProxyDnsUrlSecretInvalid { name } => weaver_json::json!({ "name": name }),
@@ -511,16 +528,113 @@ impl NetworkRefusal {
                     super::DnsProfileKind::ProxyName => "PROXY_NAME",
                 },
             }),
-            Self::DnsProfileNeedsProxy { routes } | Self::DnsProfileNeedsWireGuard { routes } => {
-                weaver_json::json!({
-                    "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
-                })
+            Self::DnsProfileNeedsProxy { routes }
+            | Self::DnsProfileNeedsWireGuard { routes }
+            | Self::ProxyLastOnRoute { routes } => {
+                weaver_json::json!({ "routes": keys(routes) })
             }
             Self::DnsProfileNeedsTunnelDns { proxies, routes } => weaver_json::json!({
                 "proxies": proxies,
-                "routes": routes.iter().map(|route| route.key()).collect::<Vec<_>>(),
+                "routes": keys(routes),
             }),
-            _ => return weaver_json::Map::new(),
+            Self::EgressNameLength
+            | Self::EgressSystemImmutable
+            | Self::EgressSystemBindingReserved
+            | Self::EgressInterfaceNameInvalid
+            | Self::EgressInterfaceNameRequired
+            | Self::EgressInterfaceBindingUnsupported
+            | Self::EgressSourceAddressRequired
+            | Self::EgressSourceAddressInvalid
+            | Self::EgressSourceAddressNotUnicast
+            | Self::EgressSpeedLimitTooLarge
+            | Self::EgressQuota(_)
+            | Self::BandwidthLimitTooLarge
+            | Self::BandwidthSplitRange
+            | Self::EgressGone
+            | Self::EgressNotFound
+            | Self::EgressSystemUndeletable
+            | Self::PoolNameLength
+            | Self::PoolMemberCount
+            | Self::PoolProxyRepeated
+            | Self::PoolProxyMissing
+            | Self::PoolMemberKindMismatch
+            | Self::PoolGone
+            | Self::PoolEditRepeatsProxy
+            | Self::RouteLegCount
+            | Self::RouteLegWeightRange
+            | Self::RouteLegWeightSum
+            | Self::RouteLadderRungCount
+            | Self::RouteChainLength
+            | Self::RouteDirectPathFalse
+            | Self::RouteAndRoutingBoth
+            | Self::RouteEgressMissing
+            | Self::RouteEgressDisabled
+            | Self::RoutePoolMissing
+            | Self::RoutePoolEmpty
+            | Self::RouteProxyMissing
+            | Self::RoutingProxyMissing
+            | Self::RouteProxyRepeated
+            | Self::RoutingProxyRepeated
+            | Self::RoutingProxyCount
+            | Self::RouteChainTransport
+            | Self::RouteI2pLastHop
+            | Self::RouteI2pNotMixed
+            | Self::RouteHasAdvancedLegs
+            | Self::RouteConsumerGone
+            | Self::TorrentRouteExit(_)
+            | Self::ProxyNameLength
+            | Self::ProxyEndpointInvalid
+            | Self::ProxyTimeoutRange
+            | Self::ProxyDnsServerInvalid
+            | Self::ProxyDnsServersRequired
+            | Self::ProxyDnsTlsNameInvalid
+            | Self::ProxyDnsUrlInvalid
+            | Self::ProxyDnsUrlHostname
+            | Self::ProxyDnsUrlSecretMisplaced
+            | Self::ProxyDnsPlainAfterEncrypted
+            | Self::ProxyDnsServerDuplicate
+            | Self::ProxyCredentialTooLarge
+            | Self::ProxySshUsernameRequired
+            | Self::ProxySshKeyRequired
+            | Self::ProxySshPasswordUnsupported
+            | Self::ProxySocks5PasswordNeedsUsername
+            | Self::ProxySocks5CredentialLength
+            | Self::ProxyHttpUsernameColon
+            | Self::ProxyHttp3PasswordNeedsUsername
+            | Self::ProxyI2pCredentialUnsupported
+            | Self::ProxyI2pBuiltinUnavailable
+            | Self::BuiltInRouterPathConflict
+            | Self::BuiltInRouterUnconfirmed
+            | Self::ProxyTunnel(_)
+            | Self::ProxyKindImmutable
+            | Self::ProxyKindLockedByPool
+            | Self::ProxyLimitReached
+            | Self::ProxyRevisionChanged
+            | Self::ProxyGone
+            | Self::ProxyNotFound
+            | Self::ProxyHostKeyNotSsh
+            | Self::DnsListNameLength
+            | Self::DnsListNotFound
+            | Self::DnsListLimitReached
+            | Self::DnsProfileNameLength
+            | Self::DnsProfileNotFound
+            | Self::DnsProfileLimitReached
+            | Self::DnsProfileBuiltIn
+            | Self::DnsProfileProxyNameInvalid
+            | Self::DnsProfileKindImmutable
+            | Self::DnsProfileKindRequired
+            | Self::DnsProfileListRequired
+            | Self::DnsProfileTrustInvalid
+            | Self::SpeedTestQueueBusy
+            | Self::SpeedTestUsenetNeedsServer
+            | Self::SpeedTestTorrentNeedsTorrentRoute
+            | Self::SpeedTestTorrentsOff
+            | Self::SpeedTestOverI2p
+            | Self::SpeedTestLegDownAll
+            | Self::TestNeedsRoute
+            | Self::TestTargetRequired
+            | Self::TestSubjectInRoute
+            | Self::ProxyDnsUrlSecretUnknown { name: None } => return weaver_json::Map::new(),
         };
         match value {
             weaver_json::Value::Object(params) => params,
@@ -704,7 +818,7 @@ impl std::fmt::Display for NetworkRefusal {
             Self::BuiltInRouterUnconfirmed => {
                 "choose a route and a DNS profile to enable the built-in I2P router for the first time"
             }
-            Self::ProxyTunnel(detail) => detail,
+            Self::ProxyTunnel(detail) => return detail.fmt(f),
             Self::ProxyKindImmutable => "create a new profile to change proxy type",
             Self::ProxyKindLockedByPool => {
                 "proxy kind cannot change while the proxy belongs to a pool"
@@ -713,14 +827,31 @@ impl std::fmt::Display for NetworkRefusal {
             Self::ProxyRevisionChanged => "proxy revision changed",
             Self::ProxyGone => "proxy no longer exists",
             Self::ProxyNotFound => "proxy not found",
-            Self::ProxyInPool { pool } => {
+            Self::ProxyInPool { pools, routes } => {
+                let mut users: Vec<String> =
+                    pools.iter().map(|pool| format!("pool {pool}")).collect();
+                if !routes.is_empty() {
+                    users.push(RouteHolders(routes).to_string());
+                }
                 return write!(
                     f,
-                    "proxy belongs to pool {pool}; remove it from the pool first"
+                    "proxy is used by {}; replace it there or take it out first",
+                    users.join(", ")
                 );
             }
-            Self::ProxyInUse(holder) => {
-                return write!(f, "proxy is used by {}", RouteHolder(*holder));
+            Self::ProxyInUse { routes } => {
+                return write!(
+                    f,
+                    "proxy is used by {}; replace it there or take it out first",
+                    RouteHolders(routes)
+                );
+            }
+            Self::ProxyLastOnRoute { routes } => {
+                return write!(
+                    f,
+                    "taking the proxy out would leave no proxy for {}; choose one to replace it",
+                    RouteHolders(routes)
+                );
             }
             Self::FeedRouteInUse { webhook } => {
                 return write!(f, "the feed's route is used by webhook {webhook}");
@@ -870,6 +1001,10 @@ impl std::fmt::Display for NetworkRefusal {
 
 impl std::error::Error for NetworkRefusal {}
 
+fn keys(routes: &[Consumer]) -> Vec<String> {
+    routes.iter().map(|route| route.key()).collect()
+}
+
 // The owner of a route, as a refusal names it.
 struct RouteHolder(Consumer);
 
@@ -967,7 +1102,7 @@ impl From<NetworkRefusal> for weaver_server_db::persistence::StateError {
 // A profile the tunnel engine cannot use is refused in the engine's words.
 impl From<weaver_tunnel::TunnelError> for NetworkRefusal {
     fn from(error: weaver_tunnel::TunnelError) -> Self {
-        Self::ProxyTunnel(error.to_string())
+        Self::ProxyTunnel(super::leg_down::Held::new(error))
     }
 }
 

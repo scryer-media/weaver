@@ -42,9 +42,9 @@ use weaver_model::files::sanitize_path_component;
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_cross_seed::matcher::Pair;
 use weaver_server_db::persistence::StateError;
-use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
+use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError, Holding};
 use weaver_server_disk::runtime::fs::{Linked, clone_exclusive, hard_link_exclusive};
-use weaver_server_disk::store::{Cause, Disk, DiskError, DiskFile, Location, OpenMode};
+use weaver_server_disk::store::{Cause, Disk, DiskError, DiskFile, Location};
 use weaver_server_jobs::jobs::working_dir::{
     OUTPUT_DIR_MARKER, OutputDirOwner, UNFINISHED_DIR_MARK, finish_output_dir,
     is_unfinished_output_dir, make_under_shared_dirs, mark_unfinished_output_dir, output_dir_owner,
@@ -444,21 +444,22 @@ impl Entries {
     // Takes each away again; whether none stays.
     fn undo(&self) -> bool {
         let mut all = true;
-        let disk = Disk::local();
-        let mut stays = |path: &Location, error: DiskError| {
+        let mut stays = |path: &Location, error: BeneathError| {
+            let error = DiskError::from(error);
             // Its folder went with its torrent.
             if error.cause() != Cause::NotFound {
                 all = false;
                 tracing::warn!(path = %path, %error, "part of a cross-seed that was not added stays");
             }
         };
+        let mut holding = Holding::default();
         for file in &self.files {
-            if let Err(error) = disk.remove_file_blocking(file) {
+            if let Err(error) = holding.remove_file(&self.dir, file) {
                 stays(file, error);
             }
         }
         for folder in self.folders.iter().rev() {
-            if let Err(error) = disk.remove_dir_blocking(folder) {
+            if let Err(error) = holding.remove_dir(&self.dir, folder) {
                 stays(folder, error);
             }
         }
@@ -468,7 +469,7 @@ impl Entries {
     // `file`, made empty at `to`, where nothing is.
     fn empty_file(&mut self, file: u32, to: Location) -> Result<(), Refusal> {
         self.folders_of(&to)
-            .and_then(|()| Ok(Disk::local().open_blocking(&to, OpenMode::CreateNew)?))
+            .and_then(|()| Ok(beneath::create_new(&self.dir, &to)?))
             .map_err(|error| not_made(file, &error))?;
         self.empty.push(to.clone());
         self.files.push(to);
@@ -478,7 +479,10 @@ impl Entries {
     // The same in the source's folder, at the source's own path of the file.
     fn empty_in_source(&mut self, file: u32, place: Place) -> Result<(), Refusal> {
         let Place { path, within } = place;
-        let inside = beneath::resolves_inside(&within, &path)
+        within
+            .check()
+            .map_err(|changed| source_failed(file, &changed.into()))?;
+        let inside = beneath::resolves_inside(within.dir(), &path)
             .map_err(|error| source_failed(file, &error))?;
         if !inside {
             return Err(Refusal::SourceOutside { file });
@@ -509,7 +513,7 @@ impl Entries {
             }
         }
         for folder in missing.into_iter().rev() {
-            disk.create_dir_blocking(&folder)?;
+            beneath::create_dir(&self.dir, &folder)?;
             self.folders.push(folder);
         }
         Ok(())
@@ -679,14 +683,16 @@ impl ToPlace {
                 return Err(Refusal::OwnerUnread);
             }
         }
-        let disk = Disk::local();
+        let refused_under = |error: BeneathError| refused(error.into());
+        let mut holding = Holding::default();
         for file in &files {
-            disk.remove_file_blocking(file).map_err(refused)?;
+            holding.remove_file(dir, file).map_err(refused_under)?;
         }
         // Each is found after the one it is in.
         for folder in folders.iter().rev() {
-            disk.remove_dir_blocking(folder).map_err(refused)?;
+            holding.remove_dir(dir, folder).map_err(refused_under)?;
         }
+        holding.let_go();
         if !remove_emptied_output_dir(dir, owner).map_err(failed)? {
             return Err(Refusal::DestinationExists);
         }
@@ -944,13 +950,15 @@ pub fn there(layout: &PieceLayout, pairs: &[Pair], source: &Files) -> Result<(),
 fn source_file(source: &Place, file: u32, length: u64) -> Result<DiskFile, Refusal> {
     let Place { path, within } = source;
     let name = path
-        .strip_prefix(within)
+        .strip_prefix(within.dir())
         .ok_or(Refusal::SourceOutside { file })?;
-    let opened = beneath::open_file(within, &name, Access::Read).map_err(|error| match error {
-        BeneathError::Outside { .. } => Refusal::SourceOutside { file },
-        BeneathError::Io(error) => source_failed(file, &error),
-        error @ BeneathError::NotUnder { .. } => source_failed(file, &error.into()),
-    })?;
+    let opened = within
+        .open_file(&name, Access::Read)
+        .map_err(|error| match error {
+            BeneathError::Outside { .. } => Refusal::SourceOutside { file },
+            BeneathError::Io(error) => source_failed(file, &error),
+            error @ BeneathError::NotUnder { .. } => source_failed(file, &error.into()),
+        })?;
     let found = opened
         .stat()
         .map_err(|error| source_failed(file, error.io()))?;
@@ -988,7 +996,9 @@ fn source_linked(
             // symbolic link, not of the file it leads to.
             let disk = Disk::local();
             let real = disk.canonicalize_blocking(path).map_err(source_failed)?;
-            let within = disk.canonicalize_blocking(within).map_err(source_failed)?;
+            let within = disk
+                .canonicalize_blocking(within.dir())
+                .map_err(source_failed)?;
             if !real.lies_in(&within) {
                 return Err(Refusal::SourceOutside { file });
             }
@@ -1008,6 +1018,7 @@ mod tests {
 
     use super::super::layout::PieceFile;
     use super::*;
+    use weaver_server_disk::store::OpenMode;
 
     // Mounts as a test has them: which links there are, and the file whose
     // link fails.

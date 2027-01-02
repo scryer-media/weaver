@@ -11,6 +11,7 @@ use http::HeaderMap;
 use http::uri::Authority;
 use ipnet::IpNet;
 use url::Url;
+use weaver_model::UrlScheme;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CallerScope {
@@ -270,25 +271,25 @@ pub fn parse_ip_or_cidr(value: &str) -> Option<IpNet> {
 // All-or-nothing — one bad entry rejects the list, because trust is the one
 // place a partial parse must not quietly admit less (or more) than intended.
 pub fn parse_trusted_networks_json(json: &str) -> Result<Vec<IpNet>, SecurityConfigError> {
-    let entries: Vec<String> = weaver_json::from_str(json).map_err(|error| {
-        SecurityConfigError::new(format!(
-            "{SETTING_TRUSTED_NETWORKS} must be a JSON array of CIDR strings: {error}"
-        ))
-    })?;
+    let entries: Vec<String> =
+        weaver_json::from_str(json).map_err(|error| SecurityConfigError::NetworksNotAList {
+            said: error.to_string(),
+        })?;
     entries
         .iter()
         .map(|entry| {
             let trimmed = entry.trim();
             if trimmed.is_empty() {
-                return Err(SecurityConfigError::new(format!(
-                    "{SETTING_TRUSTED_NETWORKS} must not contain empty entries"
-                )));
+                return Err(SecurityConfigError::EmptyEntry {
+                    list: SecurityList::StoredNetworks,
+                });
             }
-            trimmed.parse::<IpNet>().map_err(|_| {
-                SecurityConfigError::new(format!(
-                    "{SETTING_TRUSTED_NETWORKS} contains invalid CIDR {trimmed:?}"
-                ))
-            })
+            trimmed
+                .parse::<IpNet>()
+                .map_err(|_| SecurityConfigError::InvalidEntry {
+                    list: SecurityList::StoredNetworks,
+                    entry: trimmed.to_string(),
+                })
         })
         .collect()
 }
@@ -329,11 +330,9 @@ pub fn resolve_bind_address(
     setting_value: Option<&str>,
 ) -> Result<(IpAddr, BindAddressSource), SecurityConfigError> {
     if let Some(value) = env_value.map(str::trim).filter(|value| !value.is_empty()) {
-        let address = value.parse::<IpAddr>().map_err(|_| {
-            SecurityConfigError::new(format!(
-                "{ENV_HTTP_BIND_ADDRESS} must be an IPv4 or IPv6 address"
-            ))
-        })?;
+        let address = value
+            .parse::<IpAddr>()
+            .map_err(|_| SecurityConfigError::BindAddress)?;
         return Ok((address, BindAddressSource::Environment));
     }
 
@@ -341,11 +340,12 @@ pub fn resolve_bind_address(
         .map(str::trim)
         .filter(|value| !value.is_empty())
     {
-        let address = value.parse::<IpAddr>().map_err(|_| {
-            SecurityConfigError::new(format!(
-                "stored {SETTING_HTTP_BIND_ADDRESS} setting {value:?} is not an IPv4 or IPv6 address"
-            ))
-        })?;
+        let address =
+            value
+                .parse::<IpAddr>()
+                .map_err(|_| SecurityConfigError::StoredBindAddress {
+                    value: value.to_string(),
+                })?;
         return Ok((address, BindAddressSource::Setting));
     }
 
@@ -534,7 +534,7 @@ pub struct RuntimeSecurityConfig {
     // Set when the process could not honor the configured bind address and
     // fell back to loopback instead of refusing to start. Shown as a banner
     // so the deviation is impossible to miss from the UI that still works.
-    pub bind_fallback: Option<String>,
+    pub bind_fallback: Option<BindFallback>,
     // The value `WEAVER_MCP_ENABLED` forces, which wins over the stored
     // switch; `None` while the variable is unset.
     pub mcp_enabled_env: Option<bool>,
@@ -651,10 +651,7 @@ impl RuntimeSecurityConfig {
             Err(error) => {
                 self.http_bind_address = DEFAULT_HTTP_BIND_ADDRESS;
                 self.bind_address_source = BindAddressSource::Default;
-                self.bind_fallback = Some(format!(
-                    "{error}; listening on {DEFAULT_HTTP_BIND_ADDRESS} instead — \
-                     fix or clear the address in Settings → Security"
-                ));
+                self.bind_fallback = Some(BindFallback::Stored { fault: error });
             }
         }
     }
@@ -927,9 +924,9 @@ impl RuntimeSecurityConfig {
 
     // Record that the configured address could not be bound and the process
     // is serving on loopback instead.
-    pub fn note_bind_fallback(&mut self, reason: String) {
+    pub fn note_bind_fallback(&mut self, why: BindFallback) {
         self.http_bind_address = self.fallback_bind_address();
-        self.bind_fallback = Some(reason);
+        self.bind_fallback = Some(why);
     }
 
     // Where to listen when the configured address cannot be bound: loopback,
@@ -1034,30 +1031,19 @@ impl RuntimeSecurityConfig {
         })
     }
 
-    pub fn strict_security_violation(&self, login_enabled: bool) -> Option<String> {
+    pub fn strict_security_violation(&self, login_enabled: bool) -> Option<StrictViolation> {
         if self.strict_security && self.has_trusted_cidrs() && !self.authenticated_access_mode() {
-            // Names the layer the trust actually came from, so the operator
-            // debugs the thing they touched rather than a variable they never
-            // set.
-            let origin = if self.trust_env_pinned {
-                format!("non-empty {ENV_TRUSTED_CIDRS}")
+            return Some(if self.trust_env_pinned {
+                StrictViolation::TrustedCidrs
             } else {
-                format!("a trusting stored {SETTING_ACCESS_MODE} setting")
-            };
-            return Some(format!("{ENV_STRICT_SECURITY}=1 refuses {origin}"));
+                StrictViolation::StoredTrust
+            });
         }
         if self.strict_security && self.exposes_admin_without_login(login_enabled) {
-            let origin = match self.bind_address_source {
-                BindAddressSource::Environment => format!("{ENV_HTTP_BIND_ADDRESS}="),
-                BindAddressSource::Setting => {
-                    format!("the stored {SETTING_HTTP_BIND_ADDRESS} setting ")
-                }
-                BindAddressSource::Default => String::new(),
-            };
-            return Some(format!(
-                "{ENV_STRICT_SECURITY}=1 refuses binding {origin}{} without login auth enabled",
-                self.http_bind_address
-            ));
+            return Some(StrictViolation::ExposedAdmin {
+                from: self.bind_address_source,
+                address: self.http_bind_address,
+            });
         }
         None
     }
@@ -1319,10 +1305,16 @@ struct PageOrigin {
 impl PageOrigin {
     fn parse(origin: &str) -> Option<Self> {
         let url = Url::parse(origin).ok()?;
-        let default_port = match url.scheme() {
-            "http" => 80,
-            "https" => 443,
-            _ => return None,
+        let default_port = match UrlScheme::of(url.scheme()) {
+            UrlScheme::Http => 80,
+            UrlScheme::Https => 443,
+            UrlScheme::Ftp
+            | UrlScheme::File
+            | UrlScheme::Magnet
+            | UrlScheme::Udp
+            | UrlScheme::Ws
+            | UrlScheme::Wss
+            | UrlScheme::Other => return None,
         };
         if url.path() != "/" || url.query().is_some() || url.fragment().is_some() {
             return None;
@@ -1422,28 +1414,130 @@ impl Default for RuntimeSecurityConfig {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct SecurityConfigError {
-    message: String,
+// Why a security setting could not be used.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SecurityConfigError {
+    #[error("{SETTING_TRUSTED_NETWORKS} must be a JSON array of CIDR strings: {said}")]
+    NetworksNotAList { said: String },
+    #[error("{ENV_HTTP_BIND_ADDRESS} must be an IPv4 or IPv6 address")]
+    BindAddress,
+    #[error("stored {SETTING_HTTP_BIND_ADDRESS} setting {value:?} is not an IPv4 or IPv6 address")]
+    StoredBindAddress { value: String },
+    #[error("{name} must be a boolean value (true/false, 1/0, yes/no, on/off)")]
+    NotBoolean { name: &'static str },
+    #[error("{name} must be an unsigned integer")]
+    NotUnsigned { name: &'static str },
+    #[error("{ENV_ACCESS_MODE} must be exactly authenticated")]
+    AccessMode,
+    #[error("{list} must not contain empty entries")]
+    EmptyEntry { list: SecurityList },
+    #[error("{list} contains invalid {} {entry:?}{}", .list.holds(), .list.advice())]
+    InvalidEntry { list: SecurityList, entry: String },
+    #[error(
+        "{ENV_CORS_ALLOWED_ORIGINS} entries must be exact http(s) origins like http://localhost:5173"
+    )]
+    OriginNotExact,
 }
 
-impl SecurityConfigError {
-    fn new(message: impl Into<String>) -> Self {
-        Self {
-            message: message.into(),
+// A setting that holds a list, shown by its name.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecurityList {
+    StoredNetworks,
+    AllowedHosts,
+    TrustedCidrs,
+    TrustedProxies,
+    CorsOrigins,
+}
+
+impl SecurityList {
+    // What one entry of it is.
+    const fn holds(self) -> &'static str {
+        match self {
+            Self::StoredNetworks | Self::TrustedCidrs => "CIDR",
+            Self::AllowedHosts => "authority",
+            Self::TrustedProxies => "address or CIDR",
+            Self::CorsOrigins => "origin",
+        }
+    }
+
+    const fn advice(self) -> &'static str {
+        match self {
+            Self::AllowedHosts => "; use exact hostnames or host:port entries",
+            Self::StoredNetworks
+            | Self::TrustedCidrs
+            | Self::TrustedProxies
+            | Self::CorsOrigins => "",
         }
     }
 }
 
-impl fmt::Display for SecurityConfigError {
+impl fmt::Display for SecurityList {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str(&self.message)
+        f.write_str(match self {
+            Self::StoredNetworks => SETTING_TRUSTED_NETWORKS,
+            Self::AllowedHosts => ENV_HTTP_ALLOWED_HOSTS,
+            Self::TrustedCidrs => ENV_TRUSTED_CIDRS,
+            Self::TrustedProxies => ENV_TRUSTED_PROXIES,
+            Self::CorsOrigins => ENV_CORS_ALLOWED_ORIGINS,
+        })
     }
 }
 
-impl std::error::Error for SecurityConfigError {}
+// Why the process listens somewhere other than the address it was given.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum BindFallback {
+    #[error(
+        "{fault}; listening on {DEFAULT_HTTP_BIND_ADDRESS} instead — \
+         fix or clear the address in Settings → Security"
+    )]
+    Stored { fault: SecurityConfigError },
+    #[error(
+        "could not bind {desired}: {error}; listening on {fallback} instead — \
+         fix or clear the address in Settings → Security"
+    )]
+    Unusable {
+        desired: SocketAddr,
+        #[source]
+        error: Arc<std::io::Error>,
+        fallback: SocketAddr,
+    },
+}
 
-pub fn parse_bool_env(name: &str, default: bool) -> Result<bool, SecurityConfigError> {
+// What `WEAVER_STRICT_SECURITY` refuses to start with. Names the layer the
+// setting came from, so the operator looks at what they touched rather than
+// at a variable they never set.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum StrictViolation {
+    #[error("{ENV_STRICT_SECURITY}=1 refuses non-empty {ENV_TRUSTED_CIDRS}")]
+    TrustedCidrs,
+    #[error("{ENV_STRICT_SECURITY}=1 refuses a trusting stored {SETTING_ACCESS_MODE} setting")]
+    StoredTrust,
+    #[error(
+        "{ENV_STRICT_SECURITY}=1 refuses binding {}{address} without login auth enabled",
+        BoundBy(*.from)
+    )]
+    ExposedAdmin {
+        from: BindAddressSource,
+        address: IpAddr,
+    },
+}
+
+// The words before an address that name where it was set.
+struct BoundBy(BindAddressSource);
+
+impl fmt::Display for BoundBy {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            BindAddressSource::Environment => write!(f, "{ENV_HTTP_BIND_ADDRESS}="),
+            BindAddressSource::Setting => {
+                write!(f, "the stored {SETTING_HTTP_BIND_ADDRESS} setting ")
+            }
+            BindAddressSource::Default => Ok(()),
+        }
+    }
+}
+
+pub fn parse_bool_env(name: &'static str, default: bool) -> Result<bool, SecurityConfigError> {
     let Ok(value) = env::var(name) else {
         return Ok(default);
     };
@@ -1451,9 +1545,7 @@ pub fn parse_bool_env(name: &str, default: bool) -> Result<bool, SecurityConfigE
         "" => Ok(default),
         "1" | "true" | "yes" | "on" => Ok(true),
         "0" | "false" | "no" | "off" => Ok(false),
-        _ => Err(SecurityConfigError::new(format!(
-            "{name} must be a boolean value (true/false, 1/0, yes/no, on/off)"
-        ))),
+        _ => Err(SecurityConfigError::NotBoolean { name }),
     }
 }
 
@@ -1462,7 +1554,7 @@ pub fn parse_bool_env(name: &str, default: bool) -> Result<bool, SecurityConfigE
 // `parse_bool_env` refuses it. Takes the raw value so tests never touch the
 // process environment.
 pub fn parse_optional_bool(
-    name: &str,
+    name: &'static str,
     raw: Option<&str>,
 ) -> Result<Option<bool>, SecurityConfigError> {
     let Some(value) = raw.map(str::trim).filter(|value| !value.is_empty()) else {
@@ -1471,9 +1563,7 @@ pub fn parse_optional_bool(
     match value.to_ascii_lowercase().as_str() {
         "1" | "true" | "yes" | "on" => Ok(Some(true)),
         "0" | "false" | "no" | "off" => Ok(Some(false)),
-        _ => Err(SecurityConfigError::new(format!(
-            "{name} must be a boolean value (true/false, 1/0, yes/no, on/off)"
-        ))),
+        _ => Err(SecurityConfigError::NotBoolean { name }),
     }
 }
 
@@ -1490,14 +1580,13 @@ fn parse_http_allowed_hosts_env() -> Result<Vec<HttpAuthority>, SecurityConfigEr
         .map(|entry| {
             let entry = entry.trim();
             if entry.is_empty() {
-                return Err(SecurityConfigError::new(format!(
-                    "{ENV_HTTP_ALLOWED_HOSTS} must not contain empty entries"
-                )));
+                return Err(SecurityConfigError::EmptyEntry {
+                    list: SecurityList::AllowedHosts,
+                });
             }
-            HttpAuthority::parse(entry).map_err(|_| {
-                SecurityConfigError::new(format!(
-                    "{ENV_HTTP_ALLOWED_HOSTS} contains invalid authority {entry:?}; use exact hostnames or host:port entries"
-                ))
+            HttpAuthority::parse(entry).map_err(|_| SecurityConfigError::InvalidEntry {
+                list: SecurityList::AllowedHosts,
+                entry: entry.to_string(),
             })
         })
         .collect()
@@ -1513,9 +1602,7 @@ fn parse_authenticated_access_mode_env() -> Result<bool, SecurityConfigError> {
     if value == "authenticated" {
         Ok(true)
     } else {
-        Err(SecurityConfigError::new(format!(
-            "{ENV_ACCESS_MODE} must be exactly authenticated"
-        )))
+        Err(SecurityConfigError::AccessMode)
     }
 }
 
@@ -1532,15 +1619,16 @@ fn parse_trusted_cidrs_env() -> Result<Vec<IpNet>, SecurityConfigError> {
         .map(|entry| {
             let entry = entry.trim();
             if entry.is_empty() {
-                return Err(SecurityConfigError::new(format!(
-                    "{ENV_TRUSTED_CIDRS} must not contain empty entries"
-                )));
+                return Err(SecurityConfigError::EmptyEntry {
+                    list: SecurityList::TrustedCidrs,
+                });
             }
-            entry.parse::<IpNet>().map_err(|_| {
-                SecurityConfigError::new(format!(
-                    "{ENV_TRUSTED_CIDRS} contains invalid CIDR {entry:?}"
-                ))
-            })
+            entry
+                .parse::<IpNet>()
+                .map_err(|_| SecurityConfigError::InvalidEntry {
+                    list: SecurityList::TrustedCidrs,
+                    entry: entry.to_string(),
+                })
         })
         .collect()
 }
@@ -1565,20 +1653,19 @@ fn parse_trusted_proxies_env() -> Result<Vec<IpNet>, SecurityConfigError> {
         .map(|entry| {
             let entry = entry.trim();
             if entry.is_empty() {
-                return Err(SecurityConfigError::new(format!(
-                    "{ENV_TRUSTED_PROXIES} must not contain empty entries"
-                )));
+                return Err(SecurityConfigError::EmptyEntry {
+                    list: SecurityList::TrustedProxies,
+                });
             }
-            parse_ip_or_cidr(entry).ok_or_else(|| {
-                SecurityConfigError::new(format!(
-                    "{ENV_TRUSTED_PROXIES} contains invalid address or CIDR {entry:?}"
-                ))
+            parse_ip_or_cidr(entry).ok_or_else(|| SecurityConfigError::InvalidEntry {
+                list: SecurityList::TrustedProxies,
+                entry: entry.to_string(),
             })
         })
         .collect()
 }
 
-fn parse_u64_env(name: &str, default: u64) -> Result<u64, SecurityConfigError> {
+fn parse_u64_env(name: &'static str, default: u64) -> Result<u64, SecurityConfigError> {
     let Ok(value) = env::var(name) else {
         return Ok(default);
     };
@@ -1588,7 +1675,7 @@ fn parse_u64_env(name: &str, default: u64) -> Result<u64, SecurityConfigError> {
     }
     trimmed
         .parse::<u64>()
-        .map_err(|_| SecurityConfigError::new(format!("{name} must be an unsigned integer")))
+        .map_err(|_| SecurityConfigError::NotUnsigned { name })
 }
 
 fn parse_origin_list_env(name: &str) -> Result<Vec<String>, SecurityConfigError> {
@@ -1605,21 +1692,18 @@ fn parse_origin_list_env(name: &str) -> Result<Vec<String>, SecurityConfigError>
 }
 
 fn validate_exact_origin(origin: &str) -> Result<String, SecurityConfigError> {
-    let url = Url::parse(origin).map_err(|_| {
-        SecurityConfigError::new(format!(
-            "{ENV_CORS_ALLOWED_ORIGINS} contains invalid origin {origin:?}"
-        ))
+    let url = Url::parse(origin).map_err(|_| SecurityConfigError::InvalidEntry {
+        list: SecurityList::CorsOrigins,
+        entry: origin.to_string(),
     })?;
-    if !matches!(url.scheme(), "http" | "https")
+    if !UrlScheme::of(url.scheme()).is_http()
         || url.host_str().is_none()
         || url.path() != "/"
         || url.query().is_some()
         || url.fragment().is_some()
         || origin.ends_with('/')
     {
-        return Err(SecurityConfigError::new(format!(
-            "{ENV_CORS_ALLOWED_ORIGINS} entries must be exact http(s) origins like http://localhost:5173"
-        )));
+        return Err(SecurityConfigError::OriginNotExact);
     }
     Ok(origin.to_string())
 }
@@ -1740,7 +1824,11 @@ mod tests {
             let bound = bound.parse().unwrap();
             assert_eq!(security.app_address(bound).to_string(), app);
         }
-        security.note_bind_fallback("in use".to_owned());
+        security.note_bind_fallback(BindFallback::Unusable {
+            desired: "0.0.0.0:9090".parse().unwrap(),
+            error: Arc::new(std::io::ErrorKind::AddrInUse.into()),
+            fallback: "127.87.86.1:9090".parse().unwrap(),
+        });
         assert_eq!(security.http_bind_address.to_string(), "127.87.86.1");
     }
 
@@ -2056,7 +2144,11 @@ mod tests {
 
         assert_eq!(config.http_bind_address, DEFAULT_HTTP_BIND_ADDRESS);
         assert_eq!(config.bind_address_source, BindAddressSource::Default);
-        let reason = config.bind_fallback.as_deref().expect("fallback recorded");
+        let reason = config
+            .bind_fallback
+            .as_ref()
+            .expect("fallback recorded")
+            .to_string();
         assert!(reason.contains(SETTING_HTTP_BIND_ADDRESS));
     }
 
@@ -2070,14 +2162,20 @@ mod tests {
             bind_address_source: BindAddressSource::Setting,
             ..RuntimeSecurityConfig::default()
         };
-        let message = config.strict_security_violation(false).expect("violation");
+        let message = config
+            .strict_security_violation(false)
+            .expect("violation")
+            .to_string();
         assert!(
             message.contains(SETTING_HTTP_BIND_ADDRESS) && !message.contains("WEAVER_HTTP_BIND"),
             "stored-setting violation must name the setting: {message}"
         );
 
         config.bind_address_source = BindAddressSource::Environment;
-        let message = config.strict_security_violation(false).expect("violation");
+        let message = config
+            .strict_security_violation(false)
+            .expect("violation")
+            .to_string();
         assert!(
             message.contains(ENV_HTTP_BIND_ADDRESS),
             "environment violation must name the variable: {message}"
@@ -2087,7 +2185,10 @@ mod tests {
         config.bind_address_source = BindAddressSource::Default;
         config.http_bind_address = DEFAULT_HTTP_BIND_ADDRESS;
         config.set_trusted_cidrs(vec!["127.0.0.0/8".parse().unwrap()]);
-        let message = config.strict_security_violation(true).expect("violation");
+        let message = config
+            .strict_security_violation(true)
+            .expect("violation")
+            .to_string();
         assert!(
             message.contains(SETTING_ACCESS_MODE),
             "stored-trust violation must name the access-mode setting: {message}"

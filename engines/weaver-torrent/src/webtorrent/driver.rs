@@ -605,7 +605,7 @@ impl Accept for Endpoint {
             .await
             .recv()
             .await
-            .ok_or_else(|| anyhow::anyhow!("WebRTC route closed"))
+            .ok_or_else(|| RouteClosed.into())
     }
 }
 impl RtcEndpoint for Endpoint {
@@ -978,6 +978,11 @@ impl Run {
         Some(extra)
     }
 }
+
+/// The WebRTC route ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("WebRTC route closed")]
+struct RouteClosed;
 
 #[cfg(test)]
 mod tests {

@@ -234,7 +234,7 @@ pub fn read_stored_files(
     let missing = || {
         ingest::PersistedNzbError::Io(std::io::Error::new(
             std::io::ErrorKind::NotFound,
-            format!("persisted NZB missing from database for job {}", job_id.0),
+            NzbMissing(job_id),
         ))
     };
     let read = db
@@ -782,6 +782,11 @@ fn archive_unfinished_terminal_job(
         );
     }
 }
+
+// A job the store holds no NZB for.
+#[derive(Debug, thiserror::Error)]
+#[error("persisted NZB missing from database for job {}", .0.0)]
+struct NzbMissing(crate::jobs::ids::JobId);
 
 // The failure a job's status shows, when it shows one.
 fn failure_of(status: &JobStatus) -> Option<&JobFailure> {

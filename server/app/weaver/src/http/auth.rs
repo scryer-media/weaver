@@ -12,7 +12,7 @@ use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_core::auth::repository::AuthRepositoryQueries;
 use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueries;
@@ -22,12 +22,12 @@ use weaver_server_core::auth::{self as jwt, JWT_TTL_SECS};
 use weaver_server_core::auth::{
     ApiKeyAuthRow, ApiKeyCache, BrowserSession, CallerScope, CodeCheck, LAST_SEEN_INTERVAL_SECS,
     LoginAuthCache, OidcProviderQueries, OidcSignInPage, OneTimeCodeRefusal, OneTimeCodes,
-    PairedDevice, PairedDeviceQueries, Passkeys, SignInMethod, derive_browser_csrf_token,
+    PairedDevice, PairedDeviceQueries, Passkeys, SignInProof, derive_browser_csrf_token,
     generate_browser_session_secret, hash_api_key, verify_password,
 };
 use weaver_server_core::persistence::ApiKeyStoreFault;
 use weaver_server_core::security::{DeviceSession, RuntimeSecurityConfig};
-use weaver_server_core::{Database, StateError};
+use weaver_server_core::{Database, StateError, UrlScheme};
 
 use crate::http::json_response::JsonResponse;
 use weaver_server_api::refusal_code::RefusalCode;
@@ -230,7 +230,7 @@ pub(super) fn canonical_browser_origin(headers: &HeaderMap) -> Result<String, St
         return Err(StatusCode::FORBIDDEN);
     }
     let url = reqwest::Url::parse(value).map_err(|_| StatusCode::FORBIDDEN)?;
-    if !matches!(url.scheme(), "http" | "https")
+    if !UrlScheme::of(url.scheme()).is_http()
         || url.host_str().is_none()
         || !url.username().is_empty()
         || url.password().is_some()
@@ -285,7 +285,7 @@ fn browser_origin_matches(headers: &HeaderMap, matches: impl Fn(&str) -> bool) -
     else {
         return false;
     };
-    matches!(url.scheme(), "http" | "https")
+    UrlScheme::of(url.scheme()).is_http()
         && url.host_str().is_some()
         && url.username().is_empty()
         && url.password().is_none()
@@ -853,7 +853,7 @@ pub(super) struct NewSession {
     pub(super) client_ip: Option<std::net::IpAddr>,
     pub(super) secure: bool,
     pub(super) remembered: bool,
-    pub(super) sign_in: SignInMethod,
+    pub(super) proof: SignInProof,
 }
 
 pub(super) struct OpenedSession {
@@ -863,14 +863,22 @@ pub(super) struct OpenedSession {
     pub(super) csrf: String,
 }
 
-// Stores a new browser session. `None` when it could not be stored, or when
-// the provider that signed the person in was removed or turned off meanwhile.
+// Why a person who was let in has no session.
+pub(super) enum NotOpened {
+    // The password or the provider they signed in with changed meanwhile.
+    Changed,
+    // It could not be stored.
+    Failed,
+}
+
+// Stores a new browser session, if what the person signed in with still
+// stands.
 pub(super) async fn open_browser_session(
     db: &Database,
     signing_secret: &[u8; 32],
     base_url: &str,
     new: NewSession,
-) -> Option<OpenedSession> {
+) -> Result<OpenedSession, NotOpened> {
     let token = generate_browser_session_secret();
     let csrf = derive_browser_csrf_token(&token, signing_secret);
     let cookie = browser_session_cookie(&token, base_url, new.secure, new.remembered);
@@ -884,41 +892,22 @@ pub(super) async fn open_browser_session(
         created_at: now,
         expires_at: now + JWT_TTL_SECS as i64,
         revoked_at: None,
-        sign_in: new.sign_in,
+        sign_in: new.proof.method(),
     };
     let db = db.clone();
-    let stored = tokio::task::spawn_blocking(move || {
-        db.create_browser_session(&session)?;
-        match session.sign_in {
-            SignInMethod::Password | SignInMethod::Passkey => Ok(true),
-            // Read after the session is stored: removing the provider either
-            // ends this session itself, or is seen here.
-            SignInMethod::Oidc { .. } => {
-                let kept = db.oidc_sign_in_page()?.provider.is_some();
-                if !kept {
-                    db.revoke_browser_session(&session.token_hash, now)?;
-                }
-                Ok::<_, weaver_server_core::StateError>(kept)
-            }
-            // The app's session is the token it holds, and a paired device's
-            // its own row: neither is a stored session.
-            SignInMethod::Device | SignInMethod::Paired => {
-                db.revoke_browser_session(&session.token_hash, now)?;
-                Ok(false)
-            }
-        }
-    })
-    .await;
+    let stored =
+        tokio::task::spawn_blocking(move || db.create_proven_browser_session(&session, &new.proof))
+            .await;
     match stored {
-        Ok(Ok(true)) => Some(OpenedSession { cookie, csrf }),
-        Ok(Ok(false)) => None,
+        Ok(Ok(true)) => Ok(OpenedSession { cookie, csrf }),
+        Ok(Ok(false)) => Err(NotOpened::Changed),
         Ok(Err(error)) => {
             tracing::error!(%error, "browser session could not be stored");
-            None
+            Err(NotOpened::Failed)
         }
         Err(error) => {
             tracing::error!(%error, "browser session task failed");
-            None
+            Err(NotOpened::Failed)
         }
     }
 }
@@ -1152,7 +1141,7 @@ pub(super) async fn login_handler(
     if let Some((origin, secure)) = browser_binding {
         let remembered =
             body.remember && security.remembered_client_allowed(Some(peer_addr), &headers);
-        let Some(opened) = open_browser_session(
+        let opened = open_browser_session(
             &db,
             &creds.jwt_secret,
             &base_url.0,
@@ -1161,17 +1150,23 @@ pub(super) async fn login_handler(
                 client_ip: security.resolve_client_ip(Some(peer_addr), &headers),
                 secure,
                 remembered,
-                sign_in: SignInMethod::Password,
+                proof: SignInProof::Password {
+                    password_hash: creds.password_hash.clone(),
+                },
             },
         )
-        .await
-        else {
-            return super::status_error_response(
+        .await;
+        return match opened {
+            Ok(opened) => signed_in_answer(opened, remembered),
+            // The password that was typed is no longer the password.
+            Err(NotOpened::Changed) => {
+                LoginRefusal::InvalidPassword.answer(StatusCode::UNAUTHORIZED)
+            }
+            Err(NotOpened::Failed) => super::status_error_response(
                 StatusCode::INTERNAL_SERVER_ERROR,
                 "could not create browser session",
-            );
+            ),
         };
-        return signed_in_answer(opened, remembered);
     }
     let effective_auth = creds.clone();
 
@@ -1471,7 +1466,7 @@ pub(super) async fn setup_handler(
                     "Setup is no longer available. Sign in.",
                 );
             }
-            _ => {
+            Ok(Err(_)) | Err(_) => {
                 return failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     RefusalCode::SetupSaveFailed,
@@ -1503,6 +1498,8 @@ pub(super) async fn setup_handler(
                 "bindIgnoredBecauseEnvPinned": bind_pinned && body.bind_address.is_some(),
                 "accessPolicyIgnoredBecauseEnvPinned": security.trust_env_pinned,
                 "restartSupported": capability.supported,
+                "restartRefusal": capability.refused.map(|refused| refused.as_str()),
+                // Kept for a caller that reads the sentence.
                 "restartUnsupportedReason": capability.refused.map(|refused| refused.to_string()),
             })),
         )
@@ -1854,6 +1851,8 @@ pub(super) async fn setup_handler(
                 && body.bind_address.as_deref().is_some_and(|v| !v.trim().is_empty()),
             "accessPolicyIgnoredBecauseEnvPinned": trust_pinned_by_env,
             "restartSupported": restart_capability.supported,
+            "restartRefusal": restart_capability.refused.map(|refused| refused.as_str()),
+            // Kept for a caller that reads the sentence.
             "restartUnsupportedReason": restart_capability.refused.map(|refused| refused.to_string()),
         })),
     )

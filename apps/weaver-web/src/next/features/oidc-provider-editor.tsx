@@ -10,7 +10,12 @@ import {
 } from "@/graphql/queries";
 import { copyText } from "@/lib/clipboard";
 import { useTranslate } from "@/lib/context/translate-context";
-import { oidcAddresses, oidcReasonText, oidcRefusalText } from "@/lib/oidc";
+import {
+  oidcAddresses,
+  oidcReasonText,
+  oidcRefusalText,
+  type OidcReason,
+} from "@/lib/oidc";
 import {
   oidcInputOf,
   type OidcProvider,
@@ -48,7 +53,7 @@ export function useOidcProviderEditor(initial?: {
     SAVE_OIDC_PROVIDER_MUTATION,
   );
   const [, testProvider] = useMutation<{
-    testOidcProvider: { ok: boolean; code: string | null };
+    testOidcProvider: { ok: boolean; reason: OidcReason | null };
   }>(TEST_OIDC_PROVIDER_MUTATION);
   const [, startLink] = useMutation<{ startOidcSubjectLink: string }>(
     START_OIDC_SUBJECT_LINK_MUTATION,
@@ -115,7 +120,7 @@ export function useOidcProviderEditor(initial?: {
     } else if (answer?.ok) {
       setTested(true);
     } else {
-      setError(oidcReasonText(t, answer?.code ?? ""));
+      setError(oidcReasonText(t, answer?.reason ?? ""));
     }
   };
 

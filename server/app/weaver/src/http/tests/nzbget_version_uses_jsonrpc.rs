@@ -3788,8 +3788,6 @@ async fn nzbget_editqueue_move_commands_reorder_queue() {
 
 #[tokio::test]
 async fn nzbget_servervolumes_report_quota_window_usage() {
-    use chrono::TimeZone as _;
-
     let db = Database::open_in_memory().unwrap();
     db.insert_server(&weaver_server_core::servers::ServerConfig {
         id: 1,
@@ -3816,9 +3814,9 @@ async fn nzbget_servervolumes_report_quota_window_usage() {
         server_id: 1,
         lifetime_bytes: 5 * 1024 * 1024,
         quota_baseline_bytes: 2 * 1024 * 1024,
-        window_start: Some(chrono::Utc.timestamp_opt(1_700_000_000, 0).unwrap()),
+        window_start: Some(jiff::Timestamp::from_second(1_700_000_000).unwrap()),
         window_end: None,
-        updated_at: chrono::Utc.timestamp_opt(1_700_000_500, 0).unwrap(),
+        updated_at: jiff::Timestamp::from_second(1_700_000_500).unwrap(),
     })
     .unwrap();
     let app = nzbget_test_router(
@@ -4990,6 +4988,46 @@ async fn job_output_file_download_handler_streams_history_file() {
     assert_eq!(body, Bytes::from_static(b"video-bytes"));
 }
 
+// A finished job's folder replaced by a link to another folder gives out
+// nothing of that folder, by a name in it or by its whole path.
+#[cfg(unix)]
+#[tokio::test]
+async fn a_job_folder_replaced_by_a_link_gives_out_nothing() {
+    let dir = tempfile::tempdir().unwrap();
+    let job = dir.path().join("complete/Job");
+    let private = dir.path().join("config");
+    std::fs::create_dir_all(&job).unwrap();
+    std::fs::create_dir_all(&private).unwrap();
+    std::fs::write(private.join("encryption.key"), b"private").unwrap();
+    let db = Database::open_in_memory().unwrap();
+    db.insert_job_history(&weaver_server_core::JobHistoryRow {
+        output_dir: Some(job.display().to_string()),
+        ..nzbget_history_row(10_003, HistoryStatus::Complete, 1_700_000_100, None)
+    })
+    .unwrap();
+    std::fs::remove_dir(&job).unwrap();
+    std::os::unix::fs::symlink(&private, &job).unwrap();
+    let handle = test_scheduler_handle();
+    let app = job_nzb_test_router(db, handle.handle.clone());
+    for path in [
+        "encryption.key".to_owned(),
+        job.join("encryption.key").display().to_string(),
+    ] {
+        let response = app
+            .clone()
+            .oneshot(
+                Request::post("/api/jobs/10003/output-file")
+                    .header(header::CONTENT_TYPE, "application/x-www-form-urlencoded")
+                    .header(header::AUTHORIZATION, "Bearer session-token")
+                    .body(Body::from(format!("path={path}")))
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
 // A finished job's file is asked for by name or by the path a listing gave,
 // and nothing outside the job's folder is given.
 async fn a_job_file_downloads(root: Location) {
@@ -5504,7 +5542,7 @@ async fn archive_server_with(spawn_history_delete_worker: bool) -> ArchiveServer
                     guessed: false,
                 },
                 disk: sp::DiskProfile {
-                    storage_class: sp::StorageClass::Unknown,
+                    storage_class: sp::StorageKind::Unknown,
                     filesystem: sp::FilesystemType::Unknown(String::new()),
                     sequential_write_mbps: 0.0,
                     random_read_iops: 0.0,

@@ -44,7 +44,7 @@ mod sys {
             }
             Ok(Self {
                 ptr: NonNull::new(ptr.cast())
-                    .ok_or_else(|| io::Error::other("mmap returned null"))?,
+                    .ok_or_else(|| io::Error::other(super::super::error::StoreFault::MappedNull))?,
                 len,
             })
         }

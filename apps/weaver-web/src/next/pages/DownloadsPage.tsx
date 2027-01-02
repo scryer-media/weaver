@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { picked as onPicked } from "../data/named";
 import { useShortPhone } from "@/lib/android-layout";
 import {
   memo,
@@ -15,6 +16,7 @@ import {
 } from "react";
 import {
   androidOpenPending,
+  androidOpenRefused,
   subscribeAndroidOpen,
   takeAndroidOpen,
 } from "@/lib/android-bridge";
@@ -48,6 +50,7 @@ import {
 import {
   formatJobReleaseName,
   type JobData,
+  type JobPriority,
   type JobProtocol,
 } from "@/lib/job-types";
 import { copyText } from "@/lib/clipboard";
@@ -60,7 +63,8 @@ import {
 } from "@/lib/hooks/use-stable-queue-eta";
 import { useTranslate } from "@/lib/context/translate-context";
 import { oidcReasonText } from "@/lib/oidc";
-import { statusToken } from "@/lib/status-tokens";
+import { refusalCode } from "@/lib/refusal";
+import { statusToken, type JobStatus } from "@/lib/status-tokens";
 import {
   crossSeedSearchNowKey,
   type CrossSeedSearchNow,
@@ -548,6 +552,18 @@ export function DownloadsPage() {
   const [report, setReport, reportId] = useReport(
     signInReason === null ? null : oidcReasonText(t, signInReason),
   );
+  // What was handed over past what may wait for the Add dialog is refused.
+  const handOversRefused = useSyncExternalStore(
+    subscribeAndroidOpen,
+    androidOpenRefused,
+    () => 0,
+  );
+  const refusalsReported = useRef(handOversRefused);
+  useEffect(() => {
+    if (refusalsReported.current === handOversRefused) return;
+    refusalsReported.current = handOversRefused;
+    setReport(t("next.addNzb.tooManyWaiting"));
+  }, [handOversRefused, setReport, t]);
 
   const client = useClient();
 
@@ -645,7 +661,7 @@ export function DownloadsPage() {
         ? [
             {
               id: 0,
-              status: "DOWNLOADING",
+              status: "DOWNLOADING" as const,
               totalBytes: page.etaTotalBytes,
               downloadedBytes: page.etaDownloadedBytes,
               remainingBytes: page.etaTotalBytes - page.etaDownloadedBytes,
@@ -875,7 +891,7 @@ export function DownloadsPage() {
     }
     const refused = new Set(
       answer.refused
-        .filter((entry) => entry.code !== "NOT_FOUND")
+        .filter((entry) => refusalCode(entry.code) !== "NOT_FOUND")
         .map((entry) => entry.id),
     );
     if ("ids" in target) {
@@ -895,7 +911,7 @@ export function DownloadsPage() {
     runBatch("paused", PAUSE_QUEUE_ITEMS_MUTATION, "pauseQueueItems");
   const resumePicked = () =>
     runBatch("resumed", RESUME_QUEUE_ITEMS_MUTATION, "resumeQueueItems");
-  const setPickedPriority = (priority: string) =>
+  const setPickedPriority = (priority: JobPriority) =>
     runBatch(
       "priority",
       SET_QUEUE_ITEMS_PRIORITY_MUTATION,
@@ -954,7 +970,7 @@ export function DownloadsPage() {
     closeConfirmCancel();
   };
 
-  const priorityOptions = [
+  const priorityOptions: { value: JobPriority; label: string }[] = [
     { value: "HIGH", label: t("upload.priorityHigh") },
     { value: "NORMAL", label: t("upload.priorityNormal") },
     { value: "LOW", label: t("upload.priorityLow") },
@@ -995,7 +1011,10 @@ export function DownloadsPage() {
         label={t("next.downloads.setPriority")}
         disabled={bulkBusy}
         options={priorityOptions}
-        onSelect={(value) => void setPickedPriority(value)}
+        onSelect={onPicked(
+          priorityOptions,
+          (value) => void setPickedPriority(value),
+        )}
       >
         {t("table.priority")}
       </BulkMenu>
@@ -2267,7 +2286,7 @@ interface QueueGroupProps {
   /** Open a job's own screen, the one the inspector's detail link goes to. */
   onOpen: (id: number) => void;
   onPick: (id: number) => void;
-  statusLabel: (status: string) => string;
+  statusLabel: (status: JobStatus) => string;
   onPause: (id: number, paused: boolean) => void;
   onCancel: (id: number) => void;
   /** Open the menu of a row, or of the selection it is in, at a point. */

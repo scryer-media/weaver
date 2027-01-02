@@ -31,6 +31,7 @@ use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::operations::disk::VolumeBuffers;
 use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
 use weaver_server_disk::operations::disk::reader::VolumeReads;
+use weaver_server_disk::operations::disk::save_folder::{FolderChanged, SaveFolder};
 use weaver_server_disk::operations::disk::volume::{Reservation, Volume};
 use weaver_server_disk::operations::disk::writer::{
     Barrier, Create, DiskOwner, Failure, OpenSteps, Opened, Owner, Submitter, VolumeWriters,
@@ -344,6 +345,9 @@ struct Gone(Arc<io::Error>);
 
 impl Gone {
     fn error(&self) -> anyhow::Error {
+        if FolderChanged::is_io(&self.0) {
+            return io::Error::from(FolderChanged).into();
+        }
         let error = match self.0.raw_os_error() {
             Some(code) => io::Error::from_raw_os_error(code),
             None => io::Error::new(self.0.kind(), Arc::clone(&self.0)),
@@ -721,8 +725,8 @@ impl Writes {
         // Asked while no other copy is made: `forget` waits for the one that
         // is, and none begins after it.
         go_on()?;
-        let name = beneath_name(&place.path, &place.within)?;
-        let opened = match beneath::open_file(&place.within, &name, Access::Read) {
+        let name = beneath_name(&place.path, place.within.dir())?;
+        let opened = match place.within.open_file(&name, Access::Read) {
             Ok(opened) => opened,
             Err(BeneathError::Io(error)) if error.kind() == io::ErrorKind::NotFound => {
                 return Ok(Names::NotThere);
@@ -744,8 +748,10 @@ impl Writes {
         // What was queued for it before is written first, and its writer
         // opens it anew after.
         self.close(file);
-        let real = beneath::real_path(&place.within, &name)?;
-        copies.copy_over(&real, &real, go_on, let_go)?;
+        let (root, real) = beneath::real_path(place.within.dir(), &name)?;
+        let copied = copies.copy_over((&root, &real), (&root, &real), go_on, let_go);
+        copies.let_go();
+        copied?;
         booked.landed();
         Ok(Names::Copied)
     }
@@ -829,7 +835,7 @@ pub enum Names {
 // inside, through any link on the way.
 pub struct Place {
     pub path: Location,
-    pub within: Location,
+    pub within: Arc<SaveFolder>,
 }
 
 impl Batch<'_> {
@@ -863,7 +869,7 @@ impl Batch<'_> {
                     path,
                     length: None,
                     open: open_piece_file,
-                    within: Some(Arc::new(within)),
+                    within: Some(within),
                 })
             }
         };
@@ -930,11 +936,12 @@ impl<L: FnOnce(Done)> Drop for Landing<L> {
 // it is not there, as the torrent's files have always been made. A name the
 // system will not take fails the torrent: it is no refusal of one file. One
 // that leads outside its save folder through a link is refused, and fails
-// the torrent with why.
+// the torrent with why. One whose save folder leads elsewhere by now is
+// neither opened nor made.
 fn open_piece_file(
     at: &Location,
     _length: Option<u64>,
-    within: Option<&Location>,
+    within: Option<&SaveFolder>,
 ) -> io::Result<Opened> {
     let file = open_for_write(at, within).map_err(|error| {
         if error.kind() == io::ErrorKind::InvalidFilename {
@@ -952,9 +959,9 @@ fn open_piece_file(
 
 // Opened inside `within`, when given, through the canonical owner of opens
 // beneath a folder; by path when not, for files no torrent names.
-fn open_for_write(at: &Location, within: Option<&Location>) -> io::Result<DiskFile> {
+fn open_for_write(at: &Location, within: Option<&SaveFolder>) -> io::Result<DiskFile> {
     if let Some(within) = within {
-        return beneath::open_path(within, at, Access::Write).map_err(Into::into);
+        return within.open_path(at, Access::Write).map_err(Into::into);
     }
     let disk = Disk::local();
     match disk.open_blocking(at, OpenMode::ReadWrite) {

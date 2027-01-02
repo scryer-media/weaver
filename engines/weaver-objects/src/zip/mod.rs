@@ -32,31 +32,75 @@ mod walk;
 #[cfg(test)]
 mod tests;
 
-// How many entries the passes over local headers and over keys looked at
-// on this thread, for a test to measure.
+// What the object looked at on this thread, for a test to measure.
 #[cfg(test)]
 pub(super) mod looked {
     use std::cell::Cell;
 
-    thread_local! {
-        static LOCALS: Cell<u64> = const { Cell::new(0) };
-        static OPENED: Cell<u64> = const { Cell::new(0) };
+    #[derive(Clone, Copy, Debug)]
+    pub(super) struct Counts {
+        // Entries the pass over local headers looked at.
+        pub(super) locals: u64,
+        // Entries the pass over keys looked at.
+        pub(super) opened: u64,
+        // Ranges under the map checksummed again.
+        pub(super) rechecked: u64,
+        // Times the tail was looked through for the end record of a
+        // directory to read.
+        pub(super) searched: u64,
+        // Bytes of deliveries held against what is kept, each round's part
+        // counted whole.
+        pub(super) spanned: u64,
     }
 
-    fn add(cell: &'static std::thread::LocalKey<Cell<u64>>, now: usize) {
-        cell.with(|count| count.set(count.get() + now as u64));
+    impl Counts {
+        pub(super) fn since(self, before: Self) -> Self {
+            Self {
+                locals: self.locals - before.locals,
+                opened: self.opened - before.opened,
+                rechecked: self.rechecked - before.rechecked,
+                searched: self.searched - before.searched,
+                spanned: self.spanned - before.spanned,
+            }
+        }
+    }
+
+    thread_local! {
+        static COUNTS: Cell<Counts> = const {
+            Cell::new(Counts { locals: 0, opened: 0, rechecked: 0, searched: 0, spanned: 0 })
+        };
+    }
+
+    fn add(change: impl FnOnce(&mut Counts)) {
+        COUNTS.with(|cell| {
+            let mut counts = cell.get();
+            change(&mut counts);
+            cell.set(counts);
+        });
     }
 
     pub(super) fn locals(now: usize) {
-        add(&LOCALS, now);
+        add(|counts| counts.locals += now as u64);
     }
 
     pub(super) fn opened(now: usize) {
-        add(&OPENED, now);
+        add(|counts| counts.opened += now as u64);
     }
 
-    pub(super) fn counts() -> (u64, u64) {
-        (LOCALS.with(Cell::get), OPENED.with(Cell::get))
+    pub(super) fn rechecked(now: usize) {
+        add(|counts| counts.rechecked += now as u64);
+    }
+
+    pub(super) fn searched() {
+        add(|counts| counts.searched += 1);
+    }
+
+    pub(super) fn spanned(now: u64) {
+        add(|counts| counts.spanned += now);
+    }
+
+    pub(super) fn counts() -> Counts {
+        COUNTS.with(Cell::get)
     }
 }
 
@@ -127,8 +171,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId,
-    Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
+    Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Impossible, Kind,
+    Located, MemberId, Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take,
+    VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
 
@@ -178,6 +223,11 @@ pub struct Zip {
     // Container ranges the directory read needs: the tail, the zip64
     // records, the directory itself.
     directory: Vec<ByteRange>,
+    // A walk short of the directory found where it is and bid for it, from
+    // bytes that stand as they did: nothing more is read of it until the
+    // walk is there. Said and forgotten within one delivery.
+    #[serde(skip)]
+    located: bool,
     // The bytes the map was built on, by range and checksum; none once any
     // of them changed under a map held against its directory, until the
     // directory is read again.
@@ -209,6 +259,9 @@ pub struct Zip {
     // asked every time.
     #[serde(skip)]
     placed: Placed,
+    // What its entries may number.
+    #[serde(skip)]
+    budget: Budget,
 }
 
 impl Durable for Zip {
@@ -229,7 +282,7 @@ impl Durable for Zip {
 
     // A member said is an entry of the map, and every entry's member is one,
     // as is every member something is held for.
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         let sound = |map: &Map| {
             map.members.iter().all(|entry| *entry < map.entries.len())
                 && map
@@ -254,13 +307,19 @@ impl Durable for Zip {
             .as_ref()
             .is_none_or(|next| self.map.is_some() && sound(next));
         (!mapped || !next || !self.kept.sound() || !self.held_sound())
-            .then_some("members no map gives")
+            .then_some(Impossible::ZipMembers)
     }
 }
 
 impl Zip {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    // Held to what `budget` grants.
+    pub fn within(mut self, budget: Budget) -> Self {
+        self.budget = budget;
+        self
     }
 
     // The disk the directory ends: the one named last, or the only one
@@ -513,8 +572,8 @@ impl Zip {
         let Some(map) = &self.map else {
             return;
         };
-        // Only the ranges the delivery meets can have changed: `basis` says
-        // why.
+        // Only the ranges the part absorbed meets can have changed: `basis`
+        // says why.
         let changed = self.basis.changed(&self.kept, range);
         if changed != Some(true) {
             return;
@@ -599,21 +658,35 @@ impl Object for Zip {
         }
         // Absorbing can make the object want more of this very delivery: the
         // tail names the directory, the directory names the local headers.
+        // The first round holds the whole delivery against what is kept;
+        // after it only what was wanted since is, as the rest would be kept
+        // as it is. That part runs from the first range wanted to the last.
+        // The walk wants its next header, near where it stands, and the few
+        // ranges far from it, the end records and the directory, are each
+        // wanted once, so few rounds span much of a delivery however many
+        // headers it brings.
         let kept = self.under_pending(range, delivery.bytes);
+        let mut part = range;
+        self.located = false;
         loop {
             let generation = self.kept.generation();
+            let bytes =
+                &kept[(part.start - range.start) as usize..(part.end - range.start) as usize];
+            #[cfg(test)]
+            looked::spanned(part.len());
             // What the delivery changes of what is kept can move the map or
             // its keys: what is held is heard first.
-            if self.holds_any() && self.kept.absorbs(range, &kept, delivery.provenance) {
+            if self.holds_any() && self.kept.absorbs(part, bytes, delivery.provenance) {
                 self.run_held(Some(&mut *read), out);
             }
-            if self
-                .kept
-                .absorb(range, &kept, delivery.provenance)
-                .is_some()
-            {
+            if self.kept.absorb(part, bytes, delivery.provenance).is_some() {
                 self.stale = true;
-                self.rebuild_if_changed(range, out);
+                let moved = |wanted: &ByteRange| wanted.intersect(part).is_some();
+                self.located &= !self.directory.iter().any(moved);
+                if let Some(map) = &mut self.map {
+                    map.reopen(part);
+                }
+                self.rebuild_if_changed(part, out);
             }
             self.settle(out);
             self.open_entries(out);
@@ -623,7 +696,15 @@ impl Object for Zip {
             if self.kept.generation() == generation {
                 break;
             }
+            part = match self.kept.wanted_in(range) {
+                Some(wanted) => wanted,
+                // A walk that left for the directory asked for another look,
+                // which takes nothing more of the delivery.
+                None if self.stale => ByteRange::new(range.start, range.start),
+                None => break,
+            };
         }
+        self.located = false;
         self.route(range, delivery.bytes, delivery.provenance, read, out);
     }
 
@@ -747,13 +828,14 @@ impl Object for Zip {
         let mut placements = Vec::new();
         self.locate(volume, range, &mut placements);
         if let (Some(global), Some(map)) = (self.global(volume, range), &mut self.map) {
-            for entry in &mut map.entries {
+            for (index, entry) in map.entries.iter_mut().enumerate() {
                 if let (Some(span), Some(member)) = (entry.span(), entry.member)
                     && let Some(part) = span.intersect(global)
                     && let Some(cipher) = &mut entry.cipher
                 {
                     let from = part.start - span.start;
                     cipher.unposted(from);
+                    map.to_open.insert(index);
                     let said = &mut self.members[member.0 as usize];
                     said.coverage.erase(ByteRange::new(from, entry.length));
                     said.closed = false;
@@ -864,6 +946,9 @@ impl Object for Zip {
         {
             self.candidates.push(Zeroizing::new(secret.to_owned()));
             self.retry_doubted(out);
+        }
+        if let Some(map) = &mut self.map {
+            map.to_open.append(&mut map.locked);
         }
         self.open_entries(out);
     }

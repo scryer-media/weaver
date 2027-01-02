@@ -3,17 +3,20 @@
 
 // A volume's bytes in hand as the reader the header walk reads. Each run sits
 // at its own offset and a hole reads as a clean end, so the walk stops where
-// the bytes stop and never sees a byte that did not arrive.
+// the bytes stop and never sees a byte that did not arrive. Nothing is copied
+// to make one: it holds the kept bytes themselves while a walk reads them, so
+// a walk costs what it reads, wherever it begins.
 
 use std::io::{Read, Seek, SeekFrom};
+use std::sync::Arc;
 
-use bytes::Bytes;
 use weaver_graph::Provenance;
 
 use crate::kept::Kept;
 
 pub(super) struct SparseImage {
-    runs: Vec<(u64, Bytes)>,
+    kept: Arc<Kept>,
+    closed: bool,
     position: u64,
     // Where the image says it ends, when it is asked to state an end.
     end: Option<u64>,
@@ -27,25 +30,31 @@ pub(super) fn readable(provenance: Provenance, closed: bool) -> bool {
 }
 
 impl SparseImage {
-    // The runs a walk may trust, as `readable` says.
-    pub(super) fn of(kept: &Kept, closed: bool) -> Self {
-        Self::past(kept, closed, 0)
-    }
-
-    // The runs a walk may trust that end past `from`: a walk reading on
-    // from there reads nothing before it.
-    pub(super) fn past(kept: &Kept, closed: bool, from: u64) -> Self {
+    fn over(kept: Arc<Kept>, closed: bool) -> Self {
         Self {
-            runs: kept
-                .runs_from(from)
-                .filter(|(range, _, provenance)| {
-                    (from == 0 || range.end > from) && readable(*provenance, closed)
-                })
-                .map(|(range, bytes, _)| (range.start, Bytes::copy_from_slice(bytes)))
-                .collect(),
+            kept,
+            closed,
             position: 0,
             end: None,
         }
+    }
+
+    // What `walk` makes of the runs a walk may trust, as `readable` says. A
+    // walk owns its reader, so the bytes kept are the image's until it is
+    // done, and are copied only if it held on to the image.
+    pub(super) fn lend<T>(kept: &mut Kept, closed: bool, walk: impl FnOnce(Self) -> T) -> T {
+        let lent = Arc::new(std::mem::take(kept));
+        let walked = walk(Self::over(Arc::clone(&lent), closed));
+        #[cfg(test)]
+        assert_eq!(Arc::strong_count(&lent), 1, "a walk held on to its image");
+        *kept = Arc::unwrap_or_clone(lent);
+        walked
+    }
+
+    // The same image over a copy of what is kept.
+    #[cfg(test)]
+    pub(super) fn of(kept: &Kept, closed: bool) -> Self {
+        Self::over(Arc::new(kept.clone()), closed)
     }
 
     // The same image stating that it ends at `end`, the volume's length.
@@ -61,20 +70,28 @@ impl Read for SparseImage {
             return Ok(0);
         }
         let position = self.position;
-        let index = self.runs.partition_point(|(start, _)| *start <= position);
-        let Some(index) = index.checked_sub(1) else {
-            return Ok(0);
-        };
-        let (start, run) = &self.runs[index];
-        let inside = position - start;
-        if inside >= run.len() as u64 {
+        if !self
+            .kept
+            .provenance_at(position)
+            .is_some_and(|provenance| readable(provenance, self.closed))
+        {
             return Ok(0);
         }
-        let taken = (run.len() as u64 - inside).min(out.len() as u64) as usize;
-        out[..taken].copy_from_slice(&run[inside as usize..inside as usize + taken]);
+        let run = self.kept.from(position);
+        let taken = run.len().min(out.len());
+        out[..taken].copy_from_slice(&run[..taken]);
+        #[cfg(test)]
+        super::walk::behind::read(position, taken as u64);
         self.position = position.saturating_add(taken as u64);
         Ok(taken)
     }
+}
+
+// Why an image refuses a seek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum ImageFault {
+    #[error("a sparse volume image has no end to seek from")]
+    Endless,
 }
 
 impl Seek for SparseImage {
@@ -90,7 +107,7 @@ impl Seek for SparseImage {
                 None => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
-                        "a sparse volume image has no end to seek from",
+                        ImageFault::Endless,
                     ));
                 }
             },

@@ -71,13 +71,44 @@ pub struct Socks5Front {
     pub(crate) slots: Arc<tokio::sync::Semaphore>,
 }
 
+// How a peer broke the SOCKS5 conversation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum ProtocolFault {
+    #[error("peer did not finish the handshake")]
+    SlowHandshake,
+    #[error("caller disconnected during CONNECT")]
+    CallerGone,
+    #[error("too much data before CONNECT completed")]
+    TooMuchAhead,
+    #[error("peer is not speaking SOCKS5")]
+    NotSocks5,
+    #[error("peer offered no auth methods")]
+    NoMethods,
+    #[error("peer requires an auth method")]
+    MethodNotOffered,
+    #[error("invalid bridge authentication")]
+    BadAuthentication,
+    #[error("bridge credentials rejected")]
+    CredentialsRejected,
+    #[error("request is not SOCKS5")]
+    RequestNotSocks5,
+    #[error("empty destination name")]
+    EmptyName,
+    #[error("destination name is not UTF-8")]
+    NameNotUtf8,
+    #[error("unsupported address type")]
+    AddressType,
+    #[error("only CONNECT is supported")]
+    NotConnect,
+}
+
 // Why a single SOCKS5 conversation ended early. Never surfaced to an
 // operator — the peer is our own reqwest client, which reports the failure
 // in its own words — but traced, and mapped onto a SOCKS5 reply code.
 #[derive(Debug)]
 enum Socks5Failure {
     Io(std::io::Error),
-    Protocol(&'static str),
+    Protocol(ProtocolFault),
     Dial(TunnelError),
 }
 
@@ -203,7 +234,7 @@ impl Socks5Front {
         .await
         {
             Ok(result) => result?,
-            Err(_) => return Err(Socks5Failure::Protocol("peer did not finish the handshake")),
+            Err(_) => return Err(Socks5Failure::Protocol(ProtocolFault::SlowHandshake)),
         };
 
         // Read ahead while dialing so dropping the caller cancels the entire
@@ -287,14 +318,10 @@ impl Socks5Front {
             let mut bytes = [0; 1024];
             let count = stream.read(&mut bytes).await?;
             if count == 0 {
-                return Err(Socks5Failure::Protocol(
-                    "caller disconnected during CONNECT",
-                ));
+                return Err(Socks5Failure::Protocol(ProtocolFault::CallerGone));
             }
             if pending.len() + count > 8192 {
-                return Err(Socks5Failure::Protocol(
-                    "too much data before CONNECT completed",
-                ));
+                return Err(Socks5Failure::Protocol(ProtocolFault::TooMuchAhead));
             }
             pending.extend_from_slice(&bytes[..count]);
         }
@@ -302,7 +329,7 @@ impl Socks5Front {
 
     fn report_failure(&self, error: &TunnelError) {
         self.observer
-            .tunnel_dial_failed(&self.proxy_config_id, &error.to_string());
+            .tunnel_dial_failed(&self.proxy_config_id, error);
     }
 
     async fn pump(
@@ -324,14 +351,14 @@ impl Socks5Front {
         let mut greeting = [0u8; 2];
         stream.read_exact(&mut greeting).await?;
         if greeting[0] != SOCKS5_VERSION {
-            return Err(Socks5Failure::Protocol("peer is not speaking SOCKS5"));
+            return Err(Socks5Failure::Protocol(ProtocolFault::NotSocks5));
         }
         let method_count = greeting[1] as usize;
         if method_count == 0 {
             stream
                 .write_all(&[SOCKS5_VERSION, METHOD_NONE_ACCEPTABLE])
                 .await?;
-            return Err(Socks5Failure::Protocol("peer offered no auth methods"));
+            return Err(Socks5Failure::Protocol(ProtocolFault::NoMethods));
         }
         let mut methods = vec![0u8; method_count];
         stream.read_exact(&mut methods).await?;
@@ -344,14 +371,14 @@ impl Socks5Front {
             stream
                 .write_all(&[SOCKS5_VERSION, METHOD_NONE_ACCEPTABLE])
                 .await?;
-            return Err(Socks5Failure::Protocol("peer requires an auth method"));
+            return Err(Socks5Failure::Protocol(ProtocolFault::MethodNotOffered));
         }
         stream.write_all(&[SOCKS5_VERSION, method]).await?;
         if let Some((user, password)) = &self.credentials {
             let mut header = [0; 2];
             stream.read_exact(&mut header).await?;
             if header[0] != 1 || header[1] == 0 {
-                return Err(Socks5Failure::Protocol("invalid bridge authentication"));
+                return Err(Socks5Failure::Protocol(ProtocolFault::BadAuthentication));
             }
             let mut supplied_user = vec![0; header[1] as usize];
             stream.read_exact(&mut supplied_user).await?;
@@ -362,14 +389,14 @@ impl Socks5Front {
                 & credentials_match(password.as_bytes(), &supplied_password);
             stream.write_all(&[1, u8::from(!valid)]).await?;
             if !valid {
-                return Err(Socks5Failure::Protocol("bridge credentials rejected"));
+                return Err(Socks5Failure::Protocol(ProtocolFault::CredentialsRejected));
             }
         }
 
         let mut request = [0u8; 4];
         stream.read_exact(&mut request).await?;
         if request[0] != SOCKS5_VERSION {
-            return Err(Socks5Failure::Protocol("request is not SOCKS5"));
+            return Err(Socks5Failure::Protocol(ProtocolFault::RequestNotSocks5));
         }
         let host = match request[3] {
             ATYP_IPV4 => {
@@ -387,7 +414,7 @@ impl Socks5Front {
                 stream.read_exact(&mut length).await?;
                 if length[0] == 0 {
                     let _ = reply(stream, REPLY_GENERAL_FAILURE).await;
-                    return Err(Socks5Failure::Protocol("empty destination name"));
+                    return Err(Socks5Failure::Protocol(ProtocolFault::EmptyName));
                 }
                 let mut name = vec![0u8; length[0] as usize];
                 stream.read_exact(&mut name).await?;
@@ -395,13 +422,13 @@ impl Socks5Front {
                     Ok(name) => name,
                     Err(_) => {
                         let _ = reply(stream, REPLY_GENERAL_FAILURE).await;
-                        return Err(Socks5Failure::Protocol("destination name is not UTF-8"));
+                        return Err(Socks5Failure::Protocol(ProtocolFault::NameNotUtf8));
                     }
                 }
             }
             _ => {
                 let _ = reply(stream, REPLY_ADDRESS_TYPE_NOT_SUPPORTED).await;
-                return Err(Socks5Failure::Protocol("unsupported address type"));
+                return Err(Socks5Failure::Protocol(ProtocolFault::AddressType));
             }
         };
 
@@ -412,7 +439,7 @@ impl Socks5Front {
         // platforms, and the peer would never see the reply.
         if request[1] != CMD_CONNECT {
             let _ = reply(stream, REPLY_COMMAND_NOT_SUPPORTED).await;
-            return Err(Socks5Failure::Protocol("only CONNECT is supported"));
+            return Err(Socks5Failure::Protocol(ProtocolFault::NotConnect));
         }
         Ok((host, u16::from_be_bytes(port)))
     }
@@ -447,7 +474,22 @@ fn reply_code_for(error: &TunnelError) -> u8 {
                 | DialCause::Name(_) => REPLY_HOST_UNREACHABLE,
             }
         }
-        _ => REPLY_GENERAL_FAILURE,
+        TunnelError::Configuration(_)
+        | TunnelError::HostKeyMismatch { .. }
+        | TunnelError::Connect { .. }
+        | TunnelError::Auth { .. }
+        | TunnelError::WireGuardConnect { .. }
+        | TunnelError::Http3Connect { .. }
+        | TunnelError::Http3Tls { .. }
+        | TunnelError::Http3ProxyStatus { .. }
+        | TunnelError::AtCapacity { .. }
+        | TunnelError::Engine(_)
+        | TunnelError::ExecRefused { .. }
+        | TunnelError::ForwardRefused { .. }
+        | TunnelError::ChannelClosed { .. }
+        | TunnelError::ConnectionLost { .. }
+        | TunnelError::RemoteExitStatus { .. }
+        | TunnelError::RemoteExitSignal { .. } => REPLY_GENERAL_FAILURE,
     }
 }
 
@@ -543,7 +585,7 @@ mod tests {
     }
 
     impl TunnelObserver for RecordingObserver {
-        fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &str) {
+        fn tunnel_dial_failed(&self, proxy_config_id: &str, message: &TunnelError) {
             self.failures
                 .lock()
                 .expect("failures")

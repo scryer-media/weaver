@@ -8,11 +8,12 @@
 //! path itself is untouched: no article pays anything for the ledger.
 
 use std::sync::Arc;
+use weaver_server_core::operations::instrumentation::ServerAttemptOutcomeKind;
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 
-use chrono::Local;
 use tracing::warn;
 
+use weaver_server_core::local_zone;
 use weaver_server_core::operations::{
     JobLifecycleMetricsSnapshot, JobResultKind, RecordedServerState, ServerStateReading,
     ServerUsageReading, StageReading, TorrentUsageReading, USAGE_FLUSH_INTERVAL_SECS, UsageReading,
@@ -54,11 +55,11 @@ impl UsageSources {
             let entry = server_entry(&mut servers, snapshot.stable_server_id);
             for attempt in &snapshot.attempts {
                 // A quota hold never reached the server.
-                if attempt.outcome == "quota_blocked" {
+                if attempt.outcome == ServerAttemptOutcomeKind::QuotaBlocked {
                     continue;
                 }
                 entry.articles_tried = entry.articles_tried.saturating_add(attempt.count);
-                if attempt.outcome == "success" {
+                if attempt.outcome == ServerAttemptOutcomeKind::Success {
                     entry.articles_succeeded =
                         entry.articles_succeeded.saturating_add(attempt.count);
                 }
@@ -103,7 +104,7 @@ fn job_reading(lifecycle: &JobLifecycleMetricsSnapshot) -> UsageReading {
         jobs_finished: lifecycle
             .finished
             .iter()
-            .filter(|finish| finish.result != JobResultKind::Cancelled.as_str())
+            .filter(|finish| finish.result != JobResultKind::Cancelled)
             .map(|finish| finish.count)
             .sum(),
         jobs_repaired: lifecycle.jobs_repaired_total,
@@ -111,7 +112,7 @@ fn job_reading(lifecycle: &JobLifecycleMetricsSnapshot) -> UsageReading {
             .stage_duration
             .iter()
             .map(|(stage, histogram)| StageReading {
-                stage,
+                stage: *stage,
                 runs: histogram.count,
                 total_ms: seconds_to_ms(histogram.sum),
             })
@@ -202,7 +203,7 @@ pub(crate) async fn record_and_flush(
 ) {
     let _writes = recorder.hold_writes().await;
     let reading = sources.read().await;
-    let today = Local::now().date_naive();
+    let today = local_zone::now().date();
     recorder.observe(&reading, today, epoch_sec_now());
     let flush = recorder.take(today);
     if flush.is_empty() {
@@ -283,12 +284,12 @@ mod tests {
     use weaver_nntp::ServerState;
     use weaver_nntp::health::{CooldownReason, DisableReason};
 
-    use chrono::NaiveDate;
     use weaver_server_core::operations::{
         JOBS_FINISHED, JOBS_REPAIRED, JobLifecycleMetrics, JobResultKind, JobStageKind,
         UsageConsumerKind, UsageRecorder,
     };
 
+    use super::local_zone;
     use super::{job_reading, state_reading, usage_trackers};
 
     // An idle instance whose kept rows came due writes their expiry once:
@@ -331,9 +332,9 @@ mod tests {
         })
         .unwrap();
         // Removed long ago: its kept rows are past their reset.
-        let removed_at = chrono::Local::now() - chrono::Duration::days(30);
+        let removed_at = local_zone::now() - jiff::SignedDuration::from_hours(30 * 24);
         assert!(
-            db.delete_server_at(3, removed_at)
+            db.delete_server_at(3, &removed_at)
                 .unwrap()
                 .kept_usage
                 .is_some()
@@ -362,7 +363,7 @@ mod tests {
             super::record_and_flush(&recorder, &sources, &db).await;
         }
         // Without the read after the expiry, every batch would still ask.
-        let today = chrono::Local::now().date_naive();
+        let today = local_zone::now().date();
         assert!(recorder.take(today).is_empty());
     }
 
@@ -378,13 +379,13 @@ mod tests {
         metrics.note_finished(JobResultKind::Cancelled, "", None);
         metrics.note_job_repaired();
         metrics.note_stage_duration(JobStageKind::Repair, Duration::from_millis(1_250));
-        let today = NaiveDate::from_ymd_opt(2026, 3, 4).unwrap();
+        let today = jiff::civil::date(2026, 3, 4);
         recorder.observe(&job_reading(&metrics.snapshot()), today, 5);
         recorder.observe(&job_reading(&metrics.snapshot()), today, 10);
         let rows = recorder.take(today).rows;
         let find = |kind: UsageConsumerKind, id: &str| {
             rows.iter()
-                .find(|row| row.kind == kind.as_str() && row.consumer_id == id)
+                .find(|row| row.kind == kind && row.consumer_id == id)
                 .map_or_default(|row| row.counts)
         };
         assert_eq!(find(UsageConsumerKind::Job, JOBS_FINISHED).events, 2);

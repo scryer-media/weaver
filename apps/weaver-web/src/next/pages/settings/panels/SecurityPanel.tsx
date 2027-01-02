@@ -25,8 +25,13 @@ import { authHeaders } from "@/graphql/client";
 import { useTranslate } from "@/lib/context/translate-context";
 import { noteLoginEnabled, useDeviceSession } from "@/lib/login-required";
 import { signInActions } from "@/lib/sign-in-actions";
-import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
+import {
+  type ApiKeyScope,
+  mintsOnArrival,
+  takeApiKeyLink,
+} from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
+import type { AccessMode, PolicyMode } from "@/lib/setup-flow";
 import { Square } from "../../../components/chrome";
 import { TouchFact } from "../../../components/cards";
 import { ConfirmDialog } from "../../../components/ConfirmDialog";
@@ -50,6 +55,7 @@ import {
   type CheckedOutcome,
 } from "../../../features/PasswordCheckDialog";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelState,
   type FieldSpec,
@@ -83,7 +89,7 @@ interface LoginStatus {
 interface BindAddressStatus {
   address: string;
   storedAddress: string | null;
-  source: string;
+  source: "ENVIRONMENT" | "SETTING" | "DEFAULT";
   editable: boolean;
   exposedWithoutLogin: boolean;
   restartRequired: boolean;
@@ -91,7 +97,7 @@ interface BindAddressStatus {
 }
 
 interface AccessPolicyStatus {
-  mode: string;
+  mode: PolicyMode | null;
   trustedNetworks: string[];
   editable: boolean;
   envPinned: boolean;
@@ -138,19 +144,25 @@ interface NetworkAccessInput {
 interface ApiKey {
   id: number;
   name: string;
-  scope: string;
+  scope: ApiKeyScope;
   createdAt: number;
   lastUsedAt: number | null;
 }
 
 /** Labels are translation keys, resolved when the panel renders. */
-const ACCESS_MODES: { value: string; label: string }[] = [
-  { value: "login_required", label: "next.security.mode.required" },
-  { value: "login_except_local", label: "next.security.mode.exceptTrusted" },
-  { value: "no_login", label: "next.security.mode.noLogin" },
+/** The mode the operator chose; null where the environment or an unknown word sets it. */
+function chosenMode(policy: AccessPolicyStatus | undefined): AccessMode | null {
+  const mode = policy?.mode ?? null;
+  return mode === "ENVIRONMENT_PINNED" ? null : mode;
+}
+
+const ACCESS_MODES: { value: AccessMode; label: string }[] = [
+  { value: "LOGIN_REQUIRED", label: "next.security.mode.required" },
+  { value: "LOGIN_EXCEPT_LOCAL", label: "next.security.mode.exceptTrusted" },
+  { value: "NO_LOGIN", label: "next.security.mode.noLogin" },
 ];
 
-const KEY_SCOPES: { value: string; label: string }[] = [
+const KEY_SCOPES: { value: ApiKeyScope; label: string }[] = [
   { value: "READ", label: "next.security.scope.read" },
   { value: "CONTROL", label: "next.security.scope.control" },
   { value: "ADMIN", label: "next.security.scope.admin" },
@@ -286,7 +298,7 @@ function SecurityPanelBody({
   const keys = keysData?.apiKeys ?? [];
 
   const [address, setAddress] = useState("");
-  const [mode, setMode] = useState("");
+  const [mode, setMode] = useState<AccessMode | null>(null);
   const [networks, setNetworks] = useState("");
   const [proxies, setProxies] = useState("");
   const [dirty, setDirty] = useState(false);
@@ -327,7 +339,7 @@ function SecurityPanelBody({
     setNetworks(storedNetworks);
     setProxies(storedProxies);
     if (policy) {
-      setMode(policy.mode);
+      setMode(chosenMode(policy));
     }
   }, [dirty, policy, storedNetworks, storedProxies]);
 
@@ -384,7 +396,7 @@ function SecurityPanelBody({
   const revert = () => {
     setMcpDraft(null);
     setAddress(bind?.storedAddress ?? "");
-    setMode(policy?.mode ?? "");
+    setMode(chosenMode(policy));
     setNetworks(storedNetworks);
     setProxies(storedProxies);
     setDirty(false);
@@ -537,12 +549,12 @@ function SecurityPanelBody({
     if (
       policy &&
       !policy.envPinned &&
-      (mode !== policy.mode || networks !== storedNetworks)
+      (mode !== chosenMode(policy) || networks !== storedNetworks)
     ) {
       const result = await setAccessPolicy({
         mode,
         trustedNetworks:
-          mode === "login_except_local" ? lines(networks) : undefined,
+          mode === "LOGIN_EXCEPT_LOCAL" ? lines(networks) : undefined,
       });
       if (needsPasswordCheck(result.error)) {
         setBusy(false);
@@ -601,11 +613,14 @@ function SecurityPanelBody({
   const [signOutAllError, setSignOutAllError] = useState<string | null>(null);
 
   const [keyOpen, setKeyOpen] = useState(false);
-  const [keyForm, setKeyForm] = useState({ name: "", scope: "CONTROL" });
+  const [keyForm, setKeyForm] = useState<{
+    name: string;
+    scope: ApiKeyScope;
+  }>({ name: "", scope: "CONTROL" });
   const [keyError, setKeyError] = useState<string | null>(null);
   const [createdKey, setCreatedKey] = useState<{
     name: string;
-    scope: string;
+    scope: ApiKeyScope;
     rawKey: string;
   } | null>(null);
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
@@ -693,7 +708,7 @@ function SecurityPanelBody({
    */
   const mintKey = async (
     name: string,
-    scope: string,
+    scope: ApiKeyScope,
   ): Promise<CheckedOutcome | "failed"> => {
     const trimmed = name.trim();
     if (!trimmed) {
@@ -862,7 +877,7 @@ function SecurityPanelBody({
             kind: "static",
             value: policy.trustedNetworks.join(", ") || t("next.job.none"),
           }
-        : {
+        : choiceControl({
             kind: "select",
             value: mode,
             options: ACCESS_MODES.map((option) => ({
@@ -871,9 +886,9 @@ function SecurityPanelBody({
             })),
             className: "min-w-0 sm:min-w-[320px]",
             onChange: (next) => edit(() => setMode(next)),
-          },
+          }),
     },
-    ...(!policy?.envPinned && mode === "login_except_local"
+    ...(!policy?.envPinned && mode === "LOGIN_EXCEPT_LOCAL"
       ? [
           {
             id: "trustedNetworks",
@@ -1410,7 +1425,7 @@ function SecurityPanelBody({
               {
                 id: "scope",
                 label: t("next.security.scope"),
-                control: {
+                control: choiceControl({
                   kind: "select",
                   value: keyForm.scope,
                   options: KEY_SCOPES.map((option) => ({
@@ -1419,7 +1434,7 @@ function SecurityPanelBody({
                   })),
                   onChange: (next) =>
                     setKeyForm((current) => ({ ...current, scope: next })),
-                },
+                }),
               },
             ],
           },

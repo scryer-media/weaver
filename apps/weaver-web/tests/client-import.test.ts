@@ -89,11 +89,13 @@ const FULL: ClientConfigPreview = {
   limits: { downloadBytesPerSecond: 1024, uploadBytesPerSecond: null },
   schedules: [
     {
-      days: ["mon"],
+      days: ["MON"],
       time: "08:30",
       enabled: true,
       action: "PAUSE_DOWNLOAD",
-      detail: null,
+      limitBytesPerSec: null,
+      serverName: null,
+      scriptName: null,
       state: "CAN_ADD",
     },
   ],
@@ -422,20 +424,34 @@ test("schedules show, and are sent only when one of them can be added", () => {
   );
 });
 
-test("a schedule's limit reads as a rate, and a name as it was sent", () => {
+test("a schedule shows what its own action takes: a rate, a server or a script", () => {
   const shown = (
     action: ImportScheduleAction,
-    detail: ImportSchedule["detail"],
-  ) => scheduleDetail(englishTranslate, { action, detail });
+    takes: Partial<ImportSchedule> = {},
+  ) =>
+    scheduleDetail(englishTranslate, {
+      limitBytesPerSec: null,
+      serverName: null,
+      scriptName: null,
+      ...takes,
+      action,
+    });
   for (const action of ["DOWNLOAD_LIMIT", "UPLOAD_LIMIT"] as const) {
-    assert.equal(shown(action, "5242880"), formatRate(5_242_880));
-    assert.equal(shown(action, "0"), formatRate(0));
-    assert.equal(shown(action, null), "Unlimited");
-    assert.equal(shown(action, "half"), "half");
+    assert.equal(
+      shown(action, { limitBytesPerSec: 5_242_880 }),
+      formatRate(5_242_880),
+    );
+    assert.equal(shown(action, { limitBytesPerSec: 0 }), formatRate(0));
+    assert.equal(shown(action), "Unlimited");
   }
-  assert.equal(shown("SERVER_OFF", "news.example.com"), "news.example.com");
-  assert.equal(shown("RUN_SCRIPT", "7200"), "7200");
-  assert.equal(shown("PAUSE_DOWNLOAD", null), null);
+  for (const action of ["SERVER_ON", "SERVER_OFF"] as const) {
+    assert.equal(
+      shown(action, { serverName: "news.example.com" }),
+      "news.example.com",
+    );
+  }
+  assert.equal(shown("RUN_SCRIPT", { scriptName: "7200" }), "7200");
+  assert.equal(shown("PAUSE_DOWNLOAD"), null);
 });
 
 test("a schedule for every hour of the day is one line, and anything less is not", () => {
@@ -464,9 +480,11 @@ test("a schedule for every hour of the day is one line, and anything less is not
   for (const other of [
     { time: "07:06" },
     { time: "08:05" },
-    { days: ["tue"] },
+    { days: ["TUE"] },
     { enabled: false },
-    { detail: "x" },
+    { limitBytesPerSec: 1 },
+    { serverName: "x" },
+    { scriptName: "x" },
     { action: "FETCH_FEEDS" },
     { state: "ALREADY_SAVED" },
   ] satisfies Partial<ImportSchedule>[]) {
@@ -482,7 +500,6 @@ test("a schedule action or state this build has no name for shows as sent", () =
     englishTranslate(scheduleActionLabelKey(action)),
     "NOT_KNOWN_HERE",
   );
-  assert.equal(scheduleDetail(englishTranslate, { action, detail: "5" }), "5");
   assert.deepEqual(scheduleStateMark("NOT_KNOWN_HERE" as ImportScheduleState), {
     labelKey: "NOT_KNOWN_HERE",
     tone: "bad",

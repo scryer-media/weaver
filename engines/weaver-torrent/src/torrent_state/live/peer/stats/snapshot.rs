@@ -11,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::{
     stream_connect::ConnectionKind,
-    torrent_state::live::peer::{Peer, PeerState},
+    torrent_state::live::peer::{Peer, PeerState, PeerStateKind},
 };
 
 #[derive(Serialize, Deserialize)]
@@ -35,7 +35,7 @@ pub struct PeerCounters {
 #[derive(Serialize)]
 pub struct PeerStats {
     pub counters: PeerCounters,
-    pub state: &'static str,
+    pub state: PeerStateKind,
     pub conn_kind: Option<ConnectionKind>,
     pub client_name: Option<String>,
     /// The peer went its request timeout without delivering a block, and has
@@ -81,7 +81,7 @@ impl From<&Peer> for PeerStats {
         let trust = peer.trust();
         Self {
             counters: peer.stats.counters.as_ref().into(),
-            state: state.name(),
+            state: state.kind(),
             conn_kind: match state {
                 PeerState::Live(l) => Some(l.connection_kind),
                 _ => None,

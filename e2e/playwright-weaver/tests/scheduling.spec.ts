@@ -49,14 +49,14 @@ test("T03 a legacy resume rule resumes downloads only", async ({ request }) => {
   await withRules(request, "t03", async rules => {
     try {
       await updateSettings(request, { watchFolder: {
-        mode: "polling", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
+        mode: "POLLING", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
         categoryFromSubfolders: false, scanningPaused: true,
       } });
       expect(await watchFolderPaused(request)).toBe(true);
       await graphql(request, "mutation { pauseAll }");
       await waitPaused(request, true, "T03 manual pause");
 
-      const rule = await rules.create({ actionType: "resume", time: hhmm(readClock()) });
+      const rule = await rules.create({ actionType: "RESUME", time: hhmm(readClock()) });
       expect(rule.track).toBe("DOWNLOADS");
       await waitPaused(request, false, "T03 resume rule resumed downloads");
       await witnessTick(request);
@@ -76,8 +76,8 @@ test("T01 pause and resume rules hold downloads for their window", async ({ requ
   setClock(at(day, 9, 59));
   await withRules(request, "t01", async rules => {
     try {
-      const resume = await rules.create({ actionType: "resume", time: "10:30" });
-      const pause = await rules.create({ actionType: "pause", time: "10:00" });
+      const resume = await rules.create({ actionType: "RESUME", time: "10:30" });
+      const pause = await rules.create({ actionType: "PAUSE", time: "10:00" });
       expect([resume.track, pause.track]).toEqual(["DOWNLOADS", "DOWNLOADS"]);
       await waitPaused(request, false, "T01 not paused before 10:00");
 
@@ -104,8 +104,8 @@ test("T02 pause_all holds downloads, watch intake and RSS until resume", async (
   await withRules(request, "t02", async rules => {
     try {
       await armWatchFolder(request, directory);
-      await rules.create({ actionType: "resume", time: "10:30" });
-      const pauseAll = await rules.create({ actionType: "pause_all", time: "10:00" });
+      await rules.create({ actionType: "RESUME", time: "10:30" });
+      const pauseAll = await rules.create({ actionType: "PAUSE_ALL", time: "10:00" });
       expect(pauseAll.track).toBe("DOWNLOADS");
       await witnessTick(request);
       expect((await queueState(request)).isPaused).toBe(false);
@@ -132,8 +132,8 @@ test("T04 post-processing pause defers completion until resume", async ({ reques
   setClock(at(day, 9, 59));
   await withRules(request, "t04", async rules => {
     try {
-      await rules.create({ actionType: "resume_post_processing", time: "10:30" });
-      const pause = await rules.create({ actionType: "pause_post_processing", time: "10:00" });
+      await rules.create({ actionType: "RESUME_POST_PROCESSING", time: "10:30" });
+      const pause = await rules.create({ actionType: "PAUSE_POST_PROCESSING", time: "10:00" });
       expect(pause.track).toBe("POST_PROCESSING");
       setClock(at(day, 10, 0));
       await witnessTick(request);
@@ -165,8 +165,8 @@ test("T05 watch-folder scanning pauses and resumes on schedule", async ({ reques
   await withRules(request, "t05", async rules => {
     try {
       await armWatchFolder(request, directory);
-      const resume = await rules.create({ actionType: "resume_watch_folder_scanning", time: "10:30" });
-      await rules.create({ actionType: "pause_watch_folder_scanning", time: "10:00" });
+      const resume = await rules.create({ actionType: "RESUME_WATCH_FOLDER_SCANNING", time: "10:30" });
+      await rules.create({ actionType: "PAUSE_WATCH_FOLDER_SCANNING", time: "10:00" });
       expect(resume.track).toBe("WATCH_FOLDER");
 
       setClock(at(day, 10, 0));
@@ -196,8 +196,8 @@ test("T06 a scheduled speed limit binds for its window, then the configured limi
   const day = freshDay();
   setClock(at(day, 9, 59));
   await withRules(request, "t06", async rules => {
-    await rules.create({ actionType: "speed_limit", time: "10:30", speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
-    const speed = await rules.create({ actionType: "speed_limit", time: "10:00", speedLimitBytes: limit });
+    await rules.create({ actionType: "SPEED_LIMIT", time: "10:30", speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
+    const speed = await rules.create({ actionType: "SPEED_LIMIT", time: "10:00", speedLimitBytes: limit });
     expect(speed.track).toBe("SPEED");
 
     setClock(at(day, 10, 0));
@@ -235,8 +235,8 @@ test("T07 a scheduled hardware profile follows its rules across midnight", async
   const day = freshDay();
   setClock(at(day, 8, 59));
   await withRules(request, "t07", async rules => {
-    const morning = await rules.create({ actionType: "hardware_profile", time: "09:00", hardwareProfile: other });
-    await rules.create({ actionType: "hardware_profile", time: "10:00", hardwareProfile: home });
+    const morning = await rules.create({ actionType: "HARDWARE_PROFILE", time: "09:00", hardwareProfile: other });
+    await rules.create({ actionType: "HARDWARE_PROFILE", time: "10:00", hardwareProfile: home });
     expect(morning.track).toBe("PROFILE");
     expect(morning.hardwareProfile).toBe(other);
     await waitProfile(request, home, "T07 the previous day's 10:00 rule is in force");
@@ -263,8 +263,8 @@ test("T08 a server is out of rotation for its scheduled window", async ({ reques
   setClock(at(day, 9, 59));
   await withRules(request, "t08", async rules => {
     try {
-      await rules.create({ actionType: "set_server_active", time: "10:30", serverId: backup.id, serverActive: true });
-      const off = await rules.create({ actionType: "set_server_active", time: "10:00", serverId: backup.id, serverActive: false });
+      await rules.create({ actionType: "SET_SERVER_ACTIVE", time: "10:30", serverId: backup.id, serverActive: true });
+      const off = await rules.create({ actionType: "SET_SERVER_ACTIVE", time: "10:00", serverId: backup.id, serverActive: false });
       expect(off.track).toBe("SERVER");
 
       setClock(at(day, 10, 0));
@@ -306,8 +306,8 @@ test("T09 quota metering pauses and resumes on schedule", async ({ request }) =>
   await withRules(request, "t09", async rules => {
     try {
       await setSystemQuota(request, true);
-      await rules.create({ actionType: "set_quota_metering", time: "10:30", quotaMeteringEnabled: true });
-      const off = await rules.create({ actionType: "set_quota_metering", time: "10:00", quotaMeteringEnabled: false });
+      await rules.create({ actionType: "SET_QUOTA_METERING", time: "10:30", quotaMeteringEnabled: true });
+      const off = await rules.create({ actionType: "SET_QUOTA_METERING", time: "10:00", quotaMeteringEnabled: false });
       expect(off.track).toBe("QUOTA");
 
       setClock(at(day, 10, 0));
@@ -340,12 +340,12 @@ test("T10 one-shot rules prune history", async ({ request }) => {
       const cancelled1 = await cancelledJob(request, "t10-x1");
 
       const first = await rules.create({
-        actionType: "prune_history", time: "10:00",
+        actionType: "PRUNE_HISTORY", time: "10:00",
         pruneCompleted: { deleteFiles: true }, pruneFailed: { deleteFiles: false }, pruneCancelled: { deleteFiles: true },
       });
       expect(first.track).toBe("ONE_SHOT");
       await rules.create({
-        actionType: "prune_history", time: "10:30",
+        actionType: "PRUNE_HISTORY", time: "10:30",
         pruneCompleted: { deleteFiles: false }, pruneFailed: { deleteFiles: true }, pruneCancelled: { deleteFiles: false },
       });
 
@@ -384,7 +384,7 @@ test("T14 a server rule is refused for a missing server and removed with its ser
   const label = `t14-missing-${token}`;
   const refused = await graphqlErrors(request,
     `mutation($input: ScheduleInput!) { createSchedule(input: $input) { ${SCHEDULE_FIELDS} } }`,
-    { input: { enabled: true, days: [], label, actionType: "set_server_active", time: hhmm(readClock()), serverId: missingId, serverActive: false } });
+    { input: { enabled: true, days: [], label, actionType: "SET_SERVER_ACTIVE", time: hhmm(readClock()), serverId: missingId, serverActive: false } });
   expect(refused.join("\n"), "a rule for a missing server is refused").toContain(`server ${missingId} not found`);
   expect(await schedules(request), "the refused rule left the schedules unchanged").toEqual(before);
 
@@ -398,7 +398,7 @@ test("T14 a server rule is refused for a missing server and removed with its ser
     const ruleLabel = `t14-server-${token}`;
     const created = (await graphql<{ createSchedule: ScheduleRow[] }>(request,
       `mutation($input: ScheduleInput!) { createSchedule(input: $input) { ${SCHEDULE_FIELDS} } }`,
-      { input: { enabled: false, days: [], label: ruleLabel, actionType: "set_server_active", time: hhmm(readClock()), serverId, serverActive: false } })).createSchedule
+      { input: { enabled: false, days: [], label: ruleLabel, actionType: "SET_SERVER_ACTIVE", time: hhmm(readClock()), serverId, serverActive: false } })).createSchedule
       .filter(row => row.label === ruleLabel);
     expect(created, "the rule for the throwaway server").toHaveLength(1);
     expect(created[0]).toMatchObject({ serverId, serverActive: false });
@@ -420,8 +420,8 @@ test("T15 an armed NZBGet resume timer defers the scheduled resume", async ({ re
   setClock(at(day, 8, 59));
   await withRules(request, "t15", async rules => {
     try {
-      await rules.create({ actionType: "resume", time: "10:00" });
-      await rules.create({ actionType: "pause", time: "09:00" });
+      await rules.create({ actionType: "RESUME", time: "10:00" });
+      await rules.create({ actionType: "PAUSE", time: "09:00" });
       setClock(at(day, 9, 55));
       await waitPaused(request, true, "T15 paused at 09:00");
       await withControlKey(request, async key => {
@@ -449,17 +449,17 @@ test("T16 rules are created, edited, toggled and deleted through the API", async
   const day = freshDay();
   setClock(at(day, 9, 0));
   await withRules(request, "t16", async rules => {
-    const created = await rules.create({ actionType: "pause_rss", time: "10:00" });
-    expect(created).toMatchObject({ enabled: true, time: "10:00", actionType: "pause_rss", track: "RSS" });
+    const created = await rules.create({ actionType: "PAUSE_RSS", time: "10:00" });
+    expect(created).toMatchObject({ enabled: true, time: "10:00", actionType: "PAUSE_RSS", track: "RSS" });
     expect(created.id).toMatch(/^sched-[0-9a-f]+$/);
 
     const renamed = `${created.label}-edited`;
-    const updated = (await rules.update(created.id, { actionType: "pause_rss", time: "10:05", label: renamed }))
+    const updated = (await rules.update(created.id, { actionType: "PAUSE_RSS", time: "10:05", label: renamed }))
       .find(row => row.id === created.id);
     expect(updated).toMatchObject({ label: renamed, time: "10:05", enabled: true });
     const toggled = (await rules.toggle(created.id, false)).find(row => row.id === created.id);
     expect(toggled?.enabled).toBe(false);
-    const sibling = await rules.create({ actionType: "resume_rss", time: "10:30" });
+    const sibling = await rules.create({ actionType: "RESUME_RSS", time: "10:30" });
     expect(sibling.track).toBe("RSS");
     expect((await schedules(request)).find(row => row.id === created.id)).toMatchObject({ label: renamed, time: "10:05", enabled: false });
 
@@ -480,7 +480,7 @@ test("T13 a hold rule replays its last occurrence at startup and only once after
     const day = freshDay();
     setClock(at(day, 9, 59));
     const rules = new Rules(request, "t13");
-    const rule = await rules.create({ actionType: "pause", time: "10:00", label: `t13-lookback-${token}` });
+    const rule = await rules.create({ actionType: "PAUSE", time: "10:00", label: `t13-lookback-${token}` });
     setClock(at(day, 10, 5));
     await waitPaused(request, true, "T13 paused at 10:00");
     // Deliberately left in place: the restart must find it.

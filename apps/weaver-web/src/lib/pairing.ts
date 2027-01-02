@@ -6,6 +6,8 @@
  * shown, the address the TV shows, and what a try at a code comes to.
  */
 
+import { refusalCode } from "./refusal.ts";
+
 /** Characters in a pairing code, as the server draws it. */
 export const PAIR_CODE_CHARACTERS = 6;
 
@@ -77,7 +79,7 @@ export function pairProblemOf(payload: unknown, now: number): PairProblem {
     code?: unknown;
     retryAfterSeconds?: unknown;
   };
-  switch (code) {
+  switch (refusalCode(code)) {
     case "PAIR_CODE_WRONG":
       return { kind: "wrong" };
     case "PAIRING_PAUSED": {

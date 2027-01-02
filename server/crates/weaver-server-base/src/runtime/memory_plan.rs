@@ -22,7 +22,7 @@
 
 use crate::runtime::backlog_sizing::{self, BacklogSizing};
 use crate::runtime::hardware_profile::{AndroidMemory, HardwareProfile};
-use crate::runtime::system_profile::{MemoryProfile, StorageClass, SystemProfile};
+use crate::runtime::system_profile::{MemoryProfile, StorageKind, SystemProfile};
 
 const MIB: u64 = 1024 * 1024;
 
@@ -192,10 +192,10 @@ impl MemoryPlan {
         // The storage class can be learned late and changes the backlogs, so
         // the plan counts the largest any class gives.
         let (write, decode) = [
-            StorageClass::Ssd,
-            StorageClass::Hdd,
-            StorageClass::Network,
-            StorageClass::Unknown,
+            StorageKind::Solid,
+            StorageKind::Rotational,
+            StorageKind::Network,
+            StorageKind::Unknown,
         ]
         .iter()
         .map(|class| {

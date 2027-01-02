@@ -505,7 +505,7 @@ async function exerciseScheduleAndManualPausePrecedence(
   const pauseSchedule = await createSchedule(
     request,
     schedulePauseLabel,
-    "pause",
+    "PAUSE",
     0,
     "12:00",
   );
@@ -525,7 +525,7 @@ async function exerciseScheduleAndManualPausePrecedence(
   const speedSchedule = await createSchedule(
     request,
     scheduleLimitLabel,
-    "speed_limit",
+    "SPEED_LIMIT",
     scheduledLimit,
     "12:00",
   );
@@ -905,7 +905,7 @@ async function runMirroredProbe(
 async function createSchedule(
   request: APIRequestContext,
   label: string,
-  actionType: "pause" | "speed_limit",
+  actionType: "PAUSE" | "SPEED_LIMIT",
   speedLimitBytes: number,
   time: string,
 ): Promise<string> {

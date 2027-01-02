@@ -1,0 +1,54 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
+
+/** Why a posting job failed, as the server codes it. */
+export type PostingErrorCode =
+  | "POSTING_DISABLED"
+  | "POSTING_SETTINGS_INVALID"
+  | "POSTING_PLAN_INVALID"
+  | "POSTING_NO_SERVER"
+  | "POSTING_SERVER_REFUSED"
+  | "POSTING_NOT_PERMITTED"
+  | "POSTING_INPUT_CHANGED"
+  | "POSTING_INPUT_UNREADABLE"
+  | "POSTING_STAGING_FAILED"
+  | "POSTING_RECOVERY_FAILED"
+  | "POSTING_ARCHIVE_FAILED"
+  | "POSTING_ARCHIVE_CHANGED"
+  | "POSTING_POST_FAILED"
+  | "POSTING_STATE_UNREADABLE"
+  | "POSTING_NZB_FAILED"
+  | "POSTING_SAVE_FAILED"
+  | "POSTING_PASSWORD_INVALID"
+  | "POSTING_PASSWORD_NEEDS_KEY"
+  | "POSTING_PASSWORD_MISSING"
+  | "POSTING_JOB_NOT_FOUND"
+  | "POSTING_JOB_STATE"
+  | "POSTING_PROFILE_NOT_FOUND"
+  | "POSTING_TOO_MANY_PROFILES"
+  | "POSTING_SERVERS_INVALID";
+
+/** What a failed job's run ended by, beside its code. */
+export type PostingFailureReason =
+  | "REJECTED"
+  | "CHECK_NEVER_FOUND"
+  | "RESENDS_EXHAUSTED"
+  | "LOST_SENDS_EXHAUSTED"
+  | "SERVER_ERRORS_EXHAUSTED"
+  | "PLAN_INVALID"
+  | "INPUT_CHANGED"
+  | "INPUT_UNREADABLE"
+  | "ARTICLE_UNBUILDABLE"
+  | "BUFFER_EXHAUSTED"
+  | "SERVER_REFUSED"
+  | "NOT_PERMITTED"
+  | "CANCELLED"
+  | "NZB_UNWRITABLE"
+  | "NZB_FAULTS"
+  | "CHECKPOINT_MISMATCH"
+  | "STATE_SAVE_FAILED"
+  | "PANICKED";
+
+/** How far a try of a part had come. */
+export type PostingStage =
+  "DIAL" | "LOGIN" | "AT_POST" | "SENDING" | "AWAITING_REPLY" | "CHECK";

@@ -35,7 +35,11 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::{Mutex, MutexGuard, OnceLock};
 use std::time::SystemTime;
 
+use jiff::Timestamp;
 use tracing::{Level, warn};
+
+use crate::date_text::{Fraction, UtcMark, rfc3339_zoned};
+use crate::local_zone::to_local;
 
 // Lines kept per job. Older lines fall off the front.
 pub const LINES_PER_JOB: usize = 256;
@@ -68,8 +72,8 @@ pub struct DebugLine {
 impl DebugLine {
     // The capture time as local RFC 3339 with microseconds.
     pub fn timestamp(&self) -> String {
-        chrono::DateTime::<chrono::Local>::from(self.at)
-            .to_rfc3339_opts(chrono::SecondsFormat::Micros, true)
+        let at = Timestamp::try_from(self.at).unwrap_or(Timestamp::UNIX_EPOCH);
+        rfc3339_zoned(&to_local(at), Fraction::Micros, UtcMark::Z)
     }
 }
 
@@ -200,6 +204,30 @@ pub fn forget(job_id: u64) {
     }
 }
 
+// The stall report a job's ring is written out beside.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum StallReason {
+    NotEligible,
+    NoLane,
+    BodyFetchFailed,
+    RouteFull,
+    LanesSaturated,
+    NoServer,
+}
+
+impl StallReason {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NotEligible => "dispatch stall: job not eligible",
+            Self::NoLane => "owned blocking download lane could not be acquired",
+            Self::BodyFetchFailed => "NNTP BODY fetch failed",
+            Self::RouteFull => "downloads waiting: the news server's network route is full",
+            Self::LanesSaturated => "downloads waiting: local BODY lane capacity is saturated",
+            Self::NoServer => "downloads waiting: no eligible news server",
+        }
+    }
+}
+
 // Writes the job's ring out at WARN, once per stall episode, and clears it,
 // as one record: the count, the first and last capture times, and every
 // captured line in `replayed`, oldest first. A replayed
@@ -210,7 +238,7 @@ pub fn forget(job_id: u64) {
 // Callers are the throttled stall reports, each naming the job's `progress`.
 // Only the first report at a given progress writes; the rest, and any report
 // over an empty ring, write nothing.
-pub fn dump(job_id: u64, progress: u64, reason: &'static str) {
+pub fn dump(job_id: u64, progress: u64, reason: StallReason) {
     let Some(rings) = RINGS.get() else {
         return;
     };
@@ -220,7 +248,7 @@ pub fn dump(job_id: u64, progress: u64, reason: &'static str) {
     };
     warn!(
         job_id,
-        reason,
+        reason = reason.as_str(),
         lines = lines.len(),
         first_at = %first.timestamp(),
         last_at = %last.timestamp(),
@@ -603,7 +631,7 @@ mod tests {
         };
 
         let rendered = line.timestamp();
-        let parsed = chrono::DateTime::parse_from_rfc3339(&rendered).expect(&rendered);
-        assert_eq!(parsed.timestamp_micros(), 1_500_000, "{rendered}");
+        let parsed = crate::date_text::parse_rfc3339(&rendered).expect(&rendered);
+        assert_eq!(parsed.as_microsecond(), 1_500_000, "{rendered}");
     }
 }

@@ -26,7 +26,7 @@ pub fn twelve_core_machine() -> SystemProfile {
             guessed: false,
         },
         disk: DiskProfile {
-            storage_class: StorageClass::Ssd,
+            storage_class: StorageKind::Solid,
             filesystem: FilesystemType::Apfs,
             sequential_write_mbps: 1000.0,
             random_read_iops: 50_000.0,

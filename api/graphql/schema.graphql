@@ -10,14 +10,37 @@ enum AcceptHistoryDeleteMode {
 }
 
 """
+How browsers are admitted.
+"""
+enum AccessMode {
+	"""
+	Every browser signs in.
+	"""
+	LOGIN_REQUIRED
+	"""
+	Every browser signs in but one on a trusted network.
+	"""
+	LOGIN_EXCEPT_LOCAL
+	"""
+	There is no login; only this machine's own browsers get in.
+	"""
+	NO_LOGIN
+	"""
+	The environment supplies the trusted networks, so no stored mode
+	applies. Answered only: `setAccessPolicy` refuses it.
+	"""
+	ENVIRONMENT_PINNED
+}
+
+"""
 The browser-admission policy: mode, networks, and whether the UI may edit
 it (`WEAVER_TRUSTED_CIDRS` pins it read-only, like the bind variable).
 """
 type AccessPolicyStatus {
 	"""
-	`login_required`, `login_except_local`, or `no_login`.
+	Null for a stored mode this version does not know.
 	"""
-	mode: String!
+	mode: AccessMode
 	"""
 	The trusted networks in force right now (live — policy edits apply
 	immediately, unlike the bind address).
@@ -134,6 +157,82 @@ enum ApplicationInstallationKindValue {
 }
 
 """
+Why this installation can or cannot upgrade itself.
+"""
+enum ApplicationUpgradeEligibilityValue {
+	"""
+	Turned off by the operator.
+	"""
+	DISABLED_BY_OPERATOR
+	"""
+	A container: the image is replaced instead.
+	"""
+	MANAGED_BY_DOCKER
+	"""
+	Homebrew owns the installation.
+	"""
+	MANAGED_BY_HOMEBREW
+	"""
+	Runs under the Windows service.
+	"""
+	WINDOWS_SUPERVISED
+	"""
+	WinGet owns the installation.
+	"""
+	MANAGED_BY_WINGET
+	"""
+	Nothing stands in the way.
+	"""
+	ELIGIBLE
+	"""
+	An installation layout Weaver does not replace.
+	"""
+	UNSUPPORTED_LAYOUT
+	"""
+	The program folder cannot be written.
+	"""
+	INSTALL_DIR_NOT_WRITABLE
+	"""
+	Runs from a read-only copy the system made of the bundle.
+	"""
+	APP_BUNDLE_TRANSLOCATED
+	"""
+	The bundle is on a read-only volume.
+	"""
+	APP_BUNDLE_READ_ONLY_VOLUME
+	"""
+	The tray in the bundle does not run Weaver, so nothing could restart it.
+	"""
+	APP_BUNDLE_NOT_TRAY_SUPERVISED
+}
+
+"""
+Why an upgrade attempt failed.
+"""
+enum ApplicationUpgradeFailure {
+	"""
+	The host the releases are on answered with a server error.
+	"""
+	RELEASE_HOST_UNAVAILABLE
+	"""
+	The boot after it was not the version it installed.
+	"""
+	UNEXPECTED_BOOT
+	"""
+	Windows restarted, and the previous version still runs.
+	"""
+	REBOOT_DID_NOT_INSTALL
+	"""
+	No Windows restart finished it in the time it may wait for one.
+	"""
+	REBOOT_WAIT_EXPIRED
+	"""
+	Anything else, which `error` words.
+	"""
+	OTHER
+}
+
+"""
 Who is responsible for upgrading this installation.
 """
 enum ApplicationUpgradeOwnerValue {
@@ -148,22 +247,40 @@ enum ApplicationUpgradeOwnerValue {
 }
 
 """
+How far an upgrade attempt has got.
+"""
+enum ApplicationUpgradePhaseValue {
+	CHECKING
+	DOWNLOADING
+	VERIFYING
+	STAGING
+	APPLYING
+	AWAITING_ELEVATION
+	RESTARTING
+	REBOOT_REQUIRED
+}
+
+"""
 One upgrade attempt, as the UI follows it.
 """
 type ApplicationUpgradeRunPayload {
 	runId: String!
 	status: ApplicationUpgradeRunStatusValue!
 	"""
-	Stable phase name: checking, downloading, verifying, staging, applying,
-	awaiting_elevation, restarting or reboot_required.
+	Null for a phase this version does not know.
 	"""
-	phase: String!
+	phase: ApplicationUpgradePhaseValue
 	downloadedBytes: Int!
 	totalBytes: Int!
 	targetVersion: String!
 	targetTag: String!
 	fromVersion: String!
 	error: String
+	"""
+	Why it failed; null for a run that did not, or for a cause this version
+	does not know.
+	"""
+	failure: ApplicationUpgradeFailure
 	startedAtEpochMs: Int!
 	completedAtEpochMs: Int
 	"""
@@ -210,9 +327,9 @@ type ApplicationUpgradeStatus {
 	managementOwner: ApplicationUpgradeOwnerValue!
 	eligible: Boolean!
 	"""
-	Stable snake_case code explaining the eligibility verdict.
+	Why this installation can or cannot upgrade itself.
 	"""
-	eligibilityReason: String!
+	eligibilityReason: ApplicationUpgradeEligibilityValue!
 	"""
 	The run in flight, if one is.
 	"""
@@ -221,6 +338,35 @@ type ApplicationUpgradeStatus {
 	The newest run, in flight or finished.
 	"""
 	latestRun: ApplicationUpgradeRunPayload
+}
+
+"""
+Why an archive was given up on as an archive.
+"""
+enum ArchiveGiveUpReason {
+	COMPRESSED
+	TAIL_UNREACHABLE
+	ENCRYPTED_HEADER
+	ENCRYPTED
+	UNBOUNDED_ENTRY
+	NOT_A_FILE
+	UNREPAIRABLE
+	FIRST_BYTES_LOST
+	HOLDS_BREACHED
+	UNSUPPORTED
+	UNMAPPED
+	UNFOUND
+	TOO_DEEP
+	INVALID_ARCHIVE
+	SCATTERED
+	TOO_LARGE
+	OVER_MACHINE
+	PACKED
+	TOO_MANY
+	"""
+	A reason a later version stored.
+	"""
+	UNKNOWN
 }
 
 """
@@ -307,6 +453,35 @@ enum ArchiveHistoryOutcome {
 }
 
 """
+What an archive is read as, or what a recovery set is.
+"""
+enum ArchiveObjectKind {
+	RAR_STORE
+	SEVEN_ZIP_STORE
+	ZIP
+	TAR
+	XZ
+	GZIP
+	BZIP2
+	ZSTD
+	BROTLI
+	DEFLATE
+	SPLIT
+	RAR_ENGINE
+	SEVEN_ZIP_ENGINE
+	ZIP_ENGINE
+	PAR2
+	PAR3
+	SFV
+	RAR_RECOVERY
+	RAR_RECORD
+	"""
+	A kind a later version stored.
+	"""
+	UNKNOWN
+}
+
+"""
 Where the password that opened an archive came from. Never the password.
 """
 enum ArchivePasswordOrigin {
@@ -322,6 +497,18 @@ enum ArchivePasswordOrigin {
 type ArchivePasswordSettings {
 	hasPasswords: Boolean!
 	passwordFile: String
+}
+
+"""
+Why an item asks for attention.
+"""
+enum AttentionCode {
+	JOB_FAILED
+	ATTENTION
+	WAITING_FOR_VOLUMES
+	AWAITING_REPAIR
+	UNHEALTHY_ARTICLES
+	CANCELLED
 }
 
 type Attribute {
@@ -360,7 +547,10 @@ type BackupInfo {
 	createdAt: String!
 	formatVersion: String!
 	sourceWeaverVersion: String!
-	sourceEngine: String!
+	"""
+	Null when the bundle names no engine this version knows.
+	"""
+	sourceEngine: DatabaseEngineGql
 	encrypted: Boolean!
 	rowCounts: JSON!
 	trigger: BackupTrigger!
@@ -2193,7 +2383,7 @@ type DownloadBlock {
 	"""
 	Why a schedule rule is holding new downloads, while one is.
 	"""
-	scheduleHoldReason: String
+	scheduleHoldReason: ScheduleHoldReason
 	"""
 	Every destination disk a download is writing to or held by: whether it
 	is slow, what it takes and what waits for it. A disk is slow when its
@@ -2239,10 +2429,7 @@ type DownloadNode {
 	Null for an archive inside the post itself.
 	"""
 	parentId: Int
-	"""
-	The container's kind, such as `rar_store` or `sevenz_engine`.
-	"""
-	kind: String!
+	kind: ArchiveObjectKind!
 	name: String
 	volumes: Int!
 	depth: Int!
@@ -2252,9 +2439,9 @@ type DownloadNode {
 	extracted: Boolean!
 	givenUp: Boolean!
 	"""
-	Why it gave up, such as `encrypted` or `compressed`.
+	Why it gave up.
 	"""
-	reason: String
+	reason: ArchiveGiveUpReason
 	encrypted: Boolean!
 	encryptedHeaders: Boolean!
 	passwordNeeded: Boolean!
@@ -2289,14 +2476,11 @@ enum DownloadPressureStateGql {
 
 type DownloadRecovery {
 	nodeId: Int!
+	kind: ArchiveObjectKind!
 	"""
-	`par2`, `par3`, `sfv`, `rar_recovery` or `rar_record`.
+	What its last repair came to; null before it ran one.
 	"""
-	kind: String!
-	"""
-	`clean`, `repaired`, `impossible`, `waiting` or `unread`.
-	"""
-	outcome: String
+	outcome: RecoveryOutcomeKind
 	sets: [DownloadRecoverySet!]!
 	setCount: Int!
 }
@@ -2304,7 +2488,7 @@ type DownloadRecovery {
 type DownloadRecoverySet {
 	blocksReachable: Int!
 	damagedSlices: Int!
-	outcome: String
+	outcome: RecoveryOutcomeKind
 	slicesRepaired: Int!
 	readBack: Boolean!
 }
@@ -2422,6 +2606,12 @@ enum EgressBindingKind {
 	SOURCE_ADDRESS
 }
 
+enum EgressHealth {
+	UP
+	DOWN
+	UNKNOWN
+}
+
 type EgressInterface {
 	id: Int!
 	name: String!
@@ -2437,7 +2627,7 @@ type EgressInterface {
 	Null while this Weaver is not tracking usage.
 	"""
 	quotaUsage: EgressQuotaUsageGql
-	health: String!
+	health: EgressHealth!
 	reason: String
 }
 
@@ -2467,7 +2657,7 @@ type EgressQuota {
 	uploadHardBytes: Int
 	period: ServerDownloadQuotaPeriodGql!
 	resetTimeMinutesLocal: Int!
-	weeklyResetWeekday: ServerDownloadQuotaWeekdayGql!
+	weeklyResetWeekday: Weekday!
 	monthlyResetDay: Int!
 }
 
@@ -2478,7 +2668,7 @@ input EgressQuotaInput {
 	uploadHardBytes: Int
 	period: ServerDownloadQuotaPeriodGql! = ONE_TIME
 	resetTimeMinutesLocal: Int! = 0
-	weeklyResetWeekday: ServerDownloadQuotaWeekdayGql! = MON
+	weeklyResetWeekday: Weekday! = MON
 	monthlyResetDay: Int! = 1
 }
 
@@ -2593,11 +2783,41 @@ type ExtractionTimelineGroup {
 
 type FailureCount {
 	"""
-	`repair`, `password`, `disk_full`, `unpack`, `move`, `health` or
-	`duplicate`; empty when the job's row keeps no cause.
+	Null when the job's row keeps no cause.
 	"""
-	cause: String!
+	cause: FailureGroup
 	count: Int!
+}
+
+"""
+What failed jobs are grouped by.
+"""
+enum FailureGroup {
+	"""
+	The recovery data could not restore the files.
+	"""
+	REPAIR
+	"""
+	An archive password was wrong or missing.
+	"""
+	PASSWORD
+	DISK_FULL
+	"""
+	Any other failure between the download and the move.
+	"""
+	UNPACK
+	"""
+	Moving or sending the finished files failed.
+	"""
+	MOVE
+	"""
+	The download could not finish.
+	"""
+	HEALTH
+	"""
+	Removed as a duplicate of another download.
+	"""
+	DUPLICATE
 }
 
 type FinishedJobs {
@@ -4043,9 +4263,9 @@ One thing the client does at one time of day.
 """
 type ImportSchedulePreview {
 	"""
-	`mon` to `sun`; empty for every day.
+	Empty for every day.
 	"""
-	days: [String!]!
+	days: [Weekday!]!
 	"""
 	`HH:MM`, in 24-hour time.
 	"""
@@ -4529,6 +4749,15 @@ type KernelSelectionInfo {
 }
 
 """
+How long a server takes to answer.
+"""
+enum LatencyBand {
+	GOOD
+	MODERATE
+	SLOW
+}
+
+"""
 How a level holds one setting.
 """
 enum LeafState {
@@ -4606,7 +4835,11 @@ input LinkVpnProviderAccountInput {
 	Defaults to the provider's name.
 	"""
 	label: String
-	tunnel: VpnTunnelInput!
+	"""
+	Required by, and only taken for, a provider whose tunnel source is
+	CONFIGURATION.
+	"""
+	tunnel: VpnTunnelInput
 	"""
 	Required by, and only taken for, a provider with a sign-in.
 	"""
@@ -4631,6 +4864,10 @@ type LiveScriptRun {
 	"""
 	event: String!
 	kind: ScriptKind!
+	"""
+	Set when `kind` is `QUEUE`.
+	"""
+	queueEvent: ScriptQueueEvent
 	"""
 	A test run. What it asks for is reported to whoever is testing and
 	never applied.
@@ -4952,7 +5189,7 @@ type MutationRoot {
 	without it.
 	"""
 	saveProxyProfile(id: Int, input: ProxyProfileInput!, i2pFirstEnable: I2pFirstEnableInput): ProxyProfile!
-	deleteProxyProfile(id: Int!): Boolean!
+	deleteProxyProfile(id: Int!, replaceWith: Int, takeOut: Boolean! = false): Boolean!
 	resetProxyHostKey(id: Int!): ProxyProfile!
 	testProxyProfile(id: Int!): ProxyTestResult! @deprecated(reason: "Use testVia with the route the proxy is tested through.")
 	saveI2pRouterSettings(input: I2pRouterSettingsInput!): Boolean!
@@ -5078,7 +5315,7 @@ type MutationRoot {
 	Change the browser-admission policy: mode plus trusted networks.
 	Applies immediately — trust is live state, unlike the bind address.
 	"""
-	setAccessPolicy(mode: String!, trustedNetworks: [String!]): Boolean!
+	setAccessPolicy(mode: AccessMode!, trustedNetworks: [String!]): Boolean!
 	"""
 	Enable login protection with a username and password.
 	"""
@@ -5363,7 +5600,8 @@ type MutationRoot {
 	"""
 	signInVpnProviderAccount(accountId: Int!, signIn: VpnSignInInput!): VpnSignInResult!
 	"""
-	Reads an account's list again now.
+	Reads an account's list again now, and gives each of its proxies a new
+	key where the provider's tunnel source is REGISTERED.
 	"""
 	refreshVpnProviderAccount(accountId: Int!): VpnRefreshResult!
 	"""
@@ -6135,7 +6373,7 @@ type MutationRoot {
 }
 
 type NamedId {
-	kind: String!
+	kind: SpeedTestNamedKind!
 	id: Int!
 	name: String!
 }
@@ -6257,7 +6495,7 @@ type NetworkFailingHop {
 	rung: Int!
 	proxyId: Int!
 	reason: String!
-	code: String!
+	code: ProxyFaultCode!
 	params: JSON!
 }
 
@@ -6272,6 +6510,9 @@ type NetworkFlow {
 }
 
 type NetworkLegFlow {
+	"""
+	The route's consumer, by its `NetworkConsumerFlow.key`.
+	"""
 	consumer: String!
 	position: Int!
 	egressId: Int!
@@ -6279,7 +6520,7 @@ type NetworkLegFlow {
 	target: Int!
 	open: Int!
 	opening: Int!
-	state: String!
+	state: NetworkLegState!
 	reason: String
 	path: LegPath!
 	pinnedAddress: String
@@ -6293,8 +6534,24 @@ type NetworkLegFlow {
 	bytesPerSecond: Int!
 	selectedRung: Int
 	selectedProxyId: Int
-	rungStates: [String!]!
+	"""
+	Each rung of the leg's ladder, in its order.
+	"""
+	rungStates: [NetworkRungState!]!
 	failingHops: [NetworkFailingHop!]!
+	"""
+	What the route's consumer is.
+	"""
+	consumerKind: NetworkConsumerKind!
+}
+
+enum NetworkLegState {
+	UP
+	DOWN
+	IDLE
+	OPENING
+	PROBING
+	BLOCKED
 }
 
 type NetworkPoolFlow {
@@ -6306,7 +6563,7 @@ type NetworkPoolFlow {
 
 type NetworkPoolMemberFlow {
 	id: Int!
-	state: String!
+	state: NetworkPoolMemberState!
 	open: Int!
 	opening: Int!
 	warmed: Boolean!
@@ -6320,6 +6577,20 @@ type NetworkPoolMemberFlow {
 	liveBytesPerSecond: Int!
 }
 
+enum NetworkPoolMemberState {
+	BLOCKED
+	DISABLED
+	HOLDOFF
+	SUSPECT
+	PROBING
+	PINNED
+	LEADER
+	CHALLENGER
+	FAILING
+	UNMEASURED
+	HEALTHY
+}
+
 type NetworkRoute {
 	consumer: String!
 	legs: [RouteLeg!]!
@@ -6329,6 +6600,12 @@ type NetworkRoute {
 	profile.
 	"""
 	dnsProfileId: Int!
+}
+
+enum NetworkRungState {
+	STANDBY
+	FAILING
+	COOLDOWN
 }
 
 type Networking {
@@ -6685,6 +6962,70 @@ input PathOverrideInput {
 	downEgresses: [Int!]! = []
 }
 
+"""
+What testing one path came to: how far one that passed got, or which
+failure stopped it.
+"""
+enum PathTestCode {
+	"""
+	Passed: the tunnel came up.
+	"""
+	CONNECTED
+	"""
+	Passed: the proxy carried a connection to a DNS server it
+	resolves with.
+	"""
+	FORWARDED
+	"""
+	Passed: the proxy's endpoint answered; nothing was asked of it.
+	"""
+	REACHABLE
+	NAME_NOT_RESOLVED
+	CONNECTION_REFUSED
+	HOST_UNREACHABLE
+	NETWORK_UNREACHABLE
+	NO_ROUTE_VIA
+	CONNECTION_CLOSED
+	TIMED_OUT
+	UDP_TIMED_OUT
+	EGRESS_UNUSABLE
+	NOT_A_PROXY
+	AUTH_REQUIRED
+	AUTH_UNSUPPORTED
+	CREDENTIALS_REJECTED
+	CREDENTIALS_INVALID
+	CLOSED_DURING_SIGN_IN
+	CONNECT_REFUSED
+	DESTINATION_REFUSED
+	DESTINATION_UNREACHABLE
+	DESTINATION_TIMED_OUT
+	DESTINATION_FORBIDDEN
+	SSH_KEY_MISSING
+	SSH_KEY_PASSPHRASE
+	SSH_KEY_NOT_ED25519
+	SSH_KEY_UNREADABLE
+	SSH_HOST_KEY_CHANGED
+	SSH_KEY_REJECTED
+	SSH_HANDSHAKE_FAILED
+	SSH_FORWARDING_REFUSED
+	WIREGUARD_KEY_INVALID
+	WIREGUARD_PEER_IS_SELF
+	WIREGUARD_NO_DNS
+	WIREGUARD_NO_HANDSHAKE
+	WIREGUARD_FAILED
+	HTTP3_TLS
+	HTTP3_HANDSHAKE_FAILED
+	HTTP3_FAILED
+	I2P_BRIDGE_UNREACHABLE
+	I2P_SESSION_CREATING
+	I2P_SESSION_FAILED
+	I2P_BUILTIN_UNAVAILABLE
+	PROXY_UNAVAILABLE
+	STREAM_FAILED
+	TEST_NEEDS_DNS
+	OTHER
+}
+
 type PathTestResult {
 	leg: Int!
 	egressId: Int!
@@ -6692,7 +7033,7 @@ type PathTestResult {
 	proxyId: Int
 	poolId: Int
 	success: Boolean!
-	code: String!
+	code: PathTestCode!
 	message: String!
 	params: JSON!
 	failingProxyId: Int
@@ -7434,6 +7775,56 @@ type ProviderHoldoff {
 	untilEpochMs: Int!
 }
 
+"""
+Which failure a proxy came to.
+"""
+enum ProxyFaultCode {
+	NAME_NOT_RESOLVED
+	CONNECTION_REFUSED
+	HOST_UNREACHABLE
+	NETWORK_UNREACHABLE
+	NO_ROUTE_VIA
+	CONNECTION_CLOSED
+	TIMED_OUT
+	UDP_TIMED_OUT
+	EGRESS_UNUSABLE
+	NOT_A_PROXY
+	AUTH_REQUIRED
+	AUTH_UNSUPPORTED
+	CREDENTIALS_REJECTED
+	CREDENTIALS_INVALID
+	CLOSED_DURING_SIGN_IN
+	CONNECT_REFUSED
+	DESTINATION_REFUSED
+	DESTINATION_UNREACHABLE
+	DESTINATION_TIMED_OUT
+	DESTINATION_FORBIDDEN
+	SSH_KEY_MISSING
+	SSH_KEY_PASSPHRASE
+	SSH_KEY_NOT_ED25519
+	SSH_KEY_UNREADABLE
+	SSH_HOST_KEY_CHANGED
+	SSH_KEY_REJECTED
+	SSH_HANDSHAKE_FAILED
+	SSH_FORWARDING_REFUSED
+	WIREGUARD_KEY_INVALID
+	WIREGUARD_PEER_IS_SELF
+	WIREGUARD_NO_DNS
+	WIREGUARD_NO_HANDSHAKE
+	WIREGUARD_FAILED
+	HTTP3_TLS
+	HTTP3_HANDSHAKE_FAILED
+	HTTP3_FAILED
+	I2P_BRIDGE_UNREACHABLE
+	I2P_SESSION_CREATING
+	I2P_SESSION_FAILED
+	I2P_BUILTIN_UNAVAILABLE
+	PROXY_UNAVAILABLE
+	STREAM_FAILED
+	TEST_NEEDS_DNS
+	OTHER
+}
+
 enum ProxyKind {
 	HTTP_CONNECT
 	HTTP3_CONNECT
@@ -7548,7 +7939,7 @@ input ProxyProfileInput {
 
 type ProxyTestResult {
 	success: Boolean!
-	code: String!
+	code: PathTestCode!
 	message: String!
 	params: JSON!
 }
@@ -8283,7 +8674,7 @@ type QueryRoot {
 }
 
 type QueueAttention {
-	code: String!
+	code: AttentionCode!
 	message: String!
 	"""
 	The bytes lost, for `UNHEALTHY_ARTICLES`; null for any other code.
@@ -8302,11 +8693,10 @@ type QueueBatchRefusal {
 	code: String!
 	message: String!
 	"""
-	The bound an `INVALID_INPUT` refusal names, as the error extension
-	`reason` names it: `ATTRIBUTE_COUNT`, `ATTRIBUTE_KEY_BYTES` or
-	`ATTRIBUTE_BYTES`. Null for any other refusal.
+	What an `INVALID_INPUT` refusal names, as the error extension
+	`reason` names it. Null for any other refusal.
 	"""
-	reason: String
+	reason: RefusalReason
 }
 
 """
@@ -8394,6 +8784,140 @@ enum QueueDownloadState {
 }
 
 """
+What a job's download waits for.
+"""
+enum QueueDownloadWait {
+	"""
+	Read back after a restart, not yet put together.
+	"""
+	RESTORING
+	"""
+	Its posting is younger than the propagation delay.
+	"""
+	PROPAGATION_DELAY
+	"""
+	Every download slot is taken.
+	"""
+	NZB_SLOT
+	"""
+	Waits for room on a disk.
+	"""
+	DISK_SPACE
+	"""
+	Its disk never holds what is left to fetch.
+	"""
+	DISK_TOO_SMALL
+	"""
+	Too many fetched bytes wait to be written.
+	"""
+	BYTE_PRESSURE
+	"""
+	No news server is set up.
+	"""
+	NO_SERVER
+	"""
+	Its articles wait for the restart checkpoint to catch up.
+	"""
+	CHECKPOINT
+	"""
+	Posting fills every server the job may use.
+	"""
+	CONNECTIONS_POSTING
+	"""
+	The provider has no connection free.
+	"""
+	CONNECTION_CAPACITY
+	"""
+	The server's download quota is spent.
+	"""
+	SERVER_QUOTA
+	"""
+	No server could take the article.
+	"""
+	NO_ELIGIBLE_SERVER
+	"""
+	The server's network route is full.
+	"""
+	ROUTE_FULL
+	"""
+	The connection was replaced before it was asked.
+	"""
+	LANE_REPLACED
+	"""
+	A connection to the server could not be made.
+	"""
+	CONNECTING
+	"""
+	The connection failed or no answer came.
+	"""
+	TRANSPORT
+	"""
+	An article waits out a login refusal.
+	"""
+	LOGIN_BLOCKED
+	"""
+	A torrent whose write found no room: it fetches nothing.
+	"""
+	DISK_FULL
+	"""
+	A torrent that met its seeding goal.
+	"""
+	GOAL_MET
+	"""
+	The operator paused it.
+	"""
+	PAUSED
+	"""
+	A schedule paused it.
+	"""
+	SCHEDULED
+	"""
+	A speed test holds it.
+	"""
+	SPEED_TEST
+	"""
+	The device is off Wi-Fi.
+	"""
+	WIFI
+	"""
+	A magnet asking its trackers for peers.
+	"""
+	FETCH_TRACKERS
+	"""
+	A magnet asking trackers, DHT and local discovery for peers.
+	"""
+	FETCH_DISCOVERY
+	"""
+	A magnet no tracker has given peers for.
+	"""
+	FETCH_WAITING
+	"""
+	Which other torrents list its files is not known yet.
+	"""
+	LISTERS_UNKNOWN
+	"""
+	A file it has to copy before writing could not be copied.
+	"""
+	COPY_FAILED
+	"""
+	A file it shares with something else changed or cannot be written.
+	"""
+	LINKED_FILES
+	"""
+	Another torrent lists one of its files.
+	"""
+	LISTED_FILES
+	"""
+	The servers in `downloadWaitServers` refuse the login.
+	"""
+	LOGIN_REFUSED
+	"""
+	A torrent waits for what `downloadWaitDetail` says.
+	"""
+	TORRENT_DETAIL
+}
+
+"""
 Bytes still to fetch for one page row and every waiting or downloading
 job ahead of it in queue order, whatever the page's sort.
 """
@@ -8459,7 +8983,23 @@ type QueueItem {
 	"""
 	deliveryStage: QueueDeliveryStage
 	waitReason: QueueWaitReason
+	"""
+	The download's wait as one word or sentence, the servers refusing a
+	login or a torrent's own words included. `downloadWait`,
+	`downloadWaitServers` and `downloadWaitDetail` are its parts to decide
+	on.
+	"""
 	downloadWaitReason: String
+	downloadWait: QueueDownloadWait
+	"""
+	With `LOGIN_REFUSED`, the servers refusing the login, each as
+	`host:port`; empty for any other wait.
+	"""
+	downloadWaitServers: [String!]!
+	"""
+	With `TORRENT_DETAIL`, what the torrent says it waits for.
+	"""
+	downloadWaitDetail: String
 	downloadRetryAtEpochMs: Float
 	"""
 	While the job waits to start for its disk (`DISK_SPACE` or
@@ -8824,6 +9364,21 @@ input RatioLeafInput {
 	value: Float
 }
 
+"""
+What a recovery set's last repair came to.
+"""
+enum RecoveryOutcomeKind {
+	CLEAN
+	REPAIRED
+	IMPOSSIBLE
+	WAITING
+	UNREAD
+	"""
+	An outcome a later version stored.
+	"""
+	UNKNOWN
+}
+
 type RecoveryTotals {
 	"""
 	Recovery the jobs posted.
@@ -8833,6 +9388,28 @@ type RecoveryTotals {
 	Of that, what they fetched.
 	"""
 	fetchedBytes: Int!
+}
+
+"""
+What a refusal under `INVALID_INPUT` is about.
+"""
+enum RefusalReason {
+	"""
+	More attributes than one job may carry.
+	"""
+	ATTRIBUTE_COUNT
+	"""
+	An attribute key longer than it may be.
+	"""
+	ATTRIBUTE_KEY_BYTES
+	"""
+	Attributes larger together than they may be.
+	"""
+	ATTRIBUTE_BYTES
+	"""
+	A named secret the input links is not there.
+	"""
+	SECRET_UNKNOWN
 }
 
 enum ResolvedBy {
@@ -8902,7 +9479,7 @@ input RouteRungInput @oneOf {
 type RoutingFailure {
 	proxyId: Int!
 	message: String!
-	code: String!
+	code: ProxyFaultCode!
 	params: JSON!
 }
 
@@ -9121,13 +9698,32 @@ input RssRuleInput {
 	metadata: [MetadataInput!]
 }
 
+"""
+What a feed's item came to.
+"""
+enum RssSeenDecision {
+	ACCEPTED
+	REJECTED
+	IGNORED
+	SUBMITTED
+	ERROR
+	WAITING
+	"""
+	A decision this version does not know.
+	"""
+	UNKNOWN
+}
+
 type RssSeenItem {
 	feedId: Int!
 	itemId: String!
 	itemTitle: String!
 	publishedAt: Float
 	sizeBytes: Int
-	decision: String!
+	"""
+	What the item came to.
+	"""
+	decision: RssSeenDecision!
 	seenAt: Float!
 	jobId: Int
 	itemUrl: String
@@ -10128,7 +10724,7 @@ type Schedule {
 	id: String!
 	enabled: Boolean!
 	label: String!
-	days: [String!]!
+	days: [Weekday!]!
 	time: String!
 	times: [String!]!
 	everyHourAtMinute: Int
@@ -10143,7 +10739,7 @@ type Schedule {
 	pruneFailed: SchedulePruneFiles
 	pruneCompleted: SchedulePruneFiles
 	pruneCancelled: SchedulePruneFiles
-	actionType: String!
+	actionType: ScheduleActionType!
 	"""
 	The class of job a `pause_class` or `resume_class` rule holds; null
 	for every other action.
@@ -10176,10 +10772,55 @@ type Schedule {
 	splitUsenetPct: Int
 }
 
+"""
+What a schedule rule does.
+"""
+enum ScheduleActionType {
+	PAUSE
+	RESUME
+	PAUSE_ALL
+	PAUSE_CLASS
+	RESUME_CLASS
+	PAUSE_POST_PROCESSING
+	RESUME_POST_PROCESSING
+	PAUSE_WATCH_FOLDER_SCANNING
+	RESUME_WATCH_FOLDER_SCANNING
+	PAUSE_RSS
+	RESUME_RSS
+	SET_SERVER_ACTIVE
+	SET_QUOTA_METERING
+	PRUNE_HISTORY
+	SPEED_LIMIT
+	HARDWARE_PROFILE
+	BANDWIDTH_SPLIT
+}
+
+"""
+Why the schedule holds new downloads back.
+"""
+enum ScheduleHoldReason {
+	"""
+	The schedules have not been applied since startup yet.
+	"""
+	INITIAL_REPLAY
+	"""
+	What the schedules need to read could not be read.
+	"""
+	STATE_UNAVAILABLE
+	"""
+	A schedule's action could not be put in force.
+	"""
+	ACTION_FAILED
+	"""
+	Working out the schedules failed.
+	"""
+	EVALUATION_FAILED
+}
+
 input ScheduleInput {
 	enabled: Boolean
 	label: String
-	days: [String!]
+	days: [Weekday!]
 	time: String!
 	times: [String!]
 	everyHourAtMinute: Int
@@ -10194,7 +10835,7 @@ input ScheduleInput {
 	pruneFailed: SchedulePruneFilesInput
 	pruneCompleted: SchedulePruneFilesInput
 	pruneCancelled: SchedulePruneFilesInput
-	actionType: String!
+	actionType: ScheduleActionType!
 	"""
 	The class of job a `pause_class` or `resume_class` rule holds, one
 	with a hold of its own; refused for every other action.
@@ -10424,9 +11065,9 @@ When a schedule script job runs.
 """
 type ScriptInstanceSchedule {
 	"""
-	`mon` to `sun`. Empty runs every day.
+	Empty runs every day.
 	"""
-	days: [String!]!
+	days: [Weekday!]!
 	"""
 	Each `HH:MM`, or `*:MM` for that minute of every hour.
 	"""
@@ -10442,9 +11083,9 @@ When a schedule script job runs.
 """
 input ScriptInstanceScheduleInput {
 	"""
-	`mon` to `sun`. Empty runs every day.
+	Empty runs every day.
 	"""
-	days: [String!]! = []
+	days: [Weekday!]! = []
 	"""
 	Each `HH:MM`, or `*:MM` for that minute of every hour.
 	"""
@@ -10649,7 +11290,17 @@ type ScriptResultGql {
 	The script job's name as it was when it ran.
 	"""
 	instanceName: String
+	"""
+	What started the run, as one word: the kind, with the queue event, feed
+	or schedule it was for after a colon. `kind` and `queueEvent` are its
+	parts to decide on.
+	"""
 	event: String!
+	kind: ScriptKind!
+	"""
+	Set when `kind` is `QUEUE`.
+	"""
+	queueEvent: ScriptQueueEvent
 	"""
 	The run was started without anything waiting for it.
 	"""
@@ -10694,8 +11345,17 @@ type ScriptRun {
 	The script job's name as it was when it ran.
 	"""
 	instanceName: String
+	"""
+	What started the run, as one word: the kind, with the queue event, feed
+	or schedule it was for after a colon. `kind` and `queueEvent` are its
+	parts to decide on.
+	"""
 	event: String!
 	kind: ScriptKind!
+	"""
+	Set when `kind` is `QUEUE`.
+	"""
+	queueEvent: ScriptQueueEvent
 	"""
 	The run was started without anything waiting for it.
 	"""
@@ -11011,8 +11671,17 @@ type ScriptTestRun {
 	instanceId: String!
 	instanceName: String!
 	script: String!
+	"""
+	What started the run, as one word: the kind, with the queue event, feed
+	or schedule it was for after a colon. `kind` and `queueEvent` are its
+	parts to decide on.
+	"""
 	event: String!
 	kind: ScriptKind!
+	"""
+	Set when `kind` is `QUEUE`.
+	"""
+	queueEvent: ScriptQueueEvent
 	adapter: ScriptAdapterGql!
 	startedAtEpochMs: Int!
 	"""
@@ -11339,6 +12008,19 @@ type Server {
 	postingRoutingStatus: RoutingStatus
 }
 
+"""
+What a news server is doing.
+"""
+enum ServerActivity {
+	DOWNLOADING
+	IDLE
+	PREPARING
+	OVER_LIMIT
+	COOLING_DOWN
+	DEGRADED
+	DISABLED
+}
+
 type ServerDetails {
 	id: Int!
 	host: String!
@@ -11390,7 +12072,7 @@ type ServerDownloadQuota {
 	limitBytes: Int!
 	period: ServerDownloadQuotaPeriodGql!
 	resetTimeMinutesLocal: Int!
-	weeklyResetWeekday: ServerDownloadQuotaWeekdayGql!
+	weeklyResetWeekday: Weekday!
 	monthlyResetDay: Int!
 	lifetimeBytes: Int!
 	usedBytes: Int!
@@ -11407,7 +12089,7 @@ input ServerDownloadQuotaInput {
 	limitBytes: Int! = 0
 	period: ServerDownloadQuotaPeriodGql! = ONE_TIME
 	resetTimeMinutesLocal: Int! = 0
-	weeklyResetWeekday: ServerDownloadQuotaWeekdayGql! = MON
+	weeklyResetWeekday: Weekday! = MON
 	monthlyResetDay: Int! = 1
 }
 
@@ -11416,16 +12098,6 @@ enum ServerDownloadQuotaPeriodGql {
 	DAILY
 	WEEKLY
 	MONTHLY
-}
-
-enum ServerDownloadQuotaWeekdayGql {
-	MON
-	TUE
-	WED
-	THU
-	FRI
-	SAT
-	SUN
 }
 
 """
@@ -11438,27 +12110,19 @@ type ServerHealth {
 	`host:port` label.
 	"""
 	label: String!
+	tier: ServerTier!
+	state: ServerHealthState!
 	"""
-	"PRIMARY" for every fill server on the top priority level, "BACKUP"
-	for every other server (lower levels and backfill servers).
-	"""
-	tier: String!
-	"""
-	One of "healthy", "degraded", "cooling_down", "disabled".
-	"""
-	state: String!
-	"""
-	What this server is doing right now, as one word a rail can lead with:
-	"downloading", "idle", "preparing", "over_limit", "cooling_down",
-	"degraded" or "disabled". A bare connection fraction reads as a fault
+	What this server is doing right now, as one value a rail can lead
+	with. A bare connection fraction reads as a fault
 	when the pool is deliberately holding back, so the state is the
 	headline and the counts are the detail.
 	"""
-	activity: String!
+	activity: ServerActivity!
 	"""
 	When the current activity is expected to end, if the daemon knows:
-	the holdoff deadline while "over_limit", the cooldown deadline while
-	"cooling_down". Absent for every activity that has no deadline.
+	the holdoff deadline while `OVER_LIMIT`, the cooldown deadline while
+	`COOLING_DOWN`. Absent for every activity that has no deadline.
 	"""
 	activityUntilEpochMs: Int
 	"""
@@ -11512,9 +12176,9 @@ type ServerHealth {
 	"""
 	bodyTransferMs: Float
 	"""
-	"good", "moderate" or "slow" for `bodyLatencyMs`.
+	How long `bodyLatencyMs` is.
 	"""
-	bodyLatencyBand: String
+	bodyLatencyBand: LatencyBand
 	"""
 	BODY pipelining depth the lanes currently run at; 1 is sequential,
 	and a server pinned sequential always reads 1.
@@ -11578,6 +12242,16 @@ type ServerHealth {
 	a server reached through a proxy.
 	"""
 	pinnedAddress: String
+}
+
+"""
+How the pool holds a news server.
+"""
+enum ServerHealthState {
+	HEALTHY
+	DEGRADED
+	COOLING_DOWN
+	DISABLED
 }
 
 input ServerInput {
@@ -11650,6 +12324,20 @@ type ServerRestartCapability {
 	this field must stay cheap enough to ask on every app load.
 	"""
 	deployment: DeploymentEnvironmentGql!
+}
+
+"""
+Whether a news server is asked first.
+"""
+enum ServerTier {
+	"""
+	A fill server on the top priority level.
+	"""
+	PRIMARY
+	"""
+	Any other server: a lower level, or a backfill server.
+	"""
+	BACKUP
 }
 
 type ServiceLogsPayload {
@@ -12120,6 +12808,22 @@ enum SpeedTestKind {
 	TORRENT
 }
 
+enum SpeedTestNamedKind {
+	EGRESS
+	PROXY
+	POOL
+}
+
+enum SpeedTestPhase {
+	PREPARING
+	PAUSING
+	DRAINING
+	LEASING
+	MEASURING
+	UPLOADING
+	RELEASING
+}
+
 type SpeedTestRequest {
 	bandwidth: BandwidthTestRequest
 	usenet: UsenetTestRequest
@@ -12141,17 +12845,31 @@ type SpeedTestResult {
 
 type SpeedTestRun {
 	id: Int!
-	consumer: String!
 	consumerName: String!
 	kind: SpeedTestKind!
 	request: SpeedTestRequest!
 	status: SpeedTestStatus!
-	phase: String
+	"""
+	Where the run is, while it runs.
+	"""
+	phase: SpeedTestPhase
+	"""
+	The articles a draining run still waits for.
+	"""
+	drainingArticles: Int
 	startedAt: Float!
 	finishedAt: Float
 	failure: SpeedTestFailure
 	tested: TestedRoute!
 	result: SpeedTestResult
+	"""
+	The tested route's consumer, by its `NetworkConsumerFlow.key`.
+	"""
+	consumer: String!
+	"""
+	What the tested route's consumer is.
+	"""
+	consumerKind: NetworkConsumerKind!
 }
 
 enum SpeedTestStatus {
@@ -12218,6 +12936,32 @@ enum StorageCapacityCaveat {
 }
 
 """
+What kind of disk the daemon found under its data at start-up.
+"""
+enum StorageClass {
+	SSD
+	HDD
+	NETWORK
+	UNKNOWN
+}
+
+"""
+What kind of storage a volume is.
+"""
+enum StorageKind {
+	SSD
+	PLATTER
+	"""
+	A share over the network.
+	"""
+	NETWORK
+	"""
+	The operating system does not say.
+	"""
+	UNKNOWN
+}
+
+"""
 One volume as the operating system presents it: what it takes and what
 is being written to it now.
 """
@@ -12226,10 +12970,7 @@ type StorageVolumeWriteRate {
 	The mount path or drive root.
 	"""
 	label: String!
-	"""
-	"ssd", "platter", "network" or "unknown".
-	"""
-	storageKind: String!
+	storageKind: StorageKind!
 	"""
 	What the volume takes, in bytes per second; null until measured.
 	"""
@@ -12702,7 +13443,7 @@ type SystemStatus {
 }
 
 type SystemStorageProfile {
-	storageClass: String!
+	storageClass: StorageClass!
 	filesystem: String!
 	startupRandomReadIops: Float!
 }
@@ -12719,10 +13460,10 @@ type TestConnectionResult {
 	"""
 	firstByteLatencyMs: Int
 	"""
-	"good", "moderate" or "slow" for `firstByteLatencyMs`. Descriptive: the
-	download depth is chosen automatically and needs no operator input.
+	How far away `firstByteLatencyMs` is. Descriptive: the download depth is
+	chosen automatically and needs no operator input.
 	"""
-	firstByteLatencyBand: String
+	firstByteLatencyBand: LatencyBand
 	supportsPipelining: Boolean!
 	adoptableTlsNameMismatchCertificate: AdoptableTlsNameMismatchCertificate
 	"""
@@ -13041,7 +13782,17 @@ type Torrent {
 	The networking route the torrent takes, by its consumer key:
 	`torrent:default`, `torrent:category:<id>` or `torrent:tracker:<id>`.
 	"""
-	routeConsumer: String!
+	routeConsumer: String! @deprecated(reason: "Use routeConsumerKind and routeConsumerId.")
+	"""
+	What the networking route the torrent takes belongs to: the default
+	torrent route, a category's or a tracker rule's.
+	"""
+	routeConsumerKind: NetworkConsumerKind!
+	"""
+	The id of the category or tracker rule that route belongs to; 0 for
+	the default one.
+	"""
+	routeConsumerId: Int!
 	"""
 	Whether its pieces are fetched in order.
 	"""
@@ -15593,7 +16344,7 @@ type UploadTorrent {
 }
 
 type UsageConsumer {
-	kind: String!
+	kind: UsageConsumerKind!
 	"""
 	A server's saved id, or a category's name; empty for no category and
 	for the queue-wide total.
@@ -15767,6 +16518,7 @@ type VpnProvider {
 	id: VpnProviderId!
 	name: String!
 	signIn: VpnSignInKind!
+	tunnelSource: VpnTunnelSource!
 	filters: [VpnServerFilterKind!]!
 	"""
 	The WireGuard port a server's proxy dials.
@@ -15797,6 +16549,7 @@ enum VpnProviderId {
 	IVPN
 	MULLVAD
 	NORDVPN
+	PIA
 	PROTONVPN
 	SURFSHARK
 	WINDSCRIBE
@@ -15823,7 +16576,8 @@ type VpnRefreshResult {
 	"""
 	changed: Boolean!
 	"""
-	The proxies saved again because their server moved or changed key.
+	The proxies saved again because their server moved or changed key, or
+	because they were given a new key of their own.
 	"""
 	updatedProxyIds: [Int!]!
 }
@@ -15831,7 +16585,9 @@ type VpnRefreshResult {
 type VpnServer {
 	"""
 	What a proxy made from the server dials: its IPv4 address, or its
-	hostname where the provider lists no address. Unique in its account.
+	hostname where the provider lists no address. For a provider whose
+	tunnel source is REGISTERED it is the id of a region, and the proxy
+	dials the server of it that took the key. Unique in its account.
 	"""
 	endpoint: String!
 	hostname: String!
@@ -15916,6 +16672,9 @@ type VpnServerPage {
 }
 
 input VpnSignInInput {
+	"""
+	The username, where the provider's sign-in is USERNAME_PASSWORD.
+	"""
 	email: String
 	password: String
 	"""
@@ -15933,6 +16692,7 @@ input VpnSignInInput {
 enum VpnSignInKind {
 	NONE
 	EMAIL_PASSWORD
+	USERNAME_PASSWORD
 }
 
 type VpnSignInResult {
@@ -15941,6 +16701,10 @@ type VpnSignInResult {
 	verificationUrl: String
 	verificationToken: String
 	verificationMethods: [String!]!
+	"""
+	The checks of `verificationMethods`, each with what it asks for.
+	"""
+	verificationOptions: [VpnVerificationOption!]!
 }
 
 enum VpnSignInStatus {
@@ -15965,15 +16729,179 @@ input VpnTunnelInput {
 	natpmp: Boolean! = false
 }
 
+enum VpnTunnelSource {
+	CONFIGURATION
+	REGISTERED
+}
+
+"""
+What a check that a person is signing in asks for.
+"""
+enum VpnVerificationKind {
+	CAPTCHA
+	EMAIL
+	"""
+	A check Weaver does not know. It is answered as any other.
+	"""
+	OTHER
+}
+
+"""
+A check the provider offers.
+"""
+type VpnVerificationOption {
+	"""
+	The provider's own word for it, which `verificationKind` takes.
+	"""
+	method: String!
+	kind: VpnVerificationKind!
+}
+
+"""
+What a scan renamed a source for.
+"""
+enum WatchFolderMarker {
+	"""
+	Its NZBs are in the queue.
+	"""
+	QUEUED
+	"""
+	None of it was taken.
+	"""
+	ERROR
+	"""
+	A part of it was taken.
+	"""
+	PARTIAL
+	"""
+	A claim left by an earlier run was given its name back.
+	"""
+	RECOVERED
+}
+
 type WatchFolderMarkerRename {
 	from: String!
 	to: String!
-	marker: String!
+	marker: WatchFolderMarker!
+}
+
+"""
+How the watch folder is read.
+"""
+enum WatchFolderMode {
+	OFF
+	"""
+	Listed every poll interval.
+	"""
+	POLLING
+	"""
+	Read as the system tells of a change.
+	"""
+	REALTIME
 }
 
 type WatchFolderScanIssue {
 	path: String!
-	reason: String!
+	reason: WatchFolderScanReason!
+	"""
+	The file, size or error the reason is about, in words; null where the
+	reason says it all.
+	"""
+	detail: String
+}
+
+"""
+Why a scan skipped, refused or put off an input.
+"""
+enum WatchFolderScanReason {
+	"""
+	Its subfolder names no category.
+	"""
+	UNKNOWN_CATEGORY
+	"""
+	Its name carries a marker of an earlier scan.
+	"""
+	MARKED
+	"""
+	A later part of an archive set whose first part is not here.
+	"""
+	AWAITS_FIRST_VOLUME
+	"""
+	Not a kind of input that is taken.
+	"""
+	UNSUPPORTED
+	"""
+	Its name is not valid UTF-8.
+	"""
+	NOT_UTF8
+	"""
+	It is still being written.
+	"""
+	NOT_STABLE
+	"""
+	It could not be renamed while it is read.
+	"""
+	CLAIM_FAILED
+	"""
+	Reading it ended before it had an answer.
+	"""
+	INTAKE_FAILED
+	"""
+	It could not be read this time.
+	"""
+	NOT_READABLE
+	"""
+	It holds no NZB.
+	"""
+	NO_NZBS
+	"""
+	It holds more NZBs than one input may.
+	"""
+	TOO_MANY_NZBS
+	"""
+	What it holds is over the size limit.
+	"""
+	TOO_LARGE
+	"""
+	Its archive or compression could not be read.
+	"""
+	DAMAGED
+	"""
+	An entry's path leads out of its archive.
+	"""
+	UNSAFE_PATH
+	"""
+	Every NZB it holds was refused.
+	"""
+	ALL_REFUSED
+	"""
+	One NZB or torrent of it made no job.
+	"""
+	ENTRY_REFUSED
+	"""
+	No NZB of it could be added this time.
+	"""
+	ALL_PUT_OFF
+	"""
+	It was put off for as long as an input may be.
+	"""
+	PUT_OFF_TOO_LONG
+	"""
+	Its own name could not be given back.
+	"""
+	RESTORE_FAILED
+	"""
+	It could not be marked as done.
+	"""
+	MARK_FAILED
+	"""
+	An entry of the folder could not be read.
+	"""
+	FOLDER_NOT_READABLE
+	"""
+	A claim left by an earlier run could not be undone.
+	"""
+	CLAIM_RECOVERY_FAILED
 }
 
 type WatchFolderScanReport {
@@ -15986,7 +16914,7 @@ type WatchFolderScanReport {
 }
 
 type WatchFolderSettings {
-	mode: String!
+	mode: WatchFolderMode!
 	path: String
 	pollIntervalSecs: Int!
 	stabilitySecs: Int!
@@ -15995,7 +16923,7 @@ type WatchFolderSettings {
 }
 
 input WatchFolderSettingsInput {
-	mode: String
+	mode: WatchFolderMode
 	path: String
 	pollIntervalSecs: Int
 	stabilitySecs: Int
@@ -16562,6 +17490,19 @@ type WebhookTestResult {
 	cause: WebhookFailure
 	httpStatus: Int
 	durationMs: Int!
+}
+
+"""
+A day of the week a schedule runs on, or a weekly quota starts anew on.
+"""
+enum Weekday {
+	MON
+	TUE
+	WED
+	THU
+	FRI
+	SAT
+	SUN
 }
 
 schema {

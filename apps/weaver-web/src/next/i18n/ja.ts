@@ -83,6 +83,14 @@ export const nextJa: LocaleDictionary = {
   "next.attention.quotaReached": "プロバイダーのクォータに達しました",
   "next.attention.scheduleHold":
     "スケジュールによりダウンロードが保留されています",
+  "next.attention.hold.initial_replay":
+    "スケジュールが適用されるまでダウンロードを保留しています",
+  "next.attention.hold.state_unavailable":
+    "ダウンロードを保留中: スケジュールを読み取れませんでした",
+  "next.attention.hold.action_failed":
+    "ダウンロードを保留中: スケジュールの操作に失敗しました",
+  "next.attention.hold.evaluation_failed":
+    "ダウンロードを保留中: スケジュールを評価できませんでした",
   "next.attention.waitingForWifi": "Wi-Fi を待機中",
   "next.attention.resumes": "{{time}} に再開",
   "next.provider.state.healthy": "正常",
@@ -249,6 +257,7 @@ export const nextJa: LocaleDictionary = {
   "next.addNzb.submitOne": "ダウンロードを追加",
   "next.addNzb.submitMany": "{{count}} 件のダウンロードを追加",
   "next.addNzb.unsupportedFile": "対応していないファイル拡張子です。",
+  "next.addNzb.tooManyWaiting": "追加待ちのファイルが多すぎます。",
   "next.addNzb.dropZone":
     "NZB または Torrent ファイルをここにドロップするか、クリックして選択",
   "next.addNzb.dropZoneNzb":
@@ -445,6 +454,10 @@ export const nextJa: LocaleDictionary = {
   "next.download.reason.invalid_archive": "無効なアーカイブ",
   "next.download.reason.too_large": "必要なメモリが多すぎる",
   "next.download.reason.over_machine": "このマシンのメモリを超える",
+  "next.download.reason.unfound": "ボリュームが不足",
+  "next.download.reason.scattered": "ボリュームが別々のフォルダーにある",
+  "next.download.reason.packed": "アーカイブのまま配置",
+  "next.download.reason.too_many": "ファイル数が多すぎる",
   "next.completed.outcome": "結果",
   "next.completed.done": "完了時刻",
   "next.completed.freeOn": "{{volume}} の空き {{size}}",
@@ -992,6 +1005,33 @@ export const nextJa: LocaleDictionary = {
   "next.watchFolder.problems": "問題",
   "next.watchFolder.scanning": "スキャン中…",
   "next.watchFolder.scanNow": "今すぐスキャン",
+  "next.watchFolder.reason.unknown_category":
+    "サブフォルダーがカテゴリではありません",
+  "next.watchFolder.reason.marked": "以前のスキャンでマーク済み",
+  "next.watchFolder.reason.awaits_first_volume":
+    "最初のアーカイブボリュームを待機中",
+  "next.watchFolder.reason.unsupported": "サポートされていないファイル",
+  "next.watchFolder.reason.not_utf8": "ファイル名が有効な UTF-8 ではありません",
+  "next.watchFolder.reason.not_stable": "まだ書き込み中です",
+  "next.watchFolder.reason.claim_failed": "読み取り用に確保できませんでした",
+  "next.watchFolder.reason.intake_failed": "読み取りが予期せず停止しました",
+  "next.watchFolder.reason.not_readable": "読み取れませんでした",
+  "next.watchFolder.reason.no_nzbs": "NZB が含まれていません",
+  "next.watchFolder.reason.too_many_nzbs": "含まれる NZB が多すぎます",
+  "next.watchFolder.reason.too_large": "サイズ上限を超えています",
+  "next.watchFolder.reason.damaged": "破損したアーカイブ",
+  "next.watchFolder.reason.unsafe_path":
+    "アーカイブ内に安全でないパスがあります",
+  "next.watchFolder.reason.all_refused": "すべての NZB が拒否されました",
+  "next.watchFolder.reason.entry_refused": "キューに追加されませんでした",
+  "next.watchFolder.reason.all_put_off": "まだ何も追加できませんでした",
+  "next.watchFolder.reason.put_off_too_long": "保留期間が長すぎます",
+  "next.watchFolder.reason.restore_failed": "元の名前に戻せませんでした",
+  "next.watchFolder.reason.mark_failed": "完了としてマークできませんでした",
+  "next.watchFolder.reason.folder_not_readable":
+    "フォルダーの項目を読み取れませんでした",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "以前の実行の残りを復旧できませんでした",
   "next.proxies.needsPrivateKey": "WireGuard には秘密鍵が必要です。",
   "next.proxies.malformedPrivateKey":
     "秘密鍵が WireGuard の鍵の形式ではありません。wg genkey が出力するとおりの 32 バイトの base64 です。",
@@ -1257,7 +1297,13 @@ export const nextJa: LocaleDictionary = {
     "Endpoint が host:port 形式ではありません。",
   "next.proxies.configBadNumber": "{{key}} は数値ではありません。",
   "next.proxies.removeBody":
-    "このプロキシ経由の通信は次のルートに切り替わります。直接接続が許可されていれば直接接続になります。",
+    "プロキシと保存済みの認証情報を削除します。まだ使っているものがある場合は、代わりに使うものを選びます。",
+  "next.proxies.useInstead": "代わりに使用",
+  "next.proxies.chooseInstead": "プロキシを選択",
+  "next.proxies.takeOut": "なし：外すだけ",
+  "next.proxies.noOther": "ほかのプロキシはありません",
+  "next.proxies.inUseByBoth":
+    "まだ使用中：{{routes}}。プールにも入っています：{{pools}}。",
   "next.proxies.forgetKey": "鍵を削除",
   "next.proxies.forgetBody":
     "次回の接続では、ホストが提示するどの鍵も信頼します。ホストを再構築したとわかっている場合にだけ実行してください。",
@@ -2218,6 +2264,11 @@ export const nextJa: LocaleDictionary = {
   "next.networking.state.unmeasured": "未計測",
   "next.networking.state.disabled": "無効",
   "next.networking.state.unreached": "未到達",
+  "next.networking.state.opening": "接続中",
+  "next.networking.state.holdoff": "保留中",
+  "next.networking.state.hold": "保持中",
+  "next.networking.state.leader": "首位",
+  "next.networking.state.healthy": "正常",
   "next.networking.binding.system": "システムのルーティング",
   "next.networking.binding.interface": "ネットワークインターフェース",
   "next.networking.binding.sourceAddress": "送信元アドレス",
@@ -2513,9 +2564,10 @@ export const nextJa: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "このプロキシは別の場所で変更されました。開き直してもう一度お試しください。",
   "next.refusal.PROXY_NOT_FOUND": "このプロキシはもう存在しません。",
-  "next.refusal.PROXY_IN_POOL":
-    "このプロキシはプールに入っています。先にプールから外してください。",
-  "next.refusal.PROXY_IN_USE": "このプロキシはまだルートで使われています。",
+  "next.refusal.PROXY_IN_POOL": "まだプールに入っています：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "まだ使用中：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "次のルートのプロキシがなくなります：{{routes}}。代わりに使うプロキシを選ぶか、先にルートを変更してください。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "ホスト鍵があるのは SSH プロキシだけです。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2867,6 +2919,8 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.LINKED_FILES": "停止: 他のトレントとファイルを共有",
   "next.torrents.stated.LISTED_FILES":
     "停止: 他のトレントに同じファイルがあります",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "停止: フォルダーが変わりました。再チェックが必要です",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "待機中: 他のトレントにファイルがあるか確認しています",
   "next.torrents.routesEmpty": "ルートはありません。",
@@ -3470,6 +3524,10 @@ export const nextJa: LocaleDictionary = {
     "{{name}} は接続を貸し出せません: {{reason}}。",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "サーバーが接続プールから外れました。",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "稼働状態の監視で使用停止になっています",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "接続数 ({{configured}}) がテストの予定数 ({{planned}}) より少なくなっています",
   "next.networking.speed.failure.STOPPED": "速度テストは停止されました。",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "速度テストが予期せず停止しました。",
@@ -3778,6 +3836,12 @@ export const nextJa: LocaleDictionary = {
     "このアカウントは先に再度サインインする必要があります。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "このプロバイダーにはアカウントのメールアドレスとパスワードが必要です。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "アカウントのメールアドレスかユーザー名のどちらか一方だけを指定してください。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "このプロバイダーにはアカウントの WireGuard 設定が必要です。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "このプロバイダーは WireGuard 設定を使いません。Weaver が専用の鍵を登録します。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "このプロバイダーには対応していません。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "このプロバイダーにサインインはありません。",
@@ -3826,6 +3890,10 @@ export const nextJa: LocaleDictionary = {
     "確認トークンと確認方法はセットで指定してください。",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "選んだサーバーが一覧にありません。一覧を更新して選び直してください。",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "システムから乱数を取得できなかったため、鍵は作成されませんでした。もう一度お試しください。",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "サーバー一覧にプロバイダーの有効な署名がないため、使用されませんでした。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "異なるサーバーを 1〜{{max}} 件選んでください。",
   "next.posting.refusal.POSTING_DISABLED":

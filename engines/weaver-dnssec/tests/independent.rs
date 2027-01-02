@@ -262,7 +262,6 @@ impl Fixture {
                     asked.push(query.clone());
                     validation.supply(&query, bytes).unwrap();
                 }
-                step => panic!("unexpected step {step:?}"),
             }
         }
     }

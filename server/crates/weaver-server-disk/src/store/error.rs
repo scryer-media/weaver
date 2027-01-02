@@ -35,6 +35,40 @@ pub enum Cause {
     Other(io::ErrorKind),
 }
 
+// What the disk layer refused itself, where no system call had failed.
+// Carried inside the `io::Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum StoreFault {
+    #[error("failed to fill whole buffer")]
+    EndsEarly,
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[error("mmap returned null")]
+    MappedNull,
+    #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
+    #[error("window too large")]
+    WindowTooLarge,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[error("cache advice offset overflow")]
+    AdviceOffset,
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    #[error("cache advice length overflow")]
+    AdviceLength,
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_os = "macos",
+        windows
+    )))]
+    #[error("atomic exclusive file moves are unsupported on this platform")]
+    NoExclusiveMove,
+    #[cfg(not(any(unix, windows)))]
+    #[error("symlink placement is unsupported on this platform")]
+    NoSymlink,
+    #[cfg(not(any(unix, windows)))]
+    #[error("file identity unavailable")]
+    NoIdentity,
+}
+
 impl Cause {
     // The kind an `io::Error` of this cause is made with.
     fn kind(self) -> io::ErrorKind {

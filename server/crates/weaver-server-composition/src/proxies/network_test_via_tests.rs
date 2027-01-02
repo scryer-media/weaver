@@ -56,8 +56,8 @@ fn runtime_with(
         .pools
         .extend(pools.into_iter().map(|pool| (pool.id, pool)));
     for (consumer, policy) in policies {
-        config.consumers.insert(consumer.key());
-        config.policies.insert(consumer.key(), policy);
+        config.consumers.insert(consumer);
+        config.policies.insert(consumer, policy);
     }
     runtime.apply_configuration(config).unwrap();
     runtime
@@ -1020,7 +1020,7 @@ async fn a_pool_carries_the_target_through_the_member_it_picks() {
         tests[0].outcome,
         Err(ProxyFault::DestinationUnreachable {
             target: format!("named.invalid:{}", to.port()),
-            reply: "SOCKS reply 4".into(),
+            reply: weaver_tunnel::fault::Unopened::Proxy(weaver_tunnel::transport::Reply::Socks(4)),
         })
     );
     assert_eq!(tests[0].failing_proxy, Some(2));

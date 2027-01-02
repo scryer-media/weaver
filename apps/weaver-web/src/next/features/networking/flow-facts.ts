@@ -15,11 +15,6 @@ import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { SYSTEM_DNS_PROFILE_ID, type FlowDnsProfile } from "@/lib/dns";
 import {
   closedPath,
-  CROSS_SEED_SEARCH_CONSUMER,
-  OUTBOUND_CONSUMER,
-  SIGN_IN_CONSUMER,
-  SHARE_CONSUMER_PREFIX,
-  SHARE_DISCOVERY_CONSUMER,
   type ConsumerKind,
   type Egress,
   type FailingHop,
@@ -31,11 +26,18 @@ import {
   type PoolMemberFlow,
   type ProxyPool,
   type Rung,
+  isTorrentConsumer,
 } from "@/lib/networking";
+import { reasonText } from "@/lib/network-reason";
 import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
-import { formatRate, stateColor, stateLabel } from "./presentation";
+import {
+  formatRate,
+  stateColor,
+  stateLabel,
+  type FlowState,
+} from "./presentation";
 import { fewestCrossings, meanRows, type RungReport } from "./proxy-lane";
 import { networkIds } from "@/next/testids";
 import type { IconName } from "../../components/icons";
@@ -43,6 +45,7 @@ import { countLabel } from "../../i18n/labels";
 
 export type FlowConsumer = {
   key: string;
+  kind: ConsumerKind;
   name: string;
   cap?: number;
   route?: NetworkRoute | null;
@@ -52,7 +55,7 @@ export type FlowConsumer = {
 export type FlowEndpoint = {
   title: string;
   detail: string;
-  state: string;
+  state: FlowState;
   label: string;
 };
 
@@ -77,7 +80,7 @@ export const legKey = (leg: LegFlow) => `${leg.consumer}:${leg.position}`;
 
 /** Whether a leg may be asked which address the internet sees it at: a server's or a torrent route's. */
 export const asksPublic = (leg: LegFlow) =>
-  leg.consumer.startsWith("server:") || leg.consumer.startsWith("torrent:");
+  leg.consumerKind === "SERVER" || isTorrentConsumer(leg.consumerKind);
 /** What a leg's public address answer holds for: it is let go once any of it changes. */
 export const publicBasis = (leg: LegFlow) =>
   `${leg.sourceAddress ?? ""}|${leg.selectedRung ?? ""}|${leg.selectedProxyId ?? ""}`;
@@ -107,13 +110,24 @@ export const canCheck = (leg: LegFlow, publicLookup: boolean) =>
  * outbound opens one only for a moment, so its legs show no count, speed or
  * plan of connections.
  */
-export const sustained = (consumer: string) =>
-  consumer !== OUTBOUND_CONSUMER &&
-  consumer !== SIGN_IN_CONSUMER &&
-  consumer !== CROSS_SEED_SEARCH_CONSUMER &&
-  consumer !== SHARE_DISCOVERY_CONSUMER &&
-  !consumer.startsWith(SHARE_CONSUMER_PREFIX) &&
-  !consumer.startsWith("rss:");
+export function sustained(kind: ConsumerKind): boolean {
+  switch (kind) {
+    case "SERVER":
+    case "SERVER_POSTING":
+    case "TORRENT_DEFAULT":
+    case "TORRENT_CATEGORY":
+    case "TORRENT_TRACKER":
+    case "I2P_BROWSING":
+      return true;
+    case "OUTBOUND":
+    case "SIGN_IN":
+    case "CROSS_SEED_SEARCH":
+    case "SHARE_DISCOVERY":
+    case "SHARE":
+    case "RSS":
+      return false;
+  }
+}
 
 /**
  * The legs in their routes' order, each route's legs together and in their own order, and the
@@ -401,7 +415,7 @@ export const TYPE_KEYS: Record<ConsumerType, string> = {
 export function consumerState(
   flow: Pick<NetworkFlow, "legs">,
   consumer: { key: string },
-): string {
+): "ACTIVE" | "DOWN" | "IDLE" {
   const legs = flow.legs.filter((leg) => leg.consumer === consumer.key);
   if (legs.some((leg) => leg.open > 0)) {
     return "ACTIVE";
@@ -473,7 +487,7 @@ export function usePublicChecks(legs: LegFlow[]) {
 }
 
 /** One way through a leg: a rung of its ladder, or going direct. */
-export type Way = { index: number; rung: Rung | null; status: string };
+export type Way = { index: number; rung: Rung | null; status: FlowState };
 
 /** A leg's ways in the order it tries them: its rungs, then going direct where it may. */
 export function legWays(leg: LegFlow): Way[] {
@@ -522,7 +536,7 @@ export function linkWords(
       ? t("next.networking.flow.parkedHold")
       : t("next.networking.flow.shareMoved");
   }
-  return sustained(leg.consumer)
+  return sustained(leg.consumerKind)
     ? t("next.networking.flow.connections", {
         open: leg.open,
         target: leg.target,
@@ -554,6 +568,7 @@ export function routeFooter(
 
 /** What a leg's endpoint says besides its name: the address it left from, its pin, and why it is down. */
 export function legEnds(t: Translate, leg: LegFlow): string {
+  const reason = reasonText(t, leg.reasons);
   return [
     ...(leg.sourceAddress
       ? [
@@ -565,7 +580,7 @@ export function legEnds(t: Translate, leg: LegFlow): string {
     ...(leg.pinnedAddress
       ? [`${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`]
       : []),
-    ...(leg.reason ? [leg.reason] : []),
+    ...(reason ? [reason] : []),
   ].join(" · ");
 }
 
@@ -599,7 +614,7 @@ export type FlowStep = {
   icon: IconName;
   title: string;
   detail: string;
-  state: string;
+  state: FlowState;
   stateTestId?: string;
   target?: FlowTarget;
 };
@@ -648,7 +663,7 @@ export function rungSteps(
   const profile = (id: number | null) =>
     shared.profiles.find((candidate) => candidate.id === id);
   const failing = rungFailure(t, leg, way.index);
-  const rungTestId = (state: string) =>
+  const rungTestId = (state: FlowState) =>
     networkIds.flowRung(leg.position, way.index, state);
   if (rung.kind === "POOL") {
     const pool = shared.pools.find((candidate) => candidate.id === rung.poolId);
@@ -817,12 +832,12 @@ export function routeKind(
 export function routeHead(
   t: Translate,
   flow: Pick<NetworkFlow, "legs">,
-  consumer: { key: string },
+  consumer: { key: string; kind: ConsumerKind },
   legs: LegFlow[],
   waysOf: Way[][],
 ): { text: string; color: string } {
   const state = consumerState(flow, consumer);
-  if (state === "ACTIVE" && sustained(consumer.key)) {
+  if (state === "ACTIVE" && sustained(consumer.kind)) {
     const rate = legs.reduce((sum, leg) => sum + (leg.bytesPerSecond ?? 0), 0);
     const onFallback = waysOf.some(
       (ways) => wayInUse(ways) > 0 && ways[wayInUse(ways)]?.status === "ACTIVE",

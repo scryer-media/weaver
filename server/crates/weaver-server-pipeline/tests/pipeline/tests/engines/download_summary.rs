@@ -8,7 +8,7 @@
 pub(super) use super::archive_scenario_fixtures::download_summary::summary;
 use super::harness::{ARTICLE, Post, Scenario, payload, run};
 use super::rar::{posts, with_par2};
-use crate::jobs::download_summary::{Layout, NodeMode};
+use crate::jobs::download_summary::{Kind, Layout, NodeMode, RecoveryOutcome};
 use crate::pipeline::tests::direct_store::single_member_store_set;
 
 const MEMBER: &str = "beacon.bin";
@@ -43,7 +43,7 @@ async fn one_rar_keeps_one_streamed_node() {
     assert_eq!(summary.layout, Some(Layout::Archive));
     assert_eq!((summary.node_count, summary.max_depth), (1, 1));
     let node = &summary.nodes[0];
-    assert_eq!(node.kind, "rar_store");
+    assert_eq!(node.kind, Kind::RarStore.into());
     assert_eq!(node.parent, None);
     assert_eq!((node.volumes, node.depth), (1, 1));
     assert_eq!(node.mode, NodeMode::Streamed);
@@ -75,11 +75,15 @@ async fn a_repair_by_the_par2_beside_the_set_is_kept() {
     assert_eq!(summary.node_count, 1, "a recovery object is no tree node");
     assert_eq!(summary.recovery_count, 1);
     let par2 = &summary.recovery[0];
-    assert_eq!(par2.kind, "par2");
-    assert_eq!(par2.outcome.as_deref(), Some("repaired"), "{par2:?}");
+    assert_eq!(par2.kind, Kind::Par2.into());
+    assert_eq!(
+        par2.outcome,
+        Some(RecoveryOutcome::Repaired.into()),
+        "{par2:?}"
+    );
     assert_eq!(par2.set_count, 1);
     let set = &par2.sets[0];
-    assert_eq!(set.outcome.as_deref(), Some("repaired"));
+    assert_eq!(set.outcome, Some(RecoveryOutcome::Repaired.into()));
     assert!(set.slices_repaired >= 1, "{set:?}");
     assert!(set.blocks_reachable >= set.slices_repaired, "{set:?}");
 }

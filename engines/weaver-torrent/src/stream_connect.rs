@@ -6,6 +6,7 @@
 // Weaver authors from 2026-10-20 onward.
 
 use std::{
+    net::SocketAddr,
     sync::{
         Arc,
         atomic::{AtomicBool, AtomicU8, Ordering},
@@ -374,7 +375,8 @@ impl Failed for weaver_utp::Error {
                     Failure::Other
                 }
             }
-            weaver_utp::Error::ConnectionIdsExhausted
+            weaver_utp::Error::SynCutShort
+            | weaver_utp::Error::ConnectionIdsExhausted
             | weaver_utp::Error::TaskCancelled
             | weaver_utp::Error::Recv(_)
             | weaver_utp::Error::RemoteInactiveForTooLong
@@ -398,6 +400,13 @@ impl Failed for weaver_utp::Error {
             | weaver_utp::Error::FinUnacknowledged
             | weaver_utp::Error::ConnectRefused
             | weaver_utp::Error::DispatcherDead
+            | weaver_utp::Error::SocketClosed
+            | weaver_utp::Error::SocketDied
+            | weaver_utp::Error::WriteAfterShutdown
+            | weaver_utp::Error::WriterDropped
+            | weaver_utp::Error::BugEmptyPayload
+            | weaver_utp::Error::ShutdownWithoutRuntime
+            | weaver_utp::Error::ShutdownOwnerGone
             | weaver_utp::Error::Register(_) => Failure::Other,
         }
     }
@@ -519,7 +528,7 @@ const fn policy_of(code: u8) -> EncryptionPolicy {
 impl StreamConnector {
     pub async fn new(config: StreamConnectorArgs) -> anyhow::Result<Self> {
         if !config.enable_tcp && config.utp_socket.is_none() && config.utp_rebind.is_none() {
-            bail!("no way to connect to peers, enable TCP or uTP")
+            bail!(NoTransport)
         }
 
         Ok(Self {
@@ -812,17 +821,11 @@ impl StreamConnector {
         };
         let addr = crate::network::canonical_socket_addr(addr);
         if addr.port() == 0 {
-            return Err(Error::Anyhow(anyhow::anyhow!(
-                "invalid peer address (port 0): {}",
-                addr
-            )));
+            return Err(Error::Anyhow(DialRefusal::PortZero { addr }.into()));
         }
 
         if self.ipv4_only && addr.is_ipv6() {
-            return Err(Error::Anyhow(anyhow::anyhow!(
-                "ipv6 disabled, skipping connection to {}",
-                addr
-            )));
+            return Err(Error::Anyhow(DialRefusal::Ipv6Off { addr }.into()));
         }
 
         let is_v6 = addr.is_ipv6();
@@ -953,6 +956,20 @@ const fn plan_of(order: DialOrder, transports: Transports, tcp: bool) -> Plan {
 
 #[cfg(test)]
 mod mapped_endpoint_tests;
+
+/// Neither transport to peers is on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no way to connect to peers, enable TCP or uTP")]
+struct NoTransport;
+
+/// Why an address is not dialled.
+#[derive(Debug, thiserror::Error)]
+enum DialRefusal {
+    #[error("invalid peer address (port 0): {addr}")]
+    PortZero { addr: SocketAddr },
+    #[error("ipv6 disabled, skipping connection to {addr}")]
+    Ipv6Off { addr: SocketAddr },
+}
 
 #[cfg(test)]
 mod tests {
@@ -2340,15 +2357,21 @@ mod tests {
     fn a_utp_syn_with_no_route_out_is_unreachable() {
         let no_route = || std::io::Error::from_raw_os_error(no_route_os_error());
         assert!(matches!(
-            weaver_utp::Error::ErrorSendingSyn(no_route()).failure(),
+            weaver_utp::Error::ErrorSendingSyn(no_route().into()).failure(),
             Failure::Unreachable
         ));
         assert!(matches!(
-            weaver_utp::Error::Send(std::io::ErrorKind::HostUnreachable.into()).failure(),
+            weaver_utp::Error::Send(
+                std::io::Error::from(std::io::ErrorKind::HostUnreachable).into()
+            )
+            .failure(),
             Failure::Unreachable
         ));
         assert!(matches!(
-            weaver_utp::Error::ErrorSendingSyn(std::io::ErrorKind::BrokenPipe.into()).failure(),
+            weaver_utp::Error::ErrorSendingSyn(
+                std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()
+            )
+            .failure(),
             Failure::Other
         ));
     }

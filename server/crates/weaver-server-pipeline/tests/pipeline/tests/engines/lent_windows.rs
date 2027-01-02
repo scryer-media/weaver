@@ -685,3 +685,45 @@ fn lying_xz(bytes: &[u8], property: u8) -> Vec<u8> {
     xz[header.end..header.end + 4].copy_from_slice(&check);
     xz
 }
+
+// What an archive's directory or headers take is no part of the grant to
+// decode with: one whose entries take more than the whole grant is extracted
+// without a word of refusal.
+#[tokio::test]
+async fn an_archive_is_listed_whatever_the_grant() {
+    const ENTRIES: usize = 24;
+    const GRANT: u64 = 1 << 10;
+    let name = |index: usize| format!("ember{index}.bin");
+    let zip = |method| {
+        let mut writer = ::zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let options = ::zip::write::SimpleFileOptions::default().compression_method(method);
+        for index in 0..ENTRIES {
+            writer.start_file(name(index), options).unwrap();
+            writer.write_all(b"e").unwrap();
+        }
+        writer.finish().unwrap().into_inner()
+    };
+    let mut tar = ::tar::Builder::new(Vec::new());
+    for index in 0..ENTRIES {
+        let mut header = ::tar::Header::new_gnu();
+        header.set_size(1);
+        header.set_mode(0o644);
+        tar.append_data(&mut header, name(index), &b"e"[..])
+            .unwrap();
+    }
+    for (posted, bytes) in [
+        ("stored.zip", zip(::zip::CompressionMethod::Stored)),
+        ("deflated.zip", zip(::zip::CompressionMethod::Deflated)),
+        ("lantern.tar", tar.into_inner().unwrap()),
+    ] {
+        let lab = Lab::granting(GRANT, GRANT, OverLimit::ScratchThenFail, 0);
+        let (outcome, _, record) = run_lab(vec![Post::plain(posted, bytes)], lab).await;
+        assert!(
+            matches!(outcome.status, Some(JobStatus::Complete)),
+            "{posted}: {:?}",
+            outcome.status
+        );
+        assert_eq!(outcome.files.len(), ENTRIES, "{posted}");
+        assert!(record.refused.is_empty(), "{posted}: {record:?}");
+    }
+}

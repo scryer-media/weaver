@@ -12,7 +12,7 @@ import {
 } from "../../components/controls";
 import { LimitControl } from "../../features/networking/limits";
 import { testIds } from "../../testids";
-import type { FieldSpec } from "./framework";
+import { choiceControl, type FieldSpec } from "./framework";
 import { trimNumber } from "./quota";
 
 /**
@@ -611,12 +611,12 @@ export function seedingFields(
     {
       id: `${prefix}-mode`,
       label: t("next.seeding.mode"),
-      control: {
+      control: choiceControl({
         kind: "segmented",
         value: leafValue(policy.mode) ?? "ANY",
         options: MODES.map((option) => ({ ...option, label: t(option.label) })),
-        onChange: (mode) => patch({ mode: leafSet(mode as SeedingMode) }),
-      },
+        onChange: (mode) => patch({ mode: leafSet(mode) }),
+      }),
     },
     {
       id: `${prefix}-action`,

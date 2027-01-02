@@ -21,12 +21,15 @@ pub mod ivpn;
 pub mod mullvad;
 pub mod nordvpn;
 pub mod persistence;
+pub mod pia;
+mod pinned_tls;
 pub mod protonvpn;
 pub mod surfshark;
 pub mod windscribe;
 pub use persistence::{
     VpnCityOption, VpnCountryOption, VpnProvidersPersistenceQueries, VpnProxyLink,
 };
+pub use pinned_tls::PinnedCertificate;
 
 use crate::proxies::{
     Consumer, FetchFailure, FetchFailureKind, FetchOptions, ProxyRuntime, read_body, routed_fetch,
@@ -34,11 +37,35 @@ use crate::proxies::{
 use std::sync::Arc;
 use std::time::Duration;
 
+// The words one field of a provider's list takes that Weaver reads, each
+// once. A word not listed, and a field left out, is `Other`.
+macro_rules! provider_words {
+    ($name:ident { $($word:ident => $said:literal,)* }) => {
+        #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Deserialize)]
+        #[serde(from = "String")]
+        enum $name {
+            $($word,)*
+            #[default]
+            Other,
+        }
+        impl From<String> for $name {
+            fn from(word: String) -> Self {
+                match word.as_str() {
+                    $($said => Self::$word,)*
+                    _ => Self::Other,
+                }
+            }
+        }
+    };
+}
+pub(crate) use provider_words;
+
 // What a provider's sign-in is handed. Every field is the operator's own,
 // typed for this one attempt: none is stored or logged.
 #[derive(Clone, Default)]
 pub struct SignInRequest {
-    pub email: String,
+    // The account's name at the provider: an email or a username.
+    pub username: String,
     pub password: String,
     pub totp: Option<String>,
     pub verification: Option<VerificationAnswer>,
@@ -50,12 +77,45 @@ impl std::fmt::Debug for SignInRequest {
     }
 }
 
+// A check the provider offers, in the provider's own word. Opaque: Weaver
+// hands it back as it came and never decides by it. What Weaver decides by is
+// the `VerificationKind` the provider's module reads it as.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationMethodId(String);
+
+impl VerificationMethodId {
+    pub fn new(word: String) -> Self {
+        Self(word)
+    }
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+    pub fn into_string(self) -> String {
+        self.0
+    }
+}
+
+// What a check asks of the operator, as far as Weaver tells checks apart.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum VerificationKind {
+    Captcha,
+    Email,
+    // A check Weaver does not know. It is offered and answered as any other.
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerificationMethod {
+    pub id: VerificationMethodId,
+    pub kind: VerificationKind,
+}
+
 // The answer to a verification the provider asked for: the token the page
-// the operator opened produced, and the kind of check it was.
+// the operator opened produced, and the check it answers.
 #[derive(Clone, PartialEq, Eq)]
 pub struct VerificationAnswer {
     pub token: String,
-    pub kind: String,
+    pub method: VerificationMethodId,
 }
 
 // How far a sign-in got.
@@ -69,8 +129,31 @@ pub enum SignInOutcome {
     VerificationRequired {
         url: String,
         token: String,
-        methods: Vec<String>,
+        methods: Vec<VerificationMethod>,
     },
+}
+
+// What came of asking for the session to use next.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Renewal {
+    // The session serves as it is.
+    Serves,
+    // This one takes its place.
+    Replaced(SessionBlob),
+    // None serves now. What was replaced before the refusal is kept all the
+    // same: the provider may have ended what it took the place of.
+    Refused {
+        replaced: Option<SessionBlob>,
+        refusal: VpnProviderRefusal,
+    },
+}
+
+// A key to register for one proxy: where in the account's list, and what the
+// proxy dials now, when it exists already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TunnelRequest {
+    pub endpoint: String,
+    pub current_host: Option<String>,
 }
 
 // One VPN provider.
@@ -87,6 +170,25 @@ pub trait VpnProvider: Send + Sync {
         Err(VpnProviderRefusal::SignInNotSupported)
     }
 
+    // Renews `session`, for a provider that replaces one before it runs out.
+    // One the provider no longer takes is refused as `SessionRejected`.
+    async fn renew_session(&self, _http: &dyn ProviderHttp, _session: &SessionBlob) -> Renewal {
+        Renewal::Serves
+    }
+
+    // Registers a new key for each request, for a provider whose descriptor
+    // says its tunnels are registered. The answers are in the requests'
+    // order, and one that failed fails no other; a session the provider
+    // rejects fails them all.
+    async fn register_tunnels(
+        &self,
+        _http: &dyn ProviderHttp,
+        _session: Option<&SessionBlob>,
+        _requests: &[TunnelRequest],
+    ) -> Result<Vec<Result<RegisteredTunnel, VpnProviderRefusal>>, VpnProviderRefusal> {
+        Err(VpnProviderRefusal::ServerNotFound)
+    }
+
     // The provider's WireGuard servers. A session the provider rejects, or
     // one in a format it cannot read, is `SessionRejected`.
     async fn fetch_servers(
@@ -96,50 +198,18 @@ pub trait VpnProvider: Send + Sync {
     ) -> Result<Vec<ProviderServer>, VpnProviderRefusal>;
 }
 
-// The providers Weaver ships.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum BuiltinProvider {
-    AirVpn,
-    FastestVpn,
-    Ivpn,
-    Mullvad,
-    NordVpn,
-    ProtonVpn,
-    Surfshark,
-    Windscribe,
-}
-
-impl BuiltinProvider {
-    pub const ALL: [Self; 8] = [
-        Self::AirVpn,
-        Self::FastestVpn,
-        Self::Ivpn,
-        Self::Mullvad,
-        Self::NordVpn,
-        Self::ProtonVpn,
-        Self::Surfshark,
-        Self::Windscribe,
-    ];
-
-    pub fn provider(self) -> Arc<dyn VpnProvider> {
-        match self {
-            Self::AirVpn => Arc::new(airvpn::AirVpn),
-            Self::FastestVpn => Arc::new(fastestvpn::FastestVpn),
-            Self::Ivpn => Arc::new(ivpn::Ivpn),
-            Self::Mullvad => Arc::new(mullvad::Mullvad),
-            Self::NordVpn => Arc::new(nordvpn::NordVpn),
-            Self::ProtonVpn => Arc::new(protonvpn::ProtonVpn::default()),
-            Self::Surfshark => Arc::new(surfshark::Surfshark),
-            Self::Windscribe => Arc::new(windscribe::Windscribe),
-        }
-    }
-
-    pub fn id(self) -> &'static str {
-        self.provider().descriptor().id
-    }
-
-    pub fn from_id(id: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|provider| provider.id() == id)
+// The code that reaches `provider`.
+fn implementation(provider: BuiltinProvider) -> Arc<dyn VpnProvider> {
+    match provider {
+        BuiltinProvider::AirVpn => Arc::new(airvpn::AirVpn),
+        BuiltinProvider::FastestVpn => Arc::new(fastestvpn::FastestVpn),
+        BuiltinProvider::Ivpn => Arc::new(ivpn::Ivpn),
+        BuiltinProvider::Mullvad => Arc::new(mullvad::Mullvad),
+        BuiltinProvider::NordVpn => Arc::new(nordvpn::NordVpn),
+        BuiltinProvider::Pia => Arc::new(pia::Pia::default()),
+        BuiltinProvider::ProtonVpn => Arc::new(protonvpn::ProtonVpn::default()),
+        BuiltinProvider::Surfshark => Arc::new(surfshark::Surfshark),
+        BuiltinProvider::Windscribe => Arc::new(windscribe::Windscribe),
     }
 }
 
@@ -150,17 +220,20 @@ pub struct VpnProviderRegistry(Vec<Arc<dyn VpnProvider>>);
 
 impl VpnProviderRegistry {
     pub fn builtin() -> Self {
-        Self::new(BuiltinProvider::ALL.map(BuiltinProvider::provider).to_vec())
+        Self::new(BuiltinProvider::ALL.map(implementation).to_vec())
     }
     pub fn new(providers: Vec<Arc<dyn VpnProvider>>) -> Self {
         Self(providers)
     }
-    pub fn get(&self, id: &str) -> Option<&Arc<dyn VpnProvider>> {
+    pub fn get(&self, id: BuiltinProvider) -> Option<&Arc<dyn VpnProvider>> {
         self.0
             .iter()
             .find(|provider| provider.descriptor().id == id)
     }
-    pub fn require(&self, id: &str) -> Result<&Arc<dyn VpnProvider>, VpnProviderRefusal> {
+    pub fn require(
+        &self,
+        id: BuiltinProvider,
+    ) -> Result<&Arc<dyn VpnProvider>, VpnProviderRefusal> {
         self.get(id).ok_or(VpnProviderRefusal::ProviderUnknown)
     }
     pub fn all(&self) -> impl Iterator<Item = &Arc<dyn VpnProvider>> {
@@ -199,8 +272,8 @@ pub fn check_filter(
     Ok(())
 }
 
-// One request a provider makes. Headers may carry a session: the type
-// prints none of them.
+// One request a provider makes. Headers and the URL's query may carry a
+// session: the type prints neither.
 pub struct ProviderRequest {
     pub label: &'static str,
     pub url: String,
@@ -209,13 +282,16 @@ pub struct ProviderRequest {
     // The most body bytes read; a longer answer is refused unread.
     pub limit: u64,
     pub timeout: Duration,
+    // The certificate the server must show, where the provider certifies its
+    // servers itself; none for one the public roots certify.
+    pub certificate: Option<PinnedCertificate>,
 }
 
 impl std::fmt::Debug for ProviderRequest {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ProviderRequest")
             .field("label", &self.label)
-            .field("url", &self.url)
+            .field("url", &self.url.split('?').next().unwrap_or_default())
             .finish_non_exhaustive()
     }
 }
@@ -236,6 +312,7 @@ impl ProviderRequest {
             headers: Vec::new(),
             limit,
             timeout: PROVIDER_REQUEST_TIMEOUT,
+            certificate: None,
         }
     }
 }
@@ -273,17 +350,22 @@ impl ProviderHttp for RoutedProviderHttp {
             headers,
             limit,
             timeout,
+            certificate,
         } = request;
         let url = reqwest::Url::parse(&url).map_err(|_| VpnProviderRefusal::Unreachable {
             host: String::new(),
         })?;
-        if url.scheme() != "https" {
+        if weaver_server_base::UrlScheme::of(url.scheme()) != weaver_server_base::UrlScheme::Https {
             return Err(VpnProviderRefusal::Unreachable {
                 host: url.host_str().unwrap_or_default().to_owned(),
             });
         }
+        let tls = certificate
+            .as_ref()
+            .map(pinned_tls::client_config)
+            .transpose()?;
         let response = match method {
-            ProviderMethod::Get => {
+            ProviderMethod::Get if tls.is_none() => {
                 let options = FetchOptions {
                     label,
                     timeout,
@@ -308,13 +390,17 @@ impl ProviderHttp for RoutedProviderHttp {
                 .await
                 .map_err(|failure| refused(label, &url, &failure))?
             }
-            ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
+            _ => {
                 return routed_post(&self.runtime, label, &url, &method, &headers, limit, || {
-                    reqwest::Client::builder()
+                    let client = reqwest::Client::builder()
                         .timeout(timeout)
                         .user_agent(FALLBACK_USER_AGENT)
                         .redirect(reqwest::redirect::Policy::none())
-                        .https_only(true)
+                        .https_only(true);
+                    match &tls {
+                        Some(tls) => client.tls_backend_preconfigured(tls.clone()),
+                        None => client,
+                    }
                 })
                 .await;
             }
@@ -327,8 +413,8 @@ impl ProviderHttp for RoutedProviderHttp {
     }
 }
 
-// Posts `method`'s body to `url` on the Outbound route with a client from
-// `client`, and returns the answer read whole. The route's bridge carries
+// Sends `method` to `url` on the Outbound route with a client from `client`,
+// a post with its body, and returns the answer read whole. The route's bridge carries
 // the connection only while the operation runs, so the body is read there.
 pub async fn routed_post(
     runtime: &ProxyRuntime,
@@ -384,7 +470,12 @@ async fn routed_post_with(
     let head_taken = &head_taken;
     let outcome =
         crate::proxies::with_routed_client(runtime, Consumer::Outbound, label, client, |client| {
-            let mut builder = client.post(url.clone());
+            let mut builder = match method {
+                ProviderMethod::Get => client.get(url.clone()),
+                ProviderMethod::PostJson(_) | ProviderMethod::PostForm(_) => {
+                    client.post(url.clone())
+                }
+            };
             for (name, value) in headers {
                 builder = builder.header(*name, value);
             }

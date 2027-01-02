@@ -126,8 +126,8 @@ impl Magnet {
             });
         }
         let url = url::Url::parse(url).context("magnet link must be a valid URL")?;
-        if url.scheme() != "magnet" {
-            anyhow::bail!("expected scheme magnet");
+        if weaver_model::UrlScheme::of(url.scheme()) != weaver_model::UrlScheme::Magnet {
+            anyhow::bail!(MagnetFault::NotMagnet);
         }
         let mut info_hash_found = false;
         let mut id20: Option<Id20> = None;
@@ -149,8 +149,8 @@ impl Magnet {
                         info_hash_found = true;
                     } else if let Some(ih) = value.as_ref().strip_prefix("urn:btmh:") {
                         // A SHA-256 multihash in hex (libtorrent `parse_magnet_uri`).
-                        let ih = ih.strip_prefix("1220").context("btmh is not SHA-256")?;
-                        anyhow::ensure!(ih.len() == 64, "btmh is not 64 hex digits");
+                        let ih = ih.strip_prefix("1220").context(MagnetFault::NotSha256)?;
+                        anyhow::ensure!(ih.len() == 64, MagnetFault::ShortBtmh);
                         let i = Id32::from_str(ih)?;
                         id32.replace(i);
                         info_hash_found = true;
@@ -212,7 +212,7 @@ impl Magnet {
                 select_only: if files.is_empty() { None } else { Some(files) },
             }),
             false => {
-                anyhow::bail!("did not find infohash")
+                anyhow::bail!(MagnetFault::NoInfoHash)
             }
         }
     }
@@ -299,6 +299,19 @@ impl std::fmt::Display for Magnet {
         }
         Ok(())
     }
+}
+
+/// Why a link is not a magnet link.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum MagnetFault {
+    #[error("expected scheme magnet")]
+    NotMagnet,
+    #[error("btmh is not SHA-256")]
+    NotSha256,
+    #[error("btmh is not 64 hex digits")]
+    ShortBtmh,
+    #[error("did not find infohash")]
+    NoInfoHash,
 }
 
 #[cfg(test)]

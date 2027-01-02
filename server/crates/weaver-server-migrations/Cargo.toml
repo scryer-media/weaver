@@ -11,7 +11,7 @@ test-support = []
 
 [dependencies]
 blake3 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 getrandom = { workspace = true, default-features = false }
 hex = { workspace = true }
 serde = { workspace = true }

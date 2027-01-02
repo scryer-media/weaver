@@ -58,6 +58,10 @@ pub enum Attempt<C> {
 pub enum RaceFault {
     // No race has ended yet, or none said why it found nothing.
     NoAddress,
+    // The plan names no candidate to dial.
+    NoCandidate,
+    // The dial holding the race went away before it finished.
+    Abandoned,
     // No candidate of the last race answered: its last failure.
     Lost(std::sync::Arc<io::Error>),
 }
@@ -68,7 +72,8 @@ impl RaceFault {
     }
     pub fn kind(&self) -> io::ErrorKind {
         match self {
-            Self::NoAddress => io::ErrorKind::AddrNotAvailable,
+            Self::NoAddress | Self::NoCandidate => io::ErrorKind::AddrNotAvailable,
+            Self::Abandoned => io::ErrorKind::Other,
             Self::Lost(error) => error.kind(),
         }
     }
@@ -78,6 +83,8 @@ impl Display for RaceFault {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoAddress => f.write_str("no address answered"),
+            Self::NoCandidate => f.write_str("no candidate address"),
+            Self::Abandoned => f.write_str("address race abandoned"),
             Self::Lost(error) => Display::fmt(error, f),
         }
     }
@@ -396,7 +403,12 @@ impl<C: Candidate> CandidatePlan<C> {
                 let (order, shadowed) = self.dial_order_for_connect(now);
                 let shadow = match shadowed {
                     Some(Announce::Shadow { challenger, .. }) => Some(challenger),
-                    _ => None,
+                    Some(
+                        Announce::Repinned { .. }
+                        | Announce::Leading { .. }
+                        | Announce::Kept { .. },
+                    )
+                    | None => None,
                 };
                 Next::Dial {
                     order,

@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-import type { RuleDetail, RuleSourceInput } from "../../data/rules.ts";
+import type {
+  RuleDetail,
+  RuleRefusal,
+  RuleSaved,
+  RuleSourceInput,
+} from "../../data/rules.ts";
 import { modelSource } from "../../data/rules.ts";
 import { emptyModel, type BuilderModel } from "./builder-model.ts";
+import type { RuleStanding } from "./rules-model.ts";
 
 /** A rule while it is edited, against the one the server holds. */
 
@@ -93,6 +99,30 @@ export function draftChanged(base: RuleDraft, draft: RuleDraft): boolean {
     limitsChanged(base, draft) ||
     textChanged(base, draft)
   );
+}
+
+/**
+ * What the answer to a new rule's first save leads to. A rule that was made is
+ * kept whatever was edited meanwhile; what was found in its text is about the
+ * text that was sent.
+ */
+export type Creation =
+  /** The page of the rule opens. */
+  | { kind: "OPENED"; rule: RuleStanding }
+  /** The edits made meanwhile go on, against the rule that was made. */
+  | { kind: "EDITED_ON"; rule: RuleStanding }
+  | { kind: "REFUSED"; refusal: RuleRefusal }
+  /** It was refused, and edited since. */
+  | { kind: "OUTDATED" };
+
+export function creationOf(saved: RuleSaved, editedSince: boolean): Creation {
+  if ("rule" in saved) {
+    const { rule } = saved;
+    return { kind: editedSince ? "EDITED_ON" : "OPENED", rule };
+  }
+  return editedSince
+    ? { kind: "OUTDATED" }
+    : { kind: "REFUSED", refusal: saved.refusal };
 }
 
 /** What is checked, tried and saved; null while the form has an unfinished row. */

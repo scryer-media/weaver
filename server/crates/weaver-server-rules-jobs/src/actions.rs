@@ -17,7 +17,7 @@ use weaver_server_pipeline::SchedulerHandle;
 use weaver_server_posting::PostingError;
 use weaver_server_posting_store::{UploadKind, check_tags};
 use weaver_server_rules::{Action, JobActions, Planned};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleId};
+use weaver_server_rules_store::{ActionResult, Candidate, ScriptRun};
 use weaver_server_settings::tags::{TagsQueries, clean_tag};
 use weaver_server_torrent_create::TorrentCreateError;
 use weaver_server_torrents::torrents::model::CrossSeedSourceKind;
@@ -58,14 +58,16 @@ impl RuleSearches for RssService {
     }
 }
 
-/// Runs a script of the operator's for a job, for the rule that decided it.
+/// Runs scripts of the operator's for jobs, for the rules that decided it.
 pub trait RuleScripts: Send + Sync + 'static {
+    /// Takes on all of `runs` in one call, and answers for each in the order
+    /// given. `acted` are matches to record with the runs of their jobs, those
+    /// the runs come of among them.
     fn run(
         &self,
-        job: RuleJobId,
-        rule: RuleId,
-        instance_id: Arc<str>,
-    ) -> impl Future<Output = ActionResult> + Send;
+        runs: Vec<ScriptRun>,
+        acted: Vec<Candidate>,
+    ) -> impl Future<Output = Vec<ActionResult>> + Send;
 }
 
 pub struct Actions<S, X> {
@@ -96,7 +98,7 @@ struct Kinds {
     pauses: Vec<At>,
     resumes: Vec<At>,
     stops: Vec<At>,
-    scripts: Vec<(usize, RuleJobId, RuleId, Arc<str>)>,
+    scripts: Vec<(usize, ScriptRun)>,
     searches: Vec<At>,
 }
 
@@ -113,7 +115,14 @@ impl Kinds {
                 Action::Pause => kinds.pauses.push(at),
                 Action::Resume => kinds.resumes.push(at),
                 Action::StopSeeding => kinds.stops.push(at),
-                Action::RunScript(instance) => kinds.scripts.push((place, job, rule, instance)),
+                Action::RunScript(instance_id) => kinds.scripts.push((
+                    place,
+                    ScriptRun {
+                        job,
+                        rule,
+                        instance_id,
+                    },
+                )),
                 Action::SearchCrossSeeds => kinds.searches.push(at),
             }
         }
@@ -559,7 +568,7 @@ impl<S: RuleScripts, X: RuleSearches> Actions<S, X> {
 }
 
 impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
-    async fn apply(&self, planned: Vec<Planned>) -> Vec<ActionResult> {
+    async fn apply(&self, planned: Vec<Planned>, acted: Vec<Candidate>) -> Vec<ActionResult> {
         // One nothing answers for has failed.
         let mut answers = Answers(vec![ActionResult::Failed; planned.len()]);
         let named = planned.iter().map(|planned| queue_id(planned.job));
@@ -571,9 +580,11 @@ impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
         let planned = planned.into_iter().enumerate();
         let kinds =
             Kinds::of(planned.filter(|(_, planned)| !unread.contains(&queue_id(planned.job))));
-        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
-            .await;
+        // Off before on, so an upload that carries all it may can change one
+        // tag for another. No job has one tag in both.
         self.tag(TagChange::Remove, kinds.remove_tags, &uploads, &mut answers)
+            .await;
+        self.tag(TagChange::Add, kinds.add_tags, &uploads, &mut answers)
             .await;
         self.limit(
             Direction::Upload,
@@ -595,8 +606,12 @@ impl<S: RuleScripts, X: RuleSearches> JobActions for Actions<S, X> {
         self.stop_seeding(kinds.stops, &uploads, &mut answers).await;
         self.search(kinds.searches, &uploads, &mut answers).await;
         // Last, so a script finds the job as its rules left it.
-        for (place, job, rule, instance) in kinds.scripts {
-            answers.put(place, self.scripts.run(job, rule, instance).await);
+        if !kinds.scripts.is_empty() {
+            let (places, runs): (Vec<usize>, Vec<ScriptRun>) = kinds.scripts.into_iter().unzip();
+            let results = self.scripts.run(runs, acted).await;
+            for (place, result) in places.into_iter().zip(results) {
+                answers.put(place, result);
+            }
         }
         answers.0
     }

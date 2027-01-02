@@ -84,6 +84,14 @@ export const nextIt: LocaleDictionary = {
   "next.attention.quotaReached": "Quota del provider raggiunta",
   "next.attention.scheduleHold":
     "I download sono sospesi da una pianificazione",
+  "next.attention.hold.initial_replay":
+    "I download sono trattenuti finché le pianificazioni non sono applicate",
+  "next.attention.hold.state_unavailable":
+    "Download trattenuti: impossibile leggere le pianificazioni",
+  "next.attention.hold.action_failed":
+    "Download trattenuti: un’azione pianificata non è riuscita",
+  "next.attention.hold.evaluation_failed":
+    "Download trattenuti: impossibile valutare le pianificazioni",
   "next.attention.waitingForWifi": "In attesa del Wi-Fi",
   "next.attention.resumes": "riprende alle {{time}}",
   "next.provider.state.healthy": "funzionante",
@@ -245,6 +253,8 @@ export const nextIt: LocaleDictionary = {
   "next.addNzb.submitOne": "Aggiungi download",
   "next.addNzb.submitMany": "Aggiungi {{count}} download",
   "next.addNzb.unsupportedFile": "Estensione del file non supportata.",
+  "next.addNzb.tooManyWaiting":
+    "Ci sono già troppi file in attesa di essere aggiunti.",
   "next.addNzb.dropZone":
     "Trascina qui i file NZB o torrent o clicca per sceglierli",
   "next.addNzb.dropZoneNzb": "Trascina qui i file NZB o clicca per sceglierli",
@@ -442,6 +452,10 @@ export const nextIt: LocaleDictionary = {
   "next.download.reason.too_large": "Richiede troppa memoria",
   "next.download.reason.over_machine":
     "Richiede più memoria di quella della macchina",
+  "next.download.reason.unfound": "Volume mancante",
+  "next.download.reason.scattered": "Volumi in cartelle diverse",
+  "next.download.reason.packed": "Consegnato come archivio",
+  "next.download.reason.too_many": "Contiene troppi file",
   "next.completed.outcome": "Esito",
   "next.completed.done": "Finito",
   "next.completed.freeOn": "{{size}} liberi su {{volume}}",
@@ -1002,6 +1016,37 @@ export const nextIt: LocaleDictionary = {
   "next.watchFolder.problems": "Problemi",
   "next.watchFolder.scanning": "Scansione…",
   "next.watchFolder.scanNow": "Scansiona ora",
+  "next.watchFolder.reason.unknown_category":
+    "La sottocartella non è una categoria",
+  "next.watchFolder.reason.marked":
+    "Contrassegnato da una scansione precedente",
+  "next.watchFolder.reason.awaits_first_volume":
+    "In attesa del primo volume dell’archivio",
+  "next.watchFolder.reason.unsupported": "File non supportato",
+  "next.watchFolder.reason.not_utf8": "Il nome del file non è UTF-8 valido",
+  "next.watchFolder.reason.not_stable": "Ancora in scrittura",
+  "next.watchFolder.reason.claim_failed":
+    "Impossibile riservarlo per la lettura",
+  "next.watchFolder.reason.intake_failed":
+    "Lettura interrotta in modo imprevisto",
+  "next.watchFolder.reason.not_readable": "Impossibile leggerlo",
+  "next.watchFolder.reason.no_nzbs": "Nessun NZB all’interno",
+  "next.watchFolder.reason.too_many_nzbs": "Troppi NZB all’interno",
+  "next.watchFolder.reason.too_large": "Oltre il limite di dimensione",
+  "next.watchFolder.reason.damaged": "Archivio danneggiato",
+  "next.watchFolder.reason.unsafe_path": "Percorso non sicuro nell’archivio",
+  "next.watchFolder.reason.all_refused": "Tutti gli NZB sono stati rifiutati",
+  "next.watchFolder.reason.entry_refused": "Non aggiunto alla coda",
+  "next.watchFolder.reason.all_put_off":
+    "Non è stato ancora possibile aggiungere nulla",
+  "next.watchFolder.reason.put_off_too_long": "Rinviato troppo a lungo",
+  "next.watchFolder.reason.restore_failed": "Impossibile ripristinarne il nome",
+  "next.watchFolder.reason.mark_failed":
+    "Impossibile contrassegnarlo come elaborato",
+  "next.watchFolder.reason.folder_not_readable":
+    "Impossibile leggere una voce della cartella",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Impossibile recuperare il residuo di un’esecuzione precedente",
   "next.proxies.needsPrivateKey": "WireGuard richiede una chiave privata.",
   "next.proxies.malformedPrivateKey":
     "La chiave privata non sembra una chiave WireGuard: 32 byte in base64, esattamente come li stampa wg genkey.",
@@ -1267,7 +1312,13 @@ export const nextIt: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint non è host:porta.",
   "next.proxies.configBadNumber": "{{key}} non è un numero.",
   "next.proxies.removeBody":
-    "Tutto ciò che passa per questo proxy ripiega sulla rotta successiva, o su una connessione diretta se consentita.",
+    "Il proxy e le sue credenziali salvate vengono eliminati. Se qualcosa lo usa ancora, scegli cosa usare al suo posto.",
+  "next.proxies.useInstead": "Usa al suo posto",
+  "next.proxies.chooseInstead": "Scegli un proxy",
+  "next.proxies.takeOut": "Niente: toglilo e basta",
+  "next.proxies.noOther": "Nessun altro proxy",
+  "next.proxies.inUseByBoth":
+    "Ancora usato da: {{routes}}. È anche in un pool: {{pools}}.",
   "next.proxies.forgetKey": "Dimentica chiave",
   "next.proxies.forgetBody":
     "La prossima connessione si fiderà di qualunque chiave presenti l'host. Fallo solo se sai che l'host è stato ricostruito.",
@@ -2237,6 +2288,11 @@ export const nextIt: LocaleDictionary = {
   "next.networking.state.unmeasured": "Non misurato",
   "next.networking.state.disabled": "Disabilitato",
   "next.networking.state.unreached": "Non raggiunto",
+  "next.networking.state.opening": "In apertura",
+  "next.networking.state.holdoff": "Trattenuto",
+  "next.networking.state.hold": "In sospeso",
+  "next.networking.state.leader": "In testa",
+  "next.networking.state.healthy": "Integro",
   "next.networking.binding.system": "Instradamento di sistema",
   "next.networking.binding.interface": "Interfaccia di rete",
   "next.networking.binding.sourceAddress": "Indirizzo di origine",
@@ -2536,9 +2592,10 @@ export const nextIt: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Questo proxy è stato modificato altrove. Riaprilo e riprova.",
   "next.refusal.PROXY_NOT_FOUND": "Questo proxy non esiste più.",
-  "next.refusal.PROXY_IN_POOL":
-    "Questo proxy è in un pool. Rimuovilo prima dal pool.",
-  "next.refusal.PROXY_IN_USE": "Un percorso usa ancora questo proxy.",
+  "next.refusal.PROXY_IN_POOL": "Ancora in un pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Ancora usato da: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Resterebbe senza proxy: {{routes}}. Scegli un proxy da usare al suo posto o modifica prima la rotta.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Solo i proxy SSH hanno una chiave host.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2897,6 +2954,8 @@ export const nextIt: LocaleDictionary = {
     "Fermato: file condivisi con un altro torrent",
   "next.torrents.stated.LISTED_FILES":
     "Fermato: un altro torrent ha lo stesso file",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Fermato: cartella cambiata, va ricontrollato",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "In attesa: verifica se un altro torrent ha i file",
   "next.torrents.routesEmpty": "Nessuna rotta.",
@@ -3500,6 +3559,10 @@ export const nextIt: LocaleDictionary = {
     "{{name}} non può prestare le sue connessioni: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Il server ha lasciato il pool di connessioni.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "il controllo dello stato lo ha messo fuori servizio",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "ha meno connessioni ({{configured}}) di quelle previste dal test ({{planned}})",
   "next.networking.speed.failure.STOPPED":
     "Il test di velocità è stato interrotto.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
@@ -3810,6 +3873,12 @@ export const nextIt: LocaleDictionary = {
     "L'account deve prima accedere di nuovo.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Questo provider richiede email e password dell'account.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indica l'email o il nome utente dell'account, non entrambi.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Questo provider richiede una configurazione WireGuard dell'account.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Questo provider non accetta una configurazione WireGuard. Weaver registra le proprie chiavi.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Questo provider non è supportato.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Questo provider non prevede un accesso.",
@@ -3857,6 +3926,10 @@ export const nextIt: LocaleDictionary = {
     "Il token e il metodo di verifica vanno insieme.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Un server scelto non è più in elenco. Aggiorna l'elenco e scegli di nuovo.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Il sistema non ha fornito byte casuali, quindi non è stata creata alcuna chiave. Riprova.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "L'elenco dei server non ha una firma valida del provider, quindi non è stato usato.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Scegli tra 1 e {{max}} server diversi.",
   "next.posting.refusal.POSTING_DISABLED":

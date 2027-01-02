@@ -13,6 +13,7 @@ use super::archive_scenario_fixtures::password::{
 use super::harness::{ARTICLE, Outcome, Scenario, par2_set, run, run_holding};
 use super::rar::{posts, with_par2};
 use super::restart::{Down, run_restarting_at};
+use crate::jobs::ArchivePasswordSource;
 use crate::jobs::job_failure::JobFailureCode;
 use crate::pipeline::tests::direct_store::protected_sealed_rar4_store_set;
 use crate::pipeline::tests::direct_store::scenarios::{
@@ -114,8 +115,8 @@ async fn pw_summary_names_the_settings_list_and_holds_no_password() {
     };
     assert!(node.encrypted && node.password_needed, "{node:?}");
     assert_eq!(
-        node.password_source.as_deref(),
-        Some("settings"),
+        node.password_source,
+        Some(ArchivePasswordSource::Settings.into()),
         "{node:?}"
     );
 }

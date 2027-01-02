@@ -36,6 +36,24 @@ const GNU_MAGIC: std::ops::Range<usize> = 257..265;
 const SPARSE_EXTENDED: usize = 482;
 const EXTENSION_EXTENDED: usize = 504;
 
+// How many header blocks this thread looked at, for a test.
+#[cfg(test)]
+pub(super) mod looked {
+    use std::cell::Cell;
+
+    thread_local! {
+        static LOOKED: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub(crate) fn bump() {
+        LOOKED.with(|count| count.set(count.get() + 1));
+    }
+
+    pub(crate) fn count() -> usize {
+        LOOKED.with(Cell::get)
+    }
+}
+
 // What the entry's data is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Body {
@@ -70,7 +88,7 @@ pub(super) enum Read {
 }
 
 // What extension headers said of the entry they precede.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Extended {
     path: Option<String>,
     long_name: Option<String>,
@@ -79,10 +97,55 @@ struct Extended {
     sparse: bool,
 }
 
-pub(super) fn read(kept: &Kept, start: u64) -> Read {
-    let mut at = start;
-    let mut extended = Extended::default();
+// How far the headers of the entry at `start` were read, so the next look
+// reads on from there and not from the entry's start.
+#[derive(Clone)]
+pub(super) struct Chain {
+    start: u64,
+    // The first header not read whole.
+    at: u64,
+    extended: Extended,
+    // Past the last sparse map block read, when the header at `at` is a
+    // sparse one.
+    mapped: Option<u64>,
+}
+
+impl Chain {
+    fn new(start: u64) -> Self {
+        Self {
+            start,
+            at: start,
+            extended: Extended::default(),
+            mapped: None,
+        }
+    }
+
+    // Whether a kept byte that changed at `at` is one this was read from.
+    pub(super) fn read_past(&self, at: u64) -> bool {
+        at < self.mapped.unwrap_or(self.at)
+    }
+}
+
+// Read the entry at `start`, on from where `chain` stands when it is that
+// entry's. What was read of an entry that is not whole yet is left in it.
+pub(super) fn read(kept: &Kept, start: u64, chain: &mut Option<Chain>) -> Read {
+    let mut read = chain
+        .take()
+        .filter(|chain| chain.start == start)
+        .unwrap_or_else(|| Chain::new(start));
+    let answer = read_on(kept, &mut read);
+    if matches!(answer, Read::Wait(_) | Read::Damaged(_)) {
+        *chain = Some(read);
+    }
+    answer
+}
+
+fn read_on(kept: &Kept, chain: &mut Chain) -> Read {
+    let start = chain.start;
     loop {
+        let at = chain.at;
+        #[cfg(test)]
+        looked::bump();
         let Some(block) = block_at(at) else {
             return Read::Unsupported;
         };
@@ -100,9 +163,10 @@ pub(super) fn read(kept: &Kept, start: u64) -> Read {
         };
         let typeflag = header[TYPEFLAG];
         if typeflag == b'S' {
-            return sparse(kept, start, header, block.end, extended, size);
+            return sparse(kept, chain, header, block.end, size);
         }
         if !matches!(typeflag, b'x' | b'g' | b'L' | b'K') {
+            let extended = std::mem::take(&mut chain.extended);
             return Read::Entry(entry(header, block.end, extended, size));
         }
         if size > EXTENSION_LIMIT {
@@ -120,13 +184,13 @@ pub(super) fn read(kept: &Kept, start: u64) -> Read {
             return Read::Wait(ByteRange::new(start, end));
         };
         match typeflag {
-            b'x' => pax(bytes, &mut extended),
-            b'L' => extended.long_name = Some(text(bytes)),
+            b'x' => pax(bytes, &mut chain.extended),
+            b'L' => chain.extended.long_name = Some(text(bytes)),
             // A global pax set and a GNU long link name say nothing of a
             // file body's name or size.
             _ => {}
         }
-        at = end;
+        chain.at = end;
     }
 }
 
@@ -156,28 +220,29 @@ fn zero(kept: &Kept, start: u64, at: u64) -> Read {
 
 // A GNU sparse entry, read past the extension blocks its map runs on into.
 // Only a GNU header carries the map; a sparse type on any other is refused.
-fn sparse(
-    kept: &Kept,
-    start: u64,
-    header: &[u8],
-    mut data: u64,
-    extended: Extended,
-    size: u64,
-) -> Read {
+fn sparse(kept: &Kept, chain: &mut Chain, header: &[u8], map: u64, size: u64) -> Read {
     if &header[GNU_MAGIC] != b"ustar  \0" {
         return Read::Unsupported;
     }
+    let mut data = chain.mapped.unwrap_or(map);
     let mut more = header[SPARSE_EXTENDED] == 1;
     while more {
         let Some(block) = block_at(data) else {
             return Read::Unsupported;
         };
         let Some(extension) = kept.read(block) else {
-            return Read::Wait(ByteRange::new(start, block.end));
+            return Read::Wait(ByteRange::new(chain.start, block.end));
         };
+        #[cfg(test)]
+        looked::bump();
         more = extension[EXTENSION_EXTENDED] == 1;
         data = block.end;
+        // A block that says another follows is never read again.
+        if more {
+            chain.mapped = Some(data);
+        }
     }
+    let extended = std::mem::take(&mut chain.extended);
     Read::Entry(entry(header, data, extended, size))
 }
 

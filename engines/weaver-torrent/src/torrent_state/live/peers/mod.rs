@@ -49,7 +49,9 @@ use crate::session_stats::incoming::{Already, Held};
 
 use super::peer::{
     ConnectionNo, IncomingConnectionResult, LivePeerState, Peer, PeerRx, PeerState, PeerTx,
-    listen_address, stats::atomic::PeerCountersAtomic,
+    listen_address,
+    pieces::{Gained, Lost, PeerPieces},
+    stats::atomic::PeerCountersAtomic,
 };
 
 pub mod availability;
@@ -2720,7 +2722,7 @@ impl PeerStates {
 
     /// Counts a peer at `addr` in `state` into the torrent and session peer
     /// stats, its address into the connected ones when it has a connection,
-    /// and, when it is live, its bitfield into the piece availability.
+    /// and, when it is live, its pieces into the piece availability.
     pub(super) fn count_in(&self, addr: PeerHandle, state: &PeerState) {
         for counter in [&*self.session_stats, &*self.stats] {
             counter.inc(state);
@@ -2737,7 +2739,7 @@ impl PeerStates {
                 self.i2p_listed.lock().insert(addr);
             }
             self.pex_changed();
-            self.availability.add(&live.bitfield);
+            self.availability.add(&live.pieces);
             self.went_live.notify_one();
             #[cfg(test)]
             self.live_changed.notify_waiters();
@@ -2764,7 +2766,7 @@ impl PeerStates {
             self.live.lock().swap_remove(&addr);
             self.i2p_listed.lock().swap_remove(&addr);
             self.pex_changed();
-            self.availability.remove(&live.bitfield);
+            self.availability.remove(&live.pieces);
             let mut ids = self.peer_ids.lock();
             if ids.get(&live.peer_id()) == Some(&addr) {
                 ids.remove(&live.peer_id());
@@ -2812,13 +2814,32 @@ impl PeerStates {
     /// The peer sent its BITFIELD. A second one replaces the first: the old
     /// pieces leave the availability before the new ones join it.
     pub fn update_bitfield(&self, handle: PeerHandle, bitfield: BF) -> Option<()> {
+        let pieces = PeerPieces::of(bitfield, self.total_pieces as usize);
         self.with_live_mut(handle, "update_bitfield", |live| {
-            self.availability.remove(&live.bitfield);
-            self.availability.add(&bitfield);
-            live.bitfield = bitfield;
-            live.forget_refusals();
-            self.update_seeder_flag(live);
+            self.replace_pieces(live, pieces);
         })
+    }
+
+    /// The peer says it has every piece, or none. One that already stands so
+    /// is believed again, and only what it refused is forgotten, as with any
+    /// bitfield.
+    pub(crate) fn has_all_or_none(&self, handle: PeerHandle, all: bool) -> Option<()> {
+        let total = self.total_pieces as usize;
+        self.with_live_mut(handle, "has_all_or_none", |live| {
+            if live.pieces.told() && live.pieces.held(total) == if all { total } else { 0 } {
+                live.forget_refusals();
+            } else {
+                self.replace_pieces(live, PeerPieces::all_or_none(all));
+            }
+        })
+    }
+
+    fn replace_pieces(&self, live: &mut LivePeerState, pieces: PeerPieces) {
+        self.availability.remove(&live.pieces);
+        self.availability.add(&pieces);
+        live.pieces = pieces;
+        live.forget_refusals();
+        self.update_seeder_flag(live);
     }
 
     /// The peer sent HAVE for `piece`. A peer that sent no bitfield had
@@ -2827,17 +2848,15 @@ impl PeerStates {
     pub(crate) fn peer_has(&self, handle: PeerHandle, piece: ValidPieceIndex) -> Option<Have> {
         self.with_live_mut(handle, "peer_has", |live| {
             let refused = live.announced(piece);
-            if live.bitfield.replace(piece.get_usize(), true) {
-                return if refused {
-                    Have::Reoffered
-                } else {
-                    Have::Known
-                };
+            let index = piece.get_usize();
+            match live.pieces.gain(index, self.total_pieces as usize) {
+                Gained::Known if refused => return Have::Reoffered,
+                Gained::Known => return Have::Known,
+                Gained::One => self.availability.peer_has(index, None),
+                Gained::Last(map) => self.availability.peer_has(index, Some(map.bits())),
             }
             let seeder = live.seeder;
             self.update_seeder_flag(live);
-            self.availability
-                .peer_has(piece.get_usize(), live.seeder.then_some(&*live.bitfield));
             if live.seeder != seeder {
                 Have::Completed
             } else {
@@ -2852,19 +2871,19 @@ impl PeerStates {
     /// for a piece the peer does not have changes nothing.
     pub fn peer_lost(&self, handle: PeerHandle, piece: ValidPieceIndex) -> Option<()> {
         self.with_live_mut(handle, "peer_lost", |live| {
-            if !live.bitfield.replace(piece.get_usize(), false) {
-                return;
+            let index = piece.get_usize();
+            match live.pieces.lose(index, self.total_pieces as usize) {
+                Lost::Unknown => return,
+                Lost::One => self.availability.peer_lost(index, None),
+                Lost::First(left) => self.availability.peer_lost(index, Some(left)),
             }
-            let seeder = live.seeder;
             self.update_seeder_flag(live);
-            self.availability
-                .peer_lost(piece.get_usize(), seeder.then_some(&*live.bitfield));
         })
     }
 
-    // Recompute the cached "this peer has the full torrent" flag after its bitfield
+    // Recompute the cached "this peer has the full torrent" flag after its pieces
     // changed, keeping the aggregate seeder counters in sync, and stamp the new
-    // pieces. Must be called on every bitfield change of a live peer.
+    // pieces. Must be called on every change to a live peer's pieces.
     fn update_seeder_flag(&self, live: &mut LivePeerState) {
         live.pieces_stamp = super::peer::next_pieces_stamp();
         let seeder = live.has_full_torrent(self.total_pieces as usize);

@@ -623,8 +623,14 @@ impl Events {
         match event {
             Garlic::Opened { by } => self.garlic_opened.add(by.id(), 1),
             Garlic::Established { by, ms } => self.garlic_establish_ms.observe(by.id(), ms),
-            other => {
-                if let Some(at) = garlic(other) {
+            Garlic::Restarted
+            | Garlic::Stalled { .. }
+            | Garlic::Expired { .. }
+            | Garlic::Exhausted
+            | Garlic::Terminated
+            | Garlic::Displaced
+            | Garlic::StepDeferred => {
+                if let Some(at) = garlic(event) {
                     self.garlic.add(at, 1)
                 }
             }

@@ -5,6 +5,7 @@ import { useState, useSyncExternalStore, type FormEvent } from "react";
 import type { Translate } from "@/lib/context/translate-context";
 import { androidApp, type AndroidForm } from "./android-bridge.ts";
 import { answerWithPasskey, type RequestOptions } from "./passkeys.ts";
+import type { RefusalCode } from "./refusal.ts";
 
 /**
  * Whether this browser has to sign in before the interface can do anything.
@@ -266,12 +267,14 @@ export function useCanSignOut(): boolean {
 }
 
 /** The refusals a sign-in page answers in its own words or with a next step. */
-type SignInRefusal =
+type SignInRefusal = Extract<
+  RefusalCode,
   | "PASSWORD_LOGIN_DISABLED"
   | "ONE_TIME_CODE_REQUIRED"
   | "ONE_TIME_CODE_INVALID"
   | "PASSKEY_REFUSED"
-  | "PASSKEY_CEREMONY_EXPIRED";
+  | "PASSKEY_CEREMONY_EXPIRED"
+>;
 
 /** The message each refusal shows; null where the page asks for a code instead. */
 const REFUSAL_TEXT: Record<SignInRefusal, string | null> = {

@@ -4,15 +4,15 @@
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::model::HistoryStatus;
 use crate::servers::persistence::ServersPersistenceQueries;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use super::*;
 use crate::persistence::Database;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::StoreDatastore;
 
-fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+fn date(y: i16, m: i8, d: i8) -> Date {
+    jiff::civil::date(y, m, d)
 }
 
 fn healthy() -> Option<ServerStateReading> {
@@ -50,14 +50,14 @@ fn reading(servers: Vec<ServerUsageReading>, categories: &[(&str, u64)]) -> Usag
     }
 }
 
-fn jobs(finished: u64, repaired: u64, stages: &[(&'static str, u64, u64)]) -> UsageReading {
+fn jobs(finished: u64, repaired: u64, stages: &[(JobStageKind, u64, u64)]) -> UsageReading {
     UsageReading {
         jobs_finished: finished,
         jobs_repaired: repaired,
         stages: stages
             .iter()
             .map(|(stage, runs, total_ms)| StageReading {
-                stage,
+                stage: *stage,
                 runs: *runs,
                 total_ms: *total_ms,
             })
@@ -102,7 +102,7 @@ fn all_torrents(readings: Vec<Vec<TorrentUsageReading>>) -> Vec<UsageCounts> {
                 .take(today)
                 .rows
                 .into_iter()
-                .find(|row| row.kind == UsageConsumerKind::Torrent.as_str())
+                .find(|row| row.kind == UsageConsumerKind::Torrent)
                 .map_or_else(UsageCounts::default, |row| row.counts)
         })
         .collect()
@@ -203,19 +203,19 @@ fn torrents(list: Vec<TorrentUsageReading>) -> UsageReading {
     }
 }
 
-fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: NaiveDate) -> UsageDayRow {
+fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: Date) -> UsageDayRow {
     UsageDayRow {
         day: Some(day),
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts,
     }
 }
 
-fn row(day: NaiveDate, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
+fn row(day: Date, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
     UsageDayRow {
         day: Some(day),
-        kind: kind.as_str().to_string(),
+        kind,
         consumer_id: id.to_string(),
         counts: UsageCounts {
             bytes,
@@ -233,7 +233,9 @@ fn rows_only(flush: UsageFlush) -> UsageFlush {
 }
 
 fn sorted(mut rows: Vec<UsageDayRow>) -> Vec<UsageDayRow> {
-    rows.sort_by(|a, b| (a.day, &a.kind, &a.consumer_id).cmp(&(b.day, &b.kind, &b.consumer_id)));
+    rows.sort_by(|a, b| {
+        (a.day, a.kind.as_str(), &a.consumer_id).cmp(&(b.day, b.kind.as_str(), &b.consumer_id))
+    });
     rows
 }
 
@@ -452,8 +454,8 @@ fn removing_a_server_removes_its_data_used() {
     assert_eq!(
         kept,
         vec![
-            ("category".to_string(), "3".to_string()),
-            ("server".to_string(), "4".to_string()),
+            (UsageConsumerKind::Category, "3".to_string()),
+            (UsageConsumerKind::Server, "4".to_string()),
         ]
     );
 }
@@ -576,7 +578,7 @@ fn assert_range_sums(db: &Database) {
     let two = &summary.consumers[1];
     assert_eq!(two.year.bytes, 1_000);
     assert_eq!(two.all_time.bytes, 11_000);
-    assert_eq!(summary.total.kind, "server");
+    assert_eq!(summary.total.kind, UsageConsumerKind::Server);
     assert_eq!(summary.total.today.bytes, 1_100);
     assert_eq!(summary.total.all_time.bytes, 11_111);
     assert_eq!(
@@ -690,7 +692,7 @@ fn assert_retention_fold(db: &Database) {
     db.write_usage_flush(&UsageFlush {
         rows: vec![
             row(
-                cutoff.pred_opt().unwrap(),
+                cutoff.yesterday().unwrap(),
                 UsageConsumerKind::Server,
                 "1",
                 7,
@@ -873,13 +875,20 @@ async fn postgres_keeps_the_same_ledger() {
 fn jobs_and_stages_count_once_at_their_event() {
     let today = date(2026, 3, 4);
     let recorder = UsageRecorder::new();
-    recorder.prime(&jobs(0, 0, &[("repair", 0, 0)]), 0);
-    recorder.observe(&jobs(2, 1, &[("repair", 1, 1_500)]), today, 5);
+    recorder.prime(&jobs(0, 0, &[(JobStageKind::Repair, 0, 0)]), 0);
+    recorder.observe(&jobs(2, 1, &[(JobStageKind::Repair, 1, 1_500)]), today, 5);
     // The same totals read again add nothing.
-    recorder.observe(&jobs(2, 1, &[("repair", 1, 1_500)]), today, 10);
+    recorder.observe(&jobs(2, 1, &[(JobStageKind::Repair, 1, 1_500)]), today, 10);
     // A stage first seen after priming counts from zero.
     recorder.observe(
-        &jobs(3, 1, &[("repair", 1, 1_500), ("extract", 2, 400)]),
+        &jobs(
+            3,
+            1,
+            &[
+                (JobStageKind::Repair, 1, 1_500),
+                (JobStageKind::Extract, 2, 400),
+            ],
+        ),
         today,
         15,
     );
@@ -997,10 +1006,10 @@ fn a_torrent_counts_from_now_under_each_tracker_and_once_in_the_total() {
 
 fn assert_new_columns_survive_flush_and_fold(db: &Database) {
     let today = date(2026, 3, 4);
-    let old = retention_cutoff(today).pred_opt().unwrap();
+    let old = retention_cutoff(today).yesterday().unwrap();
     let recorder = UsageRecorder::new();
     recorder.prime(&UsageReading::default(), 0);
-    let mut reading = jobs(4, 1, &[("verify", 3, 900)]);
+    let mut reading = jobs(4, 1, &[(JobStageKind::Verify, 3, 900)]);
     reading.torrents = vec![torrent(9, &["t.test"], 0, 0, 0)];
     recorder.observe(&reading, old, 5);
     reading.torrents = vec![torrent(9, &["t.test"], 200, 600, 30)];
@@ -1300,8 +1309,11 @@ fn configured_server(
     }
 }
 
-fn local(y: i32, m: u32, d: u32, h: u32) -> chrono::DateTime<Local> {
-    Local.with_ymd_and_hms(y, m, d, h, 0, 0).earliest().unwrap()
+fn local(y: i16, m: i8, d: i8, h: i8) -> jiff::ZonedDateTime {
+    let zone = local_zone();
+    first_instant(&zone, date(y, m, d).at(h, 0, 0, 0))
+        .unwrap()
+        .to_zoned_datetime(zone)
 }
 
 fn expire_at(now: i64) -> UsageFlush {
@@ -1319,7 +1331,7 @@ fn server_totals(db: &Database) -> Vec<(String, u64)> {
         .collect()
 }
 
-fn seed_servers(db: &Database, day: NaiveDate) {
+fn seed_servers(db: &Database, day: Date) {
     db.write_usage_flush(&UsageFlush {
         rows: vec![
             row(day, UsageConsumerKind::Server, "3", 10),
@@ -1348,7 +1360,7 @@ fn assert_removed_server_kept_until_reset(db: &Database) {
             .collect()
     };
 
-    let removal = db.delete_server_at(3, local(2026, 11, 9, 12)).unwrap();
+    let removal = db.delete_server_at(3, &local(2026, 11, 9, 12)).unwrap();
     assert!(removal.removed);
     let kept = removal.kept_usage.expect("a monthly quota keeps the rows");
     assert!(kept.starts_with(REMOVED_SERVER_ID_PREFIX));
@@ -1356,7 +1368,7 @@ fn assert_removed_server_kept_until_reset(db: &Database) {
         server_totals(db),
         vec![("4".to_string(), 20), (kept.clone(), 10)]
     );
-    let reset = local(2026, 12, 1, 0).timestamp();
+    let reset = local(2026, 12, 1, 0).timestamp().as_second();
     assert_eq!(
         db.read_removed_servers().unwrap(),
         vec![RemovedServerUsage {
@@ -1386,7 +1398,7 @@ fn a_removed_server_with_no_reset_loses_its_rows_at_once() {
         let db = Database::open_in_memory().unwrap();
         db.insert_server(&server).unwrap();
         seed_servers(&db, date(2026, 11, 2));
-        let removal = db.delete_server_at(3, local(2026, 11, 9, 12)).unwrap();
+        let removal = db.delete_server_at(3, &local(2026, 11, 9, 12)).unwrap();
         assert!(removal.removed);
         assert_eq!(removal.kept_usage, None, "{}", server.host);
         assert_eq!(server_totals(&db), vec![("4".to_string(), 20)]);
@@ -1402,7 +1414,7 @@ fn a_new_server_given_the_id_starts_from_zero() {
         .unwrap();
     seed_servers(&db, date(2026, 11, 2));
     let kept = db
-        .delete_server_at(3, local(2026, 11, 9, 12))
+        .delete_server_at(3, &local(2026, 11, 9, 12))
         .unwrap()
         .kept_usage
         .unwrap();
@@ -1425,7 +1437,7 @@ fn a_new_server_given_the_id_starts_from_zero() {
 
     // Removing the new one too keeps both apart, each under its own id.
     let again = db
-        .delete_server_at(3, local(2026, 11, 9, 12))
+        .delete_server_at(3, &local(2026, 11, 9, 12))
         .unwrap()
         .kept_usage
         .unwrap();
@@ -1648,7 +1660,7 @@ fn an_idle_recorder_writes_nothing() {
     let idle = || UsageReading {
         jobs_finished: 4,
         stages: vec![StageReading {
-            stage: "repair",
+            stage: JobStageKind::Repair,
             runs: 2,
             total_ms: 900,
         }],
@@ -1683,11 +1695,11 @@ fn a_removed_server_s_kept_rows_still_expire_at_their_time() {
         .unwrap();
     seed_servers(&db, date(2026, 11, 9));
     let kept = db
-        .delete_server_at(3, local(2026, 11, 9, 12))
+        .delete_server_at(3, &local(2026, 11, 9, 12))
         .unwrap()
         .kept_usage
         .unwrap();
-    let reset = local(2026, 11, 10, 0).timestamp();
+    let reset = local(2026, 11, 10, 0).timestamp().as_second();
     assert_eq!(db.read_next_usage_expiry().unwrap(), Some(reset));
 
     let today = date(2026, 11, 9);
@@ -1726,7 +1738,7 @@ fn kept_rows_and_their_removal_survive_a_restart() {
         let recorder = UsageRecorder::new();
         recorder.prime(&reading(vec![server(3, 0, 0, 0)], &[]), 0);
         recorder.observe(&reading(vec![server(3, 300, 0, 0)], &[]), today, 5);
-        let removal = db.delete_server_at(3, removed_at).unwrap();
+        let removal = db.delete_server_at(3, &removed_at).unwrap();
         let kept = removal.kept_usage.unwrap();
         recorder.retire_server(3, Some(&kept));
         db.write_usage_flush(&rows_only(recorder.take(today)))
@@ -1735,7 +1747,7 @@ fn kept_rows_and_their_removal_survive_a_restart() {
     };
     let db = Database::open(&path).unwrap();
     assert_eq!(server_totals(&db), vec![(kept.clone(), 300)]);
-    let reset = local(2026, 11, 10, 0).timestamp();
+    let reset = local(2026, 11, 10, 0).timestamp().as_second();
     assert_eq!(
         db.read_removed_servers().unwrap()[0].remove_at_epoch_sec,
         reset

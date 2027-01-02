@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use chrono::{DateTime, TimeZone, Utc};
+use jiff::Timestamp;
 
 use weaver_server_db::persistence::connection::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
@@ -20,7 +20,7 @@ pub struct ServerTlsDiagnostics {
     // `Some(false)` when the server imposes its own order; `None` when the
     // second probe handshake did not complete.
     pub honors_client_cipher_order: Option<bool>,
-    pub probed_at: DateTime<Utc>,
+    pub probed_at: Timestamp,
 }
 
 pub trait ServersTlsDiagnosticsQueries {
@@ -84,7 +84,7 @@ impl ServersTlsDiagnosticsQueries for Database {
             SqlArg::I64(i64::from(diagnostics.server_id)),
             SqlArg::Text(diagnostics.cipher_suite.clone()),
             SqlArg::OptBool(diagnostics.honors_client_cipher_order),
-            SqlArg::I64(diagnostics.probed_at.timestamp()),
+            SqlArg::I64(diagnostics.probed_at.as_second()),
         ];
         self.run_sql_blocking(async move {
             SqlRuntime::execute(
@@ -122,10 +122,8 @@ fn server_tls_diagnostics_from_row(row: SqlRow) -> Result<ServerTlsDiagnostics, 
     let server_id = row.i64("server_id")?;
     let server_id = u32::try_from(server_id).map_err(|_| ServerStoreFault::ProbedId(server_id))?;
     let probed_at = row.i64("probed_at_epoch_seconds")?;
-    let probed_at = Utc
-        .timestamp_opt(probed_at, 0)
-        .single()
-        .ok_or(ServerStoreFault::ProbeTime(probed_at))?;
+    let probed_at =
+        Timestamp::from_second(probed_at).map_err(|_| ServerStoreFault::ProbeTime(probed_at))?;
     Ok(ServerTlsDiagnostics {
         server_id,
         cipher_suite: row.text("cipher_suite")?,

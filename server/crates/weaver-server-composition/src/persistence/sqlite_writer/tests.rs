@@ -3,6 +3,7 @@
 
 use crate::Database;
 use crate::jobs::queries::JobsQueries;
+use crate::jobs::root_phase::RootPhase;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime, StoreDatastore, sql_writes};
 use weaver_server_auth::auth::api_keys::AuthApiKeysQueries;
 use weaver_server_base::jobs::ids::JobId;
@@ -126,7 +127,9 @@ async fn a_write_waits_for_the_gate_instead_of_failing_busy() {
     }
     {
         let db = db.clone();
-        writes.spawn_blocking(move || db.save_active_job_root_phase(JobId(1), "downloading"));
+        writes.spawn_blocking(move || {
+            db.save_active_job_root_phase(JobId(1), RootPhase::Downloading)
+        });
     }
     // Database calls share one serialized writer thread, so of the two only
     // the one that reached the thread first can park on the gate; the other

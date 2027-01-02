@@ -15,15 +15,19 @@ use weaver_server_composition::post_processing::model::{
     PostProcessingSettings, QueueEvent, ScriptKind, ScriptName, ScriptStatus,
 };
 use weaver_server_composition::post_processing::output::{
-    PostProcessingOutputQueries, ScriptRun, ScriptRunFilter,
+    PostProcessingOutputQueries, ScriptRun as RunRecord, ScriptRunFilter,
 };
 use weaver_server_composition::post_processing::settings::PostProcessingSettingsQueries;
 use weaver_server_pipeline::SharedPipelineState;
 use weaver_server_posting_store::{Settle, UploadCounters, UploadStatus};
-use weaver_server_rules_store::{ActionResult, JobId as RuleJobId, RuleFamily, RuleId, RulesStore};
+use weaver_server_rules_store::{
+    ActionResult, Candidate, CandidateState, JobId as RuleJobId, Revision, RuleFamily, RuleId,
+    RulesStore, ScriptRun,
+};
 use weaver_server_settings::settings::model::{Config, SharedConfig};
 
 use super::{Rig, info, known_to_tags, rig, uploads};
+use crate::places::MAX_RUNNING;
 use crate::{RuleScripts, Scripts, Uploads, rule_id};
 
 const JOB: u64 = 900_001;
@@ -34,6 +38,7 @@ struct Bench {
     data: tempfile::TempDir,
     uploads: Uploads,
     scripts: Scripts,
+    supervisor: PathBuf,
     rule: RuleId,
 }
 
@@ -79,8 +84,6 @@ async fn bench() -> Bench {
     })
     .unwrap();
     known_to_tags(db, JOB);
-    let mut job = info(JOB);
-    job.output_dir = Some(data.path().to_string_lossy().into_owned());
     // Of the data directory a confined script may write `harness` alone.
     let supervisor = db.tag_reporting_queue_script_for_test(&data.path().join("harness"));
     let rule = RulesStore::new(db.clone())
@@ -97,24 +100,73 @@ async fn bench() -> Bench {
         .unwrap()
         .id;
     let uploads = uploads(db, data.path(), true).await;
-    let scripts = Scripts::with_supervisor(
-        SharedPipelineState::new(weaver_server_composition::PipelineMetrics::new(), vec![job]),
-        Some(rig.torrents.clone()),
-        Some(uploads.clone()),
-        db.clone(),
-        config(data.path()),
-        Some(supervisor),
-    );
+    let scripts = started(&rig, data.path(), &uploads, &supervisor);
     Bench {
         rig,
         data,
         uploads,
         scripts,
+        supervisor,
         rule,
     }
 }
 
+// The scripts as a server starts them, its queue of the one job.
+fn started(rig: &Rig, data: &Path, uploads: &Uploads, supervisor: &Path) -> Scripts {
+    let mut job = info(JOB);
+    job.output_dir = Some(data.to_string_lossy().into_owned());
+    Scripts::with_supervisor(
+        SharedPipelineState::new(weaver_server_composition::PipelineMetrics::new(), vec![job]),
+        Some(rig.torrents.clone()),
+        Some(uploads.clone()),
+        rig.db.clone(),
+        config(data),
+        Some(supervisor.to_owned()),
+    )
+}
+
+// The matches `runs` come of, acted on.
+fn acted(runs: &[ScriptRun]) -> Vec<Candidate> {
+    runs.iter()
+        .map(|run| Candidate {
+            rule_id: run.rule,
+            job_id: run.job,
+            revision: Revision(1),
+            state: CandidateState::Acted,
+            first_match_ms: 1,
+            due_ms: None,
+        })
+        .collect()
+}
+
+// What `runs` are answered.
+async fn asked(scripts: &Scripts, runs: Vec<ScriptRun>) -> Vec<ActionResult> {
+    let acted = acted(&runs);
+    scripts.run(runs, acted).await
+}
+
 impl Bench {
+    // The scripts of a server started after this one.
+    fn restarted(&self) -> Scripts {
+        started(&self.rig, self.data.path(), &self.uploads, &self.supervisor)
+    }
+
+    // How the jobs the rule matches stand.
+    fn matches(&self) -> Vec<(RuleJobId, CandidateState)> {
+        RulesStore::new(self.rig.db.clone())
+            .candidates_page(self.rule, None, 200)
+            .unwrap()
+            .into_iter()
+            .map(|row| (row.job_id, row.state))
+            .collect()
+    }
+
+    // The runs stored, in order.
+    fn stored(&self) -> Vec<ScriptRun> {
+        let store = RulesStore::new(self.rig.db.clone());
+        store.script_runs(200).unwrap()
+    }
+
     fn script(&self, body: &str) -> ScriptName {
         let path = self
             .rig
@@ -157,7 +209,22 @@ impl Bench {
         (id, ready, release)
     }
 
-    fn runs(&self) -> Vec<ScriptRun> {
+    fn ask(&self, job: RuleJobId, instance_id: &Arc<str>) -> ScriptRun {
+        ScriptRun {
+            job,
+            rule: self.rule,
+            instance_id: Arc::clone(instance_id),
+        }
+    }
+
+    // What one run alone is answered.
+    async fn run(&self, job: RuleJobId, instance_id: &Arc<str>) -> ActionResult {
+        let answers = asked(&self.scripts, vec![self.ask(job, instance_id)]).await;
+        assert_eq!(answers.len(), 1);
+        answers[0]
+    }
+
+    fn runs(&self) -> Vec<RunRecord> {
         self.rig
             .db
             .script_runs(
@@ -189,8 +256,7 @@ async fn a_script_is_answered_for_before_it_ends() {
     let torrent = rule_id(bench.rig.add("a torrent").await);
     let (id, ready, release) = bench.held();
     for job in [RuleJobId(JOB), torrent] {
-        let ran = bench.scripts.run(job, bench.rule, Arc::clone(&id)).await;
-        assert_eq!(ran, Applied);
+        assert_eq!(bench.run(job, &id).await, Applied);
         assert_eq!(
             told(&ready).await,
             format!("{} {} Tidy up", job.0, bench.rule.0)
@@ -240,11 +306,7 @@ async fn an_uploads_script_is_told_of_the_upload() {
     };
 
     script("{ pwd -P; env; }");
-    let run = |job| {
-        bench
-            .scripts
-            .run(RuleJobId(job), bench.rule, Arc::clone(&id))
-    };
+    let run = |job| bench.run(RuleJobId(job), &id);
     assert_eq!(run(post).await, Applied);
     let said = told(&ready).await;
     let (cwd, env) = said.split_once('\n').unwrap();
@@ -287,14 +349,17 @@ async fn an_uploads_script_is_told_of_the_upload() {
 async fn a_stop_cancels_a_script_that_runs() {
     let bench = bench().await;
     let (id, ready, _release) = bench.held();
-    let run = |id| bench.scripts.run(RuleJobId(JOB), bench.rule, id);
-    assert_eq!(run(Arc::clone(&id)).await, Applied);
+    assert_eq!(bench.run(RuleJobId(JOB), &id).await, Applied);
     told(&ready).await;
     bench.scripts.stop().await;
     let runs = bench.runs();
     assert_eq!(runs.len(), 1);
     assert_eq!(runs[0].result.status, ScriptStatus::Cancelled);
-    assert_eq!(run(id).await, Failed, "nothing is started after a stop");
+    assert_eq!(
+        bench.run(RuleJobId(JOB), &id).await,
+        Failed,
+        "nothing is started after a stop"
+    );
     assert_eq!(bench.runs().len(), 1);
 }
 
@@ -312,8 +377,136 @@ async fn what_cannot_run_is_refused_at_once() {
         (RuleJobId(JOB), &"nope".into(), NotApplicable),
         (torrent, &off, NotApplicable),
     ] {
-        let ran = bench.scripts.run(job, bench.rule, Arc::clone(instance));
-        assert_eq!(ran.await, answer, "{job:?} {instance}");
+        assert_eq!(bench.run(job, instance).await, answer, "{job:?} {instance}");
     }
     assert!(bench.runs().is_empty());
+}
+
+// However many uploads one call names, they are read in one statement, and
+// each run is answered at its place.
+#[tokio::test]
+async fn the_uploads_of_one_call_are_read_together() {
+    let bench = bench().await;
+    let on = bench.instance(InstanceTrigger::Rule, true);
+    let off = bench.instance(InstanceTrigger::Rule, false);
+    let posts = ["one", "two", "three"].map(|name| rule_id(bench.uploads.post(name)));
+    let store = bench.uploads.posting.store();
+    // Refused, so none is under way to read anything.
+    bench.scripts.stop().await;
+    let before = store.reads();
+    let answers = asked(
+        &bench.scripts,
+        vec![
+            bench.ask(posts[0], &on),
+            bench.ask(RuleJobId(NOBODY), &on),
+            bench.ask(posts[1], &off),
+            bench.ask(RuleJobId(JOB), &off),
+            bench.ask(posts[2], &on),
+            bench.ask(posts[0], &off),
+        ],
+    )
+    .await;
+    assert_eq!(
+        answers,
+        [
+            Failed,
+            JobGone,
+            NotApplicable,
+            NotApplicable,
+            Failed,
+            NotApplicable
+        ]
+    );
+    assert_eq!(store.reads(), before + 1);
+}
+
+// A run still waiting when the server ends is made by the next one, and those
+// that began are not made again. The same run asked for twice waits once.
+#[tokio::test]
+async fn a_run_that_waits_outlasts_a_restart() {
+    let bench = bench().await;
+    let harness = bench.data.path().join("harness");
+    // A script works in its job's folder, which has to be there.
+    let folder = bench.data.path().to_str().unwrap();
+    let running: Vec<RuleJobId> = (0..MAX_RUNNING)
+        .map(|n| rule_id(bench.uploads.make_in(&format!("torrent {n}"), folder)))
+        .collect();
+    let waiting = RuleJobId(JOB);
+    let ready = |job: RuleJobId| harness.join(format!("ready-{}", job.0));
+    let made = std::process::Command::new("mkfifo")
+        .args(running.iter().chain([&waiting]).map(|job| ready(*job)))
+        .arg(harness.join("release"))
+        .status();
+    assert!(made.unwrap().success());
+    let id = bench.instance(InstanceTrigger::Rule, true);
+    bench.script(&format!(
+        "#!/bin/sh\nprintf '%s' \"$WEAVER_RULE_NAME\" > '{0}/ready-'\"$WEAVER_JOB_ID\"\n\
+         IFS= read -r gate < '{0}/release'\n",
+        harness.display()
+    ));
+
+    let runs = running.iter().map(|job| bench.ask(*job, &id)).collect();
+    assert_eq!(asked(&bench.scripts, runs).await, [Applied; MAX_RUNNING]);
+    for job in &running {
+        assert_eq!(told(&ready(*job)).await, "Tidy up");
+    }
+    for _ in 0..2 {
+        assert_eq!(bench.run(waiting, &id).await, Applied);
+    }
+    assert_eq!(bench.stored(), [bench.ask(waiting, &id)]);
+    // What was accepted is acted on, whenever the server ends.
+    let mut matches: Vec<_> = running.iter().chain([&waiting]).copied().collect();
+    matches.sort_unstable();
+    assert_eq!(
+        bench.matches(),
+        matches
+            .into_iter()
+            .map(|job| (job, CandidateState::Acted))
+            .collect::<Vec<_>>()
+    );
+
+    bench.scripts.stop().await;
+    assert_eq!(bench.stored(), [bench.ask(waiting, &id)]);
+    assert_eq!(bench.runs().len(), MAX_RUNNING);
+
+    let next = bench.restarted();
+    next.recover().await;
+    assert_eq!(told(&ready(waiting)).await, "Tidy up");
+    assert!(bench.stored().is_empty());
+    next.stop().await;
+    assert_eq!(bench.runs().len(), MAX_RUNNING + 1);
+}
+
+// A run whose job or script is gone by the next start is dropped.
+#[tokio::test]
+async fn a_run_that_cannot_be_made_after_a_restart_is_dropped() {
+    let bench = bench().await;
+    let on = bench.instance(InstanceTrigger::Rule, true);
+    let off = bench.instance(InstanceTrigger::Rule, false);
+    let runs = [
+        bench.ask(RuleJobId(NOBODY), &on),
+        bench.ask(RuleJobId(JOB), &off),
+        bench.ask(RuleJobId(JOB), &"nope".into()),
+    ];
+    RulesStore::new(bench.rig.db.clone())
+        .take_script_runs(&runs, &acted(&runs))
+        .unwrap();
+    bench.restarted().recover().await;
+    assert!(bench.stored().is_empty());
+    assert!(bench.runs().is_empty());
+}
+
+// A rule deleted before its script was stored has nothing to run.
+#[tokio::test]
+async fn a_rule_that_is_gone_runs_nothing() {
+    let bench = bench().await;
+    let id = bench.instance(InstanceTrigger::Rule, true);
+    let run = ScriptRun {
+        rule: RuleId(bench.rule.0 + 1),
+        ..bench.ask(RuleJobId(JOB), &id)
+    };
+    assert_eq!(asked(&bench.scripts, vec![run]).await, [NotApplicable]);
+    bench.scripts.stop().await;
+    assert!(bench.runs().is_empty());
+    assert!(bench.matches().is_empty());
 }

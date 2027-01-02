@@ -588,7 +588,10 @@ impl Routes for NetworkRoutes {
         // no bridge.
         let bridge = match plan.kind {
             LegKind::Ladder if leg.i2p().is_none() => Some(leg.bridge().map_err(LegFault::Route)?),
-            _ => None,
+            LegKind::Ladder
+            | LegKind::System
+            | LegKind::Interface(_)
+            | LegKind::SourceAddress(_) => None,
         };
         OpenLeg::on(plan.kind.clone(), leg.dialer(), bridge, Some(leg))
     }

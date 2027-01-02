@@ -47,7 +47,7 @@ impl SocketEgress {
             SocketEgress::System => {
                 [PUBLIC_PROBE, PUBLIC_PROBE_V6].map(|to| self.source_toward(to).ok())
             }
-            _ => [None, None],
+            SocketEgress::Interface(_) | SocketEgress::SourceAddress(_) => [None, None],
         };
         Ok(limits(
             self,

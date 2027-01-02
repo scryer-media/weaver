@@ -159,11 +159,9 @@ fn look(existing: &Path) -> Option<FilesystemType> {
         (libc::statfs(c_path.as_ptr(), &mut stat) == 0)
             .then_some((stat.f_type as u64) & 0xFFFF_FFFF)
     };
-    magic.and_then(by_number).or_else(|| {
-        Some(FilesystemType::named(
-            &super::host_share::read_mount(existing)?.kind,
-        ))
-    })
+    magic
+        .and_then(by_number)
+        .or_else(|| Some(super::host_share::read_mount(existing)?.kind))
 }
 
 // The mount's own record names it, so no helper process is asked.

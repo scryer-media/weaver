@@ -82,6 +82,14 @@ export const nextKo: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}}회 연속 실패",
   "next.attention.quotaReached": "공급자 할당량에 도달했습니다",
   "next.attention.scheduleHold": "일정에 따라 다운로드가 보류되었습니다",
+  "next.attention.hold.initial_replay":
+    "예약이 적용될 때까지 다운로드가 보류됩니다",
+  "next.attention.hold.state_unavailable":
+    "다운로드 보류: 예약을 읽을 수 없습니다",
+  "next.attention.hold.action_failed":
+    "다운로드 보류: 예약 작업이 실패했습니다",
+  "next.attention.hold.evaluation_failed":
+    "다운로드 보류: 예약을 평가할 수 없습니다",
   "next.attention.waitingForWifi": "Wi-Fi 대기 중",
   "next.attention.resumes": "{{time}}에 재개",
   "next.provider.state.healthy": "정상",
@@ -241,6 +249,7 @@ export const nextKo: LocaleDictionary = {
   "next.addNzb.submitOne": "다운로드 추가",
   "next.addNzb.submitMany": "다운로드 {{count}}개 추가",
   "next.addNzb.unsupportedFile": "지원하지 않는 파일 확장자입니다.",
+  "next.addNzb.tooManyWaiting": "추가 대기 중인 파일이 이미 너무 많습니다.",
   "next.addNzb.dropZone": "NZB 또는 토렌트 파일을 여기에 놓거나 클릭하여 선택",
   "next.addNzb.dropZoneNzb": "NZB 파일을 여기에 놓거나 클릭하여 선택",
   "next.addNzb.status.queued": "대기 중",
@@ -435,6 +444,10 @@ export const nextKo: LocaleDictionary = {
   "next.download.reason.invalid_archive": "잘못된 아카이브",
   "next.download.reason.too_large": "메모리가 너무 많이 필요함",
   "next.download.reason.over_machine": "이 컴퓨터의 메모리보다 많이 필요함",
+  "next.download.reason.unfound": "볼륨 누락",
+  "next.download.reason.scattered": "볼륨이 서로 다른 폴더에 있음",
+  "next.download.reason.packed": "압축 파일로 전달됨",
+  "next.download.reason.too_many": "파일이 너무 많음",
   "next.completed.outcome": "결과",
   "next.completed.done": "완료",
   "next.completed.freeOn": "{{volume}}에 {{size}} 남음",
@@ -975,6 +988,30 @@ export const nextKo: LocaleDictionary = {
   "next.watchFolder.problems": "문제",
   "next.watchFolder.scanning": "스캔 중…",
   "next.watchFolder.scanNow": "지금 스캔",
+  "next.watchFolder.reason.unknown_category": "하위 폴더가 카테고리가 아님",
+  "next.watchFolder.reason.marked": "이전 검사에서 표시됨",
+  "next.watchFolder.reason.awaits_first_volume": "첫 번째 압축 볼륨 대기 중",
+  "next.watchFolder.reason.unsupported": "지원되지 않는 파일",
+  "next.watchFolder.reason.not_utf8": "파일 이름이 올바른 UTF-8이 아님",
+  "next.watchFolder.reason.not_stable": "아직 쓰는 중",
+  "next.watchFolder.reason.claim_failed": "읽기용으로 확보할 수 없음",
+  "next.watchFolder.reason.intake_failed": "읽기가 예기치 않게 중단됨",
+  "next.watchFolder.reason.not_readable": "읽을 수 없음",
+  "next.watchFolder.reason.no_nzbs": "NZB가 들어 있지 않음",
+  "next.watchFolder.reason.too_many_nzbs": "NZB가 너무 많이 들어 있음",
+  "next.watchFolder.reason.too_large": "크기 제한 초과",
+  "next.watchFolder.reason.damaged": "손상된 압축 파일",
+  "next.watchFolder.reason.unsafe_path":
+    "압축 파일 안에 안전하지 않은 경로가 있음",
+  "next.watchFolder.reason.all_refused": "모든 NZB가 거부됨",
+  "next.watchFolder.reason.entry_refused": "대기열에 추가되지 않음",
+  "next.watchFolder.reason.all_put_off": "아직 아무것도 추가할 수 없음",
+  "next.watchFolder.reason.put_off_too_long": "너무 오래 미뤄짐",
+  "next.watchFolder.reason.restore_failed": "원래 이름으로 되돌릴 수 없음",
+  "next.watchFolder.reason.mark_failed": "완료로 표시할 수 없음",
+  "next.watchFolder.reason.folder_not_readable": "폴더 항목을 읽을 수 없음",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "이전 실행의 잔여 항목을 복구할 수 없음",
   "next.proxies.needsPrivateKey": "WireGuard에는 개인 키가 필요합니다.",
   "next.proxies.malformedPrivateKey":
     "개인 키가 WireGuard 키 형식이 아닙니다. wg genkey가 출력하는 그대로의 32바이트 base64여야 합니다.",
@@ -1234,7 +1271,13 @@ export const nextKo: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint가 host:port 형식이 아닙니다.",
   "next.proxies.configBadNumber": "{{key}}은(는) 숫자가 아닙니다.",
   "next.proxies.removeBody":
-    "이 프록시를 거치던 연결은 다음 경로로 넘어가며, 허용된 경우 직접 연결을 사용합니다.",
+    "프록시와 저장된 자격 증명을 삭제합니다. 아직 사용하는 곳이 있으면 대신 사용할 것을 고릅니다.",
+  "next.proxies.useInstead": "대신 사용",
+  "next.proxies.chooseInstead": "프록시 선택",
+  "next.proxies.takeOut": "없음: 빼기만 하기",
+  "next.proxies.noOther": "다른 프록시 없음",
+  "next.proxies.inUseByBoth":
+    "아직 사용 중: {{routes}}. 풀에도 속해 있음: {{pools}}.",
   "next.proxies.forgetKey": "키 지우기",
   "next.proxies.forgetBody":
     "다음 연결은 호스트가 제시하는 어떤 키든 신뢰합니다. 호스트를 다시 구축한 것을 알고 있을 때만 실행하세요.",
@@ -2167,6 +2210,11 @@ export const nextKo: LocaleDictionary = {
   "next.networking.state.unmeasured": "측정 안 됨",
   "next.networking.state.disabled": "비활성화됨",
   "next.networking.state.unreached": "도달하지 못함",
+  "next.networking.state.opening": "여는 중",
+  "next.networking.state.holdoff": "보류 중",
+  "next.networking.state.hold": "유지 중",
+  "next.networking.state.leader": "선두",
+  "next.networking.state.healthy": "정상",
   "next.networking.binding.system": "시스템 라우팅",
   "next.networking.binding.interface": "네트워크 인터페이스",
   "next.networking.binding.sourceAddress": "소스 주소",
@@ -2450,9 +2498,10 @@ export const nextKo: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "이 프록시가 다른 곳에서 변경되었습니다. 다시 열고 다시 시도하세요.",
   "next.refusal.PROXY_NOT_FOUND": "이 프록시는 더 이상 존재하지 않습니다.",
-  "next.refusal.PROXY_IN_POOL":
-    "이 프록시는 풀에 속해 있습니다. 먼저 풀에서 제거하세요.",
-  "next.refusal.PROXY_IN_USE": "아직 이 프록시를 사용하는 경로가 있습니다.",
+  "next.refusal.PROXY_IN_POOL": "아직 풀에 속해 있음: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "아직 사용 중: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "다음 경로에 프록시가 남지 않습니다: {{routes}}. 대신 사용할 프록시를 고르거나 먼저 경로를 변경하세요.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "호스트 키는 SSH 프록시에만 있습니다.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "속도 테스트 {{runId}}이(가) 아직 실행 중입니다.",
@@ -2791,6 +2840,8 @@ export const nextKo: LocaleDictionary = {
   "next.torrents.stated.COPY_FAILED": "중지됨: 파일 데이터를 복사할 수 없음",
   "next.torrents.stated.LINKED_FILES": "중지됨: 다른 토렌트와 파일 공유",
   "next.torrents.stated.LISTED_FILES": "중지됨: 다른 토렌트에 같은 파일이 있음",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "중지됨: 폴더가 변경되어 다시 검사 필요",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "대기 중: 다른 토렌트에 파일이 있는지 확인 중",
   "next.torrents.routesEmpty": "경로가 없습니다.",
@@ -3371,6 +3422,10 @@ export const nextKo: LocaleDictionary = {
     "{{name}}이(가) 연결을 빌려줄 수 없습니다: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "서버가 연결 풀에서 빠졌습니다.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "상태 모니터링에서 사용 중지된 상태입니다",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "연결 수({{configured}})가 테스트에서 계획한 수({{planned}})보다 적습니다",
   "next.networking.speed.failure.STOPPED": "속도 테스트가 중지되었습니다.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "속도 테스트가 예기치 않게 중지되었습니다.",
@@ -3676,6 +3731,12 @@ export const nextKo: LocaleDictionary = {
     "이 계정은 먼저 다시 로그인해야 합니다.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "이 공급자는 계정의 이메일과 비밀번호가 필요합니다.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "계정의 이메일과 사용자 이름 중 하나만 입력하세요.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "이 공급자는 계정의 WireGuard 구성이 필요합니다.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "이 공급자는 WireGuard 구성을 받지 않습니다. Weaver가 자체 키를 등록합니다.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "지원하지 않는 공급자입니다.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "이 공급자는 로그인이 없습니다.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3720,6 +3781,10 @@ export const nextKo: LocaleDictionary = {
     "인증 토큰과 인증 방법은 함께 입력해야 합니다.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "선택한 서버가 더 이상 목록에 없습니다. 목록을 새로 고치고 다시 선택하세요.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "시스템이 난수 바이트를 제공하지 않아 키를 만들지 못했습니다. 다시 시도하세요.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "서버 목록에 제공업체의 유효한 서명이 없어 사용하지 않았습니다.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "서로 다른 서버를 1~{{max}}개 선택하세요.",
   "next.posting.refusal.POSTING_DISABLED":

@@ -5,6 +5,7 @@ import type { Translate } from "@/lib/context/translate-context";
 import type { UnknownName } from "../features/rules/builder-model";
 import { unknownLabel } from "../i18n/labels.ts";
 import { isOneOf, readNamed } from "./named.ts";
+import type { Weekday } from "./schedule-options";
 import type { SecretRef } from "./secrets";
 
 /**
@@ -778,7 +779,7 @@ const AT_STARTUP = "*";
 /** When a Schedule job runs, as it is saved. */
 export interface JobSchedule {
   /** `mon` to `sun`; empty runs on every day. */
-  days: string[];
+  days: Weekday[];
   /** Each `HH:MM`, or `*:MM` for that minute of every hour. */
   times: string[];
   runAtStartup: boolean;
@@ -796,7 +797,7 @@ export interface JobScheduleForm {
   /** The times as typed, separated by commas. */
   times: string;
   /** Empty runs on every day. */
-  days: string[];
+  days: Weekday[];
   startup: boolean;
 }
 

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobStatus } from "@/lib/status-tokens";
 import type { JobPhase, JobPhaseProgressData } from "@/lib/job-types";
 
 /**
@@ -166,7 +167,7 @@ export function settlePhases(
  * change to or from anything else (a pause, a queue slot, an outcome) is the
  * answer to something the user did or is waiting on, so it shows at once.
  */
-const WORKING_STATUSES = new Set([
+const WORKING_STATUSES: ReadonlySet<JobStatus> = new Set<JobStatus>([
   "DOWNLOADING",
   "STALLED",
   "FETCHING_METADATA",
@@ -185,9 +186,9 @@ const WORKING_STATUSES = new Set([
 
 export interface StatusClock {
   /** The status the label shows. */
-  shown: string;
+  shown: JobStatus;
   /** A working status the job has moved to, while it settles. */
-  pending: string | null;
+  pending: JobStatus | null;
   since: number;
 }
 
@@ -199,7 +200,7 @@ export interface StatusClock {
  */
 export function settleStatus(
   previous: StatusClock | null,
-  status: string,
+  status: JobStatus,
   now: number,
   settled = false,
 ): { clock: StatusClock; nextChangeAt: number | null } {
@@ -255,7 +256,7 @@ export interface JobDownloadTotals {
 function withDownloadBar(
   bars: JobPhaseProgressData[],
   download: JobDownloadTotals | null,
-  status: string,
+  status: JobStatus,
 ): JobPhaseProgressData[] {
   let stack = bars;
   if (
@@ -319,7 +320,7 @@ export const NO_PROGRESS_STATE: JobProgressState = {
  */
 export function advanceJobProgress(
   previous: JobProgressState,
-  status: string,
+  status: JobStatus,
   phases: readonly JobPhaseProgressData[],
   now: number,
   download: JobDownloadTotals | null = null,

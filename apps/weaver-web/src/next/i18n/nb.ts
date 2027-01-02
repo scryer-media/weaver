@@ -83,6 +83,14 @@ export const nextNb: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} feil på rad",
   "next.attention.quotaReached": "Leverandørens kvote er nådd",
   "next.attention.scheduleHold": "Nedlastinger holdes tilbake av en tidsplan",
+  "next.attention.hold.initial_replay":
+    "Nedlastinger holdes tilbake til tidsplanene er tatt i bruk",
+  "next.attention.hold.state_unavailable":
+    "Nedlastinger holdes tilbake: tidsplanene kunne ikke leses",
+  "next.attention.hold.action_failed":
+    "Nedlastinger holdes tilbake: en tidsplanhandling mislyktes",
+  "next.attention.hold.evaluation_failed":
+    "Nedlastinger holdes tilbake: tidsplanene kunne ikke evalueres",
   "next.attention.waitingForWifi": "Venter på Wi-Fi",
   "next.attention.resumes": "fortsetter {{time}}",
   "next.provider.state.healthy": "i orden",
@@ -246,6 +254,8 @@ export const nextNb: LocaleDictionary = {
     "Slipp NZB- eller torrentfiler her, eller klikk for å velge",
   "next.addNzb.dropZoneNzb": "Slipp NZB-filer her, eller klikk for å velge",
   "next.addNzb.unsupportedFile": "Filtypen støttes ikke.",
+  "next.addNzb.tooManyWaiting":
+    "For mange filer venter allerede på å bli lagt til.",
   "next.addNzb.status.queued": "i kø",
   "next.addNzb.status.staging": "klargjøres",
   "next.addNzb.status.staged": "klargjort",
@@ -442,6 +452,10 @@ export const nextNb: LocaleDictionary = {
   "next.download.reason.too_large": "Krever for mye minne",
   "next.download.reason.over_machine":
     "Krever mer minne enn denne maskinen har",
+  "next.download.reason.unfound": "Arkivdel mangler",
+  "next.download.reason.scattered": "Arkivdeler i ulike mapper",
+  "next.download.reason.packed": "Levert som arkiv",
+  "next.download.reason.too_many": "Inneholder for mange filer",
   "next.completed.outcome": "Utfall",
   "next.completed.done": "Ferdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",
@@ -993,6 +1007,31 @@ export const nextNb: LocaleDictionary = {
   "next.watchFolder.problems": "Problemer",
   "next.watchFolder.scanning": "Skanner…",
   "next.watchFolder.scanNow": "Skann nå",
+  "next.watchFolder.reason.unknown_category": "Undermappen er ikke en kategori",
+  "next.watchFolder.reason.marked": "Merket av en tidligere skanning",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Venter på den første arkivdelen",
+  "next.watchFolder.reason.unsupported": "Filen støttes ikke",
+  "next.watchFolder.reason.not_utf8": "Filnavnet er ikke gyldig UTF-8",
+  "next.watchFolder.reason.not_stable": "Skrives fortsatt",
+  "next.watchFolder.reason.claim_failed": "Kunne ikke reserveres for lesing",
+  "next.watchFolder.reason.intake_failed": "Lesingen stoppet uventet",
+  "next.watchFolder.reason.not_readable": "Kunne ikke leses",
+  "next.watchFolder.reason.no_nzbs": "Ingen NZB i filen",
+  "next.watchFolder.reason.too_many_nzbs": "For mange NZB-er i filen",
+  "next.watchFolder.reason.too_large": "Over størrelsesgrensen",
+  "next.watchFolder.reason.damaged": "Skadet arkiv",
+  "next.watchFolder.reason.unsafe_path": "Utrygg sti i arkivet",
+  "next.watchFolder.reason.all_refused": "Alle NZB-er ble avvist",
+  "next.watchFolder.reason.entry_refused": "Ikke lagt til i køen",
+  "next.watchFolder.reason.all_put_off": "Ingenting kunne legges til ennå",
+  "next.watchFolder.reason.put_off_too_long": "Utsatt for lenge",
+  "next.watchFolder.reason.restore_failed": "Kunne ikke få tilbake navnet sitt",
+  "next.watchFolder.reason.mark_failed": "Kunne ikke merkes som ferdig",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mappeoppføringen kunne ikke leses",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest fra en tidligere kjøring kunne ikke gjenopprettes",
   "next.proxies.needsPrivateKey": "WireGuard trenger en privat nøkkel.",
   "next.proxies.malformedPrivateKey":
     "Den private nøkkelen ser ikke ut som en WireGuard-nøkkel: 32 byte base64, nøyaktig slik wg genkey skriver dem ut.",
@@ -1258,7 +1297,13 @@ export const nextNb: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint er ikke på formen host:port.",
   "next.proxies.configBadNumber": "{{key}} er ikke et tall.",
   "next.proxies.removeBody":
-    "Alt som rutes gjennom denne proxyen, faller tilbake til neste rute, eller til en direkte tilkobling når det er tillatt.",
+    "Proxyen og de lagrede påloggingsopplysningene slettes. Hvis noe fortsatt bruker den, velger du hva som skal brukes i stedet.",
+  "next.proxies.useInstead": "Bruk i stedet",
+  "next.proxies.chooseInstead": "Velg en proxy",
+  "next.proxies.takeOut": "Ingenting: bare ta den ut",
+  "next.proxies.noOther": "Ingen annen proxy",
+  "next.proxies.inUseByBoth":
+    "Brukes fortsatt av: {{routes}}. Er også i en pool: {{pools}}.",
   "next.proxies.forgetKey": "Glem nøkkel",
   "next.proxies.forgetBody":
     "Neste tilkobling stoler på den nøkkelen verten viser frem. Gjør dette bare når du vet at verten er bygget på nytt.",
@@ -2206,6 +2251,11 @@ export const nextNb: LocaleDictionary = {
   "next.networking.state.unmeasured": "Ikke målt",
   "next.networking.state.disabled": "Deaktivert",
   "next.networking.state.unreached": "Ikke nådd",
+  "next.networking.state.opening": "Åpner",
+  "next.networking.state.holdoff": "Holdes tilbake",
+  "next.networking.state.hold": "På vent",
+  "next.networking.state.leader": "Ledende",
+  "next.networking.state.healthy": "Frisk",
   "next.networking.binding.system": "Systemets ruting",
   "next.networking.binding.interface": "Nettverksgrensesnitt",
   "next.networking.binding.sourceAddress": "Kildeadresse",
@@ -2494,9 +2544,10 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Denne proxyen ble endret et annet sted. Åpne den på nytt og prøv igjen.",
   "next.refusal.PROXY_NOT_FOUND": "Denne proxyen finnes ikke lenger.",
-  "next.refusal.PROXY_IN_POOL":
-    "Denne proxyen er i en pool. Fjern den fra poolen først.",
-  "next.refusal.PROXY_IN_USE": "En rute bruker fortsatt denne proxyen.",
+  "next.refusal.PROXY_IN_POOL": "Er fortsatt i en pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Brukes fortsatt av: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dette ville ikke etterlate noen proxy for: {{routes}}. Velg en proxy å bruke i stedet, eller endre ruten først.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Bare SSH-proxyer har en vertsnøkkel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Hastighetstest {{runId}} kjører fortsatt.",
@@ -2847,6 +2898,8 @@ export const nextNb: LocaleDictionary = {
     "Stoppet: deler filer med en annen torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stoppet: en annen torrent har samme fil",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stoppet: mappen er endret, må kontrolleres på nytt",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Venter: sjekker om en annen torrent har filene",
   "next.torrents.routesEmpty": "Ingen ruter.",
@@ -3437,6 +3490,10 @@ export const nextNb: LocaleDictionary = {
     "{{name}} kan ikke låne ut tilkoblingene sine: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serveren forlot tilkoblingspoolen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "tilstandsovervåkingen har tatt den ut av drift",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "den har færre tilkoblinger ({{configured}}) enn testen planlegger ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Hastighetstesten ble stoppet.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hastighetstesten stoppet uventet.",
@@ -3741,6 +3798,12 @@ export const nextNb: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "Kontoen må logge inn igjen først.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne leverandøren trenger e-postadressen og passordet til kontoen.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Oppgi e-postadressen eller brukernavnet til kontoen, ikke begge.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Denne leverandøren trenger en WireGuard-konfigurasjon fra kontoen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Denne leverandøren bruker ingen WireGuard-konfigurasjon. Weaver registrerer sine egne nøkler.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Denne leverandøren støttes ikke.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Denne leverandøren bruker ingen pålogging.",
@@ -3787,6 +3850,10 @@ export const nextNb: LocaleDictionary = {
     "Verifiseringstokenet og metoden hører sammen.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "En valgt server er ikke lenger oppført. Oppdater listen og velg på nytt.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systemet ga ingen tilfeldige byte, så ingen nøkkel ble laget. Prøv igjen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Serverlisten har ikke leverandørens gyldige signatur, så den ble ikke brukt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Velg mellom 1 og {{max}} forskjellige servere.",
   "next.posting.refusal.POSTING_DISABLED":

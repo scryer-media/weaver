@@ -171,11 +171,11 @@ impl IpRanges {
     pub async fn load_from_url(clients: &dyn crate::HttpClients, url: &str) -> Result<Self> {
         let parsed_url = Url::parse(url).context("failed to parse URL")?;
 
-        if parsed_url.scheme() == "file" {
+        if weaver_model::UrlScheme::of(parsed_url.scheme()) == weaver_model::UrlScheme::File {
             let path = parsed_url
                 .to_file_path()
                 .ok()
-                .context("failed to convert file URL to path")?;
+                .context(ListFault::NotAPath)?;
             return Self::load_from_file(path).await;
         }
 
@@ -183,7 +183,9 @@ impl IpRanges {
             .await
             .context("error fetching list")?;
         if !response.status().is_success() {
-            anyhow::bail!("error fetching list: HTTP {}", response.status());
+            anyhow::bail!(ListFault::Http {
+                status: response.status(),
+            });
         }
 
         let chunks = futures::stream::try_unfold(response, |mut response| async move {
@@ -209,7 +211,7 @@ impl IpRanges {
         if buffer.len() >= 2 {
             peek_bytes.copy_from_slice(&buffer[0..2]);
         } else {
-            anyhow::bail!("content too short: not enough data to determine compression");
+            anyhow::bail!(ListFault::TooShort);
         }
 
         // Check for Gzip magic bytes
@@ -246,7 +248,7 @@ impl IpRanges {
             let n = (&mut *reader).take(room).read_to_end(&mut chunk).await?;
             read += n as u64;
             if read > caps.bytes {
-                anyhow::bail!("the list is larger than {} bytes decompressed", caps.bytes);
+                anyhow::bail!(ListFault::TooLarge { bytes: caps.bytes });
             }
             let end = n == 0;
             // A part's last line may go on in the next; the last part's
@@ -306,7 +308,7 @@ impl Parsed {
         for line in text.split_inclusive('\n') {
             self.lines += 1;
             if self.lines > max_lines {
-                anyhow::bail!("the list has more than {max_lines} lines");
+                anyhow::bail!(ListFault::TooManyLines { max_lines });
             }
             match parse_ip_range(line) {
                 Some(IpRange::V4(r)) => self.v4.push(r),
@@ -353,6 +355,21 @@ fn inclusive(start: IpAddr, end: IpAddr) -> Option<IpRange> {
 
 #[cfg(test)]
 mod mapped_ranges_tests;
+
+/// Why an IP list was not loaded.
+#[derive(Debug, thiserror::Error)]
+enum ListFault {
+    #[error("failed to convert file URL to path")]
+    NotAPath,
+    #[error("content too short: not enough data to determine compression")]
+    TooShort,
+    #[error("error fetching list: HTTP {status}")]
+    Http { status: reqwest::StatusCode },
+    #[error("the list is larger than {bytes} bytes decompressed")]
+    TooLarge { bytes: u64 },
+    #[error("the list has more than {max_lines} lines")]
+    TooManyLines { max_lines: usize },
+}
 
 #[cfg(test)]
 mod tests {

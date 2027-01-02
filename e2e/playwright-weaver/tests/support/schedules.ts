@@ -24,7 +24,7 @@ import { nzbDocument, nzbgetRpc, withControlKey } from "./script-settings";
 export const RSS_FIXTURE = "http://rss-fixture:8089";
 const WATCH_ROOT = "/watch-folder";
 export const DAY_MS = 24 * 60 * 60_000;
-export const WEEKDAYS = ["sun", "mon", "tue", "wed", "thu", "fri", "sat"] as const;
+export const WEEKDAYS = ["SUN", "MON", "TUE", "WED", "THU", "FRI", "SAT"] as const;
 export type WeekdayName = (typeof WEEKDAYS)[number];
 export const token = Date.now().toString(36);
 
@@ -207,19 +207,19 @@ export async function witnessTick(request: APIRequestContext, via: "speed" | "wa
     const time = hhmm(readClock());
     if (via === "speed") {
       const marker = 2_000_000_000 + witnessSerial * 1_024 + (Date.now() % 1_000);
-      const rule = await rules.create({ actionType: "speed_limit", time, speedLimitBytes: marker });
+      const rule = await rules.create({ actionType: "SPEED_LIMIT", time, speedLimitBytes: marker });
       await expect.poll(async () => (await queueState(request)).downloadBlock.scheduledSpeedLimit,
         { message: `witness ${marker} in force`, timeout: 0 }).toBe(marker);
       // A null global limit takes the scheduled limit away again.
-      await rules.update(rule.id, { actionType: "speed_limit", time: rule.time, label: rule.label, speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
+      await rules.update(rule.id, { actionType: "SPEED_LIMIT", time: rule.time, label: rule.label, speedLimits: [{ kind: "GLOBAL", id: null, download: null }] });
       await expect.poll(async () => (await queueState(request)).downloadBlock.scheduledSpeedLimit,
         { message: `witness ${marker} lifted`, timeout: 0 }).toBe(null);
       return;
     }
     expect(await watchFolderPaused(request), "the watch witness starts with scanning running").toBe(false);
-    const rule = await rules.create({ actionType: "pause_watch_folder_scanning", time });
+    const rule = await rules.create({ actionType: "PAUSE_WATCH_FOLDER_SCANNING", time });
     await expect.poll(() => watchFolderPaused(request), { message: `watch witness ${witnessSerial} paused`, timeout: 0 }).toBe(true);
-    await rules.update(rule.id, { actionType: "resume_watch_folder_scanning", time: rule.time, label: rule.label });
+    await rules.update(rule.id, { actionType: "RESUME_WATCH_FOLDER_SCANNING", time: rule.time, label: rule.label });
     await expect.poll(() => watchFolderPaused(request), { message: `watch witness ${witnessSerial} resumed`, timeout: 0 }).toBe(false);
   } finally {
     await rules.clear();
@@ -234,7 +234,7 @@ export type QueueState = {
   /** Null is no limit. */
   speedLimitBytesPerSec: number | null;
   /** `scheduledSpeedLimit` null is no scheduled limit. */
-  downloadBlock: { kind: string; usedBytes: number; scheduledSpeedLimit: number | null; scheduleHoldReason: string | null };
+  downloadBlock: { kind: string; usedBytes: number; scheduledSpeedLimit: number | null; scheduleHoldReason: "INITIAL_REPLAY" | "STATE_UNAVAILABLE" | "ACTION_FAILED" | "EVALUATION_FAILED" | null };
 };
 
 export async function queueState(request: APIRequestContext): Promise<QueueState> {
@@ -256,7 +256,7 @@ export async function resumeAll(request: APIRequestContext): Promise<void> {
 }
 
 export type WatchFolder = {
-  mode: string; path: string | null; pollIntervalSecs: number; stabilitySecs: number;
+  mode: "OFF" | "POLLING" | "REALTIME"; path: string | null; pollIntervalSecs: number; stabilitySecs: number;
   categoryFromSubfolders: boolean; scanningPaused: boolean;
 };
 
@@ -296,14 +296,14 @@ export function dropFile(directory: string, name: string, contents: string): str
 export async function armWatchFolder(request: APIRequestContext, directory: string): Promise<void> {
   const sentinel = dropFile(directory, "sentinel.nzb", "not an nzb\n");
   await updateSettings(request, { watchFolder: {
-    mode: "polling", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
+    mode: "POLLING", path: directory, pollIntervalSecs: 3600, stabilitySecs: 0,
     categoryFromSubfolders: false, scanningPaused: false,
   } });
   await expect.poll(() => fs.existsSync(`${sentinel}.error`), { message: `first watch pass over ${directory}`, timeout: 0 }).toBe(true);
 }
 
 export async function disarmWatchFolder(request: APIRequestContext): Promise<void> {
-  await updateSettings(request, { watchFolder: { mode: "off", scanningPaused: false } });
+  await updateSettings(request, { watchFolder: { mode: "OFF", scanningPaused: false } });
 }
 
 /** Post one article and drop an NZB for it, returning the NZB's path. */

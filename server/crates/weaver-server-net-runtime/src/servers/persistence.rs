@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQueries;
@@ -9,6 +9,7 @@ use weaver_server_settings::settings::schedules::SettingsSchedulesInternalQuerie
 use crate::servers::{
     ServerConfig, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod, record::ServerRecord,
 };
+use weaver_server_base::local_zone;
 use weaver_server_base::operations::usage_history::REMOVED_SERVER_ID_PREFIX;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlResult, SqlRuntime, SqlTx};
 use weaver_server_db::persistence::{ServerStoreFault, StateError};
@@ -43,7 +44,7 @@ pub trait ServersPersistenceQueries {
     fn update_server_pipelining_depth(&self, id: u32, depth: Option<u8>) -> Result<(), StateError>;
     fn update_server_posting_allowed(&self, id: u32, allowed: bool) -> Result<bool, StateError>;
     fn delete_server(&self, id: u32) -> Result<bool, StateError>;
-    fn delete_server_at(&self, id: u32, now: DateTime<Local>) -> Result<ServerRemoval, StateError>;
+    fn delete_server_at(&self, id: u32, now: &ZonedDateTime) -> Result<ServerRemoval, StateError>;
 }
 
 impl ServersPersistenceQueries for SqlDatabase {
@@ -151,7 +152,7 @@ impl ServersPersistenceQueries for SqlDatabase {
     }
 
     fn delete_server(&self, id: u32) -> Result<bool, StateError> {
-        self.delete_server_at(id, Local::now())
+        self.delete_server_at(id, &local_zone::now())
             .map(|removal| removal.removed)
     }
 
@@ -162,12 +163,14 @@ impl ServersPersistenceQueries for SqlDatabase {
     /// its rows, moved to a consumer id no live server can have, until that
     /// quota's next reset after `now`; housekeeping then drops them. Any
     /// other server's rows go at once.
-    fn delete_server_at(&self, id: u32, now: DateTime<Local>) -> Result<ServerRemoval, StateError> {
+    fn delete_server_at(&self, id: u32, now: &ZonedDateTime) -> Result<ServerRemoval, StateError> {
         let datastore = self.datastore();
+        let now = now.clone();
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::DeleteRoutedConsumer, |tx| {
+                let now = now.clone();
                 Box::pin(async move {
-                    let kept_usage = keep_removed_usage(tx, id, now).await?;
+                    let kept_usage = keep_removed_usage(tx, id, &now).await?;
                     SqlDatabase::remove_server_schedules(&mut tx.conn(), id).await?;
                     let changed = tx
                         .execute(
@@ -284,8 +287,8 @@ pub struct ServerRemoval {
 /// `now`. `None` for no quota, or one that never resets by itself.
 pub fn removed_usage_kept_until(
     quota: &ServerDownloadQuotaConfig,
-    now: DateTime<Local>,
-) -> Option<DateTime<Utc>> {
+    now: &ZonedDateTime,
+) -> Option<Timestamp> {
     if !quota.enabled {
         return None;
     }
@@ -305,7 +308,7 @@ fn server_kind() -> SqlArg {
 async fn keep_removed_usage(
     tx: &mut SqlTx<'_>,
     id: u32,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
 ) -> SqlResult<Option<String>> {
     let Some(row) = tx
         .fetch_optional(
@@ -322,7 +325,7 @@ async fn keep_removed_usage(
     };
     // A quota this cannot read has no reset to wait for.
     let period = ServerDownloadQuotaPeriod::parse(&row.text("download_quota_period")?);
-    let weekday = crate::servers::record::parse_quota_weekday(
+    let weekday = weaver_server_net::bandwidth::Weekday::parse(
         &row.text("download_quota_weekly_reset_weekday")?,
     );
     let (Some(period), Some(weekly_reset_weekday)) = (period, weekday) else {
@@ -343,7 +346,10 @@ async fn keep_removed_usage(
         return Ok(None);
     };
 
-    let base = format!("{REMOVED_SERVER_ID_PREFIX}{id}-{}", now.timestamp());
+    let base = format!(
+        "{REMOVED_SERVER_ID_PREFIX}{id}-{}",
+        now.timestamp().as_second()
+    );
     let mut consumer_id = base.clone();
     let mut attempt = 1u32;
     while tx
@@ -364,7 +370,7 @@ async fn keep_removed_usage(
             SqlArg::Text(consumer_id.clone()),
             SqlArg::I64(i64::from(id)),
             SqlArg::Text(row.text("host")?),
-            SqlArg::I64(until.timestamp()),
+            SqlArg::I64(until.as_second()),
         ],
     )
     .await?;
@@ -490,7 +496,9 @@ pub(crate) fn server_args(
         SqlArg::Text(record.download_quota_period.as_str().to_string()),
         SqlArg::I64(i64::from(record.download_quota_reset_time_minutes_local)),
         SqlArg::Text(
-            crate::servers::record::quota_weekday_str(record.download_quota_weekly_reset_weekday)
+            record
+                .download_quota_weekly_reset_weekday
+                .as_str()
                 .to_string(),
         ),
         SqlArg::I64(i64::from(record.download_quota_monthly_reset_day)),

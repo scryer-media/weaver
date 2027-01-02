@@ -14,6 +14,10 @@ use weaver_graph::Digest;
 use weaver_server_disk::operations::disk::reader::{Reading, TurnStop};
 use weaver_server_disk::operations::disk::volume::Volume;
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("checksum verification worker panicked")]
+struct VerificationPanicked;
+
 #[derive(Debug)]
 pub struct Verification {
     pub node: NodeId,
@@ -151,11 +155,7 @@ impl Verification {
             }
             Ok(Some(crc as u32))
         }))
-        .unwrap_or_else(|_| {
-            Err(io(std::io::Error::other(
-                "checksum verification worker panicked",
-            )))
-        });
+        .unwrap_or_else(|_| Err(io(std::io::Error::other(VerificationPanicked))));
         Verified {
             check: self,
             actual,

@@ -42,6 +42,7 @@ pub mod recovery;
 pub mod seek;
 pub mod slots;
 pub mod sniff;
+pub mod spans;
 pub mod tree;
 pub mod volume;
 pub mod window;
@@ -53,8 +54,8 @@ pub use evidence::{Algorithm, Digest, Evidence, Evidenced};
 #[cfg(any(test, feature = "test-support"))]
 pub use facts::sealed_encodes;
 pub use facts::{
-    Change, Durable, Facts, Give, Part, PartsFault, Restore, RestoreError, Sealed, Shelf, Take,
-    Taken, decode_parts, encode_parts, encode_since,
+    Change, Durable, Facts, Give, Impossible, Part, PartsFault, RecordFault, Restore, RestoreError,
+    Sealed, Shelf, Take, Taken, decode_parts, encode_parts, encode_since,
 };
 pub use known::known_type;
 pub use marks::{Marked, Marks};
@@ -74,6 +75,7 @@ pub use sniff::{
     HEAD_VERDICT_BYTES, Listed, Sniff, VERDICT_BYTES, listed, names_recovery, par2_index, signed,
     signs_a_head, sniff,
 };
+pub use spans::Spans;
 pub use tree::{
     AGAIN_PIECE, Builder, Disclaim, Effect, LentWaits, NeverOpen, NodeId, Rewalk, Took, Tree,
 };

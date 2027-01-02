@@ -7,6 +7,8 @@ pub use weaver_server_jobs::jobs::assembly;
 pub mod diagnostic_names;
 pub mod diagnostic_tables;
 pub use weaver_server_jobs::jobs::download_summary;
+pub use weaver_server_jobs::jobs::give_up_reason;
+pub use weaver_server_jobs::jobs::stored_word;
 mod download_summary_persistence;
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
 pub use download_summary_persistence::JobsDownloadSummaryPersistenceInternalQueries;
@@ -18,12 +20,14 @@ pub use weaver_server_jobs::jobs::feed_verdict;
 pub use weaver_server_jobs::jobs::job_failure;
 pub mod control;
 pub mod graph_checkpoint;
+pub use weaver_server_jobs::jobs::graph_words;
 pub mod model;
 pub mod outline_persistence;
 pub mod persistence;
 pub use weaver_server_jobs::jobs::phase_progress;
 pub mod queries;
 pub use weaver_server_jobs::jobs::record;
+pub use weaver_server_jobs::jobs::root_phase;
 pub mod report;
 pub mod repository;
 pub use support_facts_persistence::JobsSupportFactsPersistenceQueries;
@@ -46,12 +50,12 @@ pub use control::{
     NntpRuntimeActivation, QueueMoveTarget, RestartRead, RestoreJobRequest, ServerTransportHealth,
 };
 pub use duplicate::{
-    CallerScopedIdempotency, DuplicateAction, DuplicateDecision, DuplicateJobLifecycle,
-    DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence, FingerprintKind,
-    JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent, SemanticTerminalCause,
-    SubmissionOrigin, duplicate_admission_metrics_snapshot, normalize_semantic_duplicate_key,
-    record_duplicate_admission_metric, record_semantic_duplicate_lifecycle_metric,
-    semantic_duplicate_lifecycle_metrics_snapshot,
+    CallerScopedIdempotency, DuplicateAction, DuplicateAdmissionStatus, DuplicateDecision,
+    DuplicateJobLifecycle, DuplicateMatch, DuplicateMode, DuplicatePolicy, FingerprintEvidence,
+    FingerprintKind, JobFingerprint, SemanticDuplicate, SemanticDuplicateLifecycleEvent,
+    SemanticTerminalCause, SubmissionOrigin, duplicate_admission_metrics_snapshot,
+    normalize_semantic_duplicate_key, record_duplicate_admission_metric,
+    record_semantic_duplicate_lifecycle_metric, semantic_duplicate_lifecycle_metrics_snapshot,
 };
 pub use duplicate_persistence::{
     DuplicateAdmission, DuplicateAdmissionRequest, DuplicateBackfillEntry, DuplicateBackfillSource,

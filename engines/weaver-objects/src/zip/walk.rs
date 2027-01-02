@@ -125,6 +125,13 @@ impl Zip {
             if said.length == 0 && end - data > ENVELOPE_LIMIT {
                 return self.give_up(Emit::NeedsEngine(Why::Unsupported), out);
             }
+            let Some(map) = &self.map else {
+                return;
+            };
+            let listed = map.entries.len() as u64 + 1;
+            if let Some(why) = self.budget.over_entries(listed) {
+                return self.give_up(Emit::Refuse(why), out);
+            }
             self.basis.push((range, crc32(&bytes)));
             let member = MemberId(self.members.len() as u32);
             let length = self.announce(member, &header, out);

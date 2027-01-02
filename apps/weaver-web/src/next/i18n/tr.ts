@@ -84,6 +84,14 @@ export const nextTr: LocaleDictionary = {
   "next.attention.quotaReached": "Sağlayıcı kotasına ulaşıldı",
   "next.attention.scheduleHold":
     "İndirmeler bir zamanlama tarafından bekletiliyor",
+  "next.attention.hold.initial_replay":
+    "Zamanlamalar uygulanana kadar indirmeler bekletiliyor",
+  "next.attention.hold.state_unavailable":
+    "İndirmeler bekletiliyor: zamanlamalar okunamadı",
+  "next.attention.hold.action_failed":
+    "İndirmeler bekletiliyor: bir zamanlama eylemi başarısız oldu",
+  "next.attention.hold.evaluation_failed":
+    "İndirmeler bekletiliyor: zamanlamalar değerlendirilemedi",
   "next.attention.waitingForWifi": "Wi-Fi bekleniyor",
   "next.attention.resumes": "sürme zamanı: {{time}}",
   "next.provider.state.healthy": "sağlıklı",
@@ -249,6 +257,7 @@ export const nextTr: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "NZB dosyalarını buraya bırakın ya da seçmek için tıklayın",
   "next.addNzb.unsupportedFile": "Desteklenmeyen dosya uzantısı.",
+  "next.addNzb.tooManyWaiting": "Eklenmeyi bekleyen çok fazla dosya var.",
   "next.addNzb.status.queued": "kuyrukta",
   "next.addNzb.status.staging": "hazırlanıyor",
   "next.addNzb.status.staged": "hazır",
@@ -444,6 +453,10 @@ export const nextTr: LocaleDictionary = {
   "next.download.reason.too_large": "Çok fazla bellek gerekiyor",
   "next.download.reason.over_machine":
     "Bu makinedekinden fazla bellek gerekiyor",
+  "next.download.reason.unfound": "Birim eksik",
+  "next.download.reason.scattered": "Birimler farklı klasörlerde",
+  "next.download.reason.packed": "Arşiv olarak teslim edildi",
+  "next.download.reason.too_many": "Çok fazla dosya içeriyor",
   "next.completed.outcome": "Sonuç",
   "next.completed.done": "Bitiş",
   "next.completed.freeOn": "{{volume}} üzerinde {{size}} boş",
@@ -994,6 +1007,29 @@ export const nextTr: LocaleDictionary = {
   "next.watchFolder.problems": "Sorunlar",
   "next.watchFolder.scanning": "Taranıyor…",
   "next.watchFolder.scanNow": "Şimdi tara",
+  "next.watchFolder.reason.unknown_category": "Alt klasör bir kategori değil",
+  "next.watchFolder.reason.marked": "Önceki bir tarama işaretledi",
+  "next.watchFolder.reason.awaits_first_volume": "İlk arşiv birimi bekleniyor",
+  "next.watchFolder.reason.unsupported": "Desteklenmeyen dosya",
+  "next.watchFolder.reason.not_utf8": "Dosya adı geçerli UTF-8 değil",
+  "next.watchFolder.reason.not_stable": "Hâlâ yazılıyor",
+  "next.watchFolder.reason.claim_failed": "Okumak için ayrılamadı",
+  "next.watchFolder.reason.intake_failed": "Okuma beklenmedik şekilde durdu",
+  "next.watchFolder.reason.not_readable": "Okunamadı",
+  "next.watchFolder.reason.no_nzbs": "İçinde NZB yok",
+  "next.watchFolder.reason.too_many_nzbs": "İçinde çok fazla NZB var",
+  "next.watchFolder.reason.too_large": "Boyut sınırının üzerinde",
+  "next.watchFolder.reason.damaged": "Bozuk arşiv",
+  "next.watchFolder.reason.unsafe_path": "Arşivde güvenli olmayan yol",
+  "next.watchFolder.reason.all_refused": "Tüm NZB’ler reddedildi",
+  "next.watchFolder.reason.entry_refused": "Kuyruğa eklenmedi",
+  "next.watchFolder.reason.all_put_off": "Henüz hiçbir şey eklenemedi",
+  "next.watchFolder.reason.put_off_too_long": "Çok uzun süre ertelendi",
+  "next.watchFolder.reason.restore_failed": "Adı geri verilemedi",
+  "next.watchFolder.reason.mark_failed": "Tamamlandı olarak işaretlenemedi",
+  "next.watchFolder.reason.folder_not_readable": "Klasör öğesi okunamadı",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Önceki çalışmadan kalan öğe kurtarılamadı",
   "next.proxies.needsPrivateKey": "WireGuard için özel anahtar gerekir.",
   "next.proxies.malformedPrivateKey":
     "Özel anahtar bir WireGuard anahtarına benzemiyor: wg genkey'in yazdığı biçimde tam 32 baytlık base64 olmalı.",
@@ -1259,7 +1295,13 @@ export const nextTr: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint, host:port biçiminde değil.",
   "next.proxies.configBadNumber": "{{key}} bir sayı değil.",
   "next.proxies.removeBody":
-    "Bu proksi üzerinden yönlendirilen her şey bir sonraki rotasına ya da izin veriliyorsa doğrudan bağlantıya geri döner.",
+    "Proksi ve kayıtlı kimlik bilgileri silinir. Hâlâ kullanan bir şey varsa yerine ne kullanılacağını siz seçersiniz.",
+  "next.proxies.useInstead": "Yerine kullan",
+  "next.proxies.chooseInstead": "Bir proksi seçin",
+  "next.proxies.takeOut": "Hiçbiri: yalnızca çıkar",
+  "next.proxies.noOther": "Başka proxy yok",
+  "next.proxies.inUseByBoth":
+    "Hâlâ kullanan: {{routes}}. Ayrıca bir havuzda: {{pools}}.",
   "next.proxies.forgetKey": "Anahtarı unut",
   "next.proxies.forgetBody":
     "Sonraki bağlantı, ana makinenin sunduğu anahtar ne olursa olsun ona güvenir. Bunu yalnızca ana makinenin yeniden kurulduğunu biliyorsanız yapın.",
@@ -2195,6 +2237,11 @@ export const nextTr: LocaleDictionary = {
   "next.networking.state.unmeasured": "Ölçülmedi",
   "next.networking.state.disabled": "Devre dışı",
   "next.networking.state.unreached": "Ulaşılamadı",
+  "next.networking.state.opening": "Açılıyor",
+  "next.networking.state.holdoff": "Bekletiliyor",
+  "next.networking.state.hold": "Beklemede",
+  "next.networking.state.leader": "Lider",
+  "next.networking.state.healthy": "Sağlıklı",
   "next.networking.binding.system": "Sistem yönlendirmesi",
   "next.networking.binding.interface": "Ağ arabirimi",
   "next.networking.binding.sourceAddress": "Kaynak adres",
@@ -2481,8 +2528,10 @@ export const nextTr: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Bu proksi başka bir yerde değişti. Yeniden açıp tekrar deneyin.",
   "next.refusal.PROXY_NOT_FOUND": "Bu proksi artık yok.",
-  "next.refusal.PROXY_IN_POOL": "Bu proksi bir havuzda. Önce havuzdan çıkarın.",
-  "next.refusal.PROXY_IN_USE": "Bu proksiyi hâlâ bir rota kullanıyor.",
+  "next.refusal.PROXY_IN_POOL": "Hâlâ bir havuzda: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Hâlâ kullanan: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Proksisiz kalacak: {{routes}}. Yerine kullanılacak bir proksi seçin ya da önce rotayı değiştirin.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Yalnızca SSH proksilerinin ana makine anahtarı olur.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2829,6 +2878,8 @@ export const nextTr: LocaleDictionary = {
     "Durduruldu: dosyaları başka bir torrentle ortak",
   "next.torrents.stated.LISTED_FILES":
     "Durduruldu: aynı dosya başka bir torrentte var",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Durduruldu: klasör değişti, yeniden denetlenmeli",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Bekliyor: dosyaların başka torrentte olup olmadığı denetleniyor",
   "next.torrents.routesEmpty": "Rota yok.",
@@ -3415,6 +3466,10 @@ export const nextTr: LocaleDictionary = {
     "{{name}} bağlantılarını ödünç veremiyor: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Sunucu bağlantı havuzundan ayrıldı.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "durum izleyicisi onu hizmet dışı bıraktı",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "bağlantı sayısı ({{configured}}) testin planladığından ({{planned}}) az",
   "next.networking.speed.failure.STOPPED": "Hız testi durduruldu.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hız testi beklenmedik şekilde durdu.",
@@ -3723,6 +3778,12 @@ export const nextTr: LocaleDictionary = {
     "Önce hesabın yeniden oturum açması gerekir.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Bu sağlayıcı hesabın e-postasını ve parolasını gerektirir.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Hesabın e-postasını veya kullanıcı adını girin, ikisini birden değil.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Bu sağlayıcı, hesaptan bir WireGuard yapılandırması gerektirir.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Bu sağlayıcı WireGuard yapılandırması almaz. Weaver kendi anahtarlarını kaydeder.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Bu sağlayıcı desteklenmiyor.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Bu sağlayıcı oturum açma almaz.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3769,6 +3830,10 @@ export const nextTr: LocaleDictionary = {
     "Doğrulama belirteci ve yöntemi birlikte verilir.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Seçilen bir sunucu artık listelenmiyor. Listeyi yenileyip yeniden seçin.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Sistem rastgele bayt sağlamadı, bu yüzden anahtar oluşturulmadı. Yeniden deneyin.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Sunucu listesi sağlayıcının geçerli imzasını taşımıyor, bu yüzden kullanılmadı.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "1 ile {{max}} arasında farklı sunucu seçin.",
   "next.posting.refusal.POSTING_DISABLED": "Yükleme kapalı. Ayarlar'dan açın.",

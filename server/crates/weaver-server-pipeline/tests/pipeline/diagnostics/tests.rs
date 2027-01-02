@@ -3,6 +3,7 @@
 
 use super::*;
 use weaver_server_base::operations::instrumentation::VolumeSnapshot;
+use weaver_server_base::operations::storage::StorageKind;
 
 // A volume's row in the packet carries every figure the disk owner
 // holds for it, and reads back as written.
@@ -10,7 +11,7 @@ use weaver_server_base::operations::instrumentation::VolumeSnapshot;
 fn a_volume_is_listed_with_every_figure_held_for_it() {
     let listed = VolumeDiagnostics::from(VolumeSnapshot {
         label: "/mnt/pool".into(),
-        kind: "platter",
+        kind: StorageKind::Rotational,
         device: Some(7),
         written_bytes: 8_000_000,
         write_nanos: 2_500_000_000,

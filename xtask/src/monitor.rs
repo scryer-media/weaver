@@ -3,7 +3,7 @@
 
 use crate::TaskContext;
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use jiff::ZonedDateTime;
 use std::thread;
 use std::time::Duration;
 
@@ -20,7 +20,7 @@ pub(crate) fn run(ctx: &TaskContext) -> Result<()> {
         let rss_mb = rss_kb / 1024;
         let memory_pressure = system_memory_pressure(ctx)
             .unwrap_or_else(|_| "memory_pressure unavailable".to_string());
-        let time = Local::now().format("%H:%M:%S");
+        let time = ZonedDateTime::now().strftime("%H:%M:%S").to_string();
 
         println!("[{time}] RSS={rss_mb}MB | {memory_pressure}");
         if rss_mb > 1024 {

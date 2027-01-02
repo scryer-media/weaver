@@ -572,9 +572,9 @@ async fn an_unreadable_nzb_costs_only_its_own_job() {
         .manifest
         .steps
         .iter()
-        .find(|step| step.step == stored_read::STEP_ACTIVE_NZBS)
+        .find(|step| step.step == stored_read::ReadStep::ActiveNzbs)
         .expect("the step is listed");
-    assert_eq!(step.state, stored_read::STATE_PARTIAL, "{step:?}");
+    assert_eq!(step.state, stored_read::StepState::Partial, "{step:?}");
     assert_eq!((step.read, step.of), (Some(1), Some(2)), "{step:?}");
     let error = step.error.as_deref().expect("an error");
     assert!(error.contains("the NZB of job 31"), "{error}");
@@ -698,17 +698,20 @@ async fn a_database_every_read_of_which_fails_still_ships_every_other_file() {
             .expect("archive builds");
     let members = unpack_package(&archive);
     let manifest = assert_every_file_and_no_name(&members);
-    let failed: Vec<&str> = manifest
+    let failed: Vec<stored_read::ReadStep> = manifest
         .sanitized
         .table
         .steps
         .iter()
-        .filter(|step| step.state == stored_read::STATE_FAILED)
-        .map(|step| step.step.as_str())
+        .filter(|step| step.state == stored_read::StepState::Failed)
+        .map(|step| step.step)
         .collect();
-    assert!(failed.contains(&stored_read::STEP_SERVERS), "{manifest:#?}");
     assert!(
-        failed.contains(&stored_read::STEP_ACTIVE_NAMES),
+        failed.contains(&stored_read::ReadStep::Servers),
+        "{manifest:#?}"
+    );
+    assert!(
+        failed.contains(&stored_read::ReadStep::ActiveNames),
         "{manifest:#?}"
     );
     let log = manifest
@@ -751,7 +754,7 @@ async fn a_database_that_never_answers_still_ships_every_file_and_no_name() {
         state
             .steps
             .iter()
-            .all(|step| step.state == stored_read::STATE_NOT_REACHED)
+            .all(|step| step.state == stored_read::StepState::NotReached)
     );
 
     let mut job = queued_info(41, JobStatus::Downloading);
@@ -1465,11 +1468,11 @@ async fn database_facts_keep_what_was_read_and_name_what_was_not() {
         [
             (
                 "shm_bytes".to_string(),
-                database_facts::REASON_UNREADABLE.to_string()
+                bounded::ComponentReason::Unreadable.to_string()
             ),
             (
                 "page_count".to_string(),
-                bounded::REASON_READ_FAILED.to_string()
+                bounded::ComponentReason::ReadFailed.to_string()
             ),
         ]
     );
@@ -1502,13 +1505,13 @@ async fn a_stalled_database_still_leaves_its_file_sizes() {
     ] {
         assert!(database[value].is_null(), "{value}");
     }
-    let timed_out = bounded::REASON_TIMED_OUT.to_string();
+    let timed_out = bounded::ComponentReason::TimedOut.to_string();
     assert_eq!(
         database_value_errors(&database),
         [
             (
                 "shm_bytes".to_string(),
-                database_facts::REASON_UNREADABLE.to_string()
+                bounded::ComponentReason::Unreadable.to_string()
             ),
             ("page_size".to_string(), timed_out.clone()),
             ("page_count".to_string(), timed_out.clone()),
@@ -1574,15 +1577,15 @@ async fn graphql_fields_that_do_not_answer_in_time_are_recorded_as_timed_out() {
     assert_eq!(partial["timed_out"], serde_json::json!(["stalls"]));
 
     let manifest = manifest_of(&members);
-    let reason_of = |name: &str| -> Vec<Option<String>> {
+    let reason_of = |name: &str| -> Vec<Option<bounded::ComponentReason>> {
         manifest
             .errors
             .iter()
             .filter(|error| error.name == name)
-            .map(|error| error.reason.clone())
+            .map(|error| error.reason)
             .collect()
     };
-    let timed_out = Some(bounded::REASON_TIMED_OUT.to_string());
+    let timed_out = Some(bounded::ComponentReason::TimedOut);
     assert!(reason_of("answered.json").is_empty());
     assert_eq!(reason_of("partial.json"), std::slice::from_ref(&timed_out));
     assert_eq!(reason_of("stalled.json"), std::slice::from_ref(&timed_out));
@@ -1643,6 +1646,7 @@ async fn a_posting_route_ships_in_the_servers_file_with_no_host_or_credential() 
             i2p: None,
             i2p_mode: Default::default(),
             dns_profile_id: 0,
+            registered_dns_servers: None,
             secrets: ProxySecrets {
                 username: Some("olaf-proxy-user".into()),
                 password: Some("olaf-proxy-pass".into()),
@@ -1756,7 +1760,7 @@ fn named_components() -> Vec<Component> {
 fn assert_shipped_under_the_guard(
     members: &[(String, Vec<u8>)],
     shipped: &str,
-    own_reasons: &[&str],
+    own_reasons: &[bounded::ComponentReason],
 ) {
     let manifest = manifest_of(members);
     let mut files: Vec<&str> = manifest
@@ -1769,19 +1773,16 @@ fn assert_shipped_under_the_guard(
     expected.sort_unstable();
     assert_eq!(files, expected);
     assert!(!manifest.sanitized.table.complete);
-    let mut shipped_reasons: Vec<String> = manifest
+    let mut shipped_reasons: Vec<&str> = manifest
         .errors
         .iter()
         .map(|error| {
             assert_eq!(error.name, shipped, "{:?}", manifest.errors);
-            error.reason.clone().expect("a reason code")
+            error.reason.expect("a reason code").as_str()
         })
         .collect();
     shipped_reasons.sort_unstable();
-    let mut own_reasons: Vec<String> = own_reasons
-        .iter()
-        .map(|reason| reason.to_string())
-        .collect();
+    let mut own_reasons: Vec<&str> = own_reasons.iter().map(|reason| reason.as_str()).collect();
     own_reasons.sort_unstable();
     assert_eq!(shipped_reasons, own_reasons);
     for (member, data) in members {
@@ -1839,11 +1840,11 @@ async fn database_facts_ship_without_the_table_and_drop_error_text() {
         [
             (
                 "shm_bytes".to_string(),
-                database_facts::REASON_UNREADABLE.to_string()
+                bounded::ComponentReason::Unreadable.to_string()
             ),
             (
                 "page_count".to_string(),
-                bounded::REASON_READ_FAILED.to_string()
+                bounded::ComponentReason::ReadFailed.to_string()
             ),
         ]
     );
@@ -1851,8 +1852,8 @@ async fn database_facts_ship_without_the_table_and_drop_error_text() {
         &members,
         database_facts::FILE,
         &[
-            database_facts::REASON_UNREADABLE,
-            bounded::REASON_READ_FAILED,
+            bounded::ComponentReason::Unreadable,
+            bounded::ComponentReason::ReadFailed,
         ],
     );
 }
@@ -1883,7 +1884,7 @@ async fn an_unknown_journal_mode_does_not_ship_without_the_table() {
     assert_shipped_under_the_guard(
         &members,
         database_facts::FILE,
-        &[database_facts::REASON_UNREADABLE],
+        &[bounded::ComponentReason::Unreadable],
     );
 }
 
@@ -1926,7 +1927,7 @@ async fn the_unanswered_pipeline_fallback_ships_without_the_table() {
     assert_shipped_under_the_guard(
         &members,
         pipeline_internals::FILE,
-        &[bounded::REASON_TIMED_OUT],
+        &[bounded::ComponentReason::TimedOut],
     );
 }
 
@@ -2211,12 +2212,13 @@ async fn a_read_cut_after_its_first_page_keeps_that_page() {
     let cut = run_read(
         &db,
         stored_read::NameRead::with_cut(|step, ran| {
-            (step == stored_read::STEP_ACTIVE_NAMES && ran > 0).then_some(stored_read::Cut::Stop)
+            (step == stored_read::ReadStep::ActiveNames && ran > 0)
+                .then_some(stored_read::Cut::Stop)
         }),
     )
     .await;
     let cut = stored_read::TableNames::from_read(cut, stored_read::MemoryNames::default());
-    let step = |name: &str| {
+    let step = |name: stored_read::ReadStep| {
         cut.manifest
             .steps
             .iter()
@@ -2224,20 +2226,24 @@ async fn a_read_cut_after_its_first_page_keeps_that_page() {
             .cloned()
             .expect("listed")
     };
-    let active = step(stored_read::STEP_ACTIVE_NAMES);
-    assert_eq!(active.state, stored_read::STATE_PARTIAL, "{active:?}");
+    let active = step(stored_read::ReadStep::ActiveNames);
+    assert_eq!(active.state, stored_read::StepState::Partial, "{active:?}");
     assert_eq!(active.read, Some(500));
-    assert_eq!(active.reason.as_deref(), Some("stopped"));
+    assert_eq!(active.reason, Some(stored_read::StepReason::Stopped));
     for later in [
-        stored_read::STEP_HISTORY_NAMES,
-        stored_read::STEP_ACTIVE_NZBS,
-        stored_read::STEP_HISTORY_NZBS,
+        stored_read::ReadStep::HistoryNames,
+        stored_read::ReadStep::ActiveNzbs,
+        stored_read::ReadStep::HistoryNzbs,
     ] {
-        assert_eq!(step(later).state, stored_read::STATE_NOT_REACHED, "{later}");
+        assert_eq!(
+            step(later).state,
+            stored_read::StepState::NotReached,
+            "{later}"
+        );
     }
     assert_eq!(
-        step(stored_read::STEP_SERVERS).state,
-        stored_read::STATE_COMPLETE
+        step(stored_read::ReadStep::Servers).state,
+        stored_read::StepState::Complete
     );
     assert!(!cut.manifest.complete);
     assert_eq!(cut.manifest.jobs_not_fully_read, 500 + 10);
@@ -2285,7 +2291,7 @@ async fn a_read_cut_after_its_first_page_keeps_that_page() {
 #[tokio::test]
 async fn each_failed_step_costs_only_its_own_names() {
     let db = seeded_instance(30, 10, 1);
-    for failing in stored_read::STEPS {
+    for &failing in stored_read::ReadStep::ALL {
         let state = run_read(
             &db,
             stored_read::NameRead::with_cut(move |step, _| {
@@ -2294,25 +2300,26 @@ async fn each_failed_step_costs_only_its_own_names() {
         )
         .await;
         let names = stored_read::TableNames::from_read(state, stored_read::MemoryNames::default());
-        let states: Vec<(&str, &str)> = names
+        let states: Vec<(stored_read::ReadStep, stored_read::StepState)> = names
             .manifest
             .steps
             .iter()
-            .map(|step| (step.step.as_str(), step.state.as_str()))
+            .map(|step| (step.step, step.state))
             .collect();
-        let expected: Vec<(&str, &str)> = stored_read::STEPS
-            .iter()
-            .map(|step| {
-                (
-                    *step,
-                    if *step == failing {
-                        stored_read::STATE_FAILED
-                    } else {
-                        stored_read::STATE_COMPLETE
-                    },
-                )
-            })
-            .collect();
+        let expected: Vec<(stored_read::ReadStep, stored_read::StepState)> =
+            stored_read::ReadStep::ALL
+                .iter()
+                .map(|step| {
+                    (
+                        *step,
+                        if *step == failing {
+                            stored_read::StepState::Failed
+                        } else {
+                            stored_read::StepState::Complete
+                        },
+                    )
+                })
+                .collect();
         assert_eq!(states, expected, "{failing}");
         let (members, manifest) = package_of(seeded_package(60), names).await;
         for name in PACKAGE_FILES {
@@ -2445,7 +2452,7 @@ fn queue_of_20000() -> Database {
 fn statement_bound(active: u64, history: u64, per_page: u64, large: u64) -> u64 {
     let page = weaver_server_core::jobs::diagnostic_names::DIAGNOSTIC_NAME_PAGE as u64;
     let pages = active.div_ceil(page) + 1 + history.div_ceil(page);
-    let fixed = stored_read::STEPS.len() as u64;
+    let fixed = stored_read::ReadStep::ALL.len() as u64;
     let batch = stored_read::NZB_BATCH as u64;
     let batches = |jobs: u64| (jobs / page) * page.div_ceil(batch) + (jobs % page).div_ceil(batch);
     fixed
@@ -2620,7 +2627,7 @@ async fn measure_the_read_of_20000_jobs() {
             let names = run_read(
                 &db,
                 stored_read::NameRead::with_cut(|step, _| {
-                    (step == stored_read::STEP_ACTIVE_NZBS).then_some(stored_read::Cut::Stop)
+                    (step == stored_read::ReadStep::ActiveNzbs).then_some(stored_read::Cut::Stop)
                 }),
             )
             .await;
@@ -2707,7 +2714,7 @@ async fn read_with_a_move(
     let at_start = records(queue_at_start);
     let between = std::sync::Mutex::new(Some(between));
     let read = stored_read::NameRead::with_cut(move |step, ran| {
-        if step == stored_read::STEP_ACTIVE_NAMES
+        if step == stored_read::ReadStep::ActiveNames
             && ran == 0
             && let Some(between) = between.lock().expect("lock").take()
         {
@@ -2721,7 +2728,7 @@ async fn read_with_a_move(
         state
             .steps
             .iter()
-            .all(|step| step.state == stored_read::STATE_COMPLETE),
+            .all(|step| step.state == stored_read::StepState::Complete),
         "{:#?}",
         state.steps
     );

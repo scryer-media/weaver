@@ -26,7 +26,7 @@ import { PathText } from "../../../components/PathText";
 import { Cell } from "../../../components/rows";
 import { onTv } from "../../../components/tv-frame";
 import { formatDate } from "../../../data/format";
-import { aroundSlot } from "../../../i18n/labels";
+import { aroundSlot, unknownLabel } from "../../../i18n/labels";
 import { settingsIds, testIds } from "@/next/testids";
 import { PathField } from "../../../features/DirectoryBrowserDialog";
 import {
@@ -54,12 +54,20 @@ interface BackupStatus {
   pending_restore_error?: string | null;
 }
 
+/** The database a backup was taken from. */
+type SourceEngine = "sqlite" | "postgres";
+
+const SOURCE_ENGINES: ReadonlySet<SourceEngine> = new Set<SourceEngine>([
+  "sqlite",
+  "postgres",
+]);
+
 interface BackupManifest {
   format_version: number | string;
-  scope: string;
+  scope: "stable_state";
   created_at_epoch_ms: number;
   source_weaver_version?: string;
-  source_engine?: string;
+  source_engine?: SourceEngine;
   weaver_schema_version: number;
   included_tables: string[];
   tables?: Record<
@@ -725,7 +733,11 @@ export function BackupPanel() {
               {manifest.source_engine ? (
                 <KeyValueRow
                   label={t("next.backup.sourceDatabase")}
-                  value={manifest.source_engine}
+                  value={
+                    SOURCE_ENGINES.has(manifest.source_engine)
+                      ? manifest.source_engine
+                      : unknownLabel(t, manifest.source_engine)
+                  }
                   testId={settingsIds.backupSourceEngine}
                 />
               ) : null}

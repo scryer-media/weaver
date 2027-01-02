@@ -8,8 +8,10 @@
 
 use std::borrow::Cow;
 
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
+use weaver_server_base::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_history::history::cross_seed_sources::{CrossSeedOrigin, CrossSeedSourceKind};
 use weaver_server_history::history::nzbget_state::NzbgetMarkStatus;
 use weaver_server_jobs::jobs::model::{HistoryStatus, Protocol};
@@ -784,9 +786,8 @@ impl EventMessage<'_> {
 
     // When the event was raised, in UTC to the second.
     fn time(&self) -> String {
-        chrono::DateTime::from_timestamp_millis(self.raised_at_ms)
-            .unwrap_or_default()
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+        let raised_at = Timestamp::from_millisecond(self.raised_at_ms).unwrap_or_default();
+        rfc3339(raised_at, Fraction::Seconds, UtcMark::Z)
     }
 }
 

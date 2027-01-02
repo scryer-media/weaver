@@ -9,6 +9,11 @@ use std::time::Duration;
 
 use crate::bencode::SerializeError;
 
+/// A DHT started with neither a socket nor what binds one.
+#[derive(Debug, thiserror::Error)]
+#[error("the DHT was given no socket")]
+pub(super) struct NoSocketGiven;
+
 #[derive(thiserror::Error, Debug)]
 pub enum Error {
     #[error("error binding UDP socket: {0:#}")]

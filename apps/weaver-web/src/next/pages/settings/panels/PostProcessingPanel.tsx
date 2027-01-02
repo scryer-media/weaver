@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { operatingSystemFrom } from "@/lib/deployment";
 import {
   useLayoutEffect,
   useMemo,
@@ -80,6 +81,7 @@ import {
 } from "../../../features/ScriptRuntimes";
 import { countLabel } from "../../../i18n/labels";
 import {
+  choiceControl,
   PanelControls,
   SettingsBlocks,
   useDraft,
@@ -164,7 +166,7 @@ export function ScriptConfigurationPanel() {
     requestPolicy: "cache-and-network",
   });
   const [{ data: server }] = useQuery<{
-    platformNetworking: { platform: string };
+    platformNetworking: { operatingSystem: string };
   }>({ query: SERVER_PLATFORM_QUERY });
   const [saveState, saveSettings] = useMutation(
     SET_POST_PROCESSING_SETTINGS_MUTATION,
@@ -286,7 +288,7 @@ export function ScriptConfigurationPanel() {
         {
           id: "globalScriptsRun",
           label: t("next.postProcessing.globalScriptsRun"),
-          control: {
+          control: choiceControl({
             kind: "select",
             value: values.globalScriptsRun,
             className: "w-[340px] max-w-full",
@@ -297,9 +299,8 @@ export function ScriptConfigurationPanel() {
                 label: t("next.postProcessing.globalOnlyWithout"),
               },
             ],
-            onChange: (next) =>
-              patch({ globalScriptsRun: next as GlobalScriptsRun }),
-          },
+            onChange: (next) => patch({ globalScriptsRun: next }),
+          }),
         },
         {
           id: "concurrency",
@@ -327,7 +328,8 @@ export function ScriptConfigurationPanel() {
       ],
     },
     // Only Linux can sandbox a script.
-    ...(server?.platformNetworking.platform === "linux"
+    ...(operatingSystemFrom(server?.platformNetworking.operatingSystem) ===
+    "linux"
       ? [
           {
             kind: "section",

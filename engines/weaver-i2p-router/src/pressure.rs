@@ -351,6 +351,36 @@ async fn cold_start_and_reseed_with_maximum_indices_and_pending_addresses() {
     exercise(0).await;
 }
 
+// A part of the profiled lifecycle, in the order the report lists them.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Phase {
+    Checkpoint,
+    ColdStart,
+    RenewFour,
+    RenewFourWithReseed,
+    Reseed,
+    ResumeDuringReseed,
+    ResumeIdle,
+    WorkerAfterReseedSubmit,
+    WorkerIdle,
+}
+
+impl Phase {
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Checkpoint => "checkpoint",
+            Self::ColdStart => "cold_start",
+            Self::RenewFour => "renew_four",
+            Self::RenewFourWithReseed => "renew_four_with_reseed",
+            Self::Reseed => "reseed",
+            Self::ResumeDuringReseed => "resume_during_reseed",
+            Self::ResumeIdle => "resume_idle",
+            Self::WorkerAfterReseedSubmit => "worker_after_reseed_submit",
+            Self::WorkerIdle => "worker_idle",
+        }
+    }
+}
+
 /// One fresh simulated router per observation. Only the measurements use
 /// real time. Completion and correctness depend on replies and stored rows.
 #[tokio::test]
@@ -364,7 +394,7 @@ async fn router_lifecycle_profile() {
     let mut timings = std::collections::BTreeMap::<_, Vec<Duration>>::new();
     let signers = [signer()];
     for iteration in 0..WARMUP + SAMPLES {
-        let mut record = |phase: &'static str, elapsed: Duration| {
+        let mut record = |phase: Phase, elapsed: Duration| {
             if iteration >= WARMUP {
                 timings.entry(phase).or_default().push(elapsed);
             }
@@ -385,16 +415,16 @@ async fn router_lifecycle_profile() {
             Configured::new(net, Arc::new(Files(&[1])), store.clone(), settings).unwrap();
         let budget = configured.budget();
         let mut active = configured.activate(&mut env, false).await.unwrap();
-        record("cold_start", start.elapsed());
+        record(Phase::ColdStart, start.elapsed());
 
         let start = Instant::now();
         let seed = steps::seed(&mut active, &env, &signers).await.unwrap();
-        record("reseed", start.elapsed());
+        record(Phase::Reseed, start.elapsed());
         assert!(matches!(seed, Seed::Imported { added: 1 }));
         sim.advance(Duration::from_secs(600));
         let start = Instant::now();
         steps::checkpoint(&mut active, &env).await.unwrap();
-        record("checkpoint", start.elapsed());
+        record(Phase::Checkpoint, start.elapsed());
         let saved = store
             .load_routers(None, crate::recovery::PAGE)
             .await
@@ -433,10 +463,10 @@ async fn router_lifecycle_profile() {
             (ran.duration_since(start), ran.elapsed())
         };
         let (queue, resume) = probe().await;
-        record("worker_idle", queue);
-        record("resume_idle", resume);
+        record(Phase::WorkerIdle, queue);
+        record(Phase::ResumeIdle, resume);
         network.advance_wall(300);
-        record("renew_four", renew().await);
+        record(Phase::RenewFour, renew().await);
         network.advance_wall(300);
         // Poll the in-memory reseed first so its verification is submitted
         // ahead of the probe. Never assume how quickly the worker takes it.
@@ -447,9 +477,9 @@ async fn router_lifecycle_profile() {
             renew(),
         );
         assert!(matches!(seed.unwrap(), Seed::Imported { added: 0 }));
-        record("worker_after_reseed_submit", queue);
-        record("resume_during_reseed", resume);
-        record("renew_four_with_reseed", renewed);
+        record(Phase::WorkerAfterReseedSubmit, queue);
+        record(Phase::ResumeDuringReseed, resume);
+        record(Phase::RenewFourWithReseed, renewed);
         network.stop_forwarding().await;
         for owner in &owners {
             owner.closed().await;
@@ -467,7 +497,8 @@ async fn router_lifecycle_profile() {
         samples.sort_unstable();
         let percentile = |p: usize| samples[(SAMPLES * p).div_ceil(100) - 1].as_nanos();
         eprintln!(
-            "phase={phase} samples={SAMPLES} p50_ns={} p95_ns={}",
+            "phase={} samples={SAMPLES} p50_ns={} p95_ns={}",
+            phase.as_str(),
             percentile(50),
             percentile(95)
         );

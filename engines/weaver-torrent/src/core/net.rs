@@ -379,7 +379,7 @@ pub(crate) fn local_trackers() -> bool {
 /// `localhost` or a name under it, a name of a single label (`nas`), or a
 /// name under `lan`, `local`, `internal` or `home.arpa`. Case is ignored,
 /// and so is one trailing dot.
-pub(crate) fn is_local_name(host: &str) -> bool {
+pub fn is_local_name(host: &str) -> bool {
     let host = host.trim_suffix('.').to_ascii_lowercase();
     !host.contains('.')
         || ["localhost", "lan", "local", "internal", "home.arpa"]
@@ -563,7 +563,7 @@ pub(crate) async fn look_up(
     if is_i2p_name(host) {
         return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "an I2P name is looked up on I2P alone",
+            NetFault::I2pName,
         ));
     }
     resolver.resolve(host, port).await
@@ -582,7 +582,9 @@ impl Resolver for NoNames {
                 Ok(ip) => Ok(Resolved::Addresses(vec![SocketAddr::new(ip, port)])),
                 Err(_) => Err(io::Error::new(
                     io::ErrorKind::NotFound,
-                    format!("{host}: the session was given no resolver"),
+                    NetFault::NoResolver {
+                        host: host.to_owned(),
+                    },
                 )),
             }
         })
@@ -820,7 +822,7 @@ pub trait HttpClients: Send + Sync + 'static {
         Box::pin(async move {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("no socket to ask the gateway from {local}"),
+                NetFault::NoGatewaySocket { local },
             ))
         })
     }
@@ -871,7 +873,7 @@ impl HttpClients for NoClients {
         _target: Option<HttpTarget<'_>>,
         _shape: &ClientShape,
     ) -> anyhow::Result<reqwest::Client> {
-        anyhow::bail!("the session was given no HTTP clients")
+        anyhow::bail!(NetFault::NoHttpClients)
     }
 
     fn egress(&self, to: SocketAddr) -> Egress {
@@ -935,6 +937,19 @@ pub enum Egress {
     From(IpAddr),
     /// The host has no route to it.
     NoRoute,
+}
+
+/// What the session's network refused, or was not given.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum NetFault {
+    #[error("an I2P name is looked up on I2P alone")]
+    I2pName,
+    #[error("the session was given no HTTP clients")]
+    NoHttpClients,
+    #[error("{host}: the session was given no resolver")]
+    NoResolver { host: String },
+    #[error("no socket to ask the gateway from {local}")]
+    NoGatewaySocket { local: SocketAddr },
 }
 
 #[cfg(test)]

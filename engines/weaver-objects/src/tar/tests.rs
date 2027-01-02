@@ -1068,13 +1068,186 @@ fn a_header_whose_next_block_lies_past_any_position_is_unsupported() {
         kept.want(range);
         kept.absorb(range, &block, Provenance::Fresh);
         assert!(matches!(
-            super::header::read(&kept, last),
+            super::header::read(&kept, last, &mut None),
             super::header::Read::Unsupported
         ));
         assert!(matches!(
-            super::header::read(&kept, last + BLOCK as u64),
+            super::header::read(&kept, last + BLOCK as u64, &mut None),
             super::header::Read::Unsupported
         ));
         assert!(!super::header::is_zero_block(&kept, last + BLOCK as u64));
     }
+}
+
+// A name set behind a long chain of extension headers, each delivered on its
+// own and then all in one delivery: every header block is looked at a fixed
+// number of times however many stand before it, and the name still holds.
+#[test]
+fn a_chain_of_extension_headers_is_read_once() {
+    const CHAIN: usize = 2_000;
+    for piece in [BLOCK, usize::MAX] {
+        let mut writer = Writer::default();
+        let named = pax_record("path", "named.bin");
+        writer.raw(
+            header("PaxHeaders/x", "", named.len() as u64, b'x', Dialect::Ustar),
+            &named,
+        );
+        for _ in 0..CHAIN {
+            writer.raw(header("PaxHeaders/g", "", 0, b'g', Dialect::Ustar), &[]);
+        }
+        writer.file("short.bin", &payload(3, 100));
+        let mut owner = Owner::new(writer.finish().bytes);
+        let (looked, compared) = (
+            super::header::looked::count(),
+            crate::kept::compared::count(),
+        );
+        owner.whole(piece.min(owner.volume.len()));
+        let looked = super::header::looked::count() - looked;
+        let compared = crate::kept::compared::count() - compared;
+        assert_eq!(owner.members[&0].name, "named.bin");
+        assert!(
+            looked < 6 * CHAIN,
+            "{piece}: {looked} header blocks looked at"
+        );
+        let length = owner.volume.len() as u64;
+        assert!(
+            compared < 4 * length,
+            "{piece}: {compared} bytes of {length}"
+        );
+    }
+}
+
+// A repair of a header the chain was read past is seen: the chain is read
+// again from the entry's start.
+#[test]
+fn a_repaired_extension_header_is_read_again() {
+    let mut writer = Writer::default();
+    writer.pax("right.bin", &payload(3, 100));
+    let volume = writer.finish().bytes;
+    let mut wrong = volume.clone();
+    let record = volume
+        .windows(5)
+        .position(|window| window == b"right")
+        .unwrap();
+    wrong[record..record + 5].copy_from_slice(b"wrong");
+    let mut owner = Owner::new(volume);
+    let chain = ByteRange::new(0, 2 * BLOCK as u64);
+    owner.deliver_as(chain, Provenance::Damaged, Some(&wrong[..2 * BLOCK]));
+    owner.deliver_as(chain, Provenance::Repaired, None);
+    owner.whole(4096);
+    assert_eq!(owner.members[&0].name, "right.bin");
+}
+
+// Many empty entries in one delivery, none of them a file: what was kept for
+// those before is not held against the delivery again for each one after.
+#[test]
+fn skipped_entries_in_one_delivery_cost_their_own_bytes() {
+    const ENTRIES: usize = 2_000;
+    let mut writer = Writer::default();
+    for _ in 0..ENTRIES {
+        writer.raw(header("gone", "", 0, b'2', Dialect::Ustar), &[]);
+    }
+    writer.file("kept.bin", &payload(3, 100));
+    let mut owner = Owner::new(writer.finish().bytes);
+    let compared = crate::kept::compared::count();
+    owner.whole(owner.volume.len());
+    let compared = crate::kept::compared::count() - compared;
+    assert_eq!(owner.members[&0].name, "kept.bin");
+    let length = owner.volume.len() as u64;
+    assert!(compared < 4 * length, "{compared} bytes of {length}");
+}
+
+// What a tar granted `budget` says of a volume, besides its members.
+fn said_within(volume: Vec<u8>, budget: weaver_graph::Budget) -> Vec<Emit> {
+    let mut owner = Owner::new(volume);
+    owner.tar = std::mem::take(&mut owner.tar).within(budget);
+    owner.deliver(ByteRange::new(0, owner.volume.len() as u64));
+    owner.said
+}
+
+fn refused(said: &[Emit]) -> Option<Why> {
+    said.iter().find_map(|emit| match emit {
+        Emit::Refuse(why) => Some(*why),
+        _ => None,
+    })
+}
+
+// Links are no members, and count as the entries they are.
+fn links(count: usize) -> Vec<u8> {
+    let mut writer = Writer::default();
+    for index in 0..count {
+        let name = format!("link{index}");
+        writer.entry(header(&name, "", 0, b'2', Dialect::Ustar), &[]);
+    }
+    writer.finish().bytes
+}
+
+#[test]
+fn a_tar_of_more_entries_than_allowed_is_refused() {
+    let allowed = |limit| weaver_graph::Budget {
+        entries: Some(limit),
+        ..Default::default()
+    };
+    assert_eq!(refused(&said_within(links(6), allowed(6))), None);
+    assert_eq!(
+        refused(&said_within(links(6), allowed(5))),
+        Some(Why::TooMany {
+            entries: 6,
+            limit: 5
+        })
+    );
+}
+
+// What its headers and the extensions ahead of them take is no part of the
+// memory granted to decode with.
+#[test]
+fn a_tar_is_read_whatever_memory_is_granted() {
+    let mut chained = Writer::default();
+    for _ in 0..8 {
+        let long = vec![b'y'; 4 * BLOCK];
+        chained.raw(
+            header("././@LongLink", "", long.len() as u64, b'L', Dialect::Gnu),
+            &long,
+        );
+    }
+    chained.file("last.bin", &payload(1, 100));
+    let chained = chained.finish().bytes;
+    let granted = weaver_graph::Budget {
+        memory_bytes: Some(1),
+        ..Default::default()
+    };
+    for volume in [links(40), chained] {
+        let said = said_within(volume, granted.clone());
+        assert_eq!(refused(&said), None);
+    }
+}
+
+// An entry read whole stands as one stretch of header that came one way and
+// one run of its member: nothing but bytes that come apart makes a map.
+#[test]
+fn an_entry_read_whole_is_held_without_a_map() {
+    let mut writer = Writer::default();
+    for index in 0..40 {
+        writer.file(&format!("ember{index}.bin"), b"ember");
+    }
+    let writer = writer.finish();
+    let maps = |owner: &Owner| {
+        let members = owner.tar.members.iter();
+        let mapped = members.filter(|member| member.coverage.mapped()).count();
+        (owner.tar.kept.mapped(), mapped)
+    };
+    let mut owner = Owner::new(writer.bytes.clone());
+    owner.whole(writer.bytes.len());
+    assert_eq!(owner.members.len(), 40);
+    assert!(owner.tar.members.iter().all(|member| member.closed));
+    assert_eq!(maps(&owner), (0, 0));
+    // The first member's bytes with their middle last.
+    let (data, end) = (writer.data[0] as u64, writer.bytes.len() as u64);
+    let mut owner = Owner::new(writer.bytes);
+    for part in [0..data + 1, data + 2..end, data + 1..data + 2] {
+        owner.deliver(ByteRange::new(part.start, part.end));
+    }
+    owner.close();
+    assert_eq!(owner.members.len(), 40);
+    assert_eq!(maps(&owner).1, 1);
 }

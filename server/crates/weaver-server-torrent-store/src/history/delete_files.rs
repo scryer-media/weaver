@@ -17,6 +17,7 @@ use weaver_server_history::history::output_files::{OutputFile, OutputFileListing
 use weaver_server_history::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use weaver_server_history::history::persistence::HistoryPersistenceRecordArchivedHistoryFilesInternalQueries;
 use weaver_server_jobs::jobs::error::InternalFault;
+use weaver_server_jobs::jobs::working_dir::HeldOutputDir;
 use weaver_server_postproc::post_processing::database::PostprocDatabase;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use weaver_server_postproc::post_processing::events::PostProcessingEventsScriptStartsInternalQueries;
@@ -104,6 +105,15 @@ impl std::fmt::Display for Named {
             None => Ok(()),
         }
     }
+}
+
+// A job's working folder that did not go. Carried in the `io::Error` under
+// the kind the system gave.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to remove historical intermediate directory '{dir}': {error}")]
+struct IntermediateNotRemoved {
+    dir: Location,
+    error: std::io::Error,
 }
 
 // An output folder that is the job's own and did not go. Carried in the
@@ -251,13 +261,7 @@ impl JobCleanupDirs {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(weaver_server_jobs::jobs::error::SchedulerError::Io(
-                        std::io::Error::new(
-                            error.kind(),
-                            format!(
-                                "failed to remove historical intermediate directory '{}': {error}",
-                                dir
-                            ),
-                        ),
+                        std::io::Error::new(error.kind(), IntermediateNotRemoved { dir, error }),
                     ));
                 }
             }
@@ -469,16 +473,17 @@ async fn remove_proven_output_dir<D: DeleteFilesDatabase>(
             Err(error) => return Err(error.into()),
             Ok(_) => {}
         }
-        if !weaver_server_jobs::jobs::working_dir::output_dir_owner(&path)
-            .is_some_and(|owner| owner.admits(job_id, legacy_ok))
-        {
+        // Held open from the proof to the removal, so what goes is what was
+        // proven, whatever is put at its path meanwhile.
+        let Some(held) =
+            HeldOutputDir::open(&path).filter(|held| held.owner().admits(job_id, legacy_ok))
+        else {
             return Ok(OutputDirRemoval::NotManaged);
-        }
+        };
         if crate::torrents::shared::torrent_in(&db, &path) {
             return Ok(OutputDirRemoval::Held);
         }
-        weaver_server_jobs::jobs::working_dir::remove_owned_output_dir(&path)
-            .map(|()| OutputDirRemoval::Removed)
+        held.remove().map(|()| OutputDirRemoval::Removed)
     })
     .await
     .map_err(std::io::Error::other)?;
@@ -893,7 +898,8 @@ impl SharedFiles {
 // a live torrent holds (`remove_history_files`), and what one lists, which
 // is that one's from then on (`shared::remove_unshared`). What another entry
 // lists goes. While it is not known what others list, everything stays, not
-// managed.
+// managed, and so it does when the folder leads elsewhere than when the files
+// were written there: what is there is not theirs.
 async fn remove_listed_files(
     job_id: JobId,
     intermediate_dir: &Location,
@@ -902,7 +908,27 @@ async fn remove_listed_files(
     staying: std::sync::Arc<Staying>,
 ) -> std::io::Result<crate::torrents::service::ListedRemoval> {
     let intermediate = intermediate_dir.clone();
-    let Listed { dir, base, files } = listed;
+    let work = intermediate.clone();
+    let (elsewhere, listed) =
+        tokio::task::spawn_blocking(move || (listed.leads_elsewhere(&work), listed))
+            .await
+            .map_err(std::io::Error::other)?;
+    let Listed {
+        dir, base, files, ..
+    } = listed;
+    if elsewhere {
+        warn!(
+            job_id = job_id.0,
+            "a removed torrent's save folder leads elsewhere than when its files were written; they stay"
+        );
+        // One that lists nothing leaves nothing of its own there.
+        let left = (!files.is_empty()).then_some(base);
+        return Ok(crate::torrents::service::ListedRemoval {
+            removed: 0,
+            not_managed: left.into_iter().collect(),
+            elsewhere,
+        });
+    }
     let shared = match shared {
         Ok(shared) => shared,
         Err(doubt) => {
@@ -910,6 +936,7 @@ async fn remove_listed_files(
             return Ok(crate::torrents::service::ListedRemoval {
                 removed: 0,
                 not_managed: vec![base],
+                elsewhere,
             });
         }
     };
@@ -1093,16 +1120,27 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
     };
 
     // What stays in a job's folder is kept once nothing here knows the job,
-    // so its folder says that before its row goes.
-    let kept: Vec<(JobId, Location)> = delete_ids
+    // so its folder says that before its row goes. One that leads elsewhere
+    // by now is not its folder.
+    let kept: Vec<(JobId, Location, Option<Listed>)> = delete_ids
         .iter()
         .filter(|id| !live.contains(id))
-        .filter_map(|id| Some((*id, Location::from_text(rows.get(id)?.as_ref()?))))
+        .filter_map(|id| {
+            let dir = Location::from_text(rows.get(id)?.as_ref()?);
+            Some((*id, dir, listed_dirs.get(id).cloned()))
+        })
         .collect();
+    let work = intermediate_dir.clone();
     let delete_db = db.clone();
     let delete_set = delete_ids.clone();
     match tokio::task::spawn_blocking(move || {
-        for (job_id, dir) in &kept {
+        for (job_id, dir, listed) in &kept {
+            if listed
+                .as_ref()
+                .is_some_and(|listed| listed.leads_elsewhere(&work))
+            {
+                continue;
+            }
             crate::torrents::service::finish_dir(dir, *job_id);
         }
         delete_db.delete_job_histories(&delete_set, duplicate_identity)
@@ -1203,6 +1241,8 @@ pub async fn delete_history_rows<D: DeleteFilesDatabase>(
                     )
                     .await;
                     match gone {
+                        // Said as it was found.
+                        Ok(listed) if listed.elsewhere => {}
                         Ok(listed) if !listed.not_managed.is_empty() => info!(
                             job_id = job_id.0,
                             left = ?listed.not_managed.iter().map(Location::to_string).collect::<Vec<_>>(),
@@ -1473,7 +1513,14 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let listed = match (&output, recorded.as_ref()) {
             (OutputDirProof::Owned, Some(dir)) => Some(dir),
             (_, Some(dir)) if dirs.owned.contains(dir) => Some(dir),
-            _ => None,
+            (
+                OutputDirProof::Absent
+                | OutputDirProof::Unreachable
+                | OutputDirProof::NotManaged
+                | OutputDirProof::Failed(_),
+                Some(_),
+            )
+            | (_, None) => None,
         };
         match output {
             OutputDirProof::Unreachable => {
@@ -1709,19 +1756,41 @@ struct JobFilesRemoval {
 
 // What a torrent's job lists, by where it is: `dir`, the folder its row
 // records, and `base`, the one its files are under (`history_base`), which
-// is another where they went to a folder of others' beside it.
+// is another where they went to a folder of others' beside it. `root` and
+// `led` are its row's (`HistoryList`).
+#[derive(Clone)]
 struct Listed {
     dir: Location,
     base: Location,
     files: Vec<HistoryFile>,
+    root: Option<Location>,
+    led: Option<String>,
 }
 
 impl Listed {
     fn of(dir: Location, list: HistoryList, intermediate_dir: &Location) -> Self {
-        let HistoryList { files, root } = list;
+        let HistoryList { files, root, led } = list;
         let base =
             crate::torrents::service::history_base(&dir, root.as_ref(), &files, intermediate_dir);
-        Self { dir, base, files }
+        Self {
+            dir,
+            base,
+            files,
+            root,
+            led,
+        }
+    }
+
+    // Whether its files' folder leads elsewhere than when they were written
+    // there. For a thread that may block.
+    fn leads_elsewhere(&self, intermediate_dir: &Location) -> bool {
+        crate::torrents::service::history_leads_elsewhere(
+            &self.dir,
+            self.root.as_ref(),
+            &self.files,
+            intermediate_dir,
+            self.led.as_deref(),
+        )
     }
 
     // Its files, to ask who else lists them.
@@ -1806,7 +1875,8 @@ async fn remove_job_files<D: DeleteFilesDatabase>(
             }
         }
         (OutputDirProof::NotManaged, Some(dir)) => leave(dir, &mut not_managed),
-        _ => {}
+        (OutputDirProof::Absent | OutputDirProof::Unreachable | OutputDirProof::Failed(_), _)
+        | (OutputDirProof::Owned | OutputDirProof::NotManaged, None) => {}
     }
     let staged = present_staging_dirs(staging_roots, job_id).await;
     weaver_server_jobs::jobs::working_dir::remove_job_staging(staging_roots, job_id).await?;

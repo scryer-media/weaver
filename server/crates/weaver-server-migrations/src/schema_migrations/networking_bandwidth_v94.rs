@@ -164,8 +164,8 @@ pub fn upgrade_egress_row(row: &mut Map<String, Value>) {
 // The bandwidth cap of a backup taken below 53, moved onto the System egress
 // in the columns 69 keeps its quota in.
 pub async fn move_older_cap(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
-    let now = weaver_server_base::e2e_clock::local_now();
-    let Some(carried) = super::egress_quotas_v53::take_cap(conn, now).await? else {
+    let now = weaver_server_base::e2e_clock::zoned_now();
+    let Some(carried) = super::egress_quotas_v53::take_cap(conn, &now).await? else {
         return Ok(());
     };
     let cap = &carried.cap;
@@ -182,14 +182,11 @@ pub async fn move_older_cap(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
             SqlArg::I64(cap.limit_bytes as i64),
             SqlArg::Text(cap.period.as_str().into()),
             SqlArg::I64(i64::from(cap.reset_time_minutes_local)),
-            SqlArg::Text(
-                weaver_server_net::servers::record::quota_weekday_str(cap.weekly_reset_weekday)
-                    .into(),
-            ),
+            SqlArg::Text(cap.weekly_reset_weekday.as_str().into()),
             SqlArg::I64(i64::from(cap.monthly_reset_day)),
             SqlArg::I64(SYSTEM_EGRESS_ID),
         ],
     )
     .await?;
-    super::egress_quotas_v53::carry_usage(conn, &carried, now).await
+    super::egress_quotas_v53::carry_usage(conn, &carried, &now).await
 }

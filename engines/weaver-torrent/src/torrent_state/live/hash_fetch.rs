@@ -676,15 +676,6 @@ fn take_out(wants: &mut Wants, peer: PeerHandle, request: &HashRequest) -> Optio
     Some((key, wake))
 }
 
-// Whether `bitfield` has any of `pieces`, a word at a time; a piece past
-// its end is one the peer lacks.
-fn has_any(bitfield: &crate::type_aliases::BF, pieces: Range<u32>) -> bool {
-    let len = bitfield.len();
-    let start = (pieces.start as usize).min(len);
-    let end = (pieces.end as usize).min(len);
-    start < end && bitfield[start..end].any()
-}
-
 impl PeerHandler {
     /// Sends the peer, while it speaks v2, the requests for the hashes it
     /// can answer, as they become wanted or free (libtorrent
@@ -697,6 +688,7 @@ impl PeerHandler {
             return std::future::pending().await;
         }
         let fetch = &self.state.layer_fetch;
+        let total = self.state.lengths.total_pieces() as usize;
         let waiter = fetch.waiter(self.addr);
         loop {
             let changed = waiter.notified();
@@ -705,7 +697,7 @@ impl PeerHandler {
                 fetch.pick(
                     self.addr,
                     live.pieces_stamp,
-                    |pieces| has_any(&live.bitfield, pieces),
+                    |pieces| live.pieces.has_any(pieces, total),
                     live.request_timeout(),
                     Instant::now(),
                 )
@@ -754,7 +746,7 @@ impl PeerHandler {
                 self.state
                     .metadata
                     .add_layer_chunk(request, &hashes.hashes())
-                    .context("invalid hashes")?;
+                    .context(HashFault::Invalid)?;
                 fetch.landed(request);
                 self.state.new_pieces_notify.notify_waiters();
             }
@@ -762,7 +754,7 @@ impl PeerHandler {
                 let hashes = hashes.hashes();
                 let (leaves, uncles) = hashes
                     .split_at_checked(request.count as usize)
-                    .context("invalid hashes")?;
+                    .context(HashFault::Invalid)?;
                 let node = self
                     .state
                     .metadata
@@ -776,7 +768,7 @@ impl PeerHandler {
                         Id32::default(),
                         uncles
                     )) == node,
-                    "invalid hashes"
+                    HashFault::Invalid
                 );
                 let bad = fetch
                     .landed(request)
@@ -819,7 +811,7 @@ impl PeerHandler {
             .metadata
             .v2
             .as_ref()
-            .context("a hash request for a v1 torrent")?;
+            .context(HashFault::V1Torrent)?;
         let reply = match v2.answer(&request) {
             Some(hashes) => Answer::Hashes(Hashes::new(request, &hashes)),
             None => Answer::HashReject(request),
@@ -834,6 +826,15 @@ impl PeerHandler {
     pub(super) fn on_hash_reject(&self, request: HashRequest) {
         self.state.layer_fetch.rejected(self.addr, &request);
     }
+}
+
+/// Why a peer's hash message ends its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum HashFault {
+    #[error("invalid hashes")]
+    Invalid,
+    #[error("a hash request for a v1 torrent")]
+    V1Torrent,
 }
 
 #[cfg(test)]
@@ -1040,27 +1041,6 @@ mod tests {
             panic!("the run of the piece gained was not asked for");
         };
         assert_eq!(sent, vec![request(3)]);
-    }
-
-    // A run's pieces read a word at a time say what reading each piece's
-    // bit says, a piece past the bitfield's end lacked, over seeded
-    // bitfields and runs.
-    #[test]
-    fn has_any_reads_what_each_bit_read_says() {
-        let mut rng = 0x3c6e_f372_fe94_f82bu64;
-        for _ in 0..2000 {
-            rng ^= rng << 13;
-            rng ^= rng >> 7;
-            rng ^= rng << 17;
-            let bytes: Vec<u8> = (0..(rng % 9))
-                .map(|i| (rng >> (i * 7)).to_le_bytes()[0] & (rng >> 3).to_le_bytes()[0])
-                .collect();
-            let bitfield = crate::type_aliases::BF::from_boxed_slice(bytes.into_boxed_slice());
-            let start = u32::try_from((rng >> 20) % 80).unwrap();
-            let end = start + u32::try_from((rng >> 30) % 40).unwrap();
-            let each = (start..end).any(|p| bitfield.get(p as usize).is_some_and(|b| *b));
-            assert_eq!(has_any(&bitfield, start..end), each, "{start}..{end}");
-        }
     }
 
     // Connections woken only when a change may give them work send the same

@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 
 use graphql_turbo::{Request, Response};
 use serde_json::json;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::proxies::{
     Consumer, DiscoveredInterface, InterfaceAddress, InterfaceSnapshot, ProxyRuntime,
 };

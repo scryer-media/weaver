@@ -515,7 +515,7 @@ fn from_datagram<'de, T: Deserialize<'de>>(buf: &'de [u8]) -> anyhow::Result<T> 
     let value = T::deserialize(&mut de)?;
     let rest = de.into_remaining().len();
     if rest > 0 {
-        anyhow::bail!("{rest} bytes after the message");
+        anyhow::bail!(DatagramFault::Trailing { rest });
     }
     Ok(value)
 }
@@ -564,12 +564,13 @@ where
                         kind: MessageKind::AnnouncePeer(de.arguments.unwrap()),
                     })
                 }
-                other => anyhow::bail!("unsupported method {:?}", ByteBuf(other)),
+                other => anyhow::bail!(DatagramFault::Method {
+                    method: other.into()
+                }),
             },
-            _ => anyhow::bail!(
-                "cannot deserialize message as request, expected exactly \"a\" and \"q\" to be set. Message: {:?}",
-                de
-            ),
+            _ => anyhow::bail!(DatagramFault::NotRequest {
+                message: format!("{de:?}")
+            }),
         },
         MessageType::Response => match (&de.arguments, &de.method_name, &de.response, &de.error) {
             // some peers are sending method name against the protocol, so ignore it.
@@ -582,10 +583,9 @@ where
                     kind: MessageKind::Response(de.response.unwrap()),
                 })
             }
-            _ => anyhow::bail!(
-                "cannot deserialize message as response, expected exactly \"r\" to be set. Message: {:?}",
-                de
-            ),
+            _ => anyhow::bail!(DatagramFault::NotResponse {
+                message: format!("{de:?}")
+            }),
         },
         MessageType::Error => match (&de.arguments, &de.method_name, &de.response, &de.error) {
             // some peers are sending method name against the protocol, so ignore it.
@@ -598,12 +598,32 @@ where
                     kind: MessageKind::Error(de.error.unwrap()),
                 })
             }
-            _ => anyhow::bail!(
-                "cannot deserialize message as error, expected exactly \"e\" to be set. Message: {:?}",
-                de
-            ),
+            _ => anyhow::bail!(DatagramFault::NotError {
+                message: format!("{de:?}")
+            }),
         },
     }
+}
+
+/// Why a datagram is not a DHT message.
+#[derive(Debug, thiserror::Error)]
+enum DatagramFault {
+    #[error("{rest} bytes after the message")]
+    Trailing { rest: usize },
+    #[error("unsupported method {method:?}")]
+    Method { method: ByteBufOwned },
+    #[error(
+        "cannot deserialize message as request, expected exactly \"a\" and \"q\" to be set. Message: {message}"
+    )]
+    NotRequest { message: String },
+    #[error(
+        "cannot deserialize message as response, expected exactly \"r\" to be set. Message: {message}"
+    )]
+    NotResponse { message: String },
+    #[error(
+        "cannot deserialize message as error, expected exactly \"e\" to be set. Message: {message}"
+    )]
+    NotError { message: String },
 }
 
 #[cfg(test)]

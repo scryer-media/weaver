@@ -223,6 +223,8 @@ struct Candidate {
     // None for a bootstrap address, whose id we do not know yet.
     id: Option<Id20>,
     addr: SocketAddr,
+    // An answer named it, so its /24 or /64 is held in `prefixes`.
+    named: bool,
     state: CandidateState,
     // The write token it answered with, if any.
     token: Option<ByteBufOwned>,
@@ -266,7 +268,10 @@ struct Candidates {
     leans_on_routers: bool,
     // The queries the search has sent: each takes the next number.
     queries: usize,
-    // The /24s and /64s of the nodes offered by an answer (see `offer`).
+    // The /24s and /64s of the nodes an answer named that are in the list, or
+    // were asked before they were pushed past its end (see `offer`): at most
+    // one for each place in the list and each query sent, however many nodes
+    // the answers name.
     prefixes: std::collections::HashSet<IpAddr>,
 }
 
@@ -291,7 +296,9 @@ impl Candidates {
     // network, as a node can that wants us to send there, adds one of them
     // (libtorrent `add_entry`, traversal_algorithm.cpp:191-226, v2.0.15,
     // which applies this to every node but the ones a search starts from,
-    // `flag_initial`). Returns the candidate pushed past the end, if any.
+    // `flag_initial`). A node too far to be kept holds no place for its
+    // network, nor does one pushed past the end before it was asked: nothing
+    // was sent there. Returns the candidate pushed past the end, if any.
     fn offer(&mut self, id: Option<Id20>, addr: SocketAddr, initial: bool) -> Option<Candidate> {
         if is_v4_mapped(addr)
             || self
@@ -301,12 +308,12 @@ impl Candidates {
         {
             return None;
         }
-        if !initial && !self.prefixes.insert(search_prefix(addr.ip())) {
-            return None;
-        }
         let rank = self.rank(id);
         let pos = self.list.partition_point(|c| self.rank(c.id) <= rank);
         if pos >= SEARCH_CANDIDATES {
+            return None;
+        }
+        if !initial && !self.prefixes.insert(search_prefix(addr.ip())) {
             return None;
         }
         self.list.insert(
@@ -314,6 +321,7 @@ impl Candidates {
             Candidate {
                 id,
                 addr,
+                named: !initial,
                 state: CandidateState::Fresh,
                 token: None,
                 lined_up: None,
@@ -323,11 +331,14 @@ impl Candidates {
                 late: false,
             },
         );
-        if self.list.len() > SEARCH_CANDIDATES {
-            self.list.pop()
-        } else {
-            None
+        if self.list.len() <= SEARCH_CANDIDATES {
+            return None;
         }
+        let gone = self.list.pop()?;
+        if gone.named && gone.asked.is_none() {
+            self.prefixes.remove(&search_prefix(gone.addr.ip()));
+        }
+        Some(gone)
     }
 
     // Asks, through `ask`, the candidates the search wants in flight at
@@ -2215,7 +2226,7 @@ impl DhtState {
         if ip.is_ipv6() && !self.ipv6.runs() {
             return Err(Error::Send(std::io::Error::new(
                 std::io::ErrorKind::NetworkUnreachable,
-                "the IPv6 node does not run",
+                NodeFault::NoIpv6Node,
             )));
         }
         self.worker_sender
@@ -2780,13 +2791,13 @@ impl DhtWorker {
             .rsplit_once(':')
             .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
             .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid socket address")
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, NodeFault::BadAddress)
             })?;
         match crate::core::net::look_up(&*self.resolver, host, port).await? {
             Resolved::Addresses(found) => Ok(found),
             Resolved::AtExit => Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "the name is resolved where the leg exits, and a node needs its address",
+                NodeFault::NamedAtExit,
             )),
         }
     }
@@ -2893,7 +2904,7 @@ impl DhtWorker {
                             addr,
                             Error::Send(std::io::Error::new(
                                 std::io::ErrorKind::NetworkUnreachable,
-                                "the IPv6 node does not run",
+                                NodeFault::NoIpv6Node,
                             )),
                         );
                     }
@@ -3175,7 +3186,7 @@ impl DhtState {
                 }
                 (None, None) => {
                     return Err(Error::Bind(std::io::Error::other(
-                        "the DHT was given no socket",
+                        crate::dht::error::NoSocketGiven,
                     )));
                 }
             };
@@ -3444,3 +3455,14 @@ mod bootstrap_tests;
 mod tests;
 #[cfg(test)]
 mod walk_tests;
+
+/// Why a DHT node asked nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum NodeFault {
+    #[error("the IPv6 node does not run")]
+    NoIpv6Node,
+    #[error("invalid socket address")]
+    BadAddress,
+    #[error("the name is resolved where the leg exits, and a node needs its address")]
+    NamedAtExit,
+}

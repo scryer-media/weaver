@@ -40,6 +40,8 @@ struct Script {
     factor: Factor,
     // Ask for a human verification until a request carries this token.
     verify_token: Option<&'static str>,
+    // The check that token answers, in the provider's word.
+    verify_method: &'static str,
     // Answer /auth with a proof made for another password.
     forge_proof: bool,
     // The password hash version /auth/info names.
@@ -52,6 +54,7 @@ impl Default for Script {
         Self {
             factor: Factor::None,
             verify_token: None,
+            verify_method: "captcha",
             forge_proof: false,
             version: 4,
             scopes: vec!["vpn", "user"],
@@ -62,10 +65,11 @@ impl Default for Script {
 fn verification_challenge(
     seen: &Seen,
     token: Option<&str>,
+    method: &str,
 ) -> Option<Result<ProviderResponse, VpnProviderRefusal>> {
     let token = token?;
     if seen.header("x-pm-human-verification-token") == Some(token)
-        && seen.header("x-pm-human-verification-token-type") == Some("captcha")
+        && seen.header("x-pm-human-verification-token-type") == Some(method)
     {
         return None;
     }
@@ -76,7 +80,7 @@ fn verification_challenge(
             "Error": "Human verification required",
             "Details": {
                 "HumanVerificationToken": token,
-                "HumanVerificationMethods": ["captcha", "email"],
+                "HumanVerificationMethods": ["captcha", "email", "palm-reading"],
                 "WebUrl": "https://verify.example.invalid/?token=x",
             },
         })
@@ -91,7 +95,9 @@ fn mock_proton(script: Script) -> MockHttp {
     MockHttp::default()
         .on(identity::APT_INDEX_URL, |_| answer(200, APT_INDEX))
         .on(&format!("{}/auth/info", identity::API_BASE), move |seen| {
-            if let Some(challenge) = verification_challenge(seen, info_script.verify_token) {
+            if let Some(challenge) =
+                verification_challenge(seen, info_script.verify_token, info_script.verify_method)
+            {
                 return challenge;
             }
             answer(
@@ -125,7 +131,9 @@ fn mock_proton(script: Script) -> MockHttp {
             )
         })
         .on(&format!("{}/auth", identity::API_BASE), move |seen| {
-            if let Some(challenge) = verification_challenge(seen, auth_script.verify_token) {
+            if let Some(challenge) =
+                verification_challenge(seen, auth_script.verify_token, auth_script.verify_method)
+            {
                 return challenge;
             }
             let body = seen.json();
@@ -172,7 +180,7 @@ fn mock_proton(script: Script) -> MockHttp {
 
 fn request(password: &str) -> SignInRequest {
     SignInRequest {
-        email: "someone@example.com".into(),
+        username: "someone@example.com".into(),
         password: password.into(),
         totp: None,
         verification: None,
@@ -282,35 +290,51 @@ async fn a_session_without_the_vpn_scope_is_refused() {
     assert_eq!(refused, Err(VpnProviderRefusal::VpnScopeMissing));
 }
 
-// A verification is handed back, and the same sign-in with its answer
-// carries the answer's headers and goes through.
+// A verification is handed back with every check Proton offers, and the same
+// sign-in with the answer to any of them carries the answer's headers, the
+// check in Proton's own word, and goes through: one Weaver does not know as
+// well as one it does.
 #[tokio::test]
 async fn a_verification_is_handed_back_and_continued() {
-    let http = mock_proton(Script {
-        verify_token: Some("hv-token"),
-        ..Script::default()
-    });
-    let proton = proton();
-    let first = proton.sign_in(&http, request(PASSWORD)).await.unwrap();
-    let SignInOutcome::VerificationRequired {
-        url,
-        token,
-        methods,
-    } = first
-    else {
-        panic!("no verification: {first:?}");
-    };
-    assert_eq!(url, "https://verify.example.invalid/?token=x");
-    assert_eq!(token, "hv-token");
-    assert_eq!(methods, vec!["captcha".to_owned(), "email".to_owned()]);
-    let answered = SignInRequest {
-        verification: Some(crate::vpn_providers::VerificationAnswer {
+    for (at, word) in ["captcha", "email", "palm-reading"].into_iter().enumerate() {
+        let http = mock_proton(Script {
+            verify_token: Some("hv-token"),
+            verify_method: word,
+            ..Script::default()
+        });
+        let proton = proton();
+        let first = proton.sign_in(&http, request(PASSWORD)).await.unwrap();
+        let SignInOutcome::VerificationRequired {
+            url,
             token,
-            kind: "captcha".into(),
-        }),
-        ..request(PASSWORD)
-    };
-    session_of(proton.sign_in(&http, answered).await.unwrap());
+            methods,
+        } = first
+        else {
+            panic!("no verification: {first:?}");
+        };
+        assert_eq!(url, "https://verify.example.invalid/?token=x");
+        assert_eq!(token, "hv-token");
+        let offered: Vec<_> = methods
+            .iter()
+            .map(|method| (method.id.as_str(), method.kind))
+            .collect();
+        assert_eq!(
+            offered,
+            [
+                ("captcha", VerificationKind::Captcha),
+                ("email", VerificationKind::Email),
+                ("palm-reading", VerificationKind::Other),
+            ]
+        );
+        let answered = SignInRequest {
+            verification: Some(crate::vpn_providers::VerificationAnswer {
+                token,
+                method: methods[at].id.clone(),
+            }),
+            ..request(PASSWORD)
+        };
+        session_of(proton.sign_in(&http, answered).await.unwrap());
+    }
 }
 
 #[tokio::test]
@@ -385,7 +409,7 @@ async fn a_rejected_or_unreadable_session_means_signing_in_again() {
         Err(VpnProviderRefusal::SessionRejected)
     );
     let foreign = SessionBlob {
-        format: "other-v9".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({}),
     };
     assert_eq!(

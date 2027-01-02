@@ -487,7 +487,6 @@ fn mldsa_chain_authenticates_keys_once_and_reuses_the_cache() {
                 secure(&verdict, records("news.example"));
                 break;
             }
-            step => panic!("unexpected step {step:?}"),
         }
     }
     assert_eq!(
@@ -690,7 +689,6 @@ fn mldsa_invalid_signatures_obey_the_rrset_work_budget() {
                     .supply(&query, &resolver.answer(&query).unwrap())
                     .unwrap(),
                 Step::Done { verdict, .. } => break verdict,
-                step => panic!("unexpected step {step:?}"),
             }
         };
         // Twenty failures end the RRset before its valid signature is tried.
@@ -1433,7 +1431,6 @@ fn unanswered_case(target: Query, cause: UnansweredCause) {
                 ..FakeReply::default()
             },
         ),
-        other => panic!("no fixture for {other:?}"),
     }
     let v = validator(&resolver);
     let (verdict, queries) = drive(&v, &resolver, question("news.example.com", T::A), NOW);
@@ -1665,7 +1662,6 @@ fn work_limit_signatures() {
             Step::Need { awaited: query, .. } => validation
                 .supply(&query, &resolver.answer(&query).unwrap())
                 .unwrap(),
-            step => panic!("unexpected step {step:?}"),
         }
     };
     bogus(&verdict, BogusReason::WorkLimit);
@@ -1700,7 +1696,6 @@ fn step_repeats_done() {
                 .supply(&query, &resolver.answer(&query).unwrap())
                 .unwrap(),
             done @ Step::Done { .. } => break done,
-            step => panic!("unexpected step {step:?}"),
         }
     };
     let count = signature_checks(&validation);
@@ -1743,7 +1738,6 @@ fn supply_for_wrong_query_is_an_error_and_changes_nothing() {
                 .supply(&query, &resolver.answer(&query).unwrap())
                 .unwrap(),
             Step::Done { verdict, .. } => break verdict,
-            step => panic!("unexpected step {step:?}"),
         }
     };
     secure(&verdict, records("news.example.com"));
@@ -1771,7 +1765,6 @@ fn no_crypto_repeated_across_steps() {
                 secure(&verdict, records("news.example.com"));
                 break;
             }
-            step => panic!("unexpected step {step:?}"),
         }
     }
     assert_eq!(queries, cold_queries());

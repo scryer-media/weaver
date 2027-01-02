@@ -39,19 +39,26 @@ struct ObservedReader<R, W> {
     error: Option<io::Error>,
 }
 
+impl<R, W> ObservedReader<R, W> {
+    // Keep why the bytes stopped; the parser is told its kind alone.
+    fn stopped(&mut self, error: io::Error) -> io::Error {
+        let kind = error.kind();
+        self.error = Some(error);
+        kind.into()
+    }
+}
+
 impl<R: Read, W: Write> Read for ObservedReader<R, W> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
         let read = match self.source.read(buffer) {
             Ok(read) => read,
             Err(error) => {
-                self.error = Some(io::Error::new(error.kind(), error.to_string()));
-                return Err(error);
+                return Err(self.stopped(error));
             }
         };
         if read != 0 {
             if let Err(error) = self.copy.write_all(&buffer[..read]) {
-                self.error = Some(io::Error::new(error.kind(), error.to_string()));
-                return Err(error);
+                return Err(self.stopped(error));
             }
             self.hasher.update(&buffer[..read]);
         }

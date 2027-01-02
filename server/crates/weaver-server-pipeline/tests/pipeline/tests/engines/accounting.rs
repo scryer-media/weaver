@@ -17,6 +17,7 @@ use crate::pipeline::tests::direct_store::single_member_store_set;
 use sevenz_turbo::encoder_options::Lzma2Options;
 use weaver_graph::recovery::RepairOutcome;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_base::operations::instrumentation::JobStageKind;
 use weaver_server_pipeline::pipeline::tests::engines::accounting_fixture::{
     finish_phase, phase_rows, pipeline_live, sample_phase_rows,
 };
@@ -270,7 +271,7 @@ async fn a_job_that_lost_nothing_has_no_critical_health() {
 }
 
 // How often the run timed `stage`.
-fn timed(outcome: &Outcome, stage: &str) -> u64 {
+fn timed(outcome: &Outcome, stage: JobStageKind) -> u64 {
     outcome
         .stages_timed
         .iter()
@@ -284,7 +285,7 @@ fn timed(outcome: &Outcome, stage: &str) -> u64 {
 async fn a_repaired_post_times_its_repair_stage_once() {
     let graph = run(&Scenario::new(covered(78)).lost(0, 1)).await;
     assert!(graph.completed(), "{:?}", graph.failure);
-    assert_eq!(timed(&graph, "repair"), 1, "{:?}", graph.events);
+    assert_eq!(timed(&graph, JobStageKind::Repair), 1, "{:?}", graph.events);
 }
 
 // A clean post with recovery times its verification once.
@@ -292,7 +293,7 @@ async fn a_repaired_post_times_its_repair_stage_once() {
 async fn a_clean_post_times_its_verify_stage() {
     let graph = run(&Scenario::new(covered(80))).await;
     assert!(graph.completed(), "{:?}", graph.failure);
-    assert_eq!(timed(&graph, "verify"), 1, "{:?}", graph.events);
+    assert_eq!(timed(&graph, JobStageKind::Verify), 1, "{:?}", graph.events);
 }
 
 // A coded 7z read after it lands times its extraction once. A stored RAR
@@ -303,7 +304,12 @@ async fn a_coded_7z_times_its_extract_stage() {
     let archive = super::sevenz::container(Lzma2Options::from_level(1).into(), None);
     let graph = run(&Scenario::new(vec![Post::plain("lantern.7z", archive)])).await;
     assert!(graph.completed(), "{:?}", graph.failure);
-    assert_eq!(timed(&graph, "extract"), 1, "{:?}", graph.events);
+    assert_eq!(
+        timed(&graph, JobStageKind::Extract),
+        1,
+        "{:?}",
+        graph.events
+    );
 }
 
 // A covered file whose loss PAR2 repairs, beside an uncovered .nfo whose

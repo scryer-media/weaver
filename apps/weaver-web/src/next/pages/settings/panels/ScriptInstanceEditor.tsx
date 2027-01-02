@@ -69,7 +69,7 @@ import {
   SecretPicker,
 } from "../../../features/secrets/SecretPicker";
 import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
-import { FieldControlView, type FieldSpec } from "../framework";
+import { choiceControl, FieldControlView, type FieldSpec } from "../framework";
 
 /**
  * The editor of one script instance: which script, what starts it, what it is
@@ -714,7 +714,7 @@ export function ScriptInstanceEditor({
     {
       id: "runMode",
       label: t("next.postProcessing.runMode"),
-      control: {
+      control: choiceControl({
         kind: "segmented",
         value: form.blocking ? "blocking" : "background",
         options: [
@@ -725,7 +725,7 @@ export function ScriptInstanceEditor({
           },
         ],
         onChange: (next) => patch({ blocking: next === "blocking" }),
-      },
+      }),
     },
     {
       id: "timeoutSeconds",

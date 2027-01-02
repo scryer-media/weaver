@@ -14,6 +14,8 @@ use tokio::task::JoinSet;
 pub(crate) const MAX_RUNNING: usize = 4;
 /// How many more may wait for a place.
 pub(crate) const MAX_WAITING: usize = 64;
+/// The most runs taken on at once.
+pub(crate) const MAX_TAKEN: u32 = (MAX_RUNNING + MAX_WAITING) as u32;
 
 /// Whether a run was taken on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

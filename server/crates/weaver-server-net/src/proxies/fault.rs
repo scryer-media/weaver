@@ -6,7 +6,7 @@
 // English here is for logs and for a web build with no sentence for it.
 use std::fmt;
 
-pub use weaver_tunnel::fault::{Param, ProxyFault};
+pub use weaver_tunnel::fault::{Param, ProxyFault, ProxyFaultCode};
 
 // The values a fault's sentence may name, as the API sends them.
 pub fn fault_params(fault: &ProxyFault) -> weaver_json::Map {
@@ -32,16 +32,6 @@ pub enum ProxyTestPass {
     Forwarded,
     // The proxy's endpoint answered; nothing was asked of it.
     Reachable,
-}
-
-impl ProxyTestPass {
-    pub fn code(self) -> &'static str {
-        match self {
-            Self::Connected => "CONNECTED",
-            Self::Forwarded => "FORWARDED",
-            Self::Reachable => "REACHABLE",
-        }
-    }
 }
 
 impl fmt::Display for ProxyTestPass {
@@ -107,6 +97,7 @@ mod tests {
             forwarded_port: None,
             i2p: None,
             i2p_mode: Default::default(),
+            registered_dns_servers: None,
             secrets: ProxySecrets {
                 private_key: Some(private.clone()),
                 preshared_key: Some(preshared.clone()),

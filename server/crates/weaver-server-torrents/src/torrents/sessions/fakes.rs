@@ -79,10 +79,10 @@ pub struct FakeRoutes {
     pub keys_down: Mutex<BTreeSet<RouteKey>>,
     // The pool members that are down.
     pub members_down: Mutex<BTreeSet<u32>>,
-    pub down: Mutex<Option<String>>,
+    pub down: Mutex<Option<LegDown>>,
     // The routes whose legs are out of quota.
     pub spent: Mutex<BTreeSet<RouteKey>>,
-    pub refuse: Mutex<Option<String>>,
+    pub refuse: Mutex<Option<LegDown>>,
     // While true, the route has not answered: a leg asked to open waits.
     pub unanswered: tokio::sync::watch::Sender<bool>,
     // The legs asked to open, answered or not.
@@ -253,7 +253,7 @@ impl FakeRoutes {
     }
 
     pub fn set_down(&self, reason: Option<&str>) {
-        *self.down.lock().unwrap() = reason.map(str::to_owned);
+        *self.down.lock().unwrap() = reason.map(LegDown::said);
     }
 
     // The leg through `proxy` is out of quota.
@@ -267,13 +267,12 @@ impl FakeRoutes {
             .lock()
             .unwrap()
             .clone()
-            .map(LegDown::said)
             .or_else(|| {
                 self.spent
                     .lock()
                     .unwrap()
                     .contains(key)
-                    .then(|| LegDown::said("quota reached"))
+                    .then(|| LegDown::QuotaReached)
             })
             .or_else(|| {
                 self.keys_down
@@ -285,7 +284,7 @@ impl FakeRoutes {
     }
 
     pub fn set_refused(&self, error: Option<&str>) {
-        *self.refuse.lock().unwrap() = error.map(str::to_owned);
+        *self.refuse.lock().unwrap() = error.map(LegDown::said);
     }
 
     // `scope`'s route runs on egress `egress_id`.
@@ -430,7 +429,7 @@ impl Routes for FakeRoutes {
         self.opened.fetch_add(1, Ordering::SeqCst);
         self.peers.lock().unwrap().push(peers);
         if let Some(error) = self.refuse.lock().unwrap().clone() {
-            return Err(LegFault::Route(LegDown::said(error).into()));
+            return Err(LegFault::Route(error.into()));
         }
         let factory = self.leg.lock().unwrap().as_ref().map_or_else(
             || Arc::new(Nowhere) as Arc<dyn SocketFactory>,
@@ -592,6 +591,7 @@ pub fn loopback_proxy(port: u16) -> crate::proxies::ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: crate::proxies::ProxySecrets::default(),
     }
 }

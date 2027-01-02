@@ -78,7 +78,7 @@ const POSTGRES_PING_IDLE_THRESHOLD: Duration = Duration::from_secs(30);
 // side does not — the single largest per-write latency gap between the two
 // engines. Asynchronous commit is still fully ordered and atomic; only
 // durability of the tail is relaxed.
-const DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT: &str = "off";
+const DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT: SynchronousCommit = SynchronousCommit::Off;
 const SLOW_STATEMENT_WARN_MS: u64 = 1000;
 
 #[derive(Clone)]
@@ -345,7 +345,7 @@ impl PostgresServices {
         // `options` (PgBouncer in transaction mode), making the env var a full
         // escape hatch.
         let synchronous_commit = postgres_synchronous_commit_from_env();
-        if synchronous_commit != "on" {
+        if synchronous_commit != SynchronousCommit::On {
             connect_options =
                 connect_options.options([("synchronous_commit", synchronous_commit.as_str())]);
         }
@@ -448,6 +448,10 @@ pub fn sqlite_url_with_create(path: &str) -> String {
         };
     }
 
+    // A question mark in the path is part of the file's name, as in the
+    // `\\?\` a Windows path may open with. Written as it is, it would end the
+    // name and begin the URL's parameters.
+    let path = path.replace('?', "%3F");
     format!("sqlite://{path}?mode=rwc")
 }
 
@@ -528,7 +532,7 @@ pub fn postgres_max_connections_from_env() -> u32 {
 // [`DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT`]. Values outside PostgreSQL's own
 // vocabulary for the setting are rejected (with a warning) rather than passed
 // through, because the value lands in the connection's startup options.
-pub fn postgres_synchronous_commit_from_env() -> String {
+pub fn postgres_synchronous_commit_from_env() -> SynchronousCommit {
     parse_postgres_synchronous_commit(
         std::env::var("WEAVER_POSTGRES_SYNCHRONOUS_COMMIT")
             .ok()
@@ -536,23 +540,52 @@ pub fn postgres_synchronous_commit_from_env() -> String {
     )
 }
 
-pub fn parse_postgres_synchronous_commit(value: Option<&str>) -> String {
-    const ALLOWED: [&str; 5] = ["on", "off", "local", "remote_write", "remote_apply"];
-    match value {
-        Some(value) => {
-            let value = value.trim().to_ascii_lowercase();
-            if ALLOWED.contains(&value.as_str()) {
-                value
-            } else {
-                tracing::warn!(
-                    value = %value,
-                    default = DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT,
-                    "ignoring invalid WEAVER_POSTGRES_SYNCHRONOUS_COMMIT; expected one of on/off/local/remote_write/remote_apply"
-                );
-                DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT.to_string()
-            }
+pub fn parse_postgres_synchronous_commit(value: Option<&str>) -> SynchronousCommit {
+    let Some(value) = value else {
+        return DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT;
+    };
+    let value = value.trim().to_ascii_lowercase();
+    SynchronousCommit::named(&value).unwrap_or_else(|| {
+        tracing::warn!(
+            value = %value,
+            default = DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT.as_str(),
+            "ignoring invalid WEAVER_POSTGRES_SYNCHRONOUS_COMMIT; expected one of on/off/local/remote_write/remote_apply"
+        );
+        DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT
+    })
+}
+
+// PostgreSQL's own settings of `synchronous_commit`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SynchronousCommit {
+    On,
+    Off,
+    Local,
+    RemoteWrite,
+    RemoteApply,
+}
+
+impl SynchronousCommit {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::On => "on",
+            Self::Off => "off",
+            Self::Local => "local",
+            Self::RemoteWrite => "remote_write",
+            Self::RemoteApply => "remote_apply",
         }
-        None => DEFAULT_POSTGRES_SYNCHRONOUS_COMMIT.to_string(),
+    }
+
+    fn named(word: &str) -> Option<Self> {
+        [
+            Self::On,
+            Self::Off,
+            Self::Local,
+            Self::RemoteWrite,
+            Self::RemoteApply,
+        ]
+        .into_iter()
+        .find(|setting| setting.as_str() == word)
     }
 }
 

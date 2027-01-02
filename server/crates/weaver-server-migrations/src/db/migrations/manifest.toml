@@ -3380,3 +3380,105 @@ kind = "sql"
 file = "migrations/0212_i2p_site_icons/postgres.sql"
 engine = "postgres"
 scope = "all"
+
+[[migration]]
+version = 213
+description = "The cause of an application upgrade that failed before its cause was stored"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0213_upgrade_run_failure/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0213_upgrade_run_failure/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 214
+description = "The cause of an RSS poll that failed before its cause was stored"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0214_rss_feed_fault_backfill/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0214_rss_feed_fault_backfill/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 215
+description = "The DNS servers that came with a VPN proxy's last registered key"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0215_registered_dns_servers/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0215_registered_dns_servers/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 216
+description = "The script runs of rules that have not begun"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0216_rule_script_runs/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0216_rule_script_runs/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 217
+description = "One seek for an earlier copy of a job's key and value"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0217_history_attribute_pair_seek/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0217_history_attribute_pair_seek/postgres.sql"
+engine = "postgres"
+scope = "all"
+
+[[migration]]
+version = 218
+description = "Where a torrent's save folder leads"
+checksum_algo = "blake3"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0218_torrent_resolved_folder/sqlite.sql"
+engine = "sqlite"
+scope = "all"
+
+[[migration.steps]]
+kind = "sql"
+file = "migrations/0218_torrent_resolved_folder/postgres.sql"
+engine = "postgres"
+scope = "all"

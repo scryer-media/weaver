@@ -6,8 +6,8 @@ use std::path::{MAIN_SEPARATOR, Path};
 use base64::Engine as _;
 use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerScope;
 use weaver_server_api::client_import::HomeFolder;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::bandwidth::{ScheduleAction, SpeedLimitChange, SpeedTarget, Weekday};
 use weaver_server_core::post_processing::instances::{
     InstanceTrigger, PostProcessingInstancesQueries,
@@ -31,7 +31,7 @@ const PREVIEW: &str = "mutation($input: ClientConfigInput!) { previewClientConfi
     folders { kind path state }
     categories { name folder folderState alreadySaved }
     limits { downloadBytesPerSecond uploadBytesPerSecond }
-    schedules { days time enabled action detail state }
+    schedules { days time enabled action detail limitBytesPerSec serverName scriptName state }
     scripts { fileName triggers optionCount state }
     torrentSettings { setting value }
     skipped { reason count }
@@ -133,12 +133,17 @@ fn scheduled(
     detail: Option<&str>,
     state: &str,
 ) -> Value {
+    let named = |actions: &[&str]| detail.filter(|_| actions.contains(&action));
     json!({
         "days": days,
         "time": time,
         "enabled": enabled,
         "action": action,
         "detail": detail,
+        "limitBytesPerSec": named(&["DOWNLOAD_LIMIT", "UPLOAD_LIMIT"])
+            .map(|limit| limit.parse::<u64>().unwrap()),
+        "serverName": named(&["SERVER_ON", "SERVER_OFF"]),
+        "scriptName": named(&["RUN_SCRIPT"]),
         "state": state,
     })
 }
@@ -257,9 +262,9 @@ async fn client_import_previews_a_sabnzbd_config() {
                 Some("10485760"),
                 "CAN_ADD"
             ),
-            scheduled(&["mon"], "06:30", true, "RESUME_ALL", None, "CAN_ADD"),
+            scheduled(&["MON"], "06:30", true, "RESUME_ALL", None, "CAN_ADD"),
             scheduled(
-                &["sat", "sun"],
+                &["SAT", "SUN"],
                 "22:00",
                 false,
                 "SERVER_OFF",
@@ -360,7 +365,14 @@ async fn client_import_previews_an_nzbget_config() {
     }
     assert_eq!(schedules[26]["time"], "23:30");
     assert_eq!(schedules[26]["detail"], "524288");
+    assert_eq!(schedules[26]["limitBytesPerSec"], 524_288);
+    assert_eq!(schedules[26]["serverName"], Value::Null);
+    assert_eq!(schedules[26]["scriptName"], Value::Null);
     assert_eq!(schedules[27]["action"], "SERVER_OFF");
+    assert_eq!(schedules[27]["detail"], schedules[27]["serverName"]);
+    assert!(schedules[27]["serverName"].is_string());
+    assert_eq!(schedules[27]["limitBytesPerSec"], Value::Null);
+    assert_eq!(schedules[27]["scriptName"], Value::Null);
     assert_eq!(schedules[27]["state"], "CAN_ADD");
     assert_eq!(
         answer["scripts"],
@@ -406,16 +418,16 @@ async fn client_import_previews_a_qbittorrent_config() {
         answer["schedules"],
         json!([
             scheduled(
-                &["fri"],
+                &["FRI"],
                 "22:00",
                 true,
                 "DOWNLOAD_LIMIT",
                 Some("1048576"),
                 "CAN_ADD"
             ),
-            scheduled(&["fri"], "22:00", true, "UPLOAD_LIMIT", None, "CAN_ADD"),
+            scheduled(&["FRI"], "22:00", true, "UPLOAD_LIMIT", None, "CAN_ADD"),
             scheduled(
-                &["sat"],
+                &["SAT"],
                 "06:30",
                 true,
                 "DOWNLOAD_LIMIT",
@@ -423,7 +435,7 @@ async fn client_import_previews_a_qbittorrent_config() {
                 "CAN_ADD"
             ),
             scheduled(
-                &["sat"],
+                &["SAT"],
                 "06:30",
                 true,
                 "UPLOAD_LIMIT",

@@ -6,8 +6,10 @@ use crate::history::queries::HistoryQueries;
 use crate::jobs::feed_verdict::{FeedStop, FeedVerdict};
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::graph_checkpoint::{Delta, NodeRow};
+use crate::jobs::graph_words::{NodeKind, NodeState};
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
+use crate::jobs::root_phase::RootPhase;
 use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::WriteLabel;
@@ -31,8 +33,8 @@ fn checkpoint() -> Delta {
                 parent_member: None,
                 volumes: None,
                 window: None,
-                kind: "root".into(),
-                state: "open".into(),
+                kind: NodeKind::Root.into(),
+                state: NodeState::Live.into(),
                 reason: None,
                 facts_version: 1,
                 facts: vec![0],
@@ -1209,7 +1211,9 @@ async fn checkpoint_reads_answer_while_a_write_waits_at_the_gate() {
     let held = writer_gate.lock().await;
     let parked = {
         let db = db.clone();
-        tokio::task::spawn_blocking(move || db.save_active_job_root_phase(job, "downloading"))
+        tokio::task::spawn_blocking(move || {
+            db.save_active_job_root_phase(job, RootPhase::Downloading)
+        })
     };
     writer_gate.until_waiting(1).await;
 

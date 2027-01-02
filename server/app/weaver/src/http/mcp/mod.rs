@@ -42,7 +42,7 @@ use axum::response::{IntoResponse, Response};
 use rmcp::transport::streamable_http_server::session::never::NeverSessionManager;
 use rmcp::transport::{StreamableHttpServerConfig, StreamableHttpService};
 use weaver_server_api::WeaverSchema;
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
 
 use super::diagnostics::DiagnosticsSources;

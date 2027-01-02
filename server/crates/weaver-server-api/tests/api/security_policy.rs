@@ -8,7 +8,7 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::security::{BindAddressSource, RuntimeSecurityConfig};
 use weaver_server_core::settings::queries::SettingsQueries;
 
@@ -20,7 +20,7 @@ const HTTP_BIND_ADDRESS_QUERY: &str = r#"query {
     httpBindAddress { address storedAddress source editable exposedWithoutLogin restartRequired }
 }"#;
 
-const SET_ACCESS_POLICY: &str = r#"mutation { setAccessPolicy(mode: "login_required") }"#;
+const SET_ACCESS_POLICY: &str = r#"mutation { setAccessPolicy(mode: LOGIN_REQUIRED) }"#;
 
 const SET_BIND_ADDRESS: &str = r#"mutation { setHttpBindAddress(address: "127.0.0.1") }"#;
 
@@ -97,10 +97,10 @@ async fn an_environment_pin_refuses_the_edit_and_names_the_variable() {
     let data = response_data(&response);
     assert_eq!(data["accessPolicy"]["editable"], false);
     assert_eq!(data["accessPolicy"]["envPinned"], true);
-    assert_eq!(data["accessPolicy"]["mode"], "env");
+    assert_eq!(data["accessPolicy"]["mode"], "ENVIRONMENT_PINNED");
 
     let response = harness
-        .execute(r#"mutation { setAccessPolicy(mode: "login_except_local") }"#)
+        .execute(r#"mutation { setAccessPolicy(mode: LOGIN_EXCEPT_LOCAL) }"#)
         .await;
     assert_has_errors(&response);
     assert!(
@@ -122,11 +122,31 @@ async fn an_environment_pin_refuses_the_edit_and_names_the_variable() {
 }
 
 #[tokio::test]
+async fn the_mode_only_an_environment_sets_is_refused_as_a_choice() {
+    let harness = TestHarness::new().await;
+    let response = harness
+        .execute(r#"mutation { setAccessPolicy(mode: ENVIRONMENT_PINNED) }"#)
+        .await;
+    assert_has_errors(&response);
+    assert_eq!(
+        response.errors[0].extensions().get("code"),
+        Some(&graphql_turbo::Value::String("INVALID_INPUT".into()))
+    );
+
+    let response = harness.execute(ACCESS_POLICY_QUERY).await;
+    assert_no_errors(&response);
+    assert_eq!(
+        response_data(&response)["accessPolicy"]["mode"],
+        "LOGIN_REQUIRED"
+    );
+}
+
+#[tokio::test]
 async fn strict_security_refuses_trusting_modes_and_exposed_binds() {
     let harness = TestHarness::new_with_security(strict_security()).await;
 
     let response = harness
-        .execute(r#"mutation { setAccessPolicy(mode: "login_except_local") }"#)
+        .execute(r#"mutation { setAccessPolicy(mode: LOGIN_EXCEPT_LOCAL) }"#)
         .await;
     assert_has_errors(&response);
 
@@ -156,7 +176,7 @@ async fn no_login_is_refused_while_a_login_exists() {
     // Switching to no-login while a password is stored would strand a
     // credential that silently stops mattering; the order is forced instead.
     let response = harness
-        .execute(r#"mutation { setAccessPolicy(mode: "no_login") }"#)
+        .execute(r#"mutation { setAccessPolicy(mode: NO_LOGIN) }"#)
         .await;
     assert_has_errors(&response);
     assert!(
@@ -176,14 +196,14 @@ async fn a_stored_policy_applies_live_and_marks_the_install_configured() {
     assert_no_errors(&response);
     let data = response_data(&response);
     assert_eq!(data["accessPolicy"]["configured"], false);
-    assert_eq!(data["accessPolicy"]["mode"], "login_required");
+    assert_eq!(data["accessPolicy"]["mode"], "LOGIN_REQUIRED");
     assert_eq!(data["accessPolicy"]["editable"], true);
     assert_eq!(data["accessPolicy"]["strictSecurity"], false);
 
     let response = harness
         .execute(
             r#"mutation {
-                setAccessPolicy(mode: "login_except_local", trustedNetworks: ["10.1.0.0/16"])
+                setAccessPolicy(mode: LOGIN_EXCEPT_LOCAL, trustedNetworks: ["10.1.0.0/16"])
             }"#,
         )
         .await;
@@ -193,7 +213,7 @@ async fn a_stored_policy_applies_live_and_marks_the_install_configured() {
     assert_no_errors(&response);
     let data = response_data(&response);
     assert_eq!(data["accessPolicy"]["configured"], true);
-    assert_eq!(data["accessPolicy"]["mode"], "login_except_local");
+    assert_eq!(data["accessPolicy"]["mode"], "LOGIN_EXCEPT_LOCAL");
     assert_eq!(data["accessPolicy"]["trustedNetworks"][0], "10.1.0.0/16");
 
     // Live, not next-restart: the shared list every router clone reads.
@@ -216,16 +236,16 @@ async fn keeping_the_current_setup_is_what_stops_the_wizard_returning() {
     // change and ask again on every start.
     let harness = TestHarness::new().await;
     let data = response_data(&harness.execute(ACCESS_POLICY_QUERY).await);
-    assert_eq!(data["accessPolicy"]["mode"], "login_required");
+    assert_eq!(data["accessPolicy"]["mode"], "LOGIN_REQUIRED");
     assert_eq!(data["accessPolicy"]["configured"], false);
 
     let response = harness
-        .execute(r#"mutation { setAccessPolicy(mode: "login_required") }"#)
+        .execute(r#"mutation { setAccessPolicy(mode: LOGIN_REQUIRED) }"#)
         .await;
     assert_no_errors(&response);
 
     let data = response_data(&harness.execute(ACCESS_POLICY_QUERY).await);
-    assert_eq!(data["accessPolicy"]["mode"], "login_required");
+    assert_eq!(data["accessPolicy"]["mode"], "LOGIN_REQUIRED");
     assert_eq!(data["accessPolicy"]["configured"], true);
     // Login-required trusts nothing, which is the pre-upgrade behaviour.
     assert!(harness.security.trusted_cidrs().is_empty());
@@ -241,7 +261,7 @@ async fn a_policy_change_settles_the_live_configured_flag_too() {
     assert!(!harness.security.security_configured());
 
     let response = harness
-        .execute(r#"mutation { setAccessPolicy(mode: "no_login") }"#)
+        .execute(r#"mutation { setAccessPolicy(mode: NO_LOGIN) }"#)
         .await;
     assert_no_errors(&response);
 

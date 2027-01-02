@@ -200,9 +200,8 @@ async fn handshake(
     };
     // The certificate must name the server's address, or the name given.
     let verified = match name {
-        Some(name) => {
-            ServerName::try_from(name.to_owned()).map_err(|_| Exchanged::Tls(NOT_A_SERVER_NAME))?
-        }
+        Some(name) => ServerName::try_from(name.to_owned())
+            .map_err(|_| Exchanged::Tls(TlsFault::NotAServerName))?,
         None => ServerName::IpAddress(server.address.ip().into()),
     };
     let stream = provider
@@ -215,63 +214,95 @@ async fn handshake(
     TlsConnector::from(config.clone())
         .connect(verified, stream)
         .await
-        .map_err(|error| Exchanged::Tls(reason(&error)))
+        .map_err(|error| Exchanged::Tls(TlsFault::of(&error)))
 }
 
 // Why a TLS connection failed, in a few fixed words. Nothing the peer sent,
 // such as the names on its certificate, reaches the detail.
-const NOT_A_SERVER_NAME: &str = "the configured name is not a server name";
-const WRONG_NAME: &str = "certificate not valid for this server";
-const UNKNOWN_ISSUER: &str = "unknown issuer";
-const OUT_OF_DATE: &str = "certificate expired or not yet valid";
-const OTHER_CERTIFICATE: &str = "other certificate error";
-const HANDSHAKE: &str = "handshake failed";
-const RESET: &str = "connection reset by the server";
-const CLOSED: &str = "connection closed by the server";
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub(super) enum TlsFault {
+    #[error("the configured name is not a server name")]
+    NotAServerName,
+    #[error("certificate not valid for this server")]
+    WrongName,
+    #[error("unknown issuer")]
+    UnknownIssuer,
+    #[error("certificate expired or not yet valid")]
+    OutOfDate,
+    #[error("other certificate error")]
+    OtherCertificate,
+    #[error("handshake failed")]
+    Handshake,
+    #[error("{0}")]
+    Stream(StreamFault),
+}
 
-fn reason(error: &std::io::Error) -> &'static str {
-    use tokio_rustls::rustls::Error;
-    let Some(error) = error
-        .get_ref()
-        .and_then(|inner| inner.downcast_ref::<Error>())
-    else {
-        return io_reason(error.kind());
-    };
-    match error {
-        Error::InvalidCertificate(
-            CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
-        ) => WRONG_NAME,
-        Error::InvalidCertificate(CertificateError::UnknownIssuer) => UNKNOWN_ISSUER,
-        Error::InvalidCertificate(
-            CertificateError::Expired
-            | CertificateError::ExpiredContext { .. }
-            | CertificateError::NotValidYet
-            | CertificateError::NotValidYetContext { .. },
-        ) => OUT_OF_DATE,
-        Error::InvalidCertificate(_) => OTHER_CERTIFICATE,
-        _ => HANDSHAKE,
+impl TlsFault {
+    fn of(error: &std::io::Error) -> Self {
+        use tokio_rustls::rustls::Error;
+        let Some(error) = error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref::<Error>())
+        else {
+            return Self::Stream(StreamFault::of(error.kind()));
+        };
+        match error {
+            Error::InvalidCertificate(
+                CertificateError::NotValidForName | CertificateError::NotValidForNameContext { .. },
+            ) => Self::WrongName,
+            Error::InvalidCertificate(CertificateError::UnknownIssuer) => Self::UnknownIssuer,
+            Error::InvalidCertificate(
+                CertificateError::Expired
+                | CertificateError::ExpiredContext { .. }
+                | CertificateError::NotValidYet
+                | CertificateError::NotValidYetContext { .. },
+            ) => Self::OutOfDate,
+            Error::InvalidCertificate(_) => Self::OtherCertificate,
+            _ => Self::Handshake,
+        }
     }
 }
 
-// Why the stream under a TLS connection failed: the server reset it or ended
-// it, or else the kind of I/O error by name, never its message.
-fn io_reason(kind: std::io::ErrorKind) -> &'static str {
-    use std::io::ErrorKind;
-    match kind {
-        ErrorKind::ConnectionReset => RESET,
-        ErrorKind::UnexpectedEof => CLOSED,
-        ErrorKind::ConnectionAborted => "I/O error: ConnectionAborted",
-        ErrorKind::BrokenPipe => "I/O error: BrokenPipe",
-        ErrorKind::NotConnected => "I/O error: NotConnected",
-        ErrorKind::TimedOut => "I/O error: TimedOut",
-        ErrorKind::Interrupted => "I/O error: Interrupted",
-        ErrorKind::WriteZero => "I/O error: WriteZero",
-        ErrorKind::InvalidData => "I/O error: InvalidData",
-        ErrorKind::InvalidInput => "I/O error: InvalidInput",
-        ErrorKind::WouldBlock => "I/O error: WouldBlock",
-        ErrorKind::OutOfMemory => "I/O error: OutOfMemory",
-        ErrorKind::Other => "I/O error: Other",
-        _ => "I/O error: other kind",
+// Why the stream to a server failed: the server reset it or ended it, or else
+// the kind of I/O error by name, never its message.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum StreamFault {
+    Reset,
+    Closed,
+    Io(std::io::ErrorKind),
+}
+
+impl StreamFault {
+    fn of(kind: std::io::ErrorKind) -> Self {
+        match kind {
+            std::io::ErrorKind::ConnectionReset => Self::Reset,
+            std::io::ErrorKind::UnexpectedEof => Self::Closed,
+            kind => Self::Io(kind),
+        }
+    }
+}
+
+impl std::fmt::Display for StreamFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        use std::io::ErrorKind;
+        match self {
+            Self::Reset => f.write_str("connection reset by the server"),
+            Self::Closed => f.write_str("connection closed by the server"),
+            Self::Io(
+                kind @ (ErrorKind::ConnectionAborted
+                | ErrorKind::BrokenPipe
+                | ErrorKind::NotConnected
+                | ErrorKind::TimedOut
+                | ErrorKind::Interrupted
+                | ErrorKind::WriteZero
+                | ErrorKind::InvalidData
+                | ErrorKind::InvalidInput
+                | ErrorKind::WouldBlock
+                | ErrorKind::OutOfMemory
+                | ErrorKind::Other),
+            ) => write!(f, "I/O error: {kind:?}"),
+            Self::Io(_) => f.write_str("I/O error: other kind"),
+        }
     }
 }
 

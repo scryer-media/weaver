@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::jobs::JobsSupportFactsPersistenceQueries;
+use crate::jobs::give_up_reason::GiveUpReason;
 use crate::jobs::support_facts::{GapKind, GapPosition};
+use crate::pipeline::orchestrator::timestamp_secs;
 use weaver_server_db::persistence::WriteLabel;
 
 fn gap_kind(state: SegmentTerminalState) -> GapKind {
@@ -24,6 +26,15 @@ fn gap_position(segment_id: SegmentId) -> GapPosition {
 }
 
 impl Pipeline {
+    // An archive of the job was given up on, with the job's status then.
+    pub(super) fn note_demotion_support_fact(&mut self, job_id: JobId, reason: GiveUpReason) {
+        if let Some(job) = self.jobs.get_mut(&job_id) {
+            job.support_facts
+                .note_demotion(reason, job.status.active(), timestamp_secs());
+            self.dirty_support_facts.insert(job_id);
+        }
+    }
+
     // A segment's pending-to-terminal edge.
     pub(super) fn note_gap_support_fact(
         &mut self,

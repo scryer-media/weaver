@@ -6,7 +6,7 @@
 // ADMIN only, as the package is.
 
 use serde_json::{Map, Value, json};
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 
 use super::{
     Arguments, ToolContext, ToolEntry, ToolFuture, admit_diagnostics, capped_result,
@@ -111,7 +111,7 @@ fn section_result(section: DiagnosticsSection, read: SectionRead, max_bytes: usi
                 entry.insert("withheld_for_size_bytes".into(), json!(bytes));
             }
             if let Some(reason) = file.reason {
-                entry.insert("reason".into(), json!(reason));
+                entry.insert("reason".into(), json!(reason.as_str()));
             }
             if let Some(partial) = file.partial {
                 entry.insert("partial".into(), json!(partial));

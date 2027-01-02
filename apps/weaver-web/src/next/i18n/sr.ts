@@ -82,6 +82,14 @@ export const nextSr: LocaleDictionary = {
   "next.attention.consecutiveFailures.few": "{{count}} узастопне грешке",
   "next.attention.quotaReached": "Достигнута је квота провајдера",
   "next.attention.scheduleHold": "Преузимања су задржана по распореду",
+  "next.attention.hold.initial_replay":
+    "Преузимања су задржана док се распореди не примене",
+  "next.attention.hold.state_unavailable":
+    "Преузимања су задржана: распореди нису могли да се прочитају",
+  "next.attention.hold.action_failed":
+    "Преузимања су задржана: радња распореда није успела",
+  "next.attention.hold.evaluation_failed":
+    "Преузимања су задржана: распореди нису могли да се процене",
   "next.attention.waitingForWifi": "Чека се Wi-Fi",
   "next.attention.resumes": "наставља {{time}}",
   "next.provider.state.healthy": "исправан",
@@ -248,6 +256,7 @@ export const nextSr: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Превуците NZB датотеке овде или кликните да бисте изабрали",
   "next.addNzb.unsupportedFile": "Неподржана екстензија датотеке.",
+  "next.addNzb.tooManyWaiting": "Превише датотека већ чека на додавање.",
   "next.addNzb.status.queued": "у реду",
   "next.addNzb.status.staging": "припрема",
   "next.addNzb.status.staged": "припремљено",
@@ -456,6 +465,10 @@ export const nextSr: LocaleDictionary = {
   "next.download.reason.too_large": "Захтева превише меморије",
   "next.download.reason.over_machine":
     "Захтева више меморије него што овај рачунар има",
+  "next.download.reason.unfound": "Недостаје део архиве",
+  "next.download.reason.scattered": "Делови архиве у различитим фасциклама",
+  "next.download.reason.packed": "Испоручено као архива",
+  "next.download.reason.too_many": "Садржи превише датотека",
   "next.completed.outcome": "Исход",
   "next.completed.done": "Готово",
   "next.completed.freeOn": "{{size}} слободно на {{volume}}",
@@ -1018,6 +1031,30 @@ export const nextSr: LocaleDictionary = {
   "next.watchFolder.problems": "Проблеми",
   "next.watchFolder.scanning": "Скенирање…",
   "next.watchFolder.scanNow": "Скенирај сада",
+  "next.watchFolder.reason.unknown_category": "Потфасцикла није категорија",
+  "next.watchFolder.reason.marked": "Означено ранијим скенирањем",
+  "next.watchFolder.reason.awaits_first_volume": "Чека се први део архиве",
+  "next.watchFolder.reason.unsupported": "Неподржана датотека",
+  "next.watchFolder.reason.not_utf8": "Назив датотеке није исправан UTF-8",
+  "next.watchFolder.reason.not_stable": "Још се уписује",
+  "next.watchFolder.reason.claim_failed": "Није могло да се заузме за читање",
+  "next.watchFolder.reason.intake_failed": "Читање је неочекивано прекинуто",
+  "next.watchFolder.reason.not_readable": "Није могло да се прочита",
+  "next.watchFolder.reason.no_nzbs": "Нема NZB-а унутра",
+  "next.watchFolder.reason.too_many_nzbs": "Превише NZB-ова унутра",
+  "next.watchFolder.reason.too_large": "Преко ограничења величине",
+  "next.watchFolder.reason.damaged": "Оштећена архива",
+  "next.watchFolder.reason.unsafe_path": "Небезбедна путања у архиви",
+  "next.watchFolder.reason.all_refused": "Сви NZB-ови су одбијени",
+  "next.watchFolder.reason.entry_refused": "Није додато у ред",
+  "next.watchFolder.reason.all_put_off": "Још ништа није могло да се дода",
+  "next.watchFolder.reason.put_off_too_long": "Предуго одлагано",
+  "next.watchFolder.reason.restore_failed": "Назив није могао да се врати",
+  "next.watchFolder.reason.mark_failed": "Није могло да се означи као завршено",
+  "next.watchFolder.reason.folder_not_readable":
+    "Ставка фасцикле није могла да се прочита",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Остатак ранијег покретања није могао да се опорави",
   "next.proxies.needsPrivateKey": "WireGuard-у је потребан приватни кључ.",
   "next.proxies.malformedPrivateKey":
     "Приватни кључ не изгледа као WireGuard кључ: 32 бајта у base64, тачно како их исписује wg genkey.",
@@ -1283,7 +1320,13 @@ export const nextSr: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint није у облику host:port.",
   "next.proxies.configBadNumber": "{{key}} није број.",
   "next.proxies.removeBody":
-    "Све што иде преко овог проксија прелази на следећу руту или на директну везу када је она дозвољена.",
+    "Прокси и његови сачувани акредитиви се бришу. Ако га нешто још користи, бирате шта ће користити уместо њега.",
+  "next.proxies.useInstead": "Користи уместо њега",
+  "next.proxies.chooseInstead": "Изаберите прокси",
+  "next.proxies.takeOut": "Ништа: само га уклони",
+  "next.proxies.noOther": "Нема другог проксија",
+  "next.proxies.inUseByBoth":
+    "Још га користи: {{routes}}. Такође је у пулу: {{pools}}.",
   "next.proxies.forgetKey": "Заборави кључ",
   "next.proxies.forgetBody":
     "Следећа веза ће веровати било ком кључу који хост покаже. Урадите ово само када знате да је хост поново изграђен.",
@@ -2241,6 +2284,11 @@ export const nextSr: LocaleDictionary = {
   "next.networking.state.unmeasured": "Није мерено",
   "next.networking.state.disabled": "Искључено",
   "next.networking.state.unreached": "Није досегнуто",
+  "next.networking.state.opening": "Отвара се",
+  "next.networking.state.holdoff": "Задржано",
+  "next.networking.state.hold": "На чекању",
+  "next.networking.state.leader": "Водећи",
+  "next.networking.state.healthy": "Исправно",
   "next.networking.binding.system": "Системско рутирање",
   "next.networking.binding.interface": "Мрежни интерфејс",
   "next.networking.binding.sourceAddress": "Изворна адреса",
@@ -2524,9 +2572,10 @@ export const nextSr: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Овај прокси је промењен на другом месту. Отворите га поново и покушајте опет.",
   "next.refusal.PROXY_NOT_FOUND": "Овај прокси више не постоји.",
-  "next.refusal.PROXY_IN_POOL":
-    "Овај прокси је у пулу. Прво га уклоните из пула.",
-  "next.refusal.PROXY_IN_USE": "Нека рута још користи овај прокси.",
+  "next.refusal.PROXY_IN_POOL": "Још је у пулу: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Још га користи: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Без проксија би остало: {{routes}}. Изаберите прокси који ће га заменити или прво промените руту.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Само SSH проксији имају кључ хоста.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "Тест брзине {{runId}} још траје.",
   "next.refusal.SPEED_TEST_QUEUE_BUSY":
@@ -2877,6 +2926,8 @@ export const nextSr: LocaleDictionary = {
     "Заустављен: дели датотеке са другим торентом",
   "next.torrents.stated.LISTED_FILES":
     "Заустављен: други торент има исту датотеку",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Заустављен: фасцикла је промењена, провери поново",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Чека: провера да ли други торент има датотеке",
   "next.torrents.routesEmpty": "Нема рута.",
@@ -3470,6 +3521,10 @@ export const nextSr: LocaleDictionary = {
     "{{name}} не може да позајми своје везе: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер је напустио пул веза.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "праћење стања га је искључило из употребе",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "има мање веза ({{configured}}) него што тест планира ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест брзине је заустављен.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест брзине се неочекивано зауставио.",
@@ -3772,6 +3827,12 @@ export const nextSr: LocaleDictionary = {
     "Прво се поново пријавите на налог.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Овом провајдеру су потребни е-пошта и лозинка налога.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Наведите е-пошту или корисничко име налога, не обоје.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Овом провајдеру је потребна WireGuard конфигурација са налога.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Овај провајдер не прима WireGuard конфигурацију. Weaver региструје сопствене кључеве.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Овај провајдер није подржан.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Овај провајдер нема пријаву.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3818,6 +3879,10 @@ export const nextSr: LocaleDictionary = {
     "Токен за верификацију и начин иду заједно.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Изабрани сервер више није на листи. Освежите листу и изаберите поново.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Систем није дао насумичне бајтове, па кључ није направљен. Покушајте поново.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Списак сервера нема важећи потпис провајдера, па није употребљен.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Изаберите између 1 и {{max}} различитих сервера.",
   "next.posting.refusal.POSTING_DISABLED":

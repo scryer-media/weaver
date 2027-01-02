@@ -13,7 +13,10 @@ const FACADE_QUEUE_ITEM_FIELDS = `
     status: state
     deliveryStage
     waitReason
+    downloadWait
     downloadWaitReason
+    downloadWaitServers
+    downloadWaitDetail
     downloadRetryAtEpochMs
     progressPercent
     totalBytes
@@ -59,7 +62,10 @@ const QUEUE_TABLE_ITEM_FIELDS = `
       file
     }
     waitReason
+    downloadWait
     downloadWaitReason
+    downloadWaitServers
+    downloadWaitDetail
     downloadRetryAtEpochMs
     diskNeedBytes
     diskFreeBytes
@@ -239,7 +245,10 @@ const SERVER_FIELDS = `
       blocked
       windowStartsAtEpochMs
       windowEndsAtEpochMs
-      timezoneName
+      timezone {
+        name
+        offsetSeconds
+      }
     }
   }
 `;
@@ -277,7 +286,10 @@ const SERVER_DETAILS_FIELDS = `
       blocked
       windowStartsAtEpochMs
       windowEndsAtEpochMs
-      timezoneName
+      timezone {
+        name
+        offsetSeconds
+      }
     }
   }
 `;
@@ -414,6 +426,7 @@ const APPLICATION_UPGRADE_FIELDS = `
     targetTag
     fromVersion
     error
+    failure
     startedAtEpochMs
     completedAtEpochMs
   }
@@ -427,6 +440,7 @@ const APPLICATION_UPGRADE_FIELDS = `
     targetTag
     fromVersion
     error
+    failure
     startedAtEpochMs
     completedAtEpochMs
   }
@@ -461,6 +475,7 @@ export const START_APPLICATION_UPGRADE_MUTATION = gql`
         targetTag
         fromVersion
         error
+        failure
         startedAtEpochMs
         completedAtEpochMs
       }
@@ -612,7 +627,10 @@ const DOWNLOAD_BLOCK_FIELDS = `
     remainingBytes
     windowStartsAtEpochMs
     windowEndsAtEpochMs
-    timezoneName
+    timezone {
+      name
+      offsetSeconds
+    }
     scheduledSpeedLimit
     speedLimitInForce
     speedLimitBySchedule
@@ -2165,6 +2183,20 @@ export const DELETE_TRACKER_RULE_MUTATION = gql`
   ${TRACKER_RULE_FIELDS}
 `;
 
+const TRACKER_FILE_VALUE_FIELDS = gql`
+  fragment TrackerFileValueFields on TrackerFileValue {
+    state
+    enabled
+    encryption
+    transport
+    ratio
+    minutes
+    goalMode
+    action
+    counting
+  }
+`;
+
 /** What importing a tracker file would do; nothing is kept. */
 export const PREVIEW_TRACKER_FILE_MUTATION = gql`
   mutation PreviewTrackerFile($file: String!, $password: String) {
@@ -2175,10 +2207,14 @@ export const PREVIEW_TRACKER_FILE_MUTATION = gql`
       ruleId
       ruleName
       changes {
-        field
+        setting
         locked
-        old
-        new
+        oldValue {
+          ...TrackerFileValueFields
+        }
+        newValue {
+          ...TrackerFileValueFields
+        }
       }
       hasSsl
       sslSubject
@@ -2187,6 +2223,7 @@ export const PREVIEW_TRACKER_FILE_MUTATION = gql`
       fingerprint
     }
   }
+  ${TRACKER_FILE_VALUE_FIELDS}
 `;
 
 export const APPLY_TRACKER_FILE_MUTATION = gql`
@@ -2351,7 +2388,8 @@ export const TORRENT_UPDATES_SUBSCRIPTION = gql`
         reason
       }
       routeKey
-      routeConsumer
+      routeConsumerKind
+      routeConsumerId
       sequential
       firstLastPieceFirst
       crossSeedOf
@@ -3056,7 +3094,7 @@ export const ACCESS_POLICY_QUERY = gql`
 `;
 
 export const SET_ACCESS_POLICY_MUTATION = gql`
-  mutation SetAccessPolicy($mode: String!, $trustedNetworks: [String!]) {
+  mutation SetAccessPolicy($mode: AccessMode!, $trustedNetworks: [String!]) {
     setAccessPolicy(mode: $mode, trustedNetworks: $trustedNetworks)
   }
 `;
@@ -3125,7 +3163,7 @@ export const TEST_OIDC_PROVIDER_MUTATION = gql`
   mutation TestOidcProvider($input: OidcProviderInput!) {
     testOidcProvider(input: $input) {
       ok
-      code
+      reason
     }
   }
 `;
@@ -3383,7 +3421,7 @@ export const SECURITY_SETUP_STATE_QUERY = gql`
     }
     serverRestart {
       supported
-      reason
+      refusal
       deployment
     }
   }
@@ -3543,14 +3581,17 @@ export const SCAN_WATCH_FOLDER_MUTATION = gql`
       skippedInputs {
         path
         reason
+        detail
       }
       permanentErrors {
         path
         reason
+        detail
       }
       transientErrors {
         path
         reason
+        detail
       }
       markerRenamedSources {
         from
@@ -3815,6 +3856,7 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
     script
     event
     kind
+    queueEvent
     adapter
     startedAtEpochMs
     timeoutSeconds
@@ -3835,11 +3877,11 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
   }
 `;
 
-/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+/** The operating system the server runs on. */
 export const SERVER_PLATFORM_QUERY = gql`
   query ServerPlatform {
     platformNetworking {
-      platform
+      operatingSystem
     }
   }
 `;
@@ -4232,6 +4274,7 @@ export const SCRIPT_RUNS_QUERY = gql`
         instanceName
         event
         kind
+        queueEvent
         background
         adapter
         status
@@ -4271,7 +4314,7 @@ export const BACKUP_LIBRARY_QUERY = gql`
     backups {
       filename
       sizeBytes
-      createdAt
+      createdTime
       formatVersion
       sourceWeaverVersion
       sourceEngine
@@ -4441,7 +4484,9 @@ export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
         time
         enabled
         action
-        detail
+        limitBytesPerSec
+        serverName
+        scriptName
         state
       }
       scripts {

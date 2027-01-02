@@ -100,7 +100,7 @@ impl P2pPath {
                 )
                 .map_err(PathFault::Bridge)?,
             ),
-            _ => None,
+            LegKind::System | LegKind::Interface(_) | LegKind::SourceAddress(_) => None,
         };
         match OpenLeg::on(leg.kind, Arc::clone(&leg.stage), bridge.clone(), None) {
             Ok(open) => Ok(Self {
@@ -791,9 +791,14 @@ fn rungs(
                 .collect();
             match ended {
                 Ended::Stopped => P2pOutcome::NotReached,
-                _ if faults.is_empty() && announces.is_empty() => StepFault::NoTracker.told(),
-                _ if faults.is_empty() => StepFault::NoAnswer.told(),
-                _ => StepFault::Trackers(faults).told(),
+                Ended::Verified
+                | Ended::AnnounceFailed
+                | Ended::PeersExhausted
+                | Ended::TimedOut => match (faults.is_empty(), announces.is_empty()) {
+                    (true, true) => StepFault::NoTracker.told(),
+                    (true, false) => StepFault::NoAnswer.told(),
+                    (false, _) => StepFault::Trackers(faults).told(),
+                },
             }
         }
     };
@@ -818,8 +823,12 @@ fn rungs(
             index: piece,
             bytes: piece_len,
         }),
-        _ if matches!(handshake, P2pOutcome::Passed(_)) => StepFault::NoPiece.told(),
-        _ => P2pOutcome::NotReached,
+        Ended::AnnounceFailed | Ended::PeersExhausted | Ended::Stopped | Ended::TimedOut => {
+            match handshake {
+                P2pOutcome::Passed(_) => StepFault::NoPiece.told(),
+                P2pOutcome::NotReached | P2pOutcome::Failed(_) => P2pOutcome::NotReached,
+            }
+        }
     };
     P2pReport {
         rungs: vec![

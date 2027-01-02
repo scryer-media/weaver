@@ -13,11 +13,11 @@
 // stood at schema 53. The one thing borrowed from the running build is the
 // calendar arithmetic that places a window, which the quota shares.
 
-use chrono::{DateTime, Local};
+use jiff::ZonedDateTime;
 
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlConn};
-use weaver_server_net::bandwidth::QuotaWeekday;
+use weaver_server_net::bandwidth::Weekday;
 use weaver_server_net::servers::{ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
 
 pub const HOOK_ID: &str = "move_isp_cap_to_system_egress_v53";
@@ -45,10 +45,10 @@ const SYSTEM_EGRESS_ID: i64 = 0;
 // Run the step on a connection that is already inside the transaction it
 // belongs to.
 pub async fn move_isp_cap_to_system_egress(conn: &mut SqlConn<'_>) -> Result<(), StateError> {
-    move_at(conn, weaver_server_base::e2e_clock::local_now()).await
+    move_at(conn, &weaver_server_base::e2e_clock::zoned_now()).await
 }
 
-pub async fn move_at(conn: &mut SqlConn<'_>, now: DateTime<Local>) -> Result<(), StateError> {
+pub async fn move_at(conn: &mut SqlConn<'_>, now: &ZonedDateTime) -> Result<(), StateError> {
     if let Some(carried) = take_cap(conn, now).await? {
         copy_cap(conn, &carried).await?;
         carry_usage(conn, &carried, now).await?;
@@ -69,7 +69,7 @@ pub(crate) struct CarriedCap {
 // enabled cap was saved.
 pub(crate) async fn take_cap(
     conn: &mut SqlConn<'_>,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
 ) -> Result<Option<CarriedCap>, StateError> {
     let placeholders = vec!["{}"; KEYS.len()].join(", ");
     let rows = conn
@@ -120,13 +120,13 @@ fn saved_cap(
         _ => return None,
     };
     let weekly_reset_weekday = match saved.get(WEEKDAY_KEY)?.as_str() {
-        "mon" => QuotaWeekday::Mon,
-        "tue" => QuotaWeekday::Tue,
-        "wed" => QuotaWeekday::Wed,
-        "thu" => QuotaWeekday::Thu,
-        "fri" => QuotaWeekday::Fri,
-        "sat" => QuotaWeekday::Sat,
-        "sun" => QuotaWeekday::Sun,
+        "mon" => Weekday::Mon,
+        "tue" => Weekday::Tue,
+        "wed" => Weekday::Wed,
+        "thu" => Weekday::Thu,
+        "fri" => Weekday::Fri,
+        "sat" => Weekday::Sat,
+        "sun" => Weekday::Sun,
         _ => return None,
     };
     let cap = ServerDownloadQuotaConfig {
@@ -151,7 +151,7 @@ fn saved_cap(
 async fn carried_cap(
     conn: &mut SqlConn<'_>,
     cap: ServerDownloadQuotaConfig,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
 ) -> Result<Option<CarriedCap>, StateError> {
     // `saved_cap` only reads the three windowed periods.
     let Some(window) = weaver_server_net::bandwidth::service::compute_window(now, (&cap).into())
@@ -160,8 +160,8 @@ async fn carried_cap(
     };
     // What the cap had counted in the window it was in: every metered byte
     // in the per-minute ledger between the window's edges.
-    let start = window.starts_at().timestamp();
-    let end = window.ends_at().timestamp();
+    let start = window.starts_at().timestamp().as_second();
+    let end = window.ends_at().timestamp().as_second();
     let used = conn
         .fetch_all(
             "SELECT CAST(COALESCE(SUM(payload_bytes), 0) AS BIGINT) AS total
@@ -203,10 +203,7 @@ async fn copy_cap(conn: &mut SqlConn<'_>, carried: &CarriedCap) -> Result<(), St
             SqlArg::I64(cap.limit_bytes as i64),
             SqlArg::Text(cap.period.as_str().into()),
             SqlArg::I64(i64::from(cap.reset_time_minutes_local)),
-            SqlArg::Text(
-                weaver_server_net::servers::record::quota_weekday_str(cap.weekly_reset_weekday)
-                    .into(),
-            ),
+            SqlArg::Text(cap.weekly_reset_weekday.as_str().into()),
             SqlArg::I64(i64::from(cap.monthly_reset_day)),
             SqlArg::I64(SYSTEM_EGRESS_ID),
         ],
@@ -219,7 +216,7 @@ async fn copy_cap(conn: &mut SqlConn<'_>, carried: &CarriedCap) -> Result<(), St
 pub(crate) async fn carry_usage(
     conn: &mut SqlConn<'_>,
     carried: &CarriedCap,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
 ) -> Result<(), StateError> {
     conn.execute(
         "INSERT INTO egress_download_usage
@@ -231,7 +228,7 @@ pub(crate) async fn carry_usage(
             SqlArg::I64(carried.used),
             SqlArg::I64(carried.window_start),
             SqlArg::I64(carried.window_end),
-            SqlArg::I64(now.timestamp()),
+            SqlArg::I64(now.timestamp().as_second()),
         ],
     )
     .await?;

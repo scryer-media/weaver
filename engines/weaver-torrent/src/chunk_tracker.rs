@@ -431,11 +431,10 @@ impl HaveNeededSelected {
 // allocation is all the work, however many chunks the torrent has.
 fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Result<Received> {
     if have_pieces.len() < lengths.total_pieces() as usize {
-        anyhow::bail!(
-            "bug: have_pieces.len() < lengths.total_pieces(); {} < {}",
-            have_pieces.len(),
-            lengths.total_pieces()
-        );
+        anyhow::bail!(TrackerFault::ShortHave {
+            have: have_pieces.len(),
+            total: lengths.total_pieces(),
+        });
     }
 
     let mut received = Received::none(lengths.chunk_bitfield_bytes());
@@ -445,7 +444,7 @@ fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Res
     {
         let range = lengths.chunk_range(piece);
         if !received.fill(range.clone()) {
-            anyhow::bail!("bug: the chunks {range:?} of piece {piece} are past the last");
+            anyhow::bail!(TrackerFault::ChunksPastEnd { range, piece });
         }
     }
     Ok(received)
@@ -465,11 +464,10 @@ fn compute_queued_pieces_unchecked(have_pieces: &BS, selected_pieces: &BS) -> BF
 
 fn compute_queued_pieces(have_pieces: &BS, selected_pieces: &BS) -> anyhow::Result<BF> {
     if have_pieces.len() != selected_pieces.len() {
-        anyhow::bail!(
-            "have_pieces.len() != selected_pieces.len(), {} != {}",
-            have_pieces.len(),
-            selected_pieces.len()
-        );
+        anyhow::bail!(TrackerFault::SelectionLength {
+            have: have_pieces.len(),
+            selected: selected_pieces.len(),
+        });
     }
 
     Ok(compute_queued_pieces_unchecked(
@@ -1202,15 +1200,12 @@ impl ChunkTracker {
         self.get_hns().finished()
     }
 
-    /// Whether `pieces` names a piece we want and lack: a selected one we do
-    /// not have (libtorrent `peer_connection::do_update_interest`).
-    pub(crate) fn wants_any_of(&self, pieces: &BF) -> bool {
+    /// Whether `pieces`, a bit each as BITFIELD carries them, names a piece we
+    /// want and lack: a selected one we do not have (libtorrent
+    /// `peer_connection::do_update_interest`).
+    pub(crate) fn wants_any_of(&self, pieces: &[u8]) -> bool {
         !self.is_finished()
-            && any_wanted_lacking(
-                pieces.as_raw_slice(),
-                self.selected.as_raw_slice(),
-                self.have.as_bytes(),
-            )
+            && any_wanted_lacking(pieces, self.selected.as_raw_slice(), self.have.as_bytes())
     }
 
     pub fn per_file_have_bytes(&self) -> &[u64] {
@@ -1258,6 +1253,20 @@ pub(crate) fn files_in_piece<'a>(
         .skip(first)
         .skip_while(move |(_, fi)| fi.piece_range.end <= piece)
         .take_while(move |(_, fi)| fi.piece_range.start <= piece)
+}
+
+/// Why a chunk tracker was not made from the pieces it was given.
+#[derive(Debug, thiserror::Error)]
+enum TrackerFault {
+    #[error("bug: have_pieces.len() < lengths.total_pieces(); {have} < {total}")]
+    ShortHave { have: usize, total: u32 },
+    #[error("bug: the chunks {range:?} of piece {piece} are past the last")]
+    ChunksPastEnd {
+        range: std::ops::Range<usize>,
+        piece: ValidPieceIndex,
+    },
+    #[error("have_pieces.len() != selected_pieces.len(), {have} != {selected}")]
+    SelectionLength { have: usize, selected: usize },
 }
 
 #[cfg(test)]
@@ -1821,6 +1830,15 @@ mod tests {
             ChunkTracker::new(have.into_dyn(), selected, l, &files, Default::default()).unwrap();
         let p = |i| l.validate_piece_index(i).unwrap();
 
+        // What a peer that has every piece is asked: whether we lack one.
+        let mut every =
+            BF::from_boxed_slice(vec![0u8; l.piece_bitfield_bytes()].into_boxed_slice());
+        every[..l.total_pieces() as usize].fill(true);
+        let asked_of_a_seed = |ct: &ChunkTracker| {
+            assert_eq!(ct.wants_any_of(every.as_raw_slice()), !ct.is_finished());
+        };
+        asked_of_a_seed(&ct);
+
         assert_eq!(ct.bytes_left(), p64 * 4);
         assert_eq!(ct.get_hns().total(), files[0].len + files[2].len);
         assert_eq!(ct.get_hns().progress(), 0);
@@ -1829,23 +1847,28 @@ mod tests {
         // The boundary piece counts only b's half toward progress, and the
         // whole of it toward what is left.
         ct.mark_piece_downloaded(p(3));
+        asked_of_a_seed(&ct);
         assert_eq!(ct.bytes_left(), p64 * 3);
         assert_eq!(ct.get_hns().progress(), half);
         assert_eq!(ct.get_hns().remaining(), p64 * 2 + half);
 
         // Deselecting b leaves what is left as it was.
         select(&mut ct, &files, &[0]);
+        asked_of_a_seed(&ct);
         assert_eq!(ct.bytes_left(), p64 * 3);
         assert_eq!(ct.get_hns().total(), files[0].len);
         assert_eq!(ct.get_hns().progress(), 0);
         select(&mut ct, &files, &[0, 2]);
+        asked_of_a_seed(&ct);
         assert_eq!(ct.get_hns().progress(), half);
 
         // Finished flips with the last wanted piece and not before.
         ct.mark_piece_downloaded(p(0));
         ct.mark_piece_downloaded(p(2));
+        asked_of_a_seed(&ct);
         assert!(!ct.is_finished());
         ct.mark_piece_downloaded(p(1));
+        asked_of_a_seed(&ct);
         assert!(ct.is_finished());
         assert_eq!(ct.get_hns().progress(), ct.get_hns().total());
         assert_eq!(ct.bytes_left(), 0);

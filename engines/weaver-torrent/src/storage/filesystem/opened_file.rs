@@ -57,10 +57,10 @@ impl OurFileExt for File {
                 let mut buf = [0u8; CHUNK_SIZE as usize];
 
                 buf.get_mut(..l0)
-                    .context("buf too small")?
+                    .context(FileFault::ShortBuffer)?
                     .copy_from_slice(&bufs[0]);
                 buf.get_mut(l0..l0 + l1)
-                    .context("buf too small")?
+                    .context(FileFault::ShortBuffer)?
                     .copy_from_slice(&bufs[1]);
                 self.pwrite_all(offset, &buf[..l0 + l1])?;
                 Ok(l0 + l1)
@@ -81,7 +81,9 @@ impl OurFileExt for File {
         while !buf.is_empty() {
             let n = self.seek_read(buf, offset)?;
             if n == 0 {
-                return Err(std::io::Error::new(std::io::ErrorKind::UnexpectedEof, "eof").into());
+                return Err(
+                    std::io::Error::new(std::io::ErrorKind::UnexpectedEof, FileFault::Eof).into(),
+                );
             }
             offset += n as u64;
             buf = &mut buf[n..];
@@ -91,7 +93,7 @@ impl OurFileExt for File {
 
     #[cfg(not(any(windows, unix)))]
     fn pread_exact(&self, offset: u64, buf: &mut [u8]) -> anyhow::Result<()> {
-        anyhow::bail!("pread_exact not implemented for your platform")
+        anyhow::bail!(FileFault::NoRead)
     }
 
     #[cfg(unix)]
@@ -118,7 +120,7 @@ impl OurFileExt for File {
 
     #[cfg(not(any(windows, unix)))]
     fn pwrite_all(&self, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
-        anyhow::bail!("pwrite_all not implemented for your platform")
+        anyhow::bail!(FileFault::NoWrite)
     }
 }
 
@@ -298,6 +300,23 @@ impl OpenedFile {
         let g = parking_lot::RwLockWriteGuard::downgrade(g);
         Ok(RwLockReadGuard::try_map(g, |f| f.fd.as_ref()).ok().unwrap())
     }
+}
+
+/// Why an open file was not read or written.
+#[cfg(not(unix))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum FileFault {
+    #[error("buf too small")]
+    ShortBuffer,
+    #[cfg(windows)]
+    #[error("eof")]
+    Eof,
+    #[cfg(not(any(windows, unix)))]
+    #[error("pread_exact not implemented for your platform")]
+    NoRead,
+    #[cfg(not(any(windows, unix)))]
+    #[error("pwrite_all not implemented for your platform")]
+    NoWrite,
 }
 
 #[cfg(test)]

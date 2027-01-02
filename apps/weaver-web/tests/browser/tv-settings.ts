@@ -20,7 +20,7 @@ const egress = (id: number, name: string, address: string) => ({
   downloadBps: null,
   uploadBps: null,
   health: "UP" as const,
-  reason: null,
+  reasons: [],
 });
 const egresses = [
   egress(0, "System", "192.0.2.21"),
@@ -81,23 +81,24 @@ const consumers = [
     route: index === 0 ? split : direct,
   })),
 ];
-const flowLegs = consumers.flatMap(({ key, route }) =>
+const flowLegs = consumers.flatMap(({ key, kind, route }) =>
   route.legs.map((leg, position) => ({
     ...leg,
     consumer: key,
+    consumerKind: kind,
     position,
     target: 10,
     open: 8,
     opening: 0,
     state: "UP",
-    reason: null,
+    reasons: [],
     pinnedAddress: null,
     sourceAddress: "192.0.2.21:45123",
     publicAddress: null,
     bytesPerSecond: 6_000_000,
     selectedRung: leg.path.rungs.length > 0 ? 0 : null,
     selectedProxyId: leg.path.rungs.length > 0 ? 1 : null,
-    rungStates: leg.path.rungs.length > 0 ? ["UP", "STANDBY"] : [],
+    rungStates: leg.path.rungs.length > 0 ? ["STANDBY", "STANDBY"] : [],
     failingHops: [],
   })),
 );
@@ -124,7 +125,7 @@ export const tvNetworking = {
   egressInterfaces: egresses,
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM", "INTERFACE", "SOURCE_ADDRESS"],
     sourceAddressHint: null,
     container: false,

@@ -16,7 +16,7 @@ use std::{
     time::Duration,
 };
 
-use anyhow::{Context, anyhow};
+use anyhow::Context;
 use bytes::{Bytes, BytesMut};
 use futures::{StreamExt, stream::FuturesUnordered};
 use parking_lot::Mutex;
@@ -480,7 +480,8 @@ impl WebSeeds {
                 Err(Refused::Disabled(why)) => {
                     debug!(
                         url = redacted_tracker_url(&entry.seed.url),
-                        why, "web seed disabled"
+                        why = why.as_str(),
+                        "web seed disabled"
                     );
                     entry.disabled = true;
                     dropped.extend(g.take_saved_at(at));
@@ -489,7 +490,8 @@ impl WebSeeds {
                 Err(Refused::Removed(why)) => {
                     debug!(
                         url = redacted_tracker_url(&entry.seed.url),
-                        why, "web seed removed"
+                        why = why.as_str(),
+                        "web seed removed"
                     );
                     removed.push(at);
                     at += 1;
@@ -650,9 +652,33 @@ fn remove_each(g: &mut Inner, at: &[usize]) -> Vec<SavedBlock> {
     dropped
 }
 
+/// What is wrong with a web seed's URL, or the seed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Unasked {
+    Unparsed,
+    Idna,
+    Banned,
+    NotHttp,
+    NoHost,
+    PortZero,
+}
+
+impl Unasked {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Unparsed => "the URL does not parse",
+            Self::Idna => "an internationalized host name",
+            Self::Banned => "banned",
+            Self::NotHttp => "not http or https",
+            Self::NoHost => "no host",
+            Self::PortZero => "port 0",
+        }
+    }
+}
+
 enum Refused {
-    Disabled(&'static str),
-    Removed(&'static str),
+    Disabled(Unasked),
+    Removed(Unasked),
 }
 
 /// Whether a seed at `url` may be connected to, and where it is when its
@@ -661,24 +687,24 @@ enum Refused {
 /// unless `allow_idna`.
 fn check_url(url: &str, banned: bool, allow_idna: bool) -> Result<Option<SocketAddr>, Refused> {
     let Ok(parsed) = tracker_url(url) else {
-        return Err(Refused::Removed("the URL does not parse"));
+        return Err(Refused::Removed(Unasked::Unparsed));
     };
     let host = parsed.host_str().unwrap_or_default();
     if !allow_idna && is_idna(host) {
-        return Err(Refused::Disabled("an internationalized host name"));
+        return Err(Refused::Disabled(Unasked::Idna));
     }
     if banned {
-        return Err(Refused::Disabled("banned"));
+        return Err(Refused::Disabled(Unasked::Banned));
     }
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(Refused::Disabled("not http or https"));
+    if !weaver_model::UrlScheme::of(parsed.scheme()).is_http() {
+        return Err(Refused::Disabled(Unasked::NotHttp));
     }
     if host.is_empty() {
-        return Err(Refused::Removed("no host"));
+        return Err(Refused::Removed(Unasked::NoHost));
     }
     let port = parsed.port_or_known_default().unwrap_or(0);
     if port == 0 {
-        return Err(Refused::Removed("port 0"));
+        return Err(Refused::Removed(Unasked::PortZero));
     }
     let ip = match parsed.host() {
         Some(url::Host::Ipv4(ip)) => IpAddr::V4(ip),
@@ -1144,7 +1170,40 @@ pub(crate) struct WebSeedConnection<'a> {
     pinned: Mutex<PinnedClients>,
 }
 
-type PinnedClients = HashMap<(String, u16, Option<IpAddr>), reqwest::Client>;
+// The most clients one connection keeps: four times what one request reaches
+// at most, its own host and MAX_REDIRECTS more. A server that moves each
+// request to a host of its own has the connection hold no more than these; a
+// client let go is built again when its address is asked again.
+const PINNED_CLIENTS: usize = 4 * (1 + MAX_REDIRECTS);
+
+type PinnedTo = (String, u16, Option<IpAddr>);
+
+// The clients kept, the one used last at the end.
+#[derive(Default)]
+struct PinnedClients(Vec<(PinnedTo, reqwest::Client)>);
+
+impl PinnedClients {
+    fn get(&mut self, key: &PinnedTo) -> Option<reqwest::Client> {
+        let at = self.0.iter().position(|(kept, _)| kept == key)?;
+        let used = self.0.remove(at);
+        let client = used.1.clone();
+        self.0.push(used);
+        Some(client)
+    }
+
+    fn insert(&mut self, key: PinnedTo, client: reqwest::Client) {
+        self.0.retain(|(kept, _)| *kept != key);
+        if self.0.len() >= PINNED_CLIENTS {
+            self.0.remove(0);
+        }
+        self.0.push((key, client));
+    }
+
+    #[cfg(test)]
+    fn keys(&self) -> impl Iterator<Item = &PinnedTo> {
+        self.0.iter().map(|(key, _)| key)
+    }
+}
 
 // The hosts of a torrent not on I2P.
 fn off_i2p() -> Hosts {
@@ -1344,7 +1403,7 @@ impl<'a> WebSeedConnection<'a> {
         cut: &Mutex<Vec<Cut>>,
         handler: &H,
     ) -> anyhow::Result<()> {
-        let first = *run.requests.front().context("bug: an empty run")?;
+        let first = *run.requests.front().context(SeedFault::EmptyRun)?;
         let saved = run.saved.take();
         let mut blocks = Blocks {
             requests: run.requests,
@@ -1475,14 +1534,14 @@ impl<'a> WebSeedConnection<'a> {
             if let Some(file) = target.moved {
                 self.link.file_missing(file);
             }
-            return Err(anyhow!("{}: a host the torrent does not reach", shown(url)));
+            return Err(SeedRefusal::Unreached.at(url));
         }
         if !self.allow_idna && url.host_str().is_some_and(is_idna) {
             match target.moved {
                 Some(file) => self.link.file_missing(file),
                 None => self.link.disable(),
             }
-            return Err(anyhow!("{}: an internationalized host name", shown(url)));
+            return Err(SeedRefusal::Idna.at(url));
         }
         // A host on I2P is the router's to find, on the route's I2P leg.
         if url.host_str().is_some_and(is_i2p_name) {
@@ -1502,15 +1561,13 @@ impl<'a> WebSeedConnection<'a> {
                     crate::core::net::look_up(&*self.resolver, name, port),
                 )
                 .await
-                .map_err(|_| anyhow!("{}: the name lookup timed out", shown(url)))
+                .map_err(|_| SeedRefusal::LookupTimeout.at(url))
                 .and_then(|r| r.with_context(|| format!("{}: the name lookup failed", shown(url))))
                 .and_then(|resolved| match resolved {
                     Resolved::Addresses(found) => {
-                        anyhow::ensure!(
-                            !found.is_empty(),
-                            "{}: the name has no address",
-                            shown(url)
-                        );
+                        if found.is_empty() {
+                            return Err(SeedRefusal::NoAddress.at(url));
+                        }
                         Ok(Some(found.iter().map(SocketAddr::ip).collect()))
                     }
                     Resolved::AtExit => Ok(None),
@@ -1524,7 +1581,7 @@ impl<'a> WebSeedConnection<'a> {
                     }
                 }
             }
-            None => return Err(anyhow!("{}: no host", shown(url))),
+            None => return Err(SeedRefusal::NoHost.at(url)),
         };
         let addr = match addrs.map(|addrs| endpoint(&addrs, port, target, self.allowed)) {
             None if !target.named_by.may_ask_by_name(&host) => {
@@ -1532,22 +1589,19 @@ impl<'a> WebSeedConnection<'a> {
                     Some(file) => self.link.file_missing(file),
                     None => self.link.disable(),
                 }
-                return Err(anyhow!(
-                    "{}: a local name it may not be asked by",
-                    shown(url)
-                ));
+                return Err(SeedRefusal::LocalName.at(url));
             }
             None => None,
             Some(Ok(addr)) => Some(addr),
             Some(Err(Unreachable::Blocked(addr))) => {
-                return Err(anyhow!("{}: the IP filter blocks {addr}", shown(url)));
+                return Err(SeedRefusal::Blocked { addr }.at(url));
             }
             Some(Err(Unreachable::Refused)) => {
                 match target.moved {
                     Some(file) => self.link.file_missing(file),
                     None => self.link.disable(),
                 }
-                return Err(anyhow!("{}: no address it may be asked at", shown(url)));
+                return Err(SeedRefusal::NoAddressAllowed.at(url));
             }
         };
         // A server on the local network is not asked with a query string of
@@ -1560,16 +1614,13 @@ impl<'a> WebSeedConnection<'a> {
                 Some(file) => self.link.file_missing(file),
                 None => self.link.disable(),
             }
-            return Err(anyhow!(
-                "SSRF mitigation: {}: a query to a local address",
-                shown(url)
-            ));
+            return Err(SeedFault::LocalQuery { url: shown(url) }.into());
         }
         let key = (host, port, addr);
         if let Some(client) = self.pinned.lock().get(&key) {
             return Ok(Reached {
                 addr,
-                via: Via::Client(client.clone()),
+                via: Via::Client(client),
             });
         }
         let client = self
@@ -1620,25 +1671,23 @@ impl<'a> WebSeedConnection<'a> {
                 .map(|(to, _)| to)
             else {
                 self.link.disable();
-                return Err(anyhow!(
-                    "{}: {status} without a location",
-                    shown(&target.url)
-                ));
+                return Err(SeedRefusal::NoLocation { status }.at(&target.url));
             };
             target = Target {
                 query: to.query().is_some(),
                 url: to,
+                // The operator's trust stays with a server known to be on the
+                // local network. One at a public address, or whose name was
+                // resolved where the network exits, is at none this can
+                // vouch for: what it names is held as the torrent's own.
                 named_by: match reached.addr {
-                    Some(addr) if is_public(addr) => NamedBy::Torrent,
-                    _ => target.named_by,
+                    Some(addr) if !is_public(addr) => target.named_by,
+                    Some(_) | None => NamedBy::Torrent,
                 },
                 moved: file,
             };
         }
-        Err(anyhow!(
-            "{}: more than {MAX_REDIRECTS} redirects",
-            shown(&target.url)
-        ))
+        Err(SeedRefusal::TooManyRedirects.at(&target.url))
     }
 
     // BEP 19: the slice's bytes of its file, by range (libtorrent
@@ -1651,7 +1700,7 @@ impl<'a> WebSeedConnection<'a> {
         let (response, url) = self
             .ask_slice(slice, false)
             .await?
-            .context("bug: an answer refused unasked")?;
+            .context(SeedFault::RefusedUnasked)?;
         self.read_body(response, &url, slice.len, blocks).await
     }
 
@@ -1671,7 +1720,7 @@ impl<'a> WebSeedConnection<'a> {
             self.link.file_missing(slice.file);
             self.counts.waits();
             self.link.retry_after(retry_after(&response));
-            return Err(anyhow!("{}: {status}", shown(&url)));
+            return Err(SeedRefusal::Status { status }.at(&url));
         }
         if url != first_url {
             // The file moved: it is asked for where it went from now on.
@@ -1702,15 +1751,16 @@ impl<'a> WebSeedConnection<'a> {
         };
         let Some((start, end)) = range else {
             self.link.disable();
-            return Err(anyhow!("{}: {status} names no range", shown(&url)));
+            return Err(SeedRefusal::NoRange { status }.at(&url));
         };
         if (start, end) != asked_range {
-            return Err(anyhow!(
-                "{}: range {start}..{end} answers {}..{}",
-                shown(&url),
-                slice.offset,
-                slice.offset + slice.len
-            ));
+            return Err(SeedRefusal::AnotherRange {
+                start,
+                end,
+                from: slice.offset,
+                to: slice.offset + slice.len,
+            }
+            .at(&url));
         }
         Ok(Some((response, url)))
     }
@@ -1728,7 +1778,7 @@ impl<'a> WebSeedConnection<'a> {
             .layout
             .lengths
             .validate_piece_index(first.index)
-            .context("request past the last piece")?;
+            .context(SeedFault::PastLastPiece)?;
         let url = &self.link.seed.url;
         let sep = if url.contains('?') { '&' } else { '?' };
         let mut url = format!(
@@ -1756,11 +1806,11 @@ impl<'a> WebSeedConnection<'a> {
                 .unwrap_or(HTTPSEED_DEFAULT_RETRY);
             self.counts.waits();
             self.link.retry_after(Some(wait));
-            return Err(anyhow!("{}: {status}", shown(&url)));
+            return Err(SeedRefusal::Status { status }.at(&url));
         }
         if status != StatusCode::OK {
             self.link.remove();
-            return Err(anyhow!("{}: {status}", shown(&url)));
+            return Err(SeedRefusal::Status { status }.at(&url));
         }
         self.read_body(response, &url, len, blocks).await
     }
@@ -1822,7 +1872,7 @@ impl<'a> WebSeedConnection<'a> {
                 break;
             };
             if chunk.len() as u64 > left {
-                return Err(anyhow!("{}: the body is longer than the range", shown(url)));
+                return Err(SeedRefusal::LongBody.at(url));
             }
             left -= chunk.len() as u64;
             self.counts.received(chunk.len());
@@ -1830,7 +1880,7 @@ impl<'a> WebSeedConnection<'a> {
             blocks.push(&chunk).await?;
         }
         if left > 0 {
-            return Err(anyhow!("{}: the body ended {left} bytes short", shown(url)));
+            return Err(SeedRefusal::ShortBody { left }.at(url));
         }
         Ok(())
     }
@@ -1888,7 +1938,7 @@ async fn read_capped(mut response: Reply, cap: usize) -> anyhow::Result<Vec<u8>>
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if chunk.len() > cap - body.len() {
-            anyhow::bail!("the body is longer than {cap} bytes");
+            anyhow::bail!(SeedFault::BodyOverCap { cap });
         }
         body.extend_from_slice(&chunk);
     }
@@ -2001,11 +2051,11 @@ impl<H> Blocks<'_, H> {
                 .out
                 .reserve()
                 .await
-                .map_err(|_| anyhow!("the connection closed"))?;
+                .map_err(|_| SeedFault::ConnectionClosed)?;
             let len = r.length as usize;
             let made = take_made(&mut self.made, len);
             let data = self.buf.split_to(len).freeze();
-            let request = self.requests.pop_front().context("bug: no request")?;
+            let request = self.requests.pop_front().context(SeedFault::NoRequest)?;
             #[allow(clippy::cast_possible_truncation)]
             let moved = (len - made) as u32;
             permit.send(Fetched {
@@ -2059,3 +2109,75 @@ impl<H> Drop for Blocks<'_, H> {
 
 #[cfg(test)]
 mod tests;
+
+/// Why a fetch from a web seed gave up.
+#[derive(Debug, thiserror::Error)]
+enum SeedFault {
+    /// What was refused at a URL, which is shown without its credentials.
+    #[error("{url}: {why}")]
+    At { url: String, why: SeedRefusal },
+    #[error("SSRF mitigation: {url}: a query to a local address")]
+    LocalQuery { url: String },
+    #[error("the body is longer than {cap} bytes")]
+    BodyOverCap { cap: usize },
+    #[error("the connection closed")]
+    ConnectionClosed,
+    #[error("bug: no request")]
+    NoRequest,
+    #[error("bug: an empty run")]
+    EmptyRun,
+    #[error("bug: an answer refused unasked")]
+    RefusedUnasked,
+    #[error("request past the last piece")]
+    PastLastPiece,
+}
+
+/// Why a web seed's URL is not asked, or its answer is not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum SeedRefusal {
+    #[error("a host the torrent does not reach")]
+    Unreached,
+    #[error("an internationalized host name")]
+    Idna,
+    #[error("the name lookup timed out")]
+    LookupTimeout,
+    #[error("no host")]
+    NoHost,
+    #[error("the IP filter blocks {addr}")]
+    Blocked { addr: IpAddr },
+    #[error("no address it may be asked at")]
+    NoAddressAllowed,
+    #[error("the body is longer than the range")]
+    LongBody,
+    #[error("the body ended {left} bytes short")]
+    ShortBody { left: u64 },
+    #[error("{status}")]
+    Status { status: StatusCode },
+    #[error("{status} names no range")]
+    NoRange { status: StatusCode },
+    #[error("a local name it may not be asked by")]
+    LocalName,
+    #[error("{status} without a location")]
+    NoLocation { status: StatusCode },
+    #[error("more than {MAX_REDIRECTS} redirects")]
+    TooManyRedirects,
+    #[error("range {start}..{end} answers {from}..{to}")]
+    AnotherRange {
+        start: u64,
+        end: u64,
+        from: u64,
+        to: u64,
+    },
+    #[error("the name has no address")]
+    NoAddress,
+}
+
+impl SeedRefusal {
+    fn at(self, url: &Url) -> anyhow::Error {
+        SeedFault::At {
+            url: shown(url),
+            why: self,
+        }
+        .into()
+    }
+}

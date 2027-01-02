@@ -63,12 +63,7 @@ impl SerializedTorrent {
 
         let opts = AddTorrentOptions {
             paused: self.is_paused,
-            output_folder: Some(
-                self.output_folder
-                    .to_str()
-                    .context("broken path")?
-                    .to_owned(),
-            ),
+            output_folder: Some(self.output_folder.to_str().context(BrokenPath)?.to_owned()),
             only_files: self.only_files,
             overwrite: true,
             ratelimits: self.ratelimits,
@@ -110,6 +105,11 @@ where
 {
     Id20::deserialize(deserializer)
 }
+
+/// A saved output folder is not text.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("broken path")]
+struct BrokenPath;
 
 #[cfg(test)]
 mod tests {

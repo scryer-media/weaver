@@ -4,6 +4,7 @@
 use std::fmt;
 
 use crate::jobs::control::HoldOrigin;
+use crate::jobs::stored_word::closed_word;
 
 // Why a job waits, by cause. Each reads as the one word the queue answers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -50,9 +51,45 @@ pub enum WaitCode {
     CopyFailed,
     LinkedFiles,
     ListedFiles,
+    // A torrent's save folder leads elsewhere, until it is rechecked.
+    FolderChanged,
 }
 
 impl WaitCode {
+    pub const ALL: &'static [Self] = &[
+        Self::Restoring,
+        Self::Propagation,
+        Self::NzbSlot,
+        Self::DiskSpace,
+        Self::DiskTooSmall,
+        Self::BytePressure,
+        Self::NoServer,
+        Self::Checkpoint,
+        Self::ConnectionsPosting,
+        Self::ConnectionCapacity,
+        Self::ServerQuota,
+        Self::NoEligibleServer,
+        Self::RouteFull,
+        Self::LaneReplaced,
+        Self::Connecting,
+        Self::Transport,
+        Self::LoginBlocked,
+        Self::DiskFull,
+        Self::GoalMet,
+        Self::Held(HoldOrigin::Manual),
+        Self::Held(HoldOrigin::Scheduled),
+        Self::Held(HoldOrigin::SpeedTest),
+        Self::Held(HoldOrigin::Wifi),
+        Self::FetchTrackers,
+        Self::FetchDiscovery,
+        Self::FetchWaiting,
+        Self::ListersUnknown,
+        Self::CopyFailed,
+        Self::LinkedFiles,
+        Self::ListedFiles,
+        Self::FolderChanged,
+    ];
+
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Restoring => "Restoring saved job",
@@ -82,9 +119,16 @@ impl WaitCode {
             Self::CopyFailed => "copy_failed",
             Self::LinkedFiles => "linked_files",
             Self::ListedFiles => "listed_files",
+            Self::FolderChanged => "folder_changed",
         }
     }
+
+    pub fn parse(word: &str) -> Option<Self> {
+        Self::ALL.iter().copied().find(|code| code.as_str() == word)
+    }
 }
+
+closed_word!(WaitCode);
 
 // A server refusing the login.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -198,7 +242,7 @@ mod tests {
     // The words the queue has answered since each was released.
     #[test]
     fn each_wait_reads_as_its_released_word() {
-        for (code, word) in [
+        let released = [
             (WaitCode::Restoring, "Restoring saved job"),
             (WaitCode::Propagation, "propagation_delay"),
             (WaitCode::NzbSlot, "nzb_slot"),
@@ -228,11 +272,15 @@ mod tests {
             (WaitCode::CopyFailed, "copy_failed"),
             (WaitCode::LinkedFiles, "linked_files"),
             (WaitCode::ListedFiles, "listed_files"),
+            (WaitCode::FolderChanged, "folder_changed"),
             (WaitCode::Held(HoldOrigin::Manual), "paused"),
             (WaitCode::Held(HoldOrigin::Scheduled), "scheduled"),
             (WaitCode::Held(HoldOrigin::SpeedTest), "speed test"),
             (WaitCode::Held(HoldOrigin::Wifi), "wifi"),
-        ] {
+        ];
+        assert_eq!(released.len(), WaitCode::ALL.len());
+        for (code, word) in released {
+            assert_eq!(WaitCode::parse(word), Some(code));
             assert_eq!(WaitReason::from(code).to_string(), word);
             assert_eq!(WaitReason::from(code).code(), Some(code));
         }

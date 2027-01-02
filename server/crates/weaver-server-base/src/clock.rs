@@ -40,7 +40,7 @@ impl Clock for SystemClock {
     }
 
     fn unix_ms(&self) -> i64 {
-        chrono::Utc::now().timestamp_millis()
+        jiff::Timestamp::now().as_millisecond()
     }
 }
 

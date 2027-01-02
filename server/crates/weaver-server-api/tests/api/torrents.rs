@@ -21,8 +21,9 @@ use crate::common::TestHarness;
 use base64::Engine;
 use graphql_turbo::{Request, Response};
 use serde_json::Value;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
-use weaver_server_api::networking::ResolvedBy as ResolvedByGql;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::networking::ResolvedBy as ResolvedByGql;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::categories::CategoryConfig;
 use weaver_server_core::clock::SystemClock;
 use weaver_server_core::post_processing::model::PostProcessingSettings;
@@ -2643,7 +2644,8 @@ async fn the_torrent_routes_are_listed_with_their_scopes_and_reasons() {
 // and the address the internet sees.
 #[test]
 fn an_open_route_shows_where_it_listens_and_its_mappings() {
-    use weaver_server_api::torrents::types::{TorrentPortMappingStateGql, TorrentRouteGql};
+    use weaver_server_api::torrents::types::TorrentRouteGql;
+    use weaver_server_api_types::torrents::types::TorrentPortMappingStateGql;
     use weaver_server_core::torrents::service::TorrentRoute;
     use weaver_server_core::torrents::sessions::{
         MappingRefused, PortMapped, PortmapProtocol, PortmapTransport, SessionView, Unmapped,
@@ -2783,7 +2785,8 @@ fn the_speed_test_shows_exposure_as_the_route_view_does() {
 // A route whose leg is up and that nothing has asked to open says so.
 #[test]
 fn a_route_nothing_asked_to_open_says_so() {
-    use weaver_server_api::torrents::types::{TorrentRouteGql, TorrentRouteReasonGql};
+    use weaver_server_api::torrents::types::TorrentRouteGql;
+    use weaver_server_api_types::torrents::types::TorrentRouteReasonGql;
     use weaver_server_core::torrents::service::TorrentRoute;
 
     let key = RouteKey::of(SYSTEM_EGRESS_ID, &EgressBinding::System, &LegPath::Direct);
@@ -2934,6 +2937,7 @@ async fn the_routes_and_trackers_say_who_resolves_their_names() {
             i2p: None,
             i2p_mode: Default::default(),
             revision: 1,
+            registered_dns_servers: None,
             secrets: ProxySecrets::default(),
             dns_profile_id: 0,
         })
@@ -3151,8 +3155,12 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
         format!(
             r#"mutation {{ previewTrackerFile(file: "{file}", password: "upload-secret-word") {{
                 name revision hostPatterns ruleId ruleName hasSsl sslSubject sslNotAfter
-                archivePasswordCount fingerprint changes {{ field locked old new }}
-            }} }}"#
+                archivePasswordCount fingerprint
+                changes {{ field setting locked old new oldValue {{ ...value }} newValue {{ ...value }} }}
+            }} }}
+            fragment value on TrackerFileValue {{
+                state enabled encryption transport ratio minutes goalMode action counting
+            }}"#
         )
     };
     let apply_query = |file: &str, fingerprint: &str| {
@@ -3170,6 +3178,18 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
     let preview = serde_json::to_value(&response.data).unwrap()["previewTrackerFile"].clone();
     responses.push(preview.to_string());
     let fingerprint = preview["fingerprint"].as_str().unwrap().to_owned();
+    // A value holds its state, and its own kind's field while it is set.
+    let value = |state: &str, kind: &str, held: serde_json::Value| {
+        let mut value = serde_json::json!({
+            "state": state, "enabled": null, "encryption": null, "transport": null,
+            "ratio": null, "minutes": null, "goalMode": null, "action": null, "counting": null,
+        });
+        value[kind] = held;
+        value
+    };
+    let unset = value("INHERIT", "enabled", serde_json::Value::Null);
+    let off = value("SET", "enabled", false.into());
+    let ratio = value("SET", "ratio", 1.5.into());
     assert_eq!(
         preview,
         serde_json::json!({
@@ -3178,9 +3198,12 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
             "sslNotAfter": 1_924_992_000_000_i64, "archivePasswordCount": 1,
             "fingerprint": fingerprint,
             "changes": [
-                { "field": "dht", "locked": true, "old": null, "new": "false" },
-                { "field": "pex", "locked": false, "old": null, "new": "false" },
-                { "field": "seeding.ratio_goal", "locked": false, "old": null, "new": "1.5" },
+                { "field": "dht", "setting": "DHT", "locked": true, "old": null, "new": "false",
+                  "oldValue": unset, "newValue": off },
+                { "field": "pex", "setting": "PEX", "locked": false, "old": null, "new": "false",
+                  "oldValue": unset, "newValue": off },
+                { "field": "seeding.ratio_goal", "setting": "RATIO_GOAL", "locked": false,
+                  "old": null, "new": "1.5", "oldValue": unset, "newValue": ratio },
             ],
         })
     );
@@ -3367,7 +3390,7 @@ async fn the_torrents_list_pages_with_a_default_and_a_most() {
             .await),
         every[..500]
     );
-    let cursor = weaver_server_api::jobs::types::encode_offset_cursor(480);
+    let cursor = weaver_server_api_types::jobs::types::encode_offset_cursor(480);
     assert_eq!(
         ids(rig
             .execute(&format!(

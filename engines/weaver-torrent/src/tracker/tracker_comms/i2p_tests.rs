@@ -723,7 +723,7 @@ impl TrackerProtocol for Scripted {
 fn scripted(script: &Arc<Scripted>, endpoint: &Arc<FakeEndpoint>) -> Driven {
     let i2p = transport(endpoint);
     let protocols = TrackerProtocols::from_rows(vec![(
-        "http",
+        weaver_model::UrlScheme::Http,
         Arc::clone(script) as Arc<dyn TrackerProtocol>,
     )])
     .with_contributions(AnnounceContributions::new(vec![

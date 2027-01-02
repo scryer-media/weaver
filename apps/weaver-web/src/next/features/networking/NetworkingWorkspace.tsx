@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { isOneOf } from "../../data/named";
 import {
   createContext,
   memo,
@@ -29,7 +30,6 @@ import {
   NETWORKING_PAGES,
   useNetworkingWorkspace,
   type Consumer,
-  type NetworkingPage,
 } from "./data";
 import { useFlowDns } from "./dns-choices";
 import { DnsPage } from "./DnsPage";
@@ -133,9 +133,11 @@ export function NetworkingWorkspace({
   // mounts all of them at once, each must draw the page it was mounted for,
   // not the one the address names.
   const panelSlug = useSettingsPanelSlug();
-  const page = panelSlug?.startsWith("networking/")
+  const named = panelSlug?.startsWith("networking/")
     ? panelSlug.slice("networking/".length)
     : (location.pathname.split("/networking/")[1] ?? "overview");
+  // Null for an address that names no page here.
+  const page = isOneOf(NETWORKING_PAGES, named) ? named : null;
   const workspace = useNetworkingWorkspace(page);
   const [editing, setEditing] = useState<FlowTarget | null>(null);
   const {
@@ -184,7 +186,7 @@ export function NetworkingWorkspace({
     [consumers, dns, egresses, pools, profiles, t],
   );
 
-  if (!NETWORKING_PAGES.includes(page as NetworkingPage)) {
+  if (page === null) {
     return <Navigate to="/settings/networking/overview" replace />;
   }
   if (page === "dns") {

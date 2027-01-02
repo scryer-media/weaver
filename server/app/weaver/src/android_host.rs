@@ -106,7 +106,26 @@ fn finished_status(protocol: Protocol, status: &JobStatus) -> Option<FinishedSta
         JobStatus::Failed { error } => {
             (!error.code().is_cancel()).then_some(FinishedStatus::Failed)
         }
-        _ => None,
+        JobStatus::AwaitingQueueScripts
+        | JobStatus::Queued
+        | JobStatus::Downloading
+        | JobStatus::Checking
+        | JobStatus::Verifying
+        | JobStatus::QueuedRepair
+        | JobStatus::Repairing
+        | JobStatus::QueuedExtract
+        | JobStatus::Extracting
+        | JobStatus::Moving
+        | JobStatus::QueuedPostProcessing
+        | JobStatus::PostProcessing
+        | JobStatus::Sending
+        | JobStatus::Complete
+        | JobStatus::Partial
+        | JobStatus::Paused
+        | JobStatus::FetchingMetadata
+        | JobStatus::CheckingFiles
+        | JobStatus::Seeding
+        | JobStatus::Stalled => None,
     }
 }
 

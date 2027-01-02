@@ -21,6 +21,7 @@ use crate::torrents::model::LinkedFault;
 use crate::torrents::storage::Pieces;
 use crate::torrents::writes::{Done, GivenUp, Paid, VolumeRoom, carried};
 use tokio::sync::Notify;
+use weaver_server_disk::operations::disk::save_folder::FolderChanged;
 use weaver_server_disk::operations::disk::{
     CapacityReader, DiskLedger, StorageRoot, is_out_of_space, is_quota_exceeded,
 };
@@ -497,6 +498,10 @@ impl Intake {
         }
         if ListersUnknown::is_in(&error) {
             (self.hear)(Heard::Unsure);
+            return error;
+        }
+        // The folder told of it itself as it was found (`SaveFolder`).
+        if carried::<FolderChanged>(&error).is_some() {
             return error;
         }
         let fault = StoreFault(Arc::new(error));

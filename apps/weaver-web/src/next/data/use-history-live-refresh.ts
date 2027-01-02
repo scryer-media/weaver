@@ -6,15 +6,10 @@ import { useSubscription } from "urql";
 import { useGraphqlConnectionState } from "@/graphql/client";
 import { HISTORY_FACADE_EVENTS_SUBSCRIPTION } from "@/graphql/queries";
 import { useOnResubscribe } from "@/lib/hooks/use-on-resubscribe";
+import type { QueueEventSummary } from "./queue-page";
 
 /** Several jobs finishing together are one refetch, not one each. */
 const COALESCE_MS = 400;
-
-interface QueueEvent {
-  kind: string;
-  itemId: number | null;
-  state: string | null;
-}
 
 /**
  * Keeps a history screen current.
@@ -62,7 +57,7 @@ export function useHistoryLiveRefresh({
   deletesActiveRef.current = deletesActive;
 
   const handle = useCallback(
-    (previous: unknown, response: { queueEvents: QueueEvent }) => {
+    (previous: unknown, response: { queueEvents: QueueEventSummary }) => {
       const event = response.queueEvents;
       if (event.itemId == null) {
         return previous;

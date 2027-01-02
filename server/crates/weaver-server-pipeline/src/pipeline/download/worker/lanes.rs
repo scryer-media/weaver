@@ -620,7 +620,7 @@ impl Pipeline {
                 transfer_ms: explorer
                     .transfer()
                     .map(|transfer| transfer.as_secs_f64() * 1000.0),
-                latency_band: explorer.latency_band().map(|band| band.label().to_string()),
+                latency_band: explorer.latency_band(),
                 pipeline_depth: u32::from(explorer.current_depth()),
                 pinned_sequential: explorer.pin_held(),
             })
@@ -1158,10 +1158,7 @@ impl Pipeline {
             excluded_servers = ?lease.dial_exclude_servers,
             "owned blocking download lane could not be acquired"
         );
-        self.dump_job_debug_ring(
-            lease.job_id,
-            "owned blocking download lane could not be acquired",
-        );
+        self.dump_job_debug_ring(lease.job_id, StallReason::NoLane);
     }
 
     // Put an article a lane has given back, unrequested, into its queue. The

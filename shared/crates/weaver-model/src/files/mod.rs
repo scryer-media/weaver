@@ -11,8 +11,6 @@ pub use classify::{FileRole, names_a_z_part};
 pub use ext::{FileExt, file_ext, is_executable_name};
 pub(crate) use sanitize::role_filename_view;
 pub use sanitize::{
-    DOWNLOAD_FILENAME_MAX_BYTES, allocate_unique_download_filename,
-    download_filename_collision_key, forget_reserved_download_filename, path_component_with_suffix,
-    reserve_download_filename, sanitize_download_filename, sanitize_path_component,
-    unique_download_filenames,
+    DOWNLOAD_FILENAME_MAX_BYTES, download_filename_collision_key, path_component_with_suffix,
+    sanitize_download_filename, sanitize_path_component, unique_download_filenames,
 };

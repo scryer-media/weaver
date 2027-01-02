@@ -180,6 +180,97 @@ async fn the_server_test_reports_capabilities_and_distance_on_a_plain_server() {
     assert_eq!(server.join().unwrap(), ["CAPABILITIES", "QUIT"]);
 }
 
+// A route that hands over its connection once the server has greeted it, so
+// the greeting is never waited for.
+struct Greeted {
+    route: std::sync::Arc<dyn weaver_tunnel::pipe::Dialer>,
+    greeted: std::sync::Arc<tokio::sync::Notify>,
+}
+
+#[async_trait::async_trait]
+impl weaver_tunnel::pipe::Dialer for Greeted {
+    fn i2p(self: std::sync::Arc<Self>) -> Option<std::sync::Arc<dyn weaver_tunnel::i2p::I2pLeg>> {
+        None
+    }
+    async fn dial(
+        &self,
+        target: &weaver_tunnel::pipe::Target,
+    ) -> Result<weaver_tunnel::pipe::Dialed, weaver_tunnel::pipe::DialError> {
+        let dialed = self.route.dial(target).await?;
+        self.greeted.notified().await;
+        Ok(dialed)
+    }
+    fn budget(&self) -> std::time::Duration {
+        self.route.budget()
+    }
+    fn describe(&self) -> String {
+        self.route.describe()
+    }
+}
+
+// The server starts its capability listing and sends nothing more.
+#[tokio::test]
+async fn the_server_test_says_the_capability_listing_timed_out() {
+    use weaver_nntp::plan_timing::{PlanTiming, install};
+    use weaver_nntp::{NntpError, SoftRead, route_dialer::RouteDialer};
+
+    // Only how long the silence lasts hangs on this.
+    let _ = install(PlanTiming {
+        command_timeout: std::time::Duration::from_secs(1),
+        ..PlanTiming::PRODUCTION
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let greeted = std::sync::Arc::new(tokio::sync::Notify::new());
+    let greeting = greeted.clone();
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.write_all(b"200 test server ready\r\n").unwrap();
+        greeting.notify_one();
+        let mut reader = BufReader::new(socket.try_clone().unwrap());
+        let mut command = String::new();
+        reader.read_line(&mut command).unwrap();
+        socket.write_all(b"101 Capability list:\r\n").unwrap();
+        // Hold the socket, silent, until the client hangs up.
+        let _ = std::io::copy(&mut reader, &mut std::io::sink());
+        command
+    });
+    let direct = RouteDialer::direct_for_tests();
+    let dialer = std::sync::Arc::new(RouteDialer {
+        inner: std::sync::Arc::new(Greeted {
+            route: direct.inner.clone(),
+            greeted,
+        }),
+        plan: direct.plan.clone(),
+        egress_controls: direct.egress_controls.clone(),
+        runtime: direct.runtime.clone(),
+        server: direct.server,
+        direction: direct.direction,
+    });
+
+    let result = probe_server_connection(&test_server(port, false, None), dialer).await;
+
+    assert!(
+        matches!(
+            &result.fault,
+            Some(ConnectionFault::Setup(error)) if matches!(
+                &**error,
+                NntpError::SoftTimeout { reading: SoftRead::CapabilityListing, .. }
+            )
+        ),
+        "{}",
+        result.message()
+    );
+    assert!(
+        result
+            .message()
+            .starts_with("timed out reading the server's capability listing ("),
+        "{}",
+        result.message()
+    );
+    assert_eq!(server.join().unwrap(), "CAPABILITIES\r\n");
+}
+
 #[tokio::test]
 async fn the_server_test_reports_a_refused_login() {
     let (port, server) = spawn_plain_server(|command| {

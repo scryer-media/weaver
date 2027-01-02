@@ -19,8 +19,31 @@ use windows_sys::Win32::System::Registry::{
 pub(crate) const RUN_KEY: &str = "Software\\Microsoft\\Windows\\CurrentVersion\\Run";
 pub(crate) const RUN_VALUE: &str = "ScryerMedia.Weaver";
 
+// What the registry refused, with its error code.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum StartupFault {
+    Open(u32),
+    Enable(u32),
+    Disable(u32),
+}
+
+impl std::fmt::Display for StartupFault {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Open(status) => write!(
+                f,
+                "failed to open Windows startup registry key: error {status}"
+            ),
+            Self::Enable(status) => write!(f, "failed to enable Weaver startup: error {status}"),
+            Self::Disable(status) => write!(f, "failed to disable Weaver startup: error {status}"),
+        }
+    }
+}
+
+impl std::error::Error for StartupFault {}
+
 // Point the per-user Run value at `executable`, launching it in login mode.
-pub(crate) fn register_startup(executable: &Path) -> Result<(), String> {
+pub(crate) fn register_startup(executable: &Path) -> Result<(), StartupFault> {
     let mut key: HKEY = ptr::null_mut();
     let key_path = wide(RUN_KEY);
     let mut disposition = 0;
@@ -39,9 +62,7 @@ pub(crate) fn register_startup(executable: &Path) -> Result<(), String> {
         )
     };
     if status != 0 {
-        return Err(format!(
-            "failed to open Windows startup registry key: error {status}"
-        ));
+        return Err(StartupFault::Open(status));
     }
     let value_name = wide(RUN_VALUE);
     let command = wide(&format!("\"{}\" --login-start", executable.display()));
@@ -59,13 +80,13 @@ pub(crate) fn register_startup(executable: &Path) -> Result<(), String> {
     // SAFETY: This function owns the registry handle returned above.
     unsafe { RegCloseKey(key) };
     if status != 0 {
-        return Err(format!("failed to enable Weaver startup: error {status}"));
+        return Err(StartupFault::Enable(status));
     }
     Ok(())
 }
 
 // Remove the per-user Run value, tolerating a key or value that is already gone.
-pub(crate) fn unregister_startup() -> Result<(), String> {
+pub(crate) fn unregister_startup() -> Result<(), StartupFault> {
     let mut key: HKEY = ptr::null_mut();
     let key_path = wide(RUN_KEY);
     // SAFETY: The registry path and output key pointer are valid for the call.
@@ -87,13 +108,13 @@ pub(crate) fn unregister_startup() -> Result<(), String> {
     // SAFETY: This function owns the registry handle returned above.
     unsafe { RegCloseKey(key) };
     if status != 0 && status != 2 {
-        return Err(format!("failed to disable Weaver startup: error {status}"));
+        return Err(StartupFault::Disable(status));
     }
     Ok(())
 }
 
 // Whether the per-user Run value currently exists.
-pub(crate) fn startup_enabled() -> Result<bool, String> {
+pub(crate) fn startup_enabled() -> Result<bool, StartupFault> {
     let mut key: HKEY = ptr::null_mut();
     let key_path = wide(RUN_KEY);
     // SAFETY: The registry path and output key pointer are valid for the call.

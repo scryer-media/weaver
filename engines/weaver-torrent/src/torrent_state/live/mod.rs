@@ -967,10 +967,7 @@ impl TorrentStateLive {
             .iter()
             .position(|chunk| !seed.unwritten(chunk.piece_index))
         {
-            Some(at) => Err((
-                at,
-                anyhow::anyhow!("the block's piece was written over as it was read"),
-            )),
+            Some(at) => Err((at, anyhow::anyhow!(WrittenOver))),
             None => Ok(()),
         }
     }
@@ -1112,3 +1109,8 @@ fn format_peer_client_name(value: &ByteBuf<'_>) -> Option<String> {
 
     Some(client_name)
 }
+
+/// A block's piece was written over while it was read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the block's piece was written over as it was read")]
+struct WrittenOver;

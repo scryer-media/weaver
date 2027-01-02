@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import type { JobData } from "@/lib/job-types";
+import type { LocalTimeZone } from "@/lib/networking";
 import type { GraphqlConnectionStatus } from "@/graphql/client";
 import {
   createLiveJobDownloadRatesStore,
@@ -40,6 +41,13 @@ export interface DiskVolume {
   waitingBytes: number;
 }
 
+/** Why the schedule holds every new download. */
+export type ScheduleHoldReason =
+  | "INITIAL_REPLAY"
+  | "STATE_UNAVAILABLE"
+  | "ACTION_FAILED"
+  | "EVALUATION_FAILED";
+
 export interface DownloadBlockState {
   kind:
     | "NONE"
@@ -57,7 +65,7 @@ export interface DownloadBlockState {
   remainingBytes: number;
   windowStartsAtEpochMs?: number | null;
   windowEndsAtEpochMs?: number | null;
-  timezoneName: string;
+  timezone: LocalTimeZone;
   /** The rate a schedule rule holds downloads to, while one does; null is no limit. */
   scheduledSpeedLimit: number | null;
   /** The download limit in force: the tighter of the configured and scheduled ones; null is no limit. */
@@ -65,7 +73,7 @@ export interface DownloadBlockState {
   /** Whether a schedule window sets the limit in force, even to unlimited. */
   speedLimitBySchedule: boolean;
   /** Why a schedule rule is holding new downloads, while one is. */
-  scheduleHoldReason?: string | null;
+  scheduleHoldReason?: ScheduleHoldReason | null;
   /** When a timed pause lifts by itself; null for a pause held until resumed. */
   resumeAtEpochMs?: number | null;
 }
@@ -94,7 +102,7 @@ const DEFAULT_DOWNLOAD_BLOCK: DownloadBlockState = {
   remainingBytes: 0,
   windowStartsAtEpochMs: null,
   windowEndsAtEpochMs: null,
-  timezoneName: "",
+  timezone: { name: null, offsetSeconds: 0 },
   scheduledSpeedLimit: null,
   speedLimitInForce: null,
   speedLimitBySchedule: false,

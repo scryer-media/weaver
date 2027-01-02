@@ -1,6 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type {
+  PostingErrorCode,
+  PostingFailureReason,
+  PostingStage,
+} from "./codes";
 import {
   useEffect,
   useRef,
@@ -87,10 +92,10 @@ interface PostingJobDetailData {
     failedTries: number;
     reposts: number;
     elapsedMs: number;
-    errorCode: string | null;
+    errorCode: PostingErrorCode | null;
     errorText: string | null;
     /** A failed job's stable reason beside its code. */
-    errorReason: string | null;
+    errorReason: PostingFailureReason | null;
     /** The last try of the part a failed job did not deliver. */
     failedTry: FailedTry | null;
     nzbLength: number | null;
@@ -270,7 +275,7 @@ interface FailedTry {
   server: string | null;
   /** Null, with `sends` and `messageIds`, for a try of no article. */
   messageId: string | null;
-  stage: string;
+  stage: PostingStage;
   replyCode: number | null;
   replyText: string | null;
   sends: number | null;
@@ -278,22 +283,24 @@ interface FailedTry {
 }
 
 /** Job error codes with words of their own; others show the error text alone. */
-const POSTING_ERROR_CODES = new Set([
-  "POSTING_SERVER_REFUSED",
-  "POSTING_NOT_PERMITTED",
-]);
+const POSTING_ERROR_CODES: ReadonlySet<PostingErrorCode> =
+  new Set<PostingErrorCode>([
+    "POSTING_SERVER_REFUSED",
+    "POSTING_NOT_PERMITTED",
+  ]);
 
-const POSTING_FAILURE_REASONS = new Set([
-  "REJECTED",
-  "CHECK_NEVER_FOUND",
-  "RESENDS_EXHAUSTED",
-  "SERVER_ERRORS_EXHAUSTED",
-  "LOST_SENDS_EXHAUSTED",
-  "INPUT_CHANGED",
-  "INPUT_UNREADABLE",
-]);
+const POSTING_FAILURE_REASONS: ReadonlySet<PostingFailureReason> =
+  new Set<PostingFailureReason>([
+    "REJECTED",
+    "CHECK_NEVER_FOUND",
+    "RESENDS_EXHAUSTED",
+    "SERVER_ERRORS_EXHAUSTED",
+    "LOST_SENDS_EXHAUSTED",
+    "INPUT_CHANGED",
+    "INPUT_UNREADABLE",
+  ]);
 
-const POSTING_STAGES = new Set([
+const POSTING_STAGES: ReadonlySet<PostingStage> = new Set<PostingStage>([
   "DIAL",
   "LOGIN",
   "AT_POST",
@@ -303,10 +310,10 @@ const POSTING_STAGES = new Set([
 ]);
 
 /** A code in words when it has them, else the code itself. */
-function codeText(
-  known: Set<string>,
-  code: string,
-  words: (code: string) => string,
+function codeText<Code extends string>(
+  known: ReadonlySet<Code>,
+  code: Code,
+  words: (code: Code) => string,
 ): string {
   return known.has(code) ? words(code) : code;
 }

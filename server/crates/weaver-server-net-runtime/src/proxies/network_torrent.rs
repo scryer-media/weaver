@@ -743,15 +743,15 @@ pub trait LegTenant: Send + Sync {
 /// A torrent's place on the leg its session runs it on: the leg counts what
 /// the torrent holds while this lives, and nothing of it once it is dropped.
 pub struct LegTenancy {
-    leg: (String, usize),
+    leg: (Consumer, usize),
     tenant: Box<dyn LegTenant>,
 }
 
 impl LegTenancy {
-    /// The leg the torrent holds its place on: its consumer's key and its
-    /// position on that consumer's route.
-    pub fn leg(&self) -> &(String, usize) {
-        &self.leg
+    /// The leg the torrent holds its place on: its consumer and its position
+    /// on that consumer's route.
+    pub fn leg(&self) -> (Consumer, usize) {
+        self.leg
     }
 }
 
@@ -778,7 +778,7 @@ impl NetworkRuntime {
         tenant: impl LegTenant + 'static,
     ) -> Arc<LegTenancy> {
         let tenancy = Arc::new(LegTenancy {
-            leg: (consumer.key(), position),
+            leg: (consumer, position),
             tenant: Box::new(tenant),
         });
         self.torrent_legs
@@ -789,8 +789,8 @@ impl NetworkRuntime {
     }
 
     /// What torrent sessions hold now on the legs they run on, by consumer
-    /// key and leg position: each tenant's figures as it reads them now.
-    pub fn torrent_traffic(&self) -> HashMap<(String, usize), SessionTraffic> {
+    /// and leg position: each tenant's figures as it reads them now.
+    pub fn torrent_traffic(&self) -> HashMap<(Consumer, usize), SessionTraffic> {
         let mut legs = HashMap::<_, SessionTraffic>::new();
         let mut tenancies = self
             .torrent_legs
@@ -801,7 +801,7 @@ impl NetworkRuntime {
                 return false;
             };
             let now = tenancy.tenant.traffic();
-            let traffic = legs.entry(tenancy.leg.clone()).or_default();
+            let traffic = legs.entry(tenancy.leg).or_default();
             traffic.open += now.open;
             traffic.opening += now.opening;
             traffic.bytes_per_second += now.bytes_per_second;
@@ -917,7 +917,7 @@ impl NetworkRuntime {
             .routes
             .lock()
             .expect("network routes")
-            .contains_key(&consumer.key())
+            .contains_key(&consumer)
         {
             return Ok(());
         }

@@ -30,6 +30,7 @@ import {
   type HardwareProfileSettings,
 } from "../../../data/hardware-profiles";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelStatus,
   type SettingsBlock,
@@ -57,7 +58,10 @@ import {
   type ScheduleClass,
   type ScheduleOptions,
   type ScheduleOptionsForm,
+  type ScheduleActionKey,
+  type ScheduleActionType,
   type ScheduleTargets,
+  type Weekday,
 } from "../../../data/schedule-options";
 
 /**
@@ -73,9 +77,9 @@ interface Schedule extends ScheduleOptions {
   id: string;
   enabled: boolean;
   label: string | null;
-  days: string[];
+  days: Weekday[];
   time: string;
-  actionType: string;
+  actionType: ScheduleActionType;
   class: ScheduleClass | null;
   track: ScheduleTrack;
   hardwareProfile: HardwareProfileName | null;
@@ -85,10 +89,10 @@ interface ScheduleForm {
   options: ScheduleOptionsForm;
   enabled: boolean;
   label: string;
-  days: string[];
+  days: Weekday[];
   time: string;
   /** The picker's key: the action, and the class a class's pause holds. */
-  actionType: string;
+  actionType: ScheduleActionKey;
   /** Null until one is picked; the editor then offers the recommendation. */
   hardwareProfile: HardwareProfileName | null;
 }
@@ -99,7 +103,7 @@ const NEW_SCHEDULE: ScheduleForm = {
   label: "",
   days: [],
   time: "08:00",
-  actionType: "pause",
+  actionType: "PAUSE",
   hardwareProfile: null,
 };
 
@@ -110,7 +114,7 @@ function actionLabel(
 ): string {
   const details = scheduleActionDetails(t, schedule, targets);
   if (details) return details;
-  if (schedule.actionType === "hardware_profile" && schedule.hardwareProfile) {
+  if (schedule.actionType === "HARDWARE_PROFILE" && schedule.hardwareProfile) {
     return t("next.schedules.profileTo", {
       profile: profileName(t, schedule.hardwareProfile),
     });
@@ -183,7 +187,7 @@ export function SchedulesPanel() {
   };
 
   const save = async () => {
-    if (form.actionType === "speed_limit") {
+    if (form.actionType === "SPEED_LIMIT") {
       // What is wrong with a rate, or a rule that sets nothing, is said before saving.
       const typed = Object.entries(form.options.speeds);
       if (
@@ -212,7 +216,7 @@ export function SchedulesPanel() {
         editing?.speedLimits ?? [],
       ),
     };
-    if (form.actionType === "hardware_profile") {
+    if (form.actionType === "HARDWARE_PROFILE") {
       input.hardwareProfile = formProfile;
     }
     const result =
@@ -454,7 +458,7 @@ export function SchedulesPanel() {
               {
                 id: "actionType",
                 label: t("next.schedules.action"),
-                control: {
+                control: choiceControl({
                   kind: "select",
                   value: form.actionType,
                   // Torrent-only actions are offered while torrents are on, and
@@ -469,28 +473,31 @@ export function SchedulesPanel() {
                     label: t(option.label),
                   })),
                   onChange: (next) =>
-                    setForm((current) => ({ ...current, actionType: next })),
-                },
+                    setForm((current) => ({
+                      ...current,
+                      actionType: next,
+                    })),
+                }),
               },
               ...scheduleActionFields({ ...optionFields, targets }),
-              ...(form.actionType === "hardware_profile"
+              ...(form.actionType === "HARDWARE_PROFILE"
                 ? [
                     {
                       id: "hardwareProfile",
                       label: t("next.schedules.profile"),
-                      control: {
-                        kind: "select" as const,
+                      control: choiceControl({
+                        kind: "select",
                         value: formProfile ?? "",
                         options: offeredProfiles.map((profile) => ({
                           value: profile,
                           label: profileName(t, profile),
                         })),
-                        onChange: (next: string) =>
+                        onChange: (next) =>
                           setForm((current) => ({
                             ...current,
-                            hardwareProfile: next as HardwareProfileName,
+                            hardwareProfile: next,
                           })),
-                      },
+                      }),
                     },
                   ]
                 : []),
@@ -518,7 +525,7 @@ export function SchedulesPanel() {
               },
             ],
           },
-          ...(form.actionType === "speed_limit"
+          ...(form.actionType === "SPEED_LIMIT"
             ? scheduleSpeedSections({
                 ...optionFields,
                 targets,

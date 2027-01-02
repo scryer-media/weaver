@@ -53,7 +53,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
   {
     id: 1,
@@ -65,7 +65,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
 ];
 const profile = (id: number, name: string, kind: ProxyKind): ProxyProfile => ({
@@ -163,7 +163,7 @@ const data: NetworkingData = {
   proxyPools: pools,
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM", "SOURCE_ADDRESS"],
     sourceAddressHint: null,
     container: false,
@@ -209,6 +209,7 @@ const runs: SpeedTestRun[] = [
   {
     id: 1,
     consumer: "server:1",
+    consumerKind: "SERVER",
     consumerName: "news.fixture.invalid",
     kind: "BANDWIDTH",
     request: {
@@ -233,14 +234,14 @@ const runs: SpeedTestRun[] = [
           egressId: 0,
           weight: 100,
           down: false,
-          downReason: null,
+          downReasons: [],
           path: { kind: "DIRECT", rungs: [], directFallback: false },
           target: 4,
         },
       ],
       failover: "REDISTRIBUTE",
       overrides: noOverrides(),
-      names: [{ kind: "egress", id: 0, name: "System" }],
+      names: [{ kind: "EGRESS", id: 0, name: "System" }],
     },
     result: {
       bytes: 100 * MIB,
@@ -413,7 +414,7 @@ function measure(id: number, seconds = 1) {
     binBytes(index + 1),
   ).reduce((sum, bytes) => sum + bytes, 0);
   Object.assign(run, {
-    phase: "measuring",
+    phase: "MEASURING",
     result: {
       bytes: total * live.length,
       elapsedMs: seconds * 1000,
@@ -516,6 +517,7 @@ function graphql(name: string, variables: Record<string, unknown>) {
     const run: SpeedTestRun = {
       id: runs.reduce((top, entry) => Math.max(top, entry.id), 0) + 1,
       consumer: owner.key,
+      consumerKind: owner.kind,
       consumerName: owner.name,
       kind: input.usenet ? "USENET" : input.torrent ? "TORRENT" : "BANDWIDTH",
       // Kept as the daemon keeps it: every field present, absent ones null.
@@ -543,7 +545,8 @@ function graphql(name: string, variables: Record<string, unknown>) {
           : null,
       },
       status: "RUNNING",
-      phase: "draining 3",
+      phase: "DRAINING",
+      drainingArticles: 3,
       startedAt: 1790640100000,
       finishedAt: null,
       failure: null,
@@ -553,9 +556,9 @@ function graphql(name: string, variables: Record<string, unknown>) {
           egressId: leg.egressId,
           weight: leg.weight,
           down: overrides.downLegs.includes(position),
-          downReason: overrides.downLegs.includes(position)
-            ? "taken down for this test"
-            : null,
+          downReasons: overrides.downLegs.includes(position)
+            ? [{ code: "TAKEN_DOWN", message: "leg taken down" }]
+            : [],
           path: leg.path,
           target: overrides.downLegs.includes(position) ? 0 : 10,
         })),

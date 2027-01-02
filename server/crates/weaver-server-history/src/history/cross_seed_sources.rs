@@ -13,6 +13,7 @@ use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlTx, max_rows_for_tx};
 use weaver_server_db::persistence::store_fault::JobStoreFault;
 use weaver_server_jobs::jobs::duplicate::short_digest;
+use weaver_server_jobs::jobs::stored_word::ClosedWord;
 
 /// What a cross-seed is made of, or is searched for: which of the two a job
 /// id is of.
@@ -65,6 +66,16 @@ impl CrossSeedOrigin {
 
     pub fn of_code(code: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|origin| origin.code() == code)
+    }
+}
+
+impl ClosedWord for CrossSeedOrigin {
+    fn word(self) -> &'static str {
+        self.code()
+    }
+
+    fn of_word(word: &str) -> Option<Self> {
+        Self::of_code(word)
     }
 }
 

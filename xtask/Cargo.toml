@@ -16,10 +16,10 @@ blake3-scryer-media = { workspace = true }
 # upgrade-manifest examples hash those bytes.
 flate2 = { workspace = true, features = ["zlib-rs"] }
 tar = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
 clap = { workspace = true, features = ["derive"] }
 getrandom = { workspace = true }
 hex = { workspace = true }
+jiff = { workspace = true }
 semver = { version = "1", default-features = false, features = ["std"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }

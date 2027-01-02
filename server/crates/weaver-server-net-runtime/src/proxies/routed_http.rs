@@ -2,9 +2,10 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 use std::{
+    collections::HashSet,
     net::{IpAddr, SocketAddr},
     sync::{
-        Arc,
+        Arc, LazyLock, Mutex, PoisonError,
         atomic::{AtomicBool, Ordering},
     },
     time::Duration,
@@ -31,6 +32,10 @@ pub trait FetchPath: TunnelProvider {
     // Pins the checked addresses a dial of `host` uses.
     fn pin(&self, host: &str, addresses: Vec<IpAddr>);
     fn budget(&self) -> Duration;
+    // Whose route the path is of, when it knows.
+    fn route(&self) -> Option<Consumer> {
+        None
+    }
     // A response that came over this path failed while its body was read:
     // the destination's failure, not the path's.
     fn body_failed(&self) {}
@@ -101,7 +106,7 @@ pub struct Admitted {
 
 // The host a URL names, when a fetch may go to it.
 fn admitted_host(url: &reqwest::Url) -> Result<&str, UrlRefused> {
-    if !matches!(url.scheme(), "http" | "https") {
+    if !weaver_server_base::UrlScheme::of(url.scheme()).is_http() {
         return Err(UrlRefused::Scheme);
     }
     let host = url
@@ -120,7 +125,8 @@ pub fn names_i2p_host(url: &reqwest::Url) -> bool {
 }
 
 fn https_on_i2p(url: &reqwest::Url) -> bool {
-    url.scheme() == "https" && names_i2p_host(url)
+    weaver_server_base::UrlScheme::of(url.scheme()) == weaver_server_base::UrlScheme::Https
+        && names_i2p_host(url)
 }
 
 /// Why an address and the route it would be asked on do not go together.
@@ -204,7 +210,75 @@ async fn check_host(
             path.pin(host, addresses.clone());
             Ok(addresses)
         }
-        Resolution::Unresolved => Ok(Vec::new()),
+        // The name is the exit's to resolve, so there is no address to check;
+        // one that is plainly local is refused by its name.
+        Resolution::Unresolved
+            if !allow_private_network && weaver_torrent::network::is_local_name(host) =>
+        {
+            Err(AdmitError::Private)
+        }
+        Resolution::Unresolved => {
+            let route = path.route();
+            if !allow_private_network && UNCHECKED.first(route) {
+                tracing::warn!(
+                    route = route.map(|route| tracing::field::display(route.key())),
+                    "a fetch held to public addresses is not checked on this route: its exit resolves the name"
+                );
+            }
+            Ok(Vec::new())
+        }
+    }
+}
+
+// The routes told of for a name their exit resolves.
+static UNCHECKED: LazyLock<ToldRoutes> = LazyLock::new(ToldRoutes::default);
+
+// Routes a line was written for, each once in a run of the process. The
+// paths that do not know their route are told of as one. Once `MOST` have
+// been, no further one is: what is kept does not grow with the routes saved.
+#[derive(Default)]
+struct ToldRoutes(Mutex<HashSet<Option<Consumer>>>);
+
+impl ToldRoutes {
+    const MOST: usize = 256;
+
+    // Whether `route` is told of now for the first time.
+    fn first(&self, route: Option<Consumer>) -> bool {
+        let mut told = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        told.len() < Self::MOST && told.insert(route)
+    }
+}
+
+#[cfg(test)]
+mod told_tests {
+    use super::*;
+
+    #[test]
+    fn a_route_is_told_of_once() {
+        let told = ToldRoutes::default();
+        for route in [
+            None,
+            Some(Consumer::Outbound),
+            Some(Consumer::Rss(1)),
+            Some(Consumer::Rss(2)),
+        ] {
+            assert!(told.first(route), "{route:?}");
+            assert!(!told.first(route), "{route:?} again");
+        }
+        assert!(!told.first(Some(Consumer::Outbound)));
+    }
+
+    #[test]
+    fn the_routes_told_of_are_bounded() {
+        let told = ToldRoutes::default();
+        let most = u32::try_from(ToldRoutes::MOST).unwrap();
+        let first = (0..most * 2)
+            .filter(|feed| told.first(Some(Consumer::Rss(*feed))))
+            .count();
+        assert_eq!(first, ToldRoutes::MOST);
+        assert_eq!(told.0.lock().unwrap().len(), ToldRoutes::MOST);
+        // None starts over once the room is used.
+        assert!(!told.first(Some(Consumer::Rss(0))));
     }
 }
 
@@ -929,7 +1003,17 @@ impl FetchFailure {
     fn of_lookup(error: &DialError) -> FetchFailureKind {
         match Self::of_dial(error) {
             kind @ (FetchFailureKind::I2pHostOffI2p | FetchFailureKind::OtherHostOnI2p) => kind,
-            _ => FetchFailureKind::Resolve,
+            FetchFailureKind::NoRoute
+            | FetchFailureKind::RoutesChanging
+            | FetchFailureKind::Resolve
+            | FetchFailureKind::AddressRefused
+            | FetchFailureKind::Tls
+            | FetchFailureKind::TimedOut
+            | FetchFailureKind::Refused
+            | FetchFailureKind::Connection
+            | FetchFailureKind::Url
+            | FetchFailureKind::Redirect
+            | FetchFailureKind::HttpsOnI2p => FetchFailureKind::Resolve,
         }
     }
 
@@ -1555,7 +1639,10 @@ where
             went_on.store(true, Ordering::Relaxed);
         }
         *at.lock().expect("fetch hop") = scheme_host_port(&current);
-        if options.https_only && current.scheme() != "https" {
+        if options.https_only
+            && weaver_server_base::UrlScheme::of(current.scheme())
+                != weaver_server_base::UrlScheme::Https
+        {
             return Err(AttemptError::Destination(FetchFailure::new(
                 FetchFailureKind::Url,
                 FetchCause::NotHttps { label },

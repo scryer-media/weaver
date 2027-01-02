@@ -59,7 +59,17 @@ impl Pipeline {
             PostState::QueuedExtract => {
                 Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_QUEUED_EXTRACT)
             }
-            _ => None,
+            PostState::AwaitingQueueScripts
+            | PostState::Idle
+            | PostState::Extracting
+            | PostState::WaitingForVolumes
+            | PostState::AwaitingRepair
+            | PostState::Finalizing
+            | PostState::QueuedPostProcessing
+            | PostState::PostProcessing
+            | PostState::Sending
+            | PostState::Completed
+            | PostState::Failed => None,
         }
     }
 
@@ -355,7 +365,17 @@ impl Pipeline {
                     PostState::QueuedExtract => {
                         Some(weaver_server_base::e2e_failpoint::STATUS_ENTER_QUEUED_EXTRACT)
                     }
-                    _ => None,
+                    PostState::AwaitingQueueScripts
+                    | PostState::Idle
+                    | PostState::Extracting
+                    | PostState::WaitingForVolumes
+                    | PostState::AwaitingRepair
+                    | PostState::Finalizing
+                    | PostState::QueuedPostProcessing
+                    | PostState::PostProcessing
+                    | PostState::Sending
+                    | PostState::Completed
+                    | PostState::Failed => None,
                 }
             }
         };

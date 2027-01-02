@@ -261,6 +261,10 @@ impl LegWarnings {
     pub fn add(&mut self, warning: LegWarning) {
         self.0.push(warning);
     }
+
+    pub fn iter(&self) -> impl Iterator<Item = &LegWarning> {
+        self.0.iter()
+    }
 }
 
 impl From<LegWarning> for LegWarnings {

@@ -13,10 +13,30 @@ use weaver_server_db::persistence::StoreFault;
 
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+weaver_server_base::closed_words::closed_words! {
+    // The part of a script's contract a text was refused for.
+    InvalidField {
+        OptionName => "script option name",
+        NzbgetSectionName => "NZBGet section name",
+        NzbgetSection => "NZBGet section",
+        NzbgetSectionPrefix => "NZBGet section prefix",
+        OptionDisplayName => "script option display name",
+        OptionDescription => "script option description",
+        OptionSelectValue => "script option select value",
+        DisplayName => "script display name",
+        Version => "script version",
+        Section => "script section",
+        NzbgetCompatibilityName => "NZBGet compatibility name",
+        CompatibilityName => "script compatibility name",
+        RequiredOption => "required script option",
+        Option => "script option",
+    }
+}
+
 // Validation failure for a post-processing contract.
 #[derive(Debug, Clone, Eq, PartialEq)]
 pub enum PostProcessingValidationError {
-    InvalidName(&'static str),
+    InvalidName(InvalidField),
     InvalidScriptName,
     InvalidEntrypoint,
     InvalidOptionDefault,
@@ -60,7 +80,7 @@ impl From<PostProcessingValidationError> for StoreFault {
 
 fn validate_member_name(
     value: &str,
-    field: &'static str,
+    field: InvalidField,
 ) -> Result<(), PostProcessingValidationError> {
     let valid_segment = |segment: &str| {
         !segment.is_empty()
@@ -81,7 +101,7 @@ fn validate_member_name(
         .ok_or(PostProcessingValidationError::InvalidName(field))
 }
 
-fn validate_text(value: &str, field: &'static str) -> Result<(), PostProcessingValidationError> {
+fn validate_text(value: &str, field: InvalidField) -> Result<(), PostProcessingValidationError> {
     (!value.is_empty() && value == value.trim() && !value.contains('\0'))
         .then_some(())
         .ok_or(PostProcessingValidationError::InvalidName(field))
@@ -89,7 +109,7 @@ fn validate_text(value: &str, field: &'static str) -> Result<(), PostProcessingV
 
 fn validate_bounded_metadata(
     value: &str,
-    field: &'static str,
+    field: InvalidField,
 ) -> Result<(), PostProcessingValidationError> {
     (!value.is_empty()
         && value == value.trim()
@@ -107,7 +127,7 @@ pub struct OptionName(String);
 impl OptionName {
     pub fn new(value: impl Into<String>) -> Result<Self, PostProcessingValidationError> {
         let value = value.into();
-        validate_member_name(&value, "script option name")?;
+        validate_member_name(&value, InvalidField::OptionName)?;
         Ok(Self(value))
     }
 
@@ -185,7 +205,7 @@ impl NzbgetCompatibilityName {
                 .any(|byte| byte == 0 || byte.is_ascii_control())
         {
             return Err(PostProcessingValidationError::InvalidName(
-                "NZBGet compatibility name",
+                InvalidField::NzbgetCompatibilityName,
             ));
         }
         Ok(Self(value))
@@ -402,11 +422,13 @@ impl NzbgetSection {
         prefix: String,
         multi: bool,
     ) -> Result<Self, PostProcessingValidationError> {
-        validate_bounded_metadata(&name, "NZBGet section name")?;
+        validate_bounded_metadata(&name, InvalidField::NzbgetSectionName)?;
         if name.eq_ignore_ascii_case("options") {
-            return Err(PostProcessingValidationError::InvalidName("NZBGet section"));
+            return Err(PostProcessingValidationError::InvalidName(
+                InvalidField::NzbgetSection,
+            ));
         }
-        validate_bounded_metadata(&prefix, "NZBGet section prefix")?;
+        validate_bounded_metadata(&prefix, InvalidField::NzbgetSectionPrefix)?;
         Ok(Self {
             name,
             prefix,
@@ -480,13 +502,13 @@ impl ScriptOption {
             return Err(PostProcessingValidationError::InvalidOptionDefault);
         }
         if let Some(display_name) = &display_name {
-            validate_text(display_name, "script option display name")?;
+            validate_text(display_name, InvalidField::OptionDisplayName)?;
         }
-        validate_metadata(&description, "script option description")?;
+        validate_metadata(&description, InvalidField::OptionDescription)?;
         for value in &select {
             match value {
                 ScriptSelectValue::String(value) => {
-                    validate_text(value, "script option select value")?;
+                    validate_text(value, InvalidField::OptionSelectValue)?;
                 }
                 ScriptSelectValue::Number(_) => {}
             }
@@ -610,14 +632,14 @@ impl ScriptManifest {
         sections: Vec<NzbgetSection>,
         options: Vec<ScriptOption>,
     ) -> Result<Self, PostProcessingValidationError> {
-        validate_text(&display_name, "script display name")?;
+        validate_text(&display_name, InvalidField::DisplayName)?;
         if let Some(version) = &version {
-            validate_bounded_metadata(version, "script version")?;
+            validate_bounded_metadata(version, InvalidField::Version)?;
         }
         validate_relative_entrypoint(&entrypoint)?;
         if compatibility_name.is_some() && adapter != ScriptAdapter::Nzbget {
             return Err(PostProcessingValidationError::InvalidName(
-                "script compatibility name",
+                InvalidField::CompatibilityName,
             ));
         }
         validate_sections(&sections)?;
@@ -712,7 +734,9 @@ impl ScriptManifest {
                 .options
                 .iter()
                 .find(|declaration| declaration.name().as_str().to_ascii_lowercase() == key)
-                .ok_or(PostProcessingValidationError::InvalidName("script option"))?;
+                .ok_or(PostProcessingValidationError::InvalidName(
+                    InvalidField::Option,
+                ))?;
             if !option.value().matches_type(declaration.option_type()) {
                 return Err(PostProcessingValidationError::InvalidOptionDefault);
             }
@@ -728,7 +752,7 @@ impl ScriptManifest {
             let Some(value) = value else {
                 if declaration.required() {
                     return Err(PostProcessingValidationError::InvalidName(
-                        "required script option",
+                        InvalidField::RequiredOption,
                     ));
                 }
                 continue;
@@ -815,7 +839,7 @@ fn normalize_section_reference(
         None => Ok(None),
         Some(section) if section.eq_ignore_ascii_case("options") => Ok(None),
         Some(section) => {
-            validate_bounded_metadata(&section, "script section")?;
+            validate_bounded_metadata(&section, InvalidField::Section)?;
             Ok(Some(section))
         }
     }
@@ -823,7 +847,7 @@ fn normalize_section_reference(
 
 fn validate_metadata(
     values: &[String],
-    field: &'static str,
+    field: InvalidField,
 ) -> Result<(), PostProcessingValidationError> {
     values
         .iter()
@@ -1071,19 +1095,6 @@ fn default_unacceptable_extensions() -> Vec<String> {
         .iter()
         .map(|extension| (*extension).to_string())
         .collect()
-}
-
-// The reason a job fails with when the unwanted extension policy refuses
-// `relative_path`: the file's extension and the file that carried it, as
-// the consumer app and the Jobs screen show it.
-pub fn unwanted_extension_reason(relative_path: &str) -> String {
-    let relative_path = relative_path.replace('\\', "/");
-    let extension = relative_path
-        .rsplit('/')
-        .next()
-        .and_then(|name| name.rsplit_once('.'))
-        .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
-    format!("unwanted extension '.{extension}' in '{relative_path}'")
 }
 
 // How many removed files a job's reason names before it counts the rest.
@@ -1448,7 +1459,7 @@ impl PostProcessingResume {
                         output_tail: String::new(),
                         output_truncated: false,
                         error_message: None,
-                        finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+                        finished_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
                         confinement: Default::default(),
                     });
                 }

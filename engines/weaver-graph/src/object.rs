@@ -167,21 +167,31 @@ pub enum Kind {
 }
 
 impl Kind {
-    // The engine that reads a store's volumes as files when the store cannot
-    // stream them. The one place a store kind names its engine kind.
-    pub fn engine_for(self) -> Option<Kind> {
-        match self {
-            Kind::RarStore => Some(Kind::RarEngine),
-            Kind::SevenZipStore => Some(Kind::SevenZipEngine),
-            Kind::Zip => Some(Kind::ZipEngine),
-            _ => None,
-        }
-    }
-}
+    pub const ALL: [Kind; 19] = [
+        Kind::RarStore,
+        Kind::SevenZipStore,
+        Kind::Zip,
+        Kind::Tar,
+        Kind::Xz,
+        Kind::Gzip,
+        Kind::Bzip2,
+        Kind::Zstd,
+        Kind::Brotli,
+        Kind::Deflate,
+        Kind::Split,
+        Kind::RarEngine,
+        Kind::SevenZipEngine,
+        Kind::ZipEngine,
+        Kind::Par2,
+        Kind::Par3,
+        Kind::Sfv,
+        Kind::RarRecovery,
+        Kind::RarRecord,
+    ];
 
-impl fmt::Display for Kind {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let name = match self {
+    // The kind's stable name, as rows, events and the log keep it.
+    pub const fn name(self) -> &'static str {
+        match self {
             Kind::RarStore => "rar_store",
             Kind::SevenZipStore => "sevenz_store",
             Kind::Zip => "zip",
@@ -201,8 +211,44 @@ impl fmt::Display for Kind {
             Kind::Sfv => "sfv",
             Kind::RarRecovery => "rar_recovery",
             Kind::RarRecord => "rar_record",
-        };
-        formatter.write_str(name)
+        }
+    }
+
+    // The kind of that name.
+    pub fn named(name: &str) -> Option<Kind> {
+        Self::ALL.into_iter().find(|kind| kind.name() == name)
+    }
+
+    // The engine that reads a store's volumes as files when the store cannot
+    // stream them. The one place a store kind names its engine kind.
+    pub fn engine_for(self) -> Option<Kind> {
+        match self {
+            Kind::RarStore => Some(Kind::RarEngine),
+            Kind::SevenZipStore => Some(Kind::SevenZipEngine),
+            Kind::Zip => Some(Kind::ZipEngine),
+            Kind::Tar
+            | Kind::Xz
+            | Kind::Gzip
+            | Kind::Bzip2
+            | Kind::Zstd
+            | Kind::Brotli
+            | Kind::Deflate
+            | Kind::Split
+            | Kind::RarEngine
+            | Kind::SevenZipEngine
+            | Kind::ZipEngine
+            | Kind::Par2
+            | Kind::Par3
+            | Kind::Sfv
+            | Kind::RarRecovery
+            | Kind::RarRecord => None,
+        }
+    }
+}
+
+impl fmt::Display for Kind {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(self.name())
     }
 }
 

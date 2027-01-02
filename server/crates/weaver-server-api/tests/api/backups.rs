@@ -17,9 +17,12 @@ async fn backup_sizes_above_two_gibibytes_serialize_without_truncation() {
                 filename: "large.enc".into(),
                 size_bytes: 5 * 1024 * 1024 * 1024,
                 created_at: "2026-01-01T00:00:00Z".into(),
+                created_time: jiff::Timestamp::from_second(1_767_225_600).unwrap(),
                 format_version: "1".into(),
                 source_weaver_version: "0.14.2".into(),
-                source_engine: "sqlite".into(),
+                source_engine: Some(
+                    weaver_server_api_types::system::types::DatabaseEngineGql::Sqlite,
+                ),
                 encrypted: true,
                 row_counts: graphql_turbo::Json(Default::default()),
                 trigger: BackupTriggerGql::Manual,

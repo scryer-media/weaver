@@ -38,8 +38,8 @@ use std::time::{Duration, Instant};
 use tracing::{debug, warn};
 use weaver_graph::holds::ScratchHold;
 use weaver_graph::{
-    ByteRange, CoverageRecord, CryptRecord, Facts, Kind, LiftRecord, MemberId, MemberRecord,
-    NodeId, NodeRecord, NodeState, ObjectId, Part, Provenance, Run, TreeRecord, VolumeIndex, Why,
+    ByteRange, CoverageRecord, CryptRecord, Facts, LiftRecord, MemberId, MemberRecord, NodeId,
+    NodeRecord, NodeState, ObjectId, Part, Provenance, Run, TreeRecord, VolumeIndex, Why,
 };
 
 use tokio::sync::mpsc::UnboundedSender;
@@ -52,13 +52,14 @@ use crate::jobs::graph_checkpoint::{
     Changes, CoverageRow, CryptRow, Delta, EnvelopeRow, GraphCheckpoint, HeldPartRow, HoldRow,
     Lifted, MemberRow, NodeRow, PartRow, Row,
 };
+use crate::jobs::graph_words::NodeKind;
+pub use crate::jobs::graph_words::{REASONS, give_up_reason, why_name};
 use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
 use crate::pipeline::Pipeline;
 use weaver_server_base::jobs::ids::JobId;
 
 // The root row's kind: the root is the article object, not one the builder
 // makes.
-const ROOT_KIND: &str = "root";
 
 pub const CHECKPOINT_BYTES: u64 = 256 * 1024 * 1024;
 pub const CHECKPOINT_AGE: Duration = Duration::from_secs(5);
@@ -1716,8 +1717,8 @@ pub fn root_row(version: u16, facts: Vec<u8>) -> NodeRow {
         parent_member: None,
         volumes: None,
         window: None,
-        kind: ROOT_KIND.to_owned(),
-        state: state_name(NodeState::Live).to_owned(),
+        kind: NodeKind::Root.into(),
+        state: NodeState::Live.into(),
         reason: None,
         facts_version: i64::from(version),
         facts,
@@ -1805,9 +1806,9 @@ pub fn own_rows(node: NodeRecord, password: Option<i64>) -> GraphCheckpoint {
             window: node
                 .window
                 .map(|window| (window.start as i64, window.end as i64)),
-            kind: kind.to_string(),
-            state: state_name(node.state).to_owned(),
-            reason: node.reason.map(why_text),
+            kind: NodeKind::Object(kind).into(),
+            state: node.state.into(),
+            reason: node.reason.map(Into::into),
             facts_version: i64::from(facts.version),
             facts: facts.bytes,
             winning_password: password,
@@ -1864,9 +1865,9 @@ fn member_row(node: i64, member: MemberRecord, state: FileState) -> MemberRow {
         undecided: member.undecided,
         has_file: state.has_file,
         on_disk: state.on_disk,
-        refused: state.refused.map(why_text),
+        refused: state.refused.map(Into::into),
         copy_of: member.copy_of.map(|into| i64::from(into.0)),
-        refuted_kind: member.refuted.map(|kind| kind.to_string()),
+        refuted_kind: member.refuted.map(Into::into),
         lifted: member.lifted.map(|lift| Lifted {
             node: i64::from(lift.node.0),
             member: i64::from(lift.member.0),
@@ -1898,7 +1899,7 @@ fn coverage_row(node: i64, run: &CoverageRecord) -> CoverageRow {
         member: i64::from(run.member.0),
         start: run.start as i64,
         end: run.end as i64,
-        provenance: provenance_name(run.provenance).to_owned(),
+        provenance: run.provenance.into(),
         verified: false,
     }
 }
@@ -1925,6 +1926,7 @@ pub mod hooks {
 
     use super::FileState;
     use crate::jobs::graph_checkpoint::{GraphCheckpoint, PartRow, Row};
+    use crate::jobs::graph_words::NodeKind;
 
     // The borrowed full-snapshot encoder, independent of incremental owned conversions.
     pub fn borrowed_node_rows(
@@ -1948,9 +1950,9 @@ pub mod hooks {
                 window: node
                     .window
                     .map(|window| (window.start as i64, window.end as i64)),
-                kind: kind.to_string(),
-                state: super::state_name(node.state).to_owned(),
-                reason: node.reason.map(super::why_text),
+                kind: NodeKind::Object(kind).into(),
+                state: node.state.into(),
+                reason: node.reason.map(Into::into),
                 facts_version: i64::from(facts.version),
                 facts: facts.bytes.clone(),
                 winning_password: password,
@@ -1985,9 +1987,9 @@ pub mod hooks {
                 undecided: member.undecided,
                 has_file: state.has_file,
                 on_disk: state.on_disk,
-                refused: state.refused.map(super::why_text),
+                refused: state.refused.map(Into::into),
                 copy_of: member.copy_of.map(|into| i64::from(into.0)),
-                refuted_kind: member.refuted.map(|kind| kind.to_string()),
+                refuted_kind: member.refuted.map(Into::into),
                 lifted: member.lifted.as_ref().map(|lift| super::Lifted {
                     node: i64::from(lift.node.0),
                     member: i64::from(lift.member.0),
@@ -2001,7 +2003,7 @@ pub mod hooks {
                 member: i64::from(run.member.0),
                 start: run.start as i64,
                 end: run.end as i64,
-                provenance: super::provenance_name(run.provenance).to_owned(),
+                provenance: run.provenance.into(),
                 verified: false,
             }));
         out.members.sort_by_key(Row::key);
@@ -2016,12 +2018,12 @@ pub mod hooks {
 pub fn envelope_rows(kept: &[KeptRecord]) -> Vec<EnvelopeRow> {
     let mut out = Vec::new();
     for kept in kept {
-        let row = |range: ByteRange, provenance| EnvelopeRow {
+        let row = |range: ByteRange, provenance: Provenance| EnvelopeRow {
             node: i64::from(kept.node.0),
             volume: i64::from(kept.envelope),
             start: range.start as i64,
             end: range.end as i64,
-            provenance: provenance_name(provenance).to_owned(),
+            provenance: provenance.into(),
             closed: kept.closed.map(|length| length as i64),
             settled: kept.settled,
             file: kept.file.clone(),
@@ -2041,7 +2043,7 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
         .nodes
         .iter()
         .find(|row| row.node == i64::from(NodeId::ROOT.0))
-        .filter(|row| row.kind == ROOT_KIND)
+        .filter(|row| row.kind.known() == Some(NodeKind::Root))
         .ok_or(CheckpointError::NoRoot)?;
     let mut parts: BTreeMap<i64, Vec<Part>> = BTreeMap::new();
     for row in &rows.parts {
@@ -2086,8 +2088,8 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             envelopes: Vec::new(),
             crypt: Vec::new(),
         };
-        if row.kind != ROOT_KIND {
-            let kind = kind_named(&row.kind).ok_or(refuse(RowRefused::Kind))?;
+        let of = row.kind.known().ok_or(refuse(RowRefused::Kind))?;
+        if let NodeKind::Object(kind) = of {
             let volumes: Vec<(u32, u32)> = row
                 .volumes
                 .as_deref()
@@ -2106,11 +2108,11 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
                 .map(|(start, end)| range(row.node, start, end))
                 .transpose()?;
             record.kind = Some(kind);
-            record.state = state_named(&row.state).ok_or(refuse(RowRefused::State))?;
+            record.state = row.state.known().ok_or(refuse(RowRefused::State))?;
             record.reason = row
                 .reason
-                .as_deref()
-                .map(|why| why_named(why).ok_or(refuse(RowRefused::Reason)))
+                .as_ref()
+                .map(|why| why.known().ok_or(refuse(RowRefused::Reason)))
                 .transpose()?;
             record.facts = Some(Facts {
                 kind,
@@ -2143,8 +2145,8 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
         };
         let refused = row
             .refused
-            .as_deref()
-            .map(|why| why_named(why).ok_or(refuse(RowRefused::Refusal)))
+            .as_ref()
+            .map(|why| why.known().ok_or(refuse(RowRefused::Refusal)))
             .transpose()?;
         let record = MemberRecord {
             member,
@@ -2184,8 +2186,8 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             fronted: false,
             refuted: row
                 .refuted_kind
-                .as_deref()
-                .map(|kind| kind_named(kind).ok_or(refuse(RowRefused::RefutedKind)))
+                .as_ref()
+                .map(|kind| kind.known().ok_or(refuse(RowRefused::RefutedKind)))
                 .transpose()?,
             lifted: row
                 .lifted
@@ -2227,7 +2229,10 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
             member: MemberId(u32::try_from(row.member).map_err(|_| refuse(RowRefused::MemberId))?),
             start: run.start,
             end: run.end,
-            provenance: provenance_named(&row.provenance).ok_or(refuse(RowRefused::Provenance))?,
+            provenance: row
+                .provenance
+                .known()
+                .ok_or(refuse(RowRefused::Provenance))?,
         };
         nodes
             .get_mut(&node)
@@ -2282,7 +2287,9 @@ pub fn snapshot(rows: &GraphCheckpoint) -> Result<Snapshot, CheckpointError> {
         if !run.is_empty() {
             entry.runs.push(Run {
                 range: run,
-                provenance: provenance_named(&row.provenance)
+                provenance: row
+                    .provenance
+                    .known()
                     .ok_or(refuse(RowRefused::Provenance))?,
             });
         }
@@ -2348,172 +2355,5 @@ fn range(row: i64, start: i64, end: i64) -> Result<ByteRange, CheckpointError> {
             node: row,
             reason: RowRefused::Range,
         }),
-    }
-}
-
-const KINDS: [Kind; 19] = [
-    Kind::RarStore,
-    Kind::SevenZipStore,
-    Kind::Zip,
-    Kind::Tar,
-    Kind::Xz,
-    Kind::Gzip,
-    Kind::Bzip2,
-    Kind::Zstd,
-    Kind::Brotli,
-    Kind::Deflate,
-    Kind::Split,
-    Kind::RarEngine,
-    Kind::SevenZipEngine,
-    Kind::ZipEngine,
-    Kind::Par2,
-    Kind::Par3,
-    Kind::Sfv,
-    Kind::RarRecovery,
-    Kind::RarRecord,
-];
-
-// The kind a row names, by the name the kind displays as.
-fn kind_named(name: &str) -> Option<Kind> {
-    KINDS.into_iter().find(|kind| kind.to_string() == name)
-}
-
-// The plan's node states: a live node is open, a retired one refused.
-pub fn state_name(state: NodeState) -> &'static str {
-    match state {
-        NodeState::Live => "open",
-        NodeState::Retired => "refused",
-    }
-}
-
-fn state_named(name: &str) -> Option<NodeState> {
-    [NodeState::Live, NodeState::Retired]
-        .into_iter()
-        .find(|state| state_name(*state) == name)
-}
-
-pub fn provenance_name(provenance: Provenance) -> &'static str {
-    match provenance {
-        Provenance::Fresh => "fresh",
-        Provenance::Damaged => "damaged",
-        Provenance::Repaired => "repaired",
-        Provenance::Refuted => "refuted",
-        Provenance::Lost => "lost",
-    }
-}
-
-fn provenance_named(name: &str) -> Option<Provenance> {
-    [
-        Provenance::Fresh,
-        Provenance::Damaged,
-        Provenance::Repaired,
-        Provenance::Refuted,
-        Provenance::Lost,
-    ]
-    .into_iter()
-    .find(|provenance| provenance_name(*provenance) == name)
-}
-
-pub const REASONS: [Why; 18] = [
-    Why::Compressed,
-    Why::TailUnreachable,
-    Why::EncryptedHeader,
-    Why::Encrypted,
-    Why::UnboundedEntry,
-    Why::NotAFile,
-    Why::Unrepairable,
-    Why::FirstBytesLost,
-    Why::HoldsBreached,
-    Why::Unsupported,
-    Why::Unmapped,
-    Why::Unfound { volume: 0 },
-    Why::TooDeep,
-    Why::InvalidArchive,
-    Why::Scattered,
-    Why::TooLarge {
-        needed: None,
-        allowed: None,
-    },
-    Why::OverMachine {
-        needed: 0,
-        memory: 0,
-    },
-    Why::Packed,
-];
-
-pub fn why_name(why: Why) -> &'static str {
-    match why {
-        Why::Compressed => "compressed",
-        Why::TailUnreachable => "tail_unreachable",
-        Why::EncryptedHeader => "encrypted_header",
-        Why::Encrypted => "encrypted",
-        Why::UnboundedEntry => "unbounded_entry",
-        Why::NotAFile => "not_a_file",
-        Why::Unrepairable => "unrepairable",
-        Why::FirstBytesLost => "first_bytes_lost",
-        Why::HoldsBreached => "holds_breached",
-        Why::Unsupported => "unsupported",
-        Why::Unmapped => "unmapped",
-        Why::Unfound { .. } => "unfound",
-        Why::TooDeep => "too_deep",
-        Why::InvalidArchive => "invalid_archive",
-        Why::Scattered => "scattered",
-        Why::TooLarge { .. } => "too_large",
-        Why::OverMachine { .. } => "over_machine",
-        Why::Packed => "packed",
-    }
-}
-
-// A reason as a checkpoint row keeps it: its name, and for a decode too
-// large the sizes it carried, each `-` where it said none, as
-// `too_large:2147483648:-`; for a decode the machine cannot hold, what it
-// needed and the machine's memory, as `over_machine:68719476736:34359738368`;
-// for a set short of a volume, the volume, as `unfound:2`.
-pub fn why_text(why: Why) -> String {
-    let size = |size: Option<u64>| size.map_or_else(|| "-".to_owned(), |size| size.to_string());
-    match why {
-        Why::Unfound { volume } => format!("{}:{volume}", why_name(why)),
-        Why::TooLarge { needed, allowed } => {
-            format!("{}:{}:{}", why_name(why), size(needed), size(allowed))
-        }
-        Why::OverMachine { needed, memory } => {
-            format!("{}:{needed}:{memory}", why_name(why))
-        }
-        why => why_name(why).to_owned(),
-    }
-}
-
-pub fn why_named(text: &str) -> Option<Why> {
-    let Some((name, sizes)) = text.split_once(':') else {
-        return REASONS
-            .into_iter()
-            .filter(|why| {
-                !matches!(
-                    why,
-                    Why::TooLarge { .. } | Why::OverMachine { .. } | Why::Unfound { .. }
-                )
-            })
-            .find(|why| why_name(*why) == text);
-    };
-    if name == "unfound" {
-        return Some(Why::Unfound {
-            volume: sizes.parse().ok()?,
-        });
-    }
-    let size = |size: &str| match size {
-        "-" => Some(None),
-        size => size.parse().ok().map(Some),
-    };
-    let (needed, allowed) = sizes.split_once(':')?;
-    match name {
-        "too_large" => Some(Why::TooLarge {
-            needed: size(needed)?,
-            allowed: size(allowed)?,
-        }),
-        "over_machine" => Some(Why::OverMachine {
-            needed: needed.parse().ok()?,
-            memory: allowed.parse().ok()?,
-        }),
-        _ => None,
     }
 }

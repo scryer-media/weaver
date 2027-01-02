@@ -136,9 +136,12 @@ impl I2pSession {
     /// The next stream a peer opened, with the hash of its destination.
     pub async fn accept(&self) -> io::Result<Accepted> {
         self.start_listening();
-        self.inbox.lock().await.recv().await.ok_or_else(|| {
-            io::Error::new(io::ErrorKind::BrokenPipe, "the I2P listener has stopped")
-        })
+        self.inbox
+            .lock()
+            .await
+            .recv()
+            .await
+            .ok_or_else(|| io::Error::new(io::ErrorKind::BrokenPipe, ListenerStopped))
     }
 
     // The listener's task, started the first time a peer is asked for.
@@ -398,3 +401,8 @@ impl AsyncReadVectored for Marking {
 
 #[cfg(test)]
 mod tests;
+
+/// The I2P listener ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the I2P listener has stopped")]
+struct ListenerStopped;

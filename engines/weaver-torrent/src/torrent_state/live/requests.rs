@@ -65,9 +65,8 @@ impl PeerHandler {
                 }
                 let pieces = g.pieces.as_mut().ok_or(Error::ChunkTrackerEmpty)?;
                 // A piece we have is no longer the peer's to offer (libtorrent
-                // `peer_connection::received_piece`, `announce_piece`).
-                live.allowed_fast_from_peer
-                    .retain(|p| !pieces.chunks().is_piece_have(*p));
+                // `peer_connection::received_piece`, `announce_piece`). Those
+                // it lets us fetch left as they passed.
                 live.suggested
                     .retain(|p| !pieces.chunks().is_piece_have(*p));
                 // A queued piece whose every missing block is asked of the
@@ -90,7 +89,7 @@ impl PeerHandler {
                         asked_whole.push(piece);
                     }
                 }
-                let bf = &live.bitfield;
+                let has = |p: ValidPieceIndex| live.pieces.has(p.get_usize());
                 let allowed_fast = &live.allowed_fast_from_peer;
                 let was_end_game = pieces.chunks().every_queued_piece_started();
                 // The refused piece asked of the peer again.
@@ -113,9 +112,9 @@ impl PeerHandler {
                                 .iter_next_pieces(&self.state.lengths),
                             // Only a piece that can be checked once it arrives.
                             peer_has_piece: |p| {
-                                bf.get(p.get() as usize).map(|v| *v) == Some(true)
+                                has(p)
                                     && self.state.metadata.can_verify(p)
-                                    && (!choked || allowed_fast.contains(&p))
+                                    && (!choked || allowed_fast.contains(p))
                                     && !asked_whole.contains(&p)
                                     && (!live.refuses(p) || retried == Some(p))
                             },
@@ -148,7 +147,7 @@ impl PeerHandler {
                     if matches!(picked, AcquireResult::NoneAvailable) && retried.is_none() {
                         // Nothing else can be asked of the peer.
                         retried = live.refusal_to_retry(|p| {
-                            bf[p.get_usize()]
+                            has(p)
                                 && self.state.metadata.can_verify(p)
                                 && pieces.may_reserve(p, on_parole)
                         });
@@ -231,8 +230,7 @@ impl PeerHandler {
     /// read, and its bitfield sized to the torrent.
     pub(super) async fn wait_for_bitfield(&self) {
         self.wait_for_any_notify(&self.on_bitfield_notify, || {
-            self.live(|live| !live.bitfield.is_empty())
-                .unwrap_or_default()
+            self.live(|live| live.pieces.told()).unwrap_or_default()
         })
         .await;
     }
@@ -313,9 +311,7 @@ impl PeerHandler {
                 return Err(Error::Timeout(what.step()));
             }
             if !known {
-                known = self
-                    .live(|live| !live.bitfield.is_empty())
-                    .unwrap_or_default();
+                known = self.live(|live| live.pieces.told()).unwrap_or_default();
                 if !known {
                     continue;
                 }
@@ -627,7 +623,7 @@ impl PeerHandler {
     /// One step under this peer's lock, as [`Self::return_requests`].
     pub(super) fn on_rejected(&self, request: Request) -> anyhow::Result<()> {
         let Some(chunk) = self.requested_chunk(&request) else {
-            anyhow::bail!("peer rejected {request:?}, which names no block of the torrent");
+            anyhow::bail!(RejectFault::NoBlock { request });
         };
         let rejected = self
             .live_mut("on_rejected", |live| {
@@ -663,7 +659,7 @@ impl PeerHandler {
                 Ok(())
             }
             RejectedRequest::NeverSent => {
-                anyhow::bail!("peer rejected {request:?}, which we never asked it for")
+                anyhow::bail!(RejectFault::NeverAsked { request })
             }
         }
     }
@@ -737,7 +733,7 @@ impl PeerHandler {
             let request_window = self.lock_flow_control("wait_to_request").request_window;
             let slot = self.live(|live| {
                 (
-                    !live.choked_by_peer || live.allowed_fast_from_peer.contains(&piece),
+                    !live.choked_by_peer || live.allowed_fast_from_peer.contains(piece),
                     live.can_hold_another_request(request_window),
                 )
             });
@@ -767,11 +763,11 @@ impl PeerHandler {
     /// chokes us, the pieces it lets us fetch while it does, whether a
     /// request to it is outstanding, which keeps the end game from it, and
     /// the pieces it refuses.
-    fn request_side(&self) -> Option<(bool, usize, bool, (usize, bool))> {
+    fn request_side(&self) -> Option<(bool, u64, bool, (usize, bool))> {
         self.live(|live| {
             (
                 live.choked_by_peer,
-                live.allowed_fast_from_peer.len(),
+                live.allowed_fast_from_peer.changes(),
                 live.requested_inflight_count() == 0,
                 live.refusals(),
             )
@@ -783,4 +779,13 @@ impl PeerHandler {
             notify.notify_waiters();
         }
     }
+}
+
+/// Why a peer's Reject ends its connection.
+#[derive(Debug, thiserror::Error)]
+enum RejectFault {
+    #[error("peer rejected {request:?}, which names no block of the torrent")]
+    NoBlock { request: Request },
+    #[error("peer rejected {request:?}, which we never asked it for")]
+    NeverAsked { request: Request },
 }

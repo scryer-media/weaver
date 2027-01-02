@@ -25,6 +25,7 @@ import { useSearchInBuild } from "../../../data/use-search-in-build";
 import { MIB } from "../../../features/networking/presentation";
 import { testIds } from "../../../testids";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelStatus,
   type FieldSpec,
@@ -208,13 +209,12 @@ export function CrossSeedsPanel() {
                     id: "crossSeedMatch",
                     label: t("next.crossSeed.matchMode"),
                     keywords: "cross seed match strict flexible partial",
-                    control: {
+                    control: choiceControl({
                       kind: "select",
                       value: values.crossSeedMatch,
                       options: crossSeedMatchOptions(t),
-                      onChange: (choice) =>
-                        change({ crossSeedMatch: choice as CrossSeedMatch }),
-                    },
+                      onChange: (choice) => change({ crossSeedMatch: choice }),
+                    }),
                   },
                   {
                     id: "crossSeedPartialMaxMissingPercent",

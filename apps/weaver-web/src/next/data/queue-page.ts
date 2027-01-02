@@ -2,7 +2,14 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 import type { JobProtocol } from "../../lib/job-types.ts";
-import { isActiveStatus, statusToken } from "../../lib/status-tokens.ts";
+import { refusalCode } from "../../lib/refusal.ts";
+import {
+  isActiveStatus,
+  QUEUE_ITEM_STATES,
+  statusToken,
+  type JobStatus,
+  type QueueItemState,
+} from "../../lib/status-tokens.ts";
 import { UNCATEGORISED } from "./categories.ts";
 
 /**
@@ -16,7 +23,7 @@ import { UNCATEGORISED } from "./categories.ts";
 
 export type DownloadGroup = "active" | "paused" | "queued" | "attention";
 
-export function downloadGroup(status: string): DownloadGroup {
+export function downloadGroup(status: JobStatus): DownloadGroup {
   const token = statusToken(status);
   if (token === "paused") return "paused";
   if (token === "failed") return "attention";
@@ -32,8 +39,8 @@ export function downloadGroup(status: string): DownloadGroup {
 export type QueueTab = "downloading" | "seeding" | "queued" | "paused";
 
 /** The tab a job in `status` sits under. */
-export function queueTab(status: string): QueueTab {
-  if (status.toUpperCase() === "SEEDING") return "seeding";
+export function queueTab(status: JobStatus): QueueTab {
+  if (status === "SEEDING") return "seeding";
   const token = statusToken(status);
   if (token === "paused") return "paused";
   if (token === "queued" && !isActiveStatus(status)) return "queued";
@@ -76,30 +83,6 @@ export function queueLeft(
 }
 
 export type QueueSort = "priority" | "name" | "size" | "progress" | "eta";
-
-/** Every state a queued job can be in, as the daemon names it. */
-export const QUEUE_ITEM_STATES = [
-  "AWAITING_QUEUE_SCRIPTS",
-  "QUEUED",
-  "DOWNLOADING",
-  "FETCHING_REPAIR_DATA",
-  "FINALIZING_DOWNLOAD",
-  "CHECKING",
-  "VERIFYING",
-  "REPAIRING",
-  "EXTRACTING",
-  "FINALIZING",
-  "POST_PROCESSING",
-  "COMPLETED",
-  "FAILED",
-  "PAUSED",
-  "FETCHING_METADATA",
-  "CHECKING_FILES",
-  "SEEDING",
-  "STALLED",
-] as const;
-
-export type QueueItemState = (typeof QUEUE_ITEM_STATES)[number];
 
 /** The states a tab shows; no tab is every state. */
 export function tabStates(tab: QueueTab | null): QueueItemState[] | undefined {
@@ -148,9 +131,13 @@ export function queueSelection({
   return selection;
 }
 
+type QueueSortField =
+  "NAME" | "STATE" | "PRIORITY" | "CATEGORY" | "PROGRESS" | "SIZE";
+type QueueSortDirection = "ASC" | "DESC";
+
 const SORT_FIELDS: Record<
   QueueSort,
-  { sortField: string; sortDirection: string } | null
+  { sortField: QueueSortField; sortDirection: QueueSortDirection } | null
 > = {
   // Queue order is priority order, and the order every time left counts in.
   priority: null,
@@ -163,8 +150,8 @@ const SORT_FIELDS: Record<
 export interface QueuePageInput extends QueueSelection {
   pageIndex: number;
   pageSize: number;
-  sortField?: string;
-  sortDirection?: string;
+  sortField?: QueueSortField;
+  sortDirection?: QueueSortDirection;
 }
 
 export function queuePageInput(
@@ -177,7 +164,7 @@ export function queuePageInput(
 }
 
 export interface QueueStateCount {
-  state: string;
+  state: QueueItemState;
   count: number;
 }
 
@@ -275,7 +262,7 @@ export function etaById(
 export function diskPace(
   rows: readonly {
     id: number;
-    status: string;
+    status: JobStatus;
     diskWrite?: { volume: string; slow: boolean } | null;
   }[],
   volumes: readonly {
@@ -301,7 +288,10 @@ export function diskPace(
   return byId.size === 0 && slowest === 0 ? NO_DISK_PACE : { byId, slowest };
 }
 
-const FETCHING_STATES = new Set(["DOWNLOADING", "FETCHING_REPAIR_DATA"]);
+const FETCHING_STATES: ReadonlySet<QueueItemState> = new Set<QueueItemState>([
+  "DOWNLOADING",
+  "FETCHING_REPAIR_DATA",
+]);
 
 /** Whether no job in the queue is fetching bytes, from the daemon's counts. */
 export function nothingDownloading(
@@ -336,11 +326,21 @@ export function slowDiskRate(
   return slowest;
 }
 
+/** What a queue event tells of, as the server names it. */
+export type QueueEventKind =
+  | "ITEM_CREATED"
+  | "ITEM_STATE_CHANGED"
+  | "ITEM_PROGRESS"
+  | "ITEM_ATTENTION"
+  | "ITEM_COMPLETED"
+  | "ITEM_REMOVED"
+  | "GLOBAL_STATE_CHANGED";
+
 /** A queue event, as far as the ticks care. */
 export interface QueueEventSummary {
-  kind: string;
+  kind: QueueEventKind;
   itemId: number | null;
-  state: string | null;
+  state: QueueItemState | null;
 }
 
 /**
@@ -414,7 +414,7 @@ export function conflictCount(
   error: GraphqlErrorLike | undefined,
 ): number | null {
   const extensions = error?.graphQLErrors?.[0]?.extensions;
-  if (extensions?.code !== "CONFLICT") return null;
-  const matched = Number(extensions.matched);
+  if (refusalCode(extensions?.code) !== "CONFLICT") return null;
+  const matched = Number(extensions?.matched);
   return Number.isFinite(matched) ? matched : null;
 }

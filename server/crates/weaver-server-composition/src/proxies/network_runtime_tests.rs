@@ -5,7 +5,8 @@ use super::*;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
 use crate::proxies::ProxiesDnsPersistenceQueries;
 use crate::proxies::ProxiesNetworkPersistenceQueries;
-use crate::proxies::ProxiesPersistenceQueries;
+use crate::proxies::{ProxiesPersistenceQueries, ProxyRemoval};
+use crate::servers::persistence::ServersPersistenceQueries;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_tunnel::{TunnelProvider, pipe::Purpose};
 
@@ -30,6 +31,7 @@ fn proxy() -> ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: Default::default(),
     }
 }
@@ -57,7 +59,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
     .unwrap();
     let mut initial = runtime.configuration.read().unwrap().clone();
     for id in 1..=3 {
-        initial.consumers.insert(Consumer::Server(id).key());
+        initial.consumers.insert(Consumer::Server(id));
     }
     initial.profiles.insert(1, proxy());
     initial.pools.insert(
@@ -70,9 +72,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
             enabled: true,
         },
     );
-    initial
-        .policies
-        .insert(Consumer::Server(1).key(), pool_policy());
+    initial.policies.insert(Consumer::Server(1), pool_policy());
     runtime.apply_configuration(initial.clone()).unwrap();
     let routes: Vec<_> = (1..=3)
         .map(|id| {
@@ -88,9 +88,9 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
     let pool = runtime.pools.lock().unwrap()[&POOL_ON_SYSTEM].clone();
     let mut next = initial;
     next.pools.get_mut(&7).unwrap().enabled = false;
-    next.consumers.remove(&Consumer::Server(2).key());
+    next.consumers.remove(&Consumer::Server(2));
     next.policies.insert(
-        Consumer::Server(3).key(),
+        Consumer::Server(3),
         RoutingPolicy {
             proxy_ids: vec![999],
             allow_direct: false,
@@ -116,7 +116,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
                 .unwrap()
         ));
     }
-    next.policies.remove(&Consumer::Server(3).key());
+    next.policies.remove(&Consumer::Server(3));
     runtime.apply_configuration(next).unwrap();
     assert!(pool.snapshot().1.is_empty());
     assert!(
@@ -130,7 +130,7 @@ async fn failed_reload_keeps_routes_pools_and_configuration_together() {
 // A configuration whose server 1 routes through pool 7, holding `members`.
 fn server_pool(runtime: &NetworkRuntime, members: Vec<u32>) -> Configuration {
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Server(1));
     for id in &members {
         config
             .profiles
@@ -147,9 +147,7 @@ fn server_pool(runtime: &NetworkRuntime, members: Vec<u32>) -> Configuration {
             enabled: true,
         },
     );
-    config
-        .policies
-        .insert(Consumer::Server(1).key(), pool_policy());
+    config.policies.insert(Consumer::Server(1), pool_policy());
     config
 }
 
@@ -285,8 +283,8 @@ async fn pool_legs_stand_through_member_edits_until_the_pool_is_disabled() {
         },
     );
     for consumer in [torrent, server] {
-        config.consumers.insert(consumer.key());
-        config.policies.insert(consumer.key(), pool_policy());
+        config.consumers.insert(consumer);
+        config.policies.insert(consumer, pool_policy());
     }
     runtime.apply_configuration(config.clone()).unwrap();
     let stage = |consumer| first_stage(&runtime.route(consumer, 5, timeout).unwrap());
@@ -498,7 +496,7 @@ async fn a_server_pool_leg_moved_to_another_egress_is_rebuilt() {
 
     let mut moved = pool_policy();
     moved.legs[0].egress_id = 2;
-    config.policies.insert(Consumer::Server(1).key(), moved);
+    config.policies.insert(Consumer::Server(1), moved);
     runtime.apply_configuration(config).unwrap();
     assert!(!Arc::ptr_eq(&first_stage(&route), &stage));
     assert!(stage.is_revoked());
@@ -613,7 +611,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
     let db = Database::open_in_memory().unwrap();
     let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Rss(1).key());
+    config.consumers.insert(Consumer::Rss(1));
     for (id, host) in [(1, "first.invalid"), (2, "second.invalid")] {
         let mut profile = proxy();
         profile.id = id;
@@ -622,7 +620,7 @@ async fn a_feed_leg_holds_its_health_until_its_last_rung_and_fallback_have_faile
         config.profiles.insert(id, profile);
     }
     config.policies.insert(
-        Consumer::Rss(1).key(),
+        Consumer::Rss(1),
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: 0,
@@ -741,7 +739,7 @@ fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc
     let db = Database::open_in_memory().unwrap();
     let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Rss(1).key());
+    config.consumers.insert(Consumer::Rss(1));
     let ids: Vec<u32> = (1..=members.len() as u32).collect();
     let bottom = NetworkRuntime::bottom(&config, 0, Duration::from_secs(1)).unwrap();
     for (id, member) in ids.iter().zip(members) {
@@ -771,7 +769,7 @@ fn feed_pool_runtime(members: Vec<Arc<dyn Dialer>>) -> (Arc<NetworkRuntime>, Arc
         },
     );
     config.policies.insert(
-        Consumer::Rss(1).key(),
+        Consumer::Rss(1),
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: 0,
@@ -902,12 +900,12 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
     .unwrap();
     let consumer = Consumer::Server(3);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config
         .consumer_labels
         .push((consumer, "news.invalid".into(), 3));
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![
                 RouteLeg {
@@ -925,7 +923,7 @@ async fn configured_legs_of_a_dormant_consumer_report_a_missing_egress() {
         },
     );
     let warning = LegWarnings::from(LegWarning::RestoredEgressMissing(99));
-    config.warnings.insert((consumer.key(), 1), warning.clone());
+    config.warnings.insert((consumer, 1), warning.clone());
     runtime.apply_configuration(config).unwrap();
 
     // The consumer never dialed, yet its configured legs and their egress
@@ -1012,9 +1010,9 @@ async fn a_used_up_egress_quota_takes_its_leg_down_and_its_share_moves_to_the_ot
     .unwrap();
     let consumer = Consumer::Server(3);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![
                 RouteLeg {
@@ -1403,7 +1401,7 @@ async fn a_server_has_a_post_dialer_only_while_a_posting_route_is_saved() {
     )
     .unwrap();
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Server(1));
     config.profiles.insert(2, connect_proxy(2, 9));
     runtime.apply_configuration(config.clone()).unwrap();
     let timeout = Duration::from_secs(1);
@@ -1416,8 +1414,8 @@ async fn a_server_has_a_post_dialer_only_while_a_posting_route_is_saved() {
     );
 
     let mut saved = config.clone();
-    saved.consumers.insert(Consumer::Post(1).key());
-    saved.policies.insert(Consumer::Post(1).key(), via_proxy(2));
+    saved.consumers.insert(Consumer::Post(1));
+    saved.policies.insert(Consumer::Post(1), via_proxy(2));
     runtime.apply_configuration(saved).unwrap();
     let post = runtime.nntp_post_dialer(1, 5, timeout).unwrap().unwrap();
     assert_eq!(post.direction, weaver_tunnel::pipe::NntpDirection::Upload);
@@ -1451,19 +1449,15 @@ async fn a_post_leaves_by_the_posting_route_and_not_the_download_route() {
     let download_proxy = idle_listener();
     let (posting_port, posting_proxy) = one_connect_proxy().await;
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
-    config.consumers.insert(Consumer::Post(1).key());
+    config.consumers.insert(Consumer::Server(1));
+    config.consumers.insert(Consumer::Post(1));
     config.profiles.insert(
         1,
         connect_proxy(1, download_proxy.local_addr().unwrap().port()),
     );
     config.profiles.insert(2, connect_proxy(2, posting_port));
-    config
-        .policies
-        .insert(Consumer::Server(1).key(), via_proxy(1));
-    config
-        .policies
-        .insert(Consumer::Post(1).key(), via_proxy(2));
+    config.policies.insert(Consumer::Server(1), via_proxy(1));
+    config.policies.insert(Consumer::Post(1), via_proxy(2));
     runtime.apply_configuration(config).unwrap();
 
     let post = runtime
@@ -1496,12 +1490,10 @@ async fn a_posting_route_that_is_down_fails_closed_and_is_told_down() {
     let origin = idle_listener();
     let (posting_port, posting_proxy) = one_connect_proxy().await;
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(Consumer::Server(1).key());
-    config.consumers.insert(Consumer::Post(1).key());
+    config.consumers.insert(Consumer::Server(1));
+    config.consumers.insert(Consumer::Post(1));
     config.profiles.insert(2, connect_proxy(2, posting_port));
-    config
-        .policies
-        .insert(Consumer::Post(1).key(), via_proxy(2));
+    config.policies.insert(Consumer::Post(1), via_proxy(2));
     runtime.apply_configuration(config).unwrap();
     let post = runtime
         .nntp_post_dialer(1, 5, Duration::from_secs(30))
@@ -1684,7 +1676,7 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         wireguard(1, &near, "127.0.0.1".into(), near.endpoint().port()),
@@ -1694,7 +1686,7 @@ async fn a_wireguard_chain_rides_one_tunnel_inside_another() {
         .insert(2, wireguard(2, &far, "far.vpn.test".into(), FAR_PORT));
     store_tunnel_dns(&mut config);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         RoutingPolicy {
             legs: vec![RouteLeg {
                 egress_id: 0,
@@ -1962,7 +1954,7 @@ async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_runni
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         keys.as_client(wireguard_profile(
@@ -1978,7 +1970,7 @@ async fn ending_a_draft_that_stacked_on_a_live_session_leaves_that_session_runni
     );
     config
         .policies
-        .insert(consumer.key(), wireguard_ladder(Rung::Proxy { id: 1 }));
+        .insert(consumer, wireguard_ladder(Rung::Proxy { id: 1 }));
     runtime.apply_configuration(config).unwrap();
     let route = runtime
         .route(consumer, 1, Duration::from_secs(300))
@@ -2066,7 +2058,7 @@ async fn a_wireguard_chain_downloads_four_concurrent_bulk_streams() {
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
@@ -2079,7 +2071,7 @@ async fn a_wireguard_chain_downloads_four_concurrent_bulk_streams() {
     assert_eq!(config.profiles[&2].mtu, 1280);
     store_tunnel_dns(&mut config);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         on_tunnel_dns(wireguard_ladder(Rung::Chain { ids: vec![1, 2] })),
     );
     // The server's connections are its share of the far tunnel's sockets.
@@ -2168,7 +2160,7 @@ async fn a_three_hop_wireguard_chain_sizes_each_tunnel_from_its_carrier() {
     .unwrap();
     let consumer = Consumer::Server(1);
     let mut config = runtime.configuration.read().unwrap().clone();
-    config.consumers.insert(consumer.key());
+    config.consumers.insert(consumer);
     config.profiles.insert(
         1,
         wireguard_profile(1, &near, "127.0.0.1".into(), near.endpoint().port()),
@@ -2183,7 +2175,7 @@ async fn a_three_hop_wireguard_chain_sizes_each_tunnel_from_its_carrier() {
     );
     store_tunnel_dns(&mut config);
     config.policies.insert(
-        consumer.key(),
+        consumer,
         on_tunnel_dns(wireguard_ladder(Rung::Chain { ids: vec![1, 2, 3] })),
     );
     runtime.apply_configuration(config.clone()).unwrap();
@@ -2250,7 +2242,7 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         let direct = Consumer::Server(1);
         let stacked = Consumer::Server(2);
         let mut config = runtime.configuration.read().unwrap().clone();
-        config.consumers.insert(direct.key());
+        config.consumers.insert(direct);
         config.profiles.insert(
             1,
             keys.as_client(wireguard_profile(
@@ -2269,7 +2261,7 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         config.profiles.get_mut(&2).unwrap().mtu = upper_mtu;
         store_tunnel_dns(&mut config);
         config.policies.insert(
-            direct.key(),
+            direct,
             on_tunnel_dns(wireguard_ladder(Rung::Proxy { id: 1 })),
         );
         runtime.apply_configuration(config.clone()).unwrap();
@@ -2296,9 +2288,9 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
         assert_eq!(tunnel_mtu(alone.clone()).await, Some(lower_mtu));
         let first_stage = route.legs.read().unwrap()[0].stage.clone();
 
-        config.consumers.insert(stacked.key());
+        config.consumers.insert(stacked);
         config.policies.insert(
-            stacked.key(),
+            stacked,
             on_tunnel_dns(wireguard_ladder(Rung::Chain { ids: vec![1, 2] })),
         );
         runtime.apply_configuration(config.clone()).unwrap();
@@ -2323,8 +2315,8 @@ async fn stacking_on_a_wireguard_session_preserves_its_capacity_and_identity() {
             "{upper_host}"
         );
 
-        config.policies.remove(&stacked.key());
-        config.consumers.remove(&stacked.key());
+        config.policies.remove(&stacked);
+        config.consumers.remove(&stacked);
         runtime.apply_configuration(config.clone()).unwrap();
         runtime.retire_unused_sessions().await;
         let again = session(&runtime, &[1], None);
@@ -2426,7 +2418,7 @@ async fn torrent_scopes_on_one_leg_keep_its_stage_until_the_last_goes() {
         Consumer::Server(1),
         Consumer::Server(2),
     ] {
-        config.consumers.insert(consumer.key());
+        config.consumers.insert(consumer);
     }
     runtime.apply_configuration(config.clone()).unwrap();
     let tv_leg = runtime.torrent_leg(tv, 0, 1, timeout).unwrap();
@@ -2444,7 +2436,7 @@ async fn torrent_scopes_on_one_leg_keep_its_stage_until_the_last_goes() {
     };
     assert!(!Arc::ptr_eq(&server_stage(1), &server_stage(2)));
 
-    config.consumers.remove(&Consumer::Torrent(tv).key());
+    config.consumers.remove(&Consumer::Torrent(tv));
     runtime.apply_configuration(config.clone()).unwrap();
     assert!(!film_leg.stage.is_revoked());
     assert!(Arc::ptr_eq(
@@ -2452,7 +2444,7 @@ async fn torrent_scopes_on_one_leg_keep_its_stage_until_the_last_goes() {
         &runtime.torrent_leg(film, 0, 1, timeout).unwrap().stage
     ));
 
-    config.consumers.remove(&Consumer::Torrent(film).key());
+    config.consumers.remove(&Consumer::Torrent(film));
     runtime.apply_configuration(config).unwrap();
     assert!(film_leg.stage.is_revoked());
     runtime.shutdown().await;
@@ -2505,10 +2497,10 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
         (Consumer::Server(2), 2),
         (torrent, 1),
     ] {
-        config.consumers.insert(consumer.key());
+        config.consumers.insert(consumer);
         config
             .policies
-            .insert(consumer.key(), wireguard_ladder(Rung::Proxy { id: proxy }));
+            .insert(consumer, wireguard_ladder(Rung::Proxy { id: proxy }));
     }
     let budget = |config: &mut Configuration, connections: u16| {
         config.socket_ledger = config.ledger(&HashMap::from([(1, connections), (2, 10)]));
@@ -2580,6 +2572,147 @@ async fn wireguard_sessions_hold_their_sockets_to_the_tunnels_bytes() {
     runtime.shutdown().await;
 }
 
+// A SOCKS5 proxy on loopback that grants each request and then is the next
+// proxy on the connection, so a chain through it is granted hop by hop.
+async fn granting_socks_proxy() -> (u16, tokio::task::JoinHandle<()>) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    async fn serve(mut stream: tokio::net::TcpStream) -> std::io::Result<()> {
+        loop {
+            stream.read_u8().await?;
+            let methods = stream.read_u8().await?;
+            stream
+                .read_exact(&mut vec![0; usize::from(methods)])
+                .await?;
+            stream.write_all(&[5, 0]).await?;
+            let mut request = [0; 4];
+            stream.read_exact(&mut request).await?;
+            let host = match request[3] {
+                1 => 4,
+                3 => usize::from(stream.read_u8().await?),
+                _ => 16,
+            };
+            stream.read_exact(&mut vec![0; host + 2]).await?;
+            stream.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await?;
+        }
+    }
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let task = tokio::spawn(async move {
+        let mut served = tokio::task::JoinSet::new();
+        while let Ok((stream, _)) = listener.accept().await {
+            served.spawn(serve(stream));
+        }
+    });
+    (port, task)
+}
+
+// The reload after a proxy is deleted ends the usenet connections that went
+// through it, with no new pool generation: at once where the route names the
+// proxy itself or a chain through it, and where it is a pool's member by
+// recalling each, which closes an idle one and a busy one after its article.
+// A dialer a server already holds then dials the route as saved.
+#[tokio::test]
+async fn a_deleted_proxys_usenet_connections_end_with_the_reload() {
+    use tokio::io::AsyncReadExt;
+    let db = Database::open_in_memory().unwrap();
+    let (port, proxies) = granting_socks_proxy().await;
+    for id in 1..=3 {
+        db.save_proxy_profile(&ProxyProfile {
+            id,
+            name: format!("proxy {id}"),
+            host: "127.0.0.1".into(),
+            port,
+            timeout_seconds: 30,
+            ..proxy()
+        })
+        .unwrap();
+        db.insert_server(&crate::servers::ServerConfig {
+            id,
+            host: "provider.invalid".into(),
+            port: 119,
+            tls: false,
+            username: None,
+            password: None,
+            connections: 1,
+            active: true,
+            supports_pipelining: true,
+            pipelining_depth: None,
+            tls_name_mismatch_certificate_der: None,
+            posting_allowed: false,
+            priority: 0,
+            backfill: false,
+            retention_days: 0,
+            max_download_speed: 0,
+            download_quota: Default::default(),
+            tls_ca_cert: None,
+        })
+        .unwrap();
+    }
+    let pool = db
+        .create_proxy_pool(&ProxyPool {
+            id: 0,
+            name: "pool".into(),
+            kind: ProxyKind::Socks5,
+            member_ids: vec![1],
+            enabled: true,
+        })
+        .unwrap();
+    let rungs = [
+        Rung::Proxy { id: 1 },
+        Rung::Chain { ids: vec![3, 1] },
+        Rung::Pool { id: pool.id },
+    ];
+    for (server, rung) in (1..).zip(rungs) {
+        let mut policy = pool_policy();
+        policy.legs[0].path = LegPath::Ladder {
+            rungs: vec![rung],
+            direct_fallback: false,
+        };
+        db.save_proxy_routing_policy(Consumer::Server(server), &policy)
+            .unwrap();
+    }
+    let runtime = NetworkRuntime::new(db.clone(), tokio::runtime::Handle::current()).unwrap();
+    let timeout = Duration::from_secs(30);
+    let dialers = [1, 2, 3].map(|server| runtime.nntp_dialer(server, 1, timeout).unwrap());
+    let target = Target {
+        host: "127.0.0.1".into(),
+        port: 119,
+        purpose: Purpose::Probe,
+        addresses: Vec::new(),
+    };
+    let mut connections = Vec::new();
+    for dialer in &dialers {
+        connections.push(dialer.inner.dial(&target).await.unwrap());
+    }
+    let pooled = connections.pop().unwrap();
+    let recalled = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    pooled.outcome.on_retire({
+        let recalled = recalled.clone();
+        move || recalled.store(true, std::sync::atomic::Ordering::SeqCst)
+    });
+    let stages = [1, 2]
+        .map(|server| first_stage(&runtime.route(Consumer::Server(server), 1, timeout).unwrap()));
+    assert!(stages.iter().all(|stage| !stage.is_revoked()));
+
+    db.remove_proxy_profile(1, ProxyRemoval::Replaced(2))
+        .unwrap();
+    runtime.reload().await.unwrap();
+
+    assert!(stages.iter().all(|stage| stage.is_revoked()));
+    for connection in connections {
+        let read = connection.into_observed_stream().read_u8().await;
+        assert!(read.is_err());
+    }
+    assert!(recalled.load(std::sync::atomic::Ordering::SeqCst));
+    // The recalled connection holds its server's one place until it closes.
+    drop(pooled);
+    for dialer in &dialers {
+        drop(dialer.inner.dial(&target).await.unwrap());
+    }
+    runtime.shutdown().await;
+    proxies.abort();
+}
+
 // Each reload that takes the saved configuration rings.
 #[tokio::test]
 async fn a_reload_that_takes_the_saved_configuration_rings() {
@@ -2620,8 +2753,8 @@ async fn a_pool_only_torrents_run_through_opens_no_member_ahead() {
             enabled: true,
         },
     );
-    config.consumers.insert(torrent.key());
-    config.policies.insert(torrent.key(), pool_policy());
+    config.consumers.insert(torrent);
+    config.policies.insert(torrent, pool_policy());
     runtime.apply_configuration(config.clone()).unwrap();
     runtime.route(torrent, 5, timeout).unwrap();
     assert_eq!(running_pool(&runtime).warmings(), 0);
@@ -2630,10 +2763,8 @@ async fn a_pool_only_torrents_run_through_opens_no_member_ahead() {
     runtime.apply_configuration(config.clone()).unwrap();
     assert_eq!(running_pool(&runtime).warmings(), 0);
 
-    config.consumers.insert(Consumer::Server(1).key());
-    config
-        .policies
-        .insert(Consumer::Server(1).key(), pool_policy());
+    config.consumers.insert(Consumer::Server(1));
+    config.policies.insert(Consumer::Server(1), pool_policy());
     runtime.apply_configuration(config).unwrap();
     server_route(&runtime);
     assert_eq!(running_pool(&runtime).warmings(), 2);
@@ -2916,10 +3047,10 @@ fn server_test_runtime(active: Option<u16>) -> (Arc<NetworkRuntime>, Arc<Mutex<V
     );
     if let Some(connections) = active {
         let server = Consumer::Server(1);
-        config.consumers.insert(server.key());
+        config.consumers.insert(server);
         config
             .policies
-            .insert(server.key(), wireguard_ladder(Rung::Proxy { id: 1 }));
+            .insert(server, wireguard_ladder(Rung::Proxy { id: 1 }));
         config.socket_ledger = config.ledger(&HashMap::from([(1, connections)]));
     }
     runtime.apply_configuration(config).unwrap();
@@ -3091,7 +3222,7 @@ async fn a_list_whose_stored_servers_cannot_be_read_resolves_nothing_and_says_wh
     let runtime = NetworkRuntime::new(db, tokio::runtime::Handle::current()).unwrap();
     {
         let config = runtime.configuration.read().unwrap();
-        let warning = config.warnings.get(&(consumer.key(), 0)).unwrap();
+        let warning = config.warnings.get(&(consumer, 0)).unwrap();
         assert!(
             warning.to_string().contains(&format!(
                 "the stored servers of DNS server list {id} cannot be read ("
@@ -3207,7 +3338,7 @@ fn proxy_name_slots(runtime: &NetworkRuntime, proxy: u32) -> Vec<Arc<NamesSlot>>
         .unwrap()
         .slots
         .iter()
-        .filter(|((owner, _), _)| *owner == proxy_name_owner(proxy))
+        .filter(|((owner, _), _)| *owner == NamesOwner::Proxy(proxy))
         .map(|(_, slot)| slot.clone())
         .collect()
 }
@@ -3235,10 +3366,8 @@ async fn routes_on_different_profiles_share_a_session_named_by_the_proxys_profil
     let mut listed = wireguard_ladder(Rung::Proxy { id: 1 });
     listed.dns_profile_id = Some(LISTED);
     for (server, policy) in [(1, wireguard_ladder(Rung::Proxy { id: 1 })), (2, listed)] {
-        config.consumers.insert(Consumer::Server(server).key());
-        config
-            .policies
-            .insert(Consumer::Server(server).key(), policy);
+        config.consumers.insert(Consumer::Server(server));
+        config.policies.insert(Consumer::Server(server), policy);
     }
     runtime.apply_configuration(config).unwrap();
     for server in [1, 2] {
@@ -3269,11 +3398,10 @@ async fn a_proxy_moved_to_a_name_profile_keeps_its_session_and_stops_asking_the_
     let mut config = runtime.configuration.read().unwrap().clone();
     config.profiles.insert(1, named_wireguard(1));
     store_name_dns(&mut config);
-    config.consumers.insert(Consumer::Server(1).key());
-    config.policies.insert(
-        Consumer::Server(1).key(),
-        wireguard_ladder(Rung::Proxy { id: 1 }),
-    );
+    config.consumers.insert(Consumer::Server(1));
+    config
+        .policies
+        .insert(Consumer::Server(1), wireguard_ladder(Rung::Proxy { id: 1 }));
     runtime.apply_configuration(config.clone()).unwrap();
     let route = server_route(&runtime);
     let stage = first_stage(&route);
@@ -3329,9 +3457,9 @@ async fn each_hop_of_a_chain_names_its_address_by_its_own_proxy() {
         },
     );
     store_name_dns(&mut config);
-    config.consumers.insert(Consumer::Server(1).key());
+    config.consumers.insert(Consumer::Server(1));
     config.policies.insert(
-        Consumer::Server(1).key(),
+        Consumer::Server(1),
         wireguard_ladder(Rung::Chain { ids: vec![1, 2] }),
     );
     runtime.apply_configuration(config).unwrap();

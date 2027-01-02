@@ -17,20 +17,79 @@ fn id(s: &str) -> Option<Id20> {
         .is_none()
         .then_some(crate::core::hash_id::Id(bytes))
 }
+// What every message a tracker is sent does.
+#[derive(Serialize)]
+enum Action {
+    #[serde(rename = "announce")]
+    Announce,
+}
+// What a tracker's message says it does.
+#[derive(Deserialize, PartialEq)]
+#[serde(from = "String")]
+enum ToldAction {
+    Announce,
+    Other,
+}
+impl From<String> for ToldAction {
+    fn from(word: String) -> Self {
+        match word.as_str() {
+            "announce" => Self::Announce,
+            _ => Self::Other,
+        }
+    }
+}
+// Which side of a connection a session description is.
+#[derive(Serialize)]
+#[serde(rename_all = "lowercase")]
+enum SignalKind {
+    Offer,
+    Answer,
+}
+// Which side a tracker's message says one is.
+#[derive(Deserialize, PartialEq)]
+#[serde(from = "String")]
+enum ToldSignal {
+    Offer,
+    Answer,
+    Other,
+}
+impl From<String> for ToldSignal {
+    fn from(word: String) -> Self {
+        match word.as_str() {
+            "offer" => Self::Offer,
+            "answer" => Self::Answer,
+            _ => Self::Other,
+        }
+    }
+}
+// What an announce says happened to the torrent.
+#[derive(Clone, Copy, Serialize)]
+#[serde(rename_all = "lowercase")]
+enum Event {
+    Started,
+    Completed,
+    Stopped,
+}
 #[derive(Serialize)]
 struct Offer {
     offer_id: String,
     offer: Signal,
 }
-#[derive(Serialize, Deserialize)]
+#[derive(Serialize)]
 struct Signal {
     #[serde(rename = "type")]
-    kind: String,
+    kind: SignalKind,
+    sdp: String,
+}
+#[derive(Deserialize)]
+struct Received {
+    #[serde(rename = "type")]
+    kind: ToldSignal,
     sdp: String,
 }
 #[derive(Serialize)]
 struct Answer {
-    action: &'static str,
+    action: Action,
     info_hash: String,
     peer_id: String,
     to_peer_id: String,
@@ -41,14 +100,14 @@ struct Answer {
 
 pub(super) fn answer(hash: Id20, ours: Id20, reply: &OutgoingAnswer, left: u64) -> Option<String> {
     let text = weaver_json::to_string(&Answer {
-        action: "announce",
+        action: Action::Announce,
         info_hash: binary(&hash.0),
         peer_id: binary(&ours.0),
         to_peer_id: binary(&reply.to.0),
         offer_id: binary(&reply.offer_id.0),
         left,
         answer: Signal {
-            kind: "answer".into(),
+            kind: SignalKind::Answer,
             sdp: reply.description.encode().to_string(),
         },
     })
@@ -58,14 +117,14 @@ pub(super) fn answer(hash: Id20, ours: Id20, reply: &OutgoingAnswer, left: u64) 
 
 #[derive(Serialize)]
 struct Announce<'a> {
-    action: &'static str,
+    action: Action,
     info_hash: String,
     uploaded: u64,
     downloaded: u64,
     left: u64,
     numwant: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    event: Option<&'static str>,
+    event: Option<Event>,
     peer_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     offers: Option<&'a [Offer]>,
@@ -75,9 +134,9 @@ pub(super) fn encode(
     offers: &[crate::webtorrent::LocalOffer],
 ) -> anyhow::Result<(String, usize)> {
     let event = match ask.event {
-        Some(TrackerRequestEvent::Started) => Some("started"),
-        Some(TrackerRequestEvent::Completed) => Some("completed"),
-        Some(TrackerRequestEvent::Stopped) => Some("stopped"),
+        Some(TrackerRequestEvent::Started) => Some(Event::Started),
+        Some(TrackerRequestEvent::Completed) => Some(Event::Completed),
+        Some(TrackerRequestEvent::Stopped) => Some(Event::Stopped),
         Some(TrackerRequestEvent::Paused) | None => None,
     };
     let mut encoded = Vec::with_capacity(offers.len());
@@ -85,14 +144,14 @@ pub(super) fn encode(
         encoded.push(Offer {
             offer: Signal {
                 sdp: offer.description.encode().to_string(),
-                kind: "offer".into(),
+                kind: SignalKind::Offer,
             },
             offer_id: binary(&offer.id.0),
         });
     }
     for count in (0..=encoded.len()).rev() {
         let data = Announce {
-            action: "announce",
+            action: Action::Announce,
             info_hash: binary(&ask.hash.0),
             uploaded: ask.stats.uploaded_bytes,
             downloaded: ask.stats.downloaded_bytes,
@@ -107,7 +166,7 @@ pub(super) fn encode(
             return Ok((text, count));
         }
     }
-    anyhow::bail!("announce too large")
+    anyhow::bail!(super::AnnounceEnd::TooLarge)
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
@@ -118,7 +177,7 @@ fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(
 #[derive(Deserialize)]
 struct Envelope {
     #[serde(default, deserialize_with = "present")]
-    action: Option<String>,
+    action: Option<ToldAction>,
     info_hash: Option<String>,
     interval: Option<u32>,
     #[serde(rename = "min interval")]
@@ -134,9 +193,9 @@ struct Envelope {
     #[serde(default, deserialize_with = "present")]
     offer_id: Option<String>,
     #[serde(default, deserialize_with = "present")]
-    offer: Option<Signal>,
+    offer: Option<Received>,
     #[serde(default, deserialize_with = "present")]
-    answer: Option<Signal>,
+    answer: Option<Received>,
 }
 pub(super) enum Incoming {
     Reply(Id20, Result<Reply, Refused>),
@@ -191,7 +250,7 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
         return None;
     }
     let e: Envelope = weaver_json::from_str(text).ok()?;
-    if e.action.as_deref() != Some("announce") && (e.action.is_some() || e.failure.is_none()) {
+    if e.action != Some(ToldAction::Announce) && (e.action.is_some() || e.failure.is_none()) {
         return None;
     }
     if e.failure.is_some()
@@ -204,8 +263,8 @@ pub(super) fn decode(text: &str) -> Option<Incoming> {
     };
     let hash = id(&hash)?;
     let (signal, answer) = match (e.offer, e.answer) {
-        (Some(o), None) if o.kind == "offer" => (o, false),
-        (None, Some(a)) if a.kind == "answer" => (a, true),
+        (Some(o), None) if o.kind == ToldSignal::Offer => (o, false),
+        (None, Some(a)) if a.kind == ToldSignal::Answer => (a, true),
         (None, None) if e.offer_id.is_none() && e.peer_id.is_none() => {
             if let Some(reason) = e.failure {
                 let wait = e
@@ -269,6 +328,32 @@ mod tests {
             panic!("expected an announce acknowledgement");
         };
         assert_eq!(reply.warning, None);
+    }
+
+    // A message of an action or a description kind this version does not know
+    // is passed over.
+    #[test]
+    fn a_message_of_an_unknown_action_or_kind_is_passed_over() {
+        let hash = binary(&[7; 20]);
+        let message = |action: &str, kind: &str| {
+            weaver_json::json!({
+                "action": action, "info_hash": hash, "peer_id": hash, "offer_id": hash,
+                "offer": {"type": kind, "sdp": "v=0"}
+            })
+            .to_string()
+        };
+        assert!(matches!(
+            decode(&message("announce", "offer")),
+            Some(Incoming::Signal { answer: false, .. })
+        ));
+        for (action, kind) in [
+            ("scrape", "offer"),
+            ("Announce", "offer"),
+            ("announce", "answer"),
+            ("announce", "pranswer"),
+        ] {
+            assert!(decode(&message(action, kind)).is_none(), "{action} {kind}");
+        }
     }
 
     // A refusal is read once into what it is about, and says only that.

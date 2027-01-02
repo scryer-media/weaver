@@ -21,17 +21,18 @@ use crate::settings::queries::SettingsQueries;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::sync::Arc;
 
-use chrono::{Datelike, Duration, NaiveDateTime, NaiveTime};
+use jiff::civil::{DateTime, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp, ToSpan};
 use tokio::sync::RwLock;
 use tracing::{info, warn};
 
-use crate::bandwidth::schedule_metrics::{
-    self, ActionOutcome, Evaluator, HoldReason, ReplayReason,
-};
+use crate::bandwidth::schedule_metrics::{self, ActionOutcome, Evaluator, ReplayReason};
 use crate::bandwidth::{
-    QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, SpeedTarget, Weekday,
+    QuotaTarget, ScheduleAction, ScheduleEntry, ScheduleTrack, SpeedTarget, Weekday, time_of_day,
 };
 
+use crate::jobs::control::ScheduleHoldReason;
 use crate::jobs::handle::SchedulerHandle;
 use crate::servers::service::ServerChangeFault;
 use crate::watch_folder::{WatchFolderService, WatchFolderServiceError};
@@ -181,7 +182,7 @@ pub fn spawn_evaluator_with_services(
                                 Ok(()) => ActionOutcome::Applied,
                                 Err(ScheduleApplyError::Pending) => ActionOutcome::Skipped,
                                 Err(ScheduleApplyError::Failed(_)) => ActionOutcome::Failed,
-                            }, weaver_server_base::e2e_clock::local_now().naive_utc(), None);
+                            }, Offset::UTC.to_datetime(weaver_server_base::e2e_clock::now()), None);
                             if let Err(error) = result {
                                 warn!(%error, id = %entry.id, "scheduled one-shot failed");
                             }
@@ -263,10 +264,10 @@ pub fn spawn_evaluator_with_services(
                     ),
                 }
             }
-            let clock = weaver_server_base::e2e_clock::local_now();
+            let clock = weaver_server_base::e2e_clock::zoned_now();
             schedule_metrics::record_evaluation();
-            let now = clock.naive_local();
-            let utc = clock.naive_utc();
+            let now = clock.datetime();
+            let utc = Offset::UTC.to_datetime(clock.timestamp());
             let mut due = one_shots.due_at(&entries, now, utc);
             // The watermark is written before anything it covers is started,
             // so a restart can miss a one-shot but never start one twice. A
@@ -457,7 +458,7 @@ impl OneShotDispatcher {
 #[derive(Clone, Debug, PartialEq, Eq)]
 struct AppliedRule {
     id: String,
-    occurrence: NaiveDateTime,
+    occurrence: DateTime,
     action: ScheduleAction,
 }
 
@@ -466,9 +467,9 @@ struct AppliedRule {
 #[derive(Clone, Default)]
 struct HoldEvaluator {
     applied: BTreeMap<ScheduleTrack, AppliedRule>,
-    last_tick: Option<NaiveDateTime>,
-    last_utc: Option<NaiveDateTime>,
-    repeated_until: Option<NaiveDateTime>,
+    last_tick: Option<DateTime>,
+    last_utc: Option<DateTime>,
+    repeated_until: Option<DateTime>,
     pause_all_seen: bool,
     // Set when a pause or server disable failed this tick. New downloads
     // stay held until it applies, so the rule's intent is not overrun.
@@ -483,7 +484,7 @@ struct HoldEvaluator {
 
 impl HoldEvaluator {
     #[cfg(test)]
-    async fn apply<F, Fut>(&mut self, entries: &[ScheduleEntry], now: NaiveDateTime, mut apply: F)
+    async fn apply<F, Fut>(&mut self, entries: &[ScheduleEntry], now: DateTime, mut apply: F)
     where
         F: FnMut(ScheduleAction) -> Fut,
         Fut: std::future::Future<Output = Result<(), ScheduleFault>>,
@@ -496,12 +497,8 @@ impl HoldEvaluator {
     }
 
     #[cfg(test)]
-    async fn apply_effects<F, Fut>(
-        &mut self,
-        entries: &[ScheduleEntry],
-        now: NaiveDateTime,
-        apply: F,
-    ) where
+    async fn apply_effects<F, Fut>(&mut self, entries: &[ScheduleEntry], now: DateTime, apply: F)
+    where
         F: FnMut(ScheduleAction, ScheduleTrack) -> Fut,
         Fut: std::future::Future<Output = Result<(), ScheduleApplyError>>,
     {
@@ -511,8 +508,8 @@ impl HoldEvaluator {
     async fn apply_effects_at<F, Fut>(
         &mut self,
         entries: &[ScheduleEntry],
-        now: NaiveDateTime,
-        utc: NaiveDateTime,
+        now: DateTime,
+        utc: DateTime,
         mut apply: F,
     ) -> Vec<Arc<ScheduleFault>>
     where
@@ -520,7 +517,8 @@ impl HoldEvaluator {
         Fut: std::future::Future<Output = Result<(), ScheduleApplyError>>,
     {
         let jumped = self.last_utc.is_some_and(|last| {
-            last - utc > Duration::minutes(5) || utc - last > Duration::minutes(90)
+            last.duration_since(utc) > SignedDuration::from_mins(5)
+                || utc.duration_since(last) > SignedDuration::from_mins(90)
         });
         let replay = if self.last_utc.is_none() {
             Some(ReplayReason::Startup)
@@ -565,17 +563,14 @@ impl HoldEvaluator {
             self.egress_quotas_released.push(id);
         }
         for track in tracks {
-            let Some((entry, days_back, time)) = most_recently_fired(
-                entries,
-                Weekday::from_chrono(now.weekday()),
-                now.time(),
-                |entry| {
+            let Some((entry, days_back, time)) =
+                most_recently_fired(entries, Weekday::from(now.weekday()), now.time(), |entry| {
                     entry.action.tracks().contains(&track)
                         && (self.pause_all_seen
                             || !matches!(entry.action, ScheduleAction::Resume)
                             || track == ScheduleTrack::Downloads)
-                },
-            ) else {
+                })
+            else {
                 // Forget the occurrence, but preserve the runtime state. Re-enabling
                 // a rule later must apply it again even within the same occurrence.
                 self.applied.remove(&track);
@@ -584,7 +579,10 @@ impl HoldEvaluator {
             let action = entry.action.for_track(track);
             let desired = AppliedRule {
                 id: entry.id.clone(),
-                occurrence: (now.date() - Duration::days(days_back)).and_time(time),
+                occurrence: now
+                    .date()
+                    .saturating_sub(days_back.days())
+                    .to_datetime(time),
                 action: action.clone(),
             };
             if self.applied.get(&track) == Some(&desired) {
@@ -678,12 +676,12 @@ pub(crate) enum AdmissionHold {
 }
 
 impl AdmissionHold {
-    pub(super) const fn reason(&self) -> HoldReason {
+    pub(super) const fn reason(&self) -> ScheduleHoldReason {
         match self {
-            Self::InitialReplay => HoldReason::InitialReplay,
-            Self::StateUnavailable(_) => HoldReason::StateUnavailable,
-            Self::ActionFailed { .. } => HoldReason::ActionFailed,
-            Self::EvaluationFailed(_) => HoldReason::EvaluationFailed,
+            Self::InitialReplay => ScheduleHoldReason::InitialReplay,
+            Self::StateUnavailable(_) => ScheduleHoldReason::StateUnavailable,
+            Self::ActionFailed { .. } => ScheduleHoldReason::ActionFailed,
+            Self::EvaluationFailed(_) => ScheduleHoldReason::EvaluationFailed,
         }
     }
 }
@@ -874,10 +872,10 @@ async fn apply_speed_limits(
 fn most_recently_fired(
     entries: &[ScheduleEntry],
     current_day: Weekday,
-    current_time: NaiveTime,
+    current_time: Time,
     candidate: impl Fn(&ScheduleEntry) -> bool,
-) -> Option<(&ScheduleEntry, i64, NaiveTime)> {
-    let rules: Vec<(&ScheduleEntry, NaiveTime)> = entries
+) -> Option<(&ScheduleEntry, i32, Time)> {
+    let rules: Vec<(&ScheduleEntry, Time)> = entries
         .iter()
         .filter(|entry| entry.enabled && candidate(entry))
         .flat_map(|entry| {
@@ -899,7 +897,7 @@ fn most_recently_fired(
             })
             .fold(
                 None,
-                |best: Option<(&ScheduleEntry, NaiveTime)>, (entry, time)| match best {
+                |best: Option<(&ScheduleEntry, Time)>, (entry, time)| match best {
                     Some((_, best_time)) if best_time > *time => best,
                     _ => Some((*entry, *time)),
                 },
@@ -912,10 +910,10 @@ fn most_recently_fired(
     None
 }
 
-fn entry_times(entry: &ScheduleEntry) -> Vec<NaiveTime> {
+fn entry_times(entry: &ScheduleEntry) -> Vec<Time> {
     if let Some(minute) = entry.every_hour_at_minute {
         return (0..24)
-            .filter_map(|hour| NaiveTime::from_hms_opt(hour, u32::from(minute), 0))
+            .filter_map(|hour| time_of_day(hour, minute))
             .collect();
     }
     let mut times: Vec<_> = if entry.times.is_empty() {
@@ -941,15 +939,16 @@ const ONE_SHOT_WATERMARK_KEY: &str = "schedule_one_shot_watermark";
 // clock that went back while weaver was stopped.
 #[derive(Debug, Clone, Copy, Eq, PartialEq)]
 struct OneShotWatermark {
-    utc: NaiveDateTime,
-    local: NaiveDateTime,
+    utc: DateTime,
+    local: DateTime,
 }
 
 impl OneShotWatermark {
     fn parse(value: &str) -> Option<Self> {
         let (utc, local) = value.split_once(' ')?;
         let at = |seconds: &str| {
-            chrono::DateTime::from_timestamp(seconds.parse().ok()?, 0).map(|at| at.naive_utc())
+            let at = Timestamp::from_second(seconds.parse().ok()?).ok()?;
+            Some(Offset::UTC.to_datetime(at))
         };
         Some(Self {
             utc: at(utc)?,
@@ -960,20 +959,19 @@ impl OneShotWatermark {
 
 impl std::fmt::Display for OneShotWatermark {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(
-            formatter,
-            "{} {}",
-            self.utc.and_utc().timestamp(),
-            self.local.and_utc().timestamp()
-        )
+        let seconds = |at: DateTime| {
+            at.duration_since(Offset::UTC.to_datetime(Timestamp::UNIX_EPOCH))
+                .as_secs()
+        };
+        write!(formatter, "{} {}", seconds(self.utc), seconds(self.local))
     }
 }
 
 #[derive(Default)]
 struct OneShotEvaluator {
-    last_tick: Option<NaiveDateTime>,
-    last_utc: Option<NaiveDateTime>,
-    fired: BTreeSet<(String, NaiveDateTime)>,
+    last_tick: Option<DateTime>,
+    last_utc: Option<DateTime>,
+    fired: BTreeSet<(String, DateTime)>,
     // When the evaluator last ran before this start, read once and used by
     // the first tick only.
     restored: Option<OneShotWatermark>,
@@ -985,23 +983,21 @@ impl OneShotEvaluator {
     }
 
     #[cfg(test)]
-    fn due(&mut self, entries: &[ScheduleEntry], now: NaiveDateTime) -> Vec<ScheduleEntry> {
+    fn due(&mut self, entries: &[ScheduleEntry], now: DateTime) -> Vec<ScheduleEntry> {
         self.due_at(entries, now, now)
     }
 
     fn due_at(
         &mut self,
         entries: &[ScheduleEntry],
-        now: NaiveDateTime,
-        utc: NaiveDateTime,
+        now: DateTime,
+        utc: DateTime,
     ) -> Vec<ScheduleEntry> {
         // Retain both sides of a repeated local hour, but bound memory by the
         // current rules and two calendar days instead of process lifetime.
-        self.fired.retain(|(id, at)| {
-            *at >= now - Duration::days(1)
-                && *at <= now + Duration::days(1)
-                && entries.iter().any(|entry| entry.id == *id)
-        });
+        let kept = now.saturating_sub(1.day())..=now.saturating_add(1.day());
+        self.fired
+            .retain(|(id, at)| kept.contains(at) && entries.iter().any(|entry| entry.id == *id));
         let last_utc = self.last_utc.replace(utc);
         let Some(last) = self.last_tick.replace(now) else {
             // The first tick after a start catches up what was missed while
@@ -1016,7 +1012,9 @@ impl OneShotEvaluator {
             };
         };
         if now < last
-            || last_utc.is_some_and(|last| utc < last || utc - last > Duration::minutes(90))
+            || last_utc.is_some_and(|last| {
+                utc < last || utc.duration_since(last) > SignedDuration::from_mins(90)
+            })
         {
             schedule_metrics::record_clock_jump(Evaluator::OneShot);
             return Vec::new();
@@ -1024,21 +1022,21 @@ impl OneShotEvaluator {
         let mut due = Vec::new();
         let mut date = last.date();
         while date <= now.date() {
-            let day = Weekday::from_chrono(date.weekday());
+            let day = Weekday::from(date.weekday());
             for entry in entries.iter().filter(|entry| {
                 entry.enabled
                     && entry.action.is_one_shot()
                     && (entry.days.is_empty() || entry.days.contains(&day))
             }) {
                 for time in entry_times(entry) {
-                    let at = date.and_time(time);
+                    let at = date.to_datetime(time);
                     if last < at && at <= now && self.fired.insert((entry.id.clone(), at)) {
                         schedule_metrics::record_one_shot_fire(&entry.action);
                         due.push(entry.clone());
                     }
                 }
             }
-            let Some(next) = date.succ_opt() else {
+            let Ok(next) = date.tomorrow() else {
                 break;
             };
             date = next;
@@ -1055,10 +1053,10 @@ impl OneShotEvaluator {
     fn catch_up(
         &mut self,
         entries: &[ScheduleEntry],
-        since: NaiveDateTime,
-        now: NaiveDateTime,
+        since: DateTime,
+        now: DateTime,
     ) -> Vec<ScheduleEntry> {
-        let since = since.max(now - Duration::days(8));
+        let since = since.max(now.saturating_sub(8.days()));
         let mut due = Vec::new();
         for entry in entries
             .iter()
@@ -1068,16 +1066,16 @@ impl OneShotEvaluator {
             let mut latest = None;
             let mut date = since.date();
             while date <= now.date() {
-                let day = Weekday::from_chrono(date.weekday());
+                let day = Weekday::from(date.weekday());
                 if entry.days.is_empty() || entry.days.contains(&day) {
                     for time in &times {
-                        let at = date.and_time(*time);
+                        let at = date.to_datetime(*time);
                         if since < at && at <= now {
                             latest = latest.max(Some(at));
                         }
                     }
                 }
-                let Some(next) = date.succ_opt() else {
+                let Ok(next) = date.tomorrow() else {
                     break;
                 };
                 date = next;
@@ -1094,14 +1092,12 @@ impl OneShotEvaluator {
     }
 }
 
-pub fn parse_time(s: &str) -> Option<NaiveTime> {
+pub fn parse_time(s: &str) -> Option<Time> {
     let parts: Vec<&str> = s.split(':').collect();
     if parts.len() != 2 {
         return None;
     }
-    let hour: u32 = parts[0].parse().ok()?;
-    let minute: u32 = parts[1].parse().ok()?;
-    NaiveTime::from_hms_opt(hour, minute, 0)
+    time_of_day(parts[0].parse().ok()?, parts[1].parse().ok()?)
 }
 
 #[cfg(test)]

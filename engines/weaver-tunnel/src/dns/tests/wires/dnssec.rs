@@ -1349,7 +1349,6 @@ fn a_cold_check_costs_this_much() {
                     let (_, bytes) = replies.iter().find(|(asked, _)| *asked == query).unwrap();
                     validation.supply(&query, bytes).unwrap();
                 }
-                step => panic!("unexpected step {step:?}"),
             }
         };
         let spent = started.elapsed();

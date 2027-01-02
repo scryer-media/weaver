@@ -147,19 +147,6 @@ pub enum UnboundReason {
     Unmatched,
 }
 
-impl UnboundReason {
-    // The reason's stable label.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::NoSet => "no_set",
-            Self::Undescribed => "undescribed",
-            Self::Unreadable => "unreadable",
-            Self::TooLarge => "too_large",
-            Self::Unmatched => "unmatched",
-        }
-    }
-}
-
 // One set an object holds that bound no member, by its own identifier when
 // it has one: an object that holds no set names none.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -168,17 +155,63 @@ pub struct Unbound {
     pub reason: UnboundReason,
 }
 
+// What a recovery worker was at when it failed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairOperation {
+    PlanColumns,
+    ExecuteColumns,
+    Plan,
+    Execute,
+}
+
+impl std::fmt::Display for RepairOperation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::PlanColumns => "plan column repair",
+            Self::ExecuteColumns => "execute column repair",
+            Self::Plan => "plan repair",
+            Self::Execute => "execute repair",
+        })
+    }
+}
+
+// A step of a repair before its plan.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RepairStep {
+    Bind,
+    Verify,
+    Copy,
+    Spend,
+    Plan,
+}
+
+impl std::fmt::Display for RepairStep {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Bind => "bind",
+            Self::Verify => "verify",
+            Self::Copy => "copy",
+            Self::Spend => "spend",
+            Self::Plan => "plan",
+        })
+    }
+}
+
 // A worker's ephemeral operation failure, separate from its durable ruling.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RepairDiagnostic {
-    pub operation: String,
+    pub operation: RepairOperation,
     pub context: String,
     pub error: String,
     pub causes: Vec<String>,
 }
 
 impl RepairDiagnostic {
-    pub fn capture(operation: &str, context: &str, error: &dyn std::error::Error) -> Self {
+    pub fn capture(
+        operation: RepairOperation,
+        context: &str,
+        error: &dyn std::error::Error,
+    ) -> Self {
         let mut causes = Vec::new();
         let mut source = error.source();
         while let Some(error) = source {
@@ -186,7 +219,7 @@ impl RepairDiagnostic {
             source = error.source();
         }
         Self {
-            operation: operation.to_owned(),
+            operation,
             context: context.to_owned(),
             error: error.to_string(),
             causes,
@@ -223,7 +256,13 @@ impl Aside {
 pub trait MemberAccess {
     // Ephemeral worker diagnostics. The owner publishes them only when it
     // accepts the current attempt; they never change the serialized ruling.
-    fn repair_error(&mut self, _operation: &str, _context: &str, _error: &dyn std::error::Error) {}
+    fn repair_error(
+        &mut self,
+        _operation: RepairOperation,
+        _context: &str,
+        _error: &dyn std::error::Error,
+    ) {
+    }
 
     fn read(&mut self, member: MemberId, range: ByteRange, into: &mut Vec<u8>) -> bool;
     // `read` straight into `into`, which is as long as `range`: whether it is
@@ -321,7 +360,7 @@ pub trait MemberAccess {
     // A repair has its plan: how long each of its own steps before it took,
     // by name. Told once per repair, for the namespace to report with what
     // its reads cost.
-    fn planned(&mut self, _steps: &[(&'static str, std::time::Duration)]) {}
+    fn planned(&mut self, _steps: &[(RepairStep, std::time::Duration)]) {}
 
     // A handle that reads `ranges` of the member from any thread at once,
     // for an object that reads several members, or several places of one,

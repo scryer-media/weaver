@@ -1105,7 +1105,11 @@ pub fn previous_script_status(
                 NzbgetScriptStatus::Success
             }
         }
-        _ => NzbgetScriptStatus::Failure,
+        ScriptStatus::Warning
+        | ScriptStatus::Failed
+        | ScriptStatus::TimedOut
+        | ScriptStatus::Cancelled
+        | ScriptStatus::Interrupted => NzbgetScriptStatus::Failure,
     }
 }
 
@@ -1215,5 +1219,5 @@ fn failed_result(
 }
 
 fn now_epoch_ms() -> i64 {
-    chrono::Utc::now().timestamp_millis()
+    jiff::Timestamp::now().as_millisecond()
 }

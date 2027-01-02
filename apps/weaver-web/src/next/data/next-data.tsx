@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobProtocol } from "@/lib/job-types";
 import {
   createContext,
   useCallback,
@@ -89,6 +90,9 @@ import {
  * same context instead of opening a second subscription for the same data.
  */
 
+/** How long a news server takes to answer. */
+export type LatencyBand = "GOOD" | "MODERATE" | "SLOW";
+
 export interface ProviderHealth {
   host: string;
   port: number;
@@ -103,13 +107,13 @@ export interface ProviderHealth {
    * as a fault whenever the daemon is deliberately holding back.
    */
   activity:
-    | "downloading"
-    | "idle"
-    | "preparing"
-    | "over_limit"
-    | "cooling_down"
-    | "degraded"
-    | "disabled";
+    | "DOWNLOADING"
+    | "IDLE"
+    | "PREPARING"
+    | "OVER_LIMIT"
+    | "COOLING_DOWN"
+    | "DEGRADED"
+    | "DISABLED";
   /** When the current activity is expected to end, when the daemon knows. */
   activityUntilEpochMs: number | null;
   connectionsOpen: number;
@@ -122,7 +126,7 @@ export interface ProviderHealth {
   measuredLatencyMs: number | null;
   bodyLatencyMs: number | null;
   bodyTransferMs: number | null;
-  bodyLatencyBand: string | null;
+  bodyLatencyBand: LatencyBand | null;
   /** How many BODYs the lanes keep in flight on this server; 1 is sequential. */
   bodyPipelineDepth: number;
   /** The lanes proved pipelining does not pay here, whatever the depth says. */
@@ -150,10 +154,10 @@ interface LiveMetricsSnapshot {
   metrics: { currentDownloadSpeed: number };
   globalState: {
     isPaused: boolean;
-    pausedClasses?: string[];
+    pausedClasses?: JobProtocol[];
     speedLimitBytesPerSec: number | null;
     resumeAtEpochMs?: number | null;
-    classResumes?: { class: string; resumeAtEpochMs: number }[];
+    classResumes?: { class: JobProtocol; resumeAtEpochMs: number }[];
     downloadBlock: DownloadBlockState & { diskVolumes?: DiskVolume[] };
   };
   providerHoldoffs?: ProviderHoldoff[];
@@ -186,7 +190,7 @@ export interface NextData {
   torrentUpSpeed: number;
   isPaused: boolean;
   /** The classes of job held paused as a whole, as `TORRENT`. */
-  pausedClasses: readonly string[];
+  pausedClasses: readonly JobProtocol[];
   /**
    * Whether torrent things show. Read through `useTorrentsShown` or
    * `TorrentsOnly`, never here, so every screen hides the same things the
@@ -305,7 +309,7 @@ const DEFAULT_DOWNLOAD_BLOCK: DownloadBlockState = {
   remainingBytes: 0,
   windowStartsAtEpochMs: null,
   windowEndsAtEpochMs: null,
-  timezoneName: "",
+  timezone: { name: null, offsetSeconds: 0 },
   scheduledSpeedLimit: null,
   speedLimitInForce: null,
   speedLimitBySchedule: false,
@@ -313,7 +317,7 @@ const DEFAULT_DOWNLOAD_BLOCK: DownloadBlockState = {
 
 const EMPTY_CATEGORIES: ConfiguredCategory[] = [];
 const NO_DISK_VOLUMES: readonly DiskVolume[] = [];
-const NO_CLASSES: readonly string[] = [];
+const NO_CLASSES: readonly JobProtocol[] = [];
 const sameClasses = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length &&
   left.every((held, index) => held === right[index]);

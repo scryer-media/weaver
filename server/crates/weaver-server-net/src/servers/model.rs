@@ -3,7 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 
 // Largest byte count accepted by persistence-backed per-server policies.
 pub const MAX_PERSISTED_SERVER_DOWNLOAD_BYTES: u64 = i64::MAX as u64;
@@ -50,7 +50,7 @@ pub struct ServerDownloadQuotaConfig {
     #[serde(default)]
     pub reset_time_minutes_local: u16,
     #[serde(default = "default_quota_weekday")]
-    pub weekly_reset_weekday: QuotaWeekday,
+    pub weekly_reset_weekday: Weekday,
     #[serde(default = "default_monthly_reset_day")]
     pub monthly_reset_day: u8,
 }
@@ -214,8 +214,8 @@ fn default_true() -> bool {
     true
 }
 
-fn default_quota_weekday() -> QuotaWeekday {
-    QuotaWeekday::Mon
+fn default_quota_weekday() -> Weekday {
+    Weekday::Mon
 }
 
 fn default_monthly_reset_day() -> u8 {

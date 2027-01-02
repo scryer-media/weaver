@@ -521,7 +521,6 @@ fn export(mut case: Case, now: u64) {
                 json_string(&format!("{:?}", failure.cause()))
             ),
         ),
-        other => panic!("no fixture form for {other:?}"),
     };
     let anchors = case.resolver.zones()[0]
         .ds_records(2)

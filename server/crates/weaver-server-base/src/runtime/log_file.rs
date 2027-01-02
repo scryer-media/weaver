@@ -9,7 +9,7 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Utc};
+use jiff::{Timestamp, civil};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct LogFilePolicy {
@@ -86,7 +86,10 @@ impl LogFilePolicy {
     }
 }
 
-type Clock = Arc<dyn Fn() -> DateTime<Utc> + Send + Sync>;
+// How a sealed segment's name states when it was sealed, in UTC.
+const STAMP_FORMAT: &str = "%Y%m%dT%H%M%SZ";
+
+type Clock = Arc<dyn Fn() -> Timestamp + Send + Sync>;
 
 // Multiple of max_bytes at which rollover proceeds despite a pending segment.
 const ROTATION_CEILING_FACTOR: u64 = 4;
@@ -118,27 +121,38 @@ struct Job {
     source: Option<PathBuf>,
 }
 
+// The steps of rotating a log that a test may fail.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Step {
+    Rename,
+    Reopen,
+    Compression,
+    Publication,
+    HardLink,
+    Retention,
+}
+
 #[derive(Default)]
 struct Faults {
     #[cfg(test)]
-    fail: Mutex<Option<&'static str>>,
+    fail: Mutex<Option<Step>>,
     // Fails the step with a permission error on every attempt until cleared.
     #[cfg(test)]
-    deny: Mutex<Option<&'static str>>,
+    deny: Mutex<Option<Step>>,
     #[cfg(test)]
     denied: std::sync::atomic::AtomicUsize,
 }
 
 impl Faults {
-    fn check(&self, _step: &str) -> io::Result<()> {
+    fn check(&self, _step: Step) -> io::Result<()> {
         #[cfg(test)]
         {
             let mut fail = self.fail.lock().unwrap();
-            if fail.as_ref().is_some_and(|step| *step == _step) {
+            if *fail == Some(_step) {
                 *fail = None;
-                return Err(io::Error::other(format!("injected {_step} failure")));
+                return Err(io::Error::other(format!("injected {_step:?} failure")));
             }
-            if self.deny.lock().unwrap().is_some_and(|step| step == _step) {
+            if *self.deny.lock().unwrap() == Some(_step) {
                 self.denied
                     .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 return Err(io::Error::from(io::ErrorKind::PermissionDenied));
@@ -148,21 +162,46 @@ impl Faults {
     }
 }
 
-// A module-detected condition that retrying on a timer cannot resolve. The
-// io::Error wrapping it keeps its original kind and message.
-#[derive(Debug)]
-struct Unrecoverable(&'static str);
+// What the log's own files refused, where no system call had failed. Carried
+// inside the `io::Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum LogFault {
+    #[error("log segment is not a regular file")]
+    SegmentNotRegular,
+    #[error("not a regular log file")]
+    NotRegular,
+    #[error("archive collision; existing file preserved")]
+    ArchiveTaken,
+    #[error("not a regular active log")]
+    ActiveNotRegular,
+    #[error("log sequence exhausted")]
+    SequenceSpent,
+    #[error("active log unavailable")]
+    NoActive,
+}
 
-impl std::fmt::Display for Unrecoverable {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str(self.0)
+impl LogFault {
+    // Whether retrying on a timer cannot resolve it.
+    const fn stands(self) -> bool {
+        match self {
+            Self::SegmentNotRegular | Self::NotRegular | Self::ArchiveTaken => true,
+            Self::ActiveNotRegular | Self::SequenceSpent | Self::NoActive => false,
+        }
+    }
+
+    // The fault `error` carries, when it is one.
+    fn of(error: &io::Error) -> Option<Self> {
+        error
+            .get_ref()
+            .and_then(|inner| inner.downcast_ref())
+            .copied()
     }
 }
 
-impl std::error::Error for Unrecoverable {}
-
-fn unrecoverable(message: &'static str) -> io::Error {
-    io::Error::other(Unrecoverable(message))
+impl From<LogFault> for io::Error {
+    fn from(fault: LogFault) -> Self {
+        Self::other(fault)
+    }
 }
 
 // Failures that will not pass on their own park the job until the queue
@@ -172,9 +211,7 @@ fn waits_for_queue_change(error: &io::Error) -> bool {
     matches!(
         error.kind(),
         PermissionDenied | NotFound | InvalidData | UnexpectedEof | ReadOnlyFilesystem
-    ) || error
-        .get_ref()
-        .is_some_and(|inner| inner.is::<Unrecoverable>())
+    ) || LogFault::of(error).is_some_and(LogFault::stands)
 }
 
 struct Work {
@@ -219,7 +256,7 @@ pub fn open_log_file(
     path: &Path,
     policy: LogFilePolicy,
 ) -> io::Result<(LogFileWriter, LogFileGuard)> {
-    open_with_clock(path, policy, Arc::new(Utc::now))
+    open_with_clock(path, policy, Arc::new(Timestamp::now))
 }
 
 /// Bounded delivery owns the compression guard on its worker, never on a
@@ -402,10 +439,7 @@ fn open_with_clock(
         .chain(&archives)
         .map(|p| sequence(p))
         .max()
-        .map(|n| {
-            n.checked_add(1)
-                .ok_or_else(|| io::Error::other("log sequence exhausted"))
-        })
+        .map(|n| n.checked_add(1).ok_or(LogFault::SequenceSpent))
         .transpose()?
         .unwrap_or(0);
     let mut jobs: VecDeque<_> = sealed
@@ -456,7 +490,7 @@ fn report(operation: &str, error: &io::Error) {
 
 fn regular(path: &Path) -> io::Result<()> {
     if !fs::symlink_metadata(path)?.file_type().is_file() {
-        return Err(unrecoverable("log segment is not a regular file"));
+        return Err(LogFault::SegmentNotRegular.into());
     }
     Ok(())
 }
@@ -481,7 +515,7 @@ fn open_regular(path: &Path) -> io::Result<File> {
     no_follow(&mut options);
     let file = options.open(path)?;
     if !file.metadata()?.file_type().is_file() {
-        return Err(unrecoverable("not a regular log file"));
+        return Err(LogFault::NotRegular.into());
     }
     Ok(file)
 }
@@ -514,7 +548,7 @@ fn open_active_with_permissions(
     no_follow(&mut options);
     let file = options.open(path)?;
     if !file.metadata()?.file_type().is_file() {
-        return Err(io::Error::other("not a regular active log"));
+        return Err(LogFault::ActiveNotRegular.into());
     }
     Ok(file)
 }
@@ -550,7 +584,8 @@ fn managed_files(path: &Path, extension: &str) -> io::Result<Vec<PathBuf>> {
             || sequence.len() != 20
             || !sequence.bytes().all(|b| b.is_ascii_digit())
             || sequence.parse::<u64>().is_err()
-            || chrono::NaiveDateTime::parse_from_str(stamp, "%Y%m%dT%H%M%SZ").is_err()
+            || !stamp.starts_with(|first: char| first.is_ascii_digit())
+            || civil::DateTime::strptime(STAMP_FORMAT, stamp).is_err()
         {
             continue;
         }
@@ -571,7 +606,7 @@ fn sequence(path: &Path) -> u64 {
 }
 
 impl Active {
-    fn rotate(&mut self, now: DateTime<Utc>) -> io::Result<()> {
+    fn rotate(&mut self, now: Timestamp) -> io::Result<()> {
         let work = self.work.clone();
         let mut queue = work.queue.lock().unwrap();
         // A pending segment defers rollover, but only up to a hard ceiling so a
@@ -589,13 +624,11 @@ impl Active {
         // Reserve an exclusive destination before closing the Windows handle.
         let sealed = loop {
             let sequence = self.next_sequence;
-            self.next_sequence = sequence
-                .checked_add(1)
-                .ok_or_else(|| io::Error::other("log sequence exhausted"))?;
+            self.next_sequence = sequence.checked_add(1).ok_or(LogFault::SequenceSpent)?;
             let mut name = prefix(&self.path);
             name.push(format!(
                 "{}-{sequence:020}.sealed",
-                now.format("%Y%m%dT%H%M%SZ")
+                now.strftime(STAMP_FORMAT)
             ));
             let candidate = self.path.with_file_name(name);
             if fs::symlink_metadata(candidate.with_extension("gz")).is_ok() {
@@ -623,7 +656,7 @@ impl Active {
         drop(self.file.take());
         if let Err(error) = work
             .faults
-            .check("rename")
+            .check(Step::Rename)
             .and_then(|_| fs::rename(&self.path, &sealed))
         {
             let _ = fs::remove_file(&sealed);
@@ -637,7 +670,7 @@ impl Active {
         self.bytes = 0;
         let reopened = work
             .faults
-            .check("reopen")
+            .check(Step::Reopen)
             .and_then(|_| open_active_with_permissions(&self.path, Some(&self.permissions)));
         match reopened {
             Ok(file) => self.file = Some(file),
@@ -691,21 +724,13 @@ impl Write for LogFileWriteHandle<'_> {
             self.active.prepare_event();
             self.started = true;
         }
-        let file = self
-            .active
-            .file
-            .as_mut()
-            .ok_or_else(|| io::Error::other("active log unavailable"))?;
+        let file = self.active.file.as_mut().ok_or(LogFault::NoActive)?;
         let written = file.write(bytes)?;
         self.active.bytes = self.active.bytes.saturating_add(written as u64);
         Ok(written)
     }
     fn flush(&mut self) -> io::Result<()> {
-        self.active
-            .file
-            .as_mut()
-            .ok_or_else(|| io::Error::other("active log unavailable"))?
-            .flush()
+        self.active.file.as_mut().ok_or(LogFault::NoActive)?.flush()
     }
 }
 
@@ -743,7 +768,7 @@ fn publish(source: &Path, faults: &Faults) -> io::Result<()> {
             // verifies its entire contents, including the checksum, before unlinking.
             return sync_directory(source.parent().unwrap());
         }
-        return Err(unrecoverable("archive collision; existing file preserved"));
+        return Err(LogFault::ArchiveTaken.into());
     }
     let mut input = open_regular(source)?;
     let mut options = OpenOptions::new();
@@ -763,12 +788,12 @@ fn publish(source: &Path, faults: &Faults) -> io::Result<()> {
         let mut encoder = flate2::GzBuilder::new()
             .comment(ROTATION_MARKER)
             .write(output, flate2::Compression::best());
-        faults.check("compression")?;
+        faults.check(Step::Compression)?;
         io::copy(&mut input, &mut encoder)?;
         encoder.finish()?.sync_all()?;
-        faults.check("publication")?;
+        faults.check(Step::Publication)?;
         let linked = faults
-            .check("hard_link")
+            .check(Step::HardLink)
             .and_then(|_| fs::hard_link(&temporary, &destination));
         if let Err(error) = linked {
             if error.kind() == io::ErrorKind::AlreadyExists {
@@ -833,7 +858,7 @@ fn process_job(job: &mut Job, work: &Work) -> io::Result<()> {
     let expired = archives.len().saturating_sub(work.max_files);
     for archive in archives.into_iter().take(expired) {
         regular(&archive)?;
-        work.faults.check("retention")?;
+        work.faults.check(Step::Retention)?;
         fs::remove_file(archive)?;
     }
     Ok(())

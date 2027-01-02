@@ -42,21 +42,21 @@ let acceptedBackupMutations = 0;
 let acceptedBackupCreates = 0;
 const track = (action: string) =>
   ({
-    pause_all: "DOWNLOADS",
-    pause_post_processing: "POST_PROCESSING",
-    resume_post_processing: "POST_PROCESSING",
-    set_server_active: "SERVER",
-    set_quota_metering: "QUOTA",
-    prune_history: "ONE_SHOT",
-    speed_limit: "SPEED",
-    bandwidth_split: "SPLIT",
-    hardware_profile: "PROFILE",
-    pause_watch_folder_scanning: "WATCH_FOLDER",
-    resume_watch_folder_scanning: "WATCH_FOLDER",
-    pause_rss: "RSS",
-    resume_rss: "RSS",
-    pause_class: "TORRENTS",
-    resume_class: "TORRENTS",
+    PAUSE_ALL: "DOWNLOADS",
+    PAUSE_POST_PROCESSING: "POST_PROCESSING",
+    RESUME_POST_PROCESSING: "POST_PROCESSING",
+    SET_SERVER_ACTIVE: "SERVER",
+    SET_QUOTA_METERING: "QUOTA",
+    PRUNE_HISTORY: "ONE_SHOT",
+    SPEED_LIMIT: "SPEED",
+    BANDWIDTH_SPLIT: "SPLIT",
+    HARDWARE_PROFILE: "PROFILE",
+    PAUSE_WATCH_FOLDER_SCANNING: "WATCH_FOLDER",
+    RESUME_WATCH_FOLDER_SCANNING: "WATCH_FOLDER",
+    PAUSE_RSS: "RSS",
+    RESUME_RSS: "RSS",
+    PAUSE_CLASS: "TORRENTS",
+    RESUME_CLASS: "TORRENTS",
   })[action] ?? "DOWNLOADS";
 function graphql(name: string, variables: Record<string, any>) {
   let mutation = {};
@@ -82,7 +82,7 @@ function graphql(name: string, variables: Record<string, any>) {
   if (name === "CreateSchedule" || name === "UpdateSchedule") {
     const input = variables.input;
     if (
-      input.actionType === "set_server_active" &&
+      input.actionType === "SET_SERVER_ACTIVE" &&
       (input.serverId == null || input.serverActive == null)
     ) {
       return {
@@ -92,7 +92,7 @@ function graphql(name: string, variables: Record<string, any>) {
       };
     }
     if (
-      input.actionType === "set_quota_metering" &&
+      input.actionType === "SET_QUOTA_METERING" &&
       input.quotaMeteringEnabled == null
     ) {
       return {
@@ -102,7 +102,7 @@ function graphql(name: string, variables: Record<string, any>) {
       };
     }
     if (
-      input.actionType === "speed_limit" &&
+      input.actionType === "SPEED_LIMIT" &&
       (input.speedLimits ?? []).length === 0
     ) {
       return {
@@ -224,7 +224,7 @@ window.fetch = async (request, init) => {
     state.backups.push({
       filename: "weaver_backup_automatic_fixture.enc",
       sizeBytes: 2048,
-      createdAt: "2026-01-03T03:00:00Z",
+      createdTime: "2026-01-03T03:00:00Z",
       sourceWeaverVersion: "0.14.2",
       trigger: "AUTO",
       status: "READY",
@@ -257,7 +257,7 @@ window.fetch = async (request, init) => {
     const info = {
       filename: `weaver_backup_fixture_${++sequence}.enc`,
       sizeBytes: 1024,
-      createdAt: "2026-01-02T03:00:00Z",
+      createdTime: "2026-01-02T03:00:00Z",
       sourceWeaverVersion: "0.14.2",
       trigger: "MANUAL",
       status: "READY",

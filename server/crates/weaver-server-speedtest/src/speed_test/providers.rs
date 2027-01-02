@@ -283,7 +283,9 @@ pub fn parse_librespeed_servers(
                 format!("{base}/")
             };
             let base = url::Url::parse(&base).ok()?;
-            if base.scheme() != "https" {
+            if weaver_server_base::UrlScheme::of(base.scheme())
+                != weaver_server_base::UrlScheme::Https
+            {
                 return None;
             }
             // An absolute URL in the entry would replace the base outright, so
@@ -405,7 +407,9 @@ pub fn fast_com_endpoints(body: &[u8]) -> Result<Endpoints, FastComAnswerFault> 
         .targets
         .into_iter()
         .filter_map(|target| url::Url::parse(&target.url).ok())
-        .filter(|url| url.scheme() == "https")
+        .filter(|url| {
+            weaver_server_base::UrlScheme::of(url.scheme()) == weaver_server_base::UrlScheme::Https
+        })
         .collect();
     let upload = download
         .first()

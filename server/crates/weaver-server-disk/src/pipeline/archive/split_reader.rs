@@ -46,7 +46,7 @@ impl SplitFileReader {
         if paths.is_empty() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "no files provided to SplitFileReader",
+                SplitFault::NoParts,
             ));
         }
 
@@ -60,12 +60,12 @@ impl SplitFileReader {
             if lengths.is_some() && (size == 0 || size > physical_size) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
-                    "invalid logical part length",
+                    SplitFault::PartLength,
                 ));
             }
-            let end = offset.checked_add(size).ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "split file size overflow")
-            })?;
+            let end = offset
+                .checked_add(size)
+                .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SplitFault::TooLong))?;
             parts.push(Part {
                 file,
                 span: Range { start: offset, end },
@@ -140,13 +140,26 @@ impl Seek for SplitFileReader {
         if new_pos < 0 {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "seek to negative position",
+                SplitFault::SeekBeforeStart,
             ));
         }
 
         self.position = new_pos as u64;
         Ok(self.position)
     }
+}
+
+// Why parts are not read as one file. Carried inside the `io::Error`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum SplitFault {
+    #[error("no files provided to SplitFileReader")]
+    NoParts,
+    #[error("invalid logical part length")]
+    PartLength,
+    #[error("split file size overflow")]
+    TooLong,
+    #[error("seek to negative position")]
+    SeekBeforeStart,
 }
 
 #[cfg(test)]

@@ -15,8 +15,8 @@ function provider(overrides: Partial<ProviderHealth> = {}): ProviderHealth {
     port: 563,
     label: "news.example.test:563",
     tier: "PRIMARY",
-    state: "healthy",
-    activity: "downloading",
+    state: "HEALTHY",
+    activity: "DOWNLOADING",
     activityUntilEpochMs: null,
     connectionsOpen: 40,
     connectionsBusy: 38,
@@ -46,7 +46,7 @@ test("a running pool leads with the state word and keeps the counts", () => {
 test("an idle pool says so rather than showing a zero", () => {
   const label = providerActivityLabel(
     provider({
-      activity: "idle",
+      activity: "IDLE",
       connectionsOpen: 0,
       connectionsBusy: 0,
       connectionsActive: 0,
@@ -63,7 +63,7 @@ test("an idle pool says so rather than showing a zero", () => {
 test("a provider refusing connections says so, and counts down to the retry", () => {
   const label = providerActivityLabel(
     provider({
-      activity: "over_limit",
+      activity: "OVER_LIMIT",
       activityUntilEpochMs: NOW + 4 * 60_000,
       connectionsOpen: 1,
       connectionsBusy: 1,
@@ -80,7 +80,7 @@ test("a provider refusing connections says so, and counts down to the retry", ()
 
 test("a holdoff whose deadline has passed drops the countdown, not the cause", () => {
   const label = providerActivityLabel(
-    provider({ activity: "over_limit", activityUntilEpochMs: NOW - 1 }),
+    provider({ activity: "OVER_LIMIT", activityUntilEpochMs: NOW - 1 }),
     t,
     NOW,
   );
@@ -89,7 +89,7 @@ test("a holdoff whose deadline has passed drops the countdown, not the cause", (
 
 test("a cooldown names the errors behind it and when it lifts", () => {
   const withDeadline = providerActivityLabel(
-    provider({ activity: "cooling_down", activityUntilEpochMs: NOW + 45_000 }),
+    provider({ activity: "COOLING_DOWN", activityUntilEpochMs: NOW + 45_000 }),
     t,
     NOW,
   );
@@ -101,7 +101,7 @@ test("a cooldown names the errors behind it and when it lifts", () => {
   assert.equal(withDeadline.tone, "warn");
 
   const withoutDeadline = providerActivityLabel(
-    provider({ activity: "cooling_down" }),
+    provider({ activity: "COOLING_DOWN" }),
     t,
     NOW,
   );
@@ -111,13 +111,13 @@ test("a cooldown names the errors behind it and when it lifts", () => {
 test("degraded and disabled each carry their own cause", () => {
   assert.deepEqual(
     (({ word, cause, tone }) => ({ word, cause, tone }))(
-      providerActivityLabel(provider({ activity: "degraded" }), t, NOW),
+      providerActivityLabel(provider({ activity: "DEGRADED" }), t, NOW),
     ),
     { word: "degraded", cause: "errors on recent requests", tone: "error" },
   );
   assert.deepEqual(
     (({ word, cause, tone }) => ({ word, cause, tone }))(
-      providerActivityLabel(provider({ activity: "disabled" }), t, NOW),
+      providerActivityLabel(provider({ activity: "DISABLED" }), t, NOW),
     ),
     {
       word: "disabled",
@@ -129,7 +129,7 @@ test("degraded and disabled each carry their own cause", () => {
 
 test("a quarantined server counts down to its retry like any other holdoff", () => {
   const quarantined = providerActivityLabel(
-    provider({ activity: "disabled", activityUntilEpochMs: NOW + 45_000 }),
+    provider({ activity: "DISABLED", activityUntilEpochMs: NOW + 45_000 }),
     t,
     NOW,
   );
@@ -143,7 +143,7 @@ test("a quarantined server counts down to its retry like any other holdoff", () 
 
 test("held-open connections read as preparing, with the repair fetch as the cause", () => {
   const many = providerActivityLabel(
-    provider({ activity: "preparing", connectionsOpen: 8, connectionsBusy: 0 }),
+    provider({ activity: "PREPARING", connectionsOpen: 8, connectionsBusy: 0 }),
     t,
     NOW,
   );
@@ -165,7 +165,7 @@ test("an activity the rail does not know reads as unknown, not as idle", () => {
 test("a live maximum of zero falls back to the configured one", () => {
   const label = providerActivityLabel(
     provider({
-      activity: "idle",
+      activity: "IDLE",
       connectionsMax: 0,
       connectionsConfigured: 20,
     }),

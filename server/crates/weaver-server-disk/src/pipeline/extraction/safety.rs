@@ -8,6 +8,7 @@ use tracing::info;
 
 use crate::operations::StorageCapacity;
 use crate::store::Location;
+use weaver_server_base::operations::metrics::ExtractionRejectionClass;
 
 const MIB: u64 = 1024 * 1024;
 const GIB: u64 = 1024 * MIB;
@@ -50,6 +51,45 @@ pub enum LimitFault {
         name: &'static str,
         source: std::env::VarError,
     },
+}
+
+// The most archives may write for what they measure: the ratio over it,
+// never under the ratio floor, unless the byte cap is tighter.
+#[derive(Debug, Clone, Copy)]
+pub struct OutputRule {
+    max_bytes: u64,
+    max_ratio: u64,
+    ratio_floor_bytes: u64,
+}
+
+// Which limit sets the most a job may write.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OutputBound {
+    Ratio,
+    JobBytes,
+}
+
+impl OutputRule {
+    // As the environment sets it, which a job's limits are resolved with.
+    pub fn from_env() -> Result<Self, LimitFault> {
+        Ok(Self {
+            max_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_JOB_BYTES", 2 * TIB)?,
+            max_ratio: parse_positive_u64("WEAVER_EXTRACTION_MAX_RATIO", 100)?,
+            ratio_floor_bytes: parse_positive_u64("WEAVER_EXTRACTION_RATIO_FLOOR_BYTES", GIB)?,
+        })
+    }
+
+    // The limit for archives of `archive_bytes`, and which of the two it is.
+    pub fn limit(&self, archive_bytes: u64) -> (u64, OutputBound) {
+        let ratio_limit_bytes = archive_bytes
+            .saturating_mul(self.max_ratio)
+            .max(self.ratio_floor_bytes);
+        if ratio_limit_bytes <= self.max_bytes {
+            (ratio_limit_bytes, OutputBound::Ratio)
+        } else {
+            (self.max_bytes, OutputBound::JobBytes)
+        }
+    }
 }
 
 impl ExtractionLimits {
@@ -122,12 +162,13 @@ impl ExtractionLimits {
             })
             .clamp(MIN_MEMORY_LIMIT, MAX_MEMORY_LIMIT);
 
+        let output = OutputRule::from_env()?;
         Ok(Self {
-            max_job_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_JOB_BYTES", 2 * TIB)?,
+            max_job_bytes: output.max_bytes,
             max_member_bytes: parse_positive_u64("WEAVER_EXTRACTION_MAX_MEMBER_BYTES", TIB)?,
             max_entries: parse_positive_u64("WEAVER_EXTRACTION_MAX_ENTRIES", DEFAULT_MAX_ENTRIES)?,
-            max_ratio: parse_positive_u64("WEAVER_EXTRACTION_MAX_RATIO", 100)?,
-            ratio_floor_bytes: parse_positive_u64("WEAVER_EXTRACTION_RATIO_FLOOR_BYTES", GIB)?,
+            max_ratio: output.max_ratio,
+            ratio_floor_bytes: output.ratio_floor_bytes,
             max_seconds: parse_positive_u64("WEAVER_EXTRACTION_MAX_SECONDS", 43_200)?,
             min_free_bytes: parse_positive_u64(
                 "WEAVER_EXTRACTION_MIN_FREE_BYTES",
@@ -141,18 +182,13 @@ impl ExtractionLimits {
     // `declared_archive_bytes`, and the limit that sets it: the ratio over
     // what was declared, never under the ratio floor, unless the job byte cap is
     // tighter. A breach names whichever of the two it is.
-    pub fn job_output_limit(
-        &self,
-        declared_archive_bytes: u64,
-    ) -> (u64, ExtractionRejectionReason) {
-        let ratio_limit_bytes = declared_archive_bytes
-            .saturating_mul(self.max_ratio)
-            .max(self.ratio_floor_bytes);
-        if ratio_limit_bytes <= self.max_job_bytes {
-            (ratio_limit_bytes, ExtractionRejectionReason::Ratio)
-        } else {
-            (self.max_job_bytes, ExtractionRejectionReason::JobBytes)
+    pub fn job_output_limit(&self, declared_archive_bytes: u64) -> (u64, OutputBound) {
+        OutputRule {
+            max_bytes: self.max_job_bytes,
+            max_ratio: self.max_ratio,
+            ratio_floor_bytes: self.ratio_floor_bytes,
         }
+        .limit(declared_archive_bytes)
     }
 }
 
@@ -201,27 +237,94 @@ impl ExtractionRejectionReason {
             Self::ContentPolicy => "content_policy",
         }
     }
+
+    // The class the rejection counter counts it under.
+    pub const fn counted_as(self) -> ExtractionRejectionClass {
+        match self {
+            Self::MemberBytes => ExtractionRejectionClass::MemberBytes,
+            Self::JobBytes => ExtractionRejectionClass::JobBytes,
+            Self::Ratio => ExtractionRejectionClass::Ratio,
+            Self::Entries => ExtractionRejectionClass::Entries,
+            Self::Deadline => ExtractionRejectionClass::Deadline,
+            Self::Memory => ExtractionRejectionClass::Memory,
+            Self::ContentPolicy => ExtractionRejectionClass::ContentPolicy,
+        }
+    }
 }
 
 // A refusal by the job's extraction budget: which limit or policy, and what
 // it refused. Carried typed by `ExtractionError` so a consumer never has to
 // recognise it from its rendering.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct ExtractionFailure {
-    reason: ExtractionRejectionReason,
-    detail: String,
+pub enum ExtractionFailure {
+    // One member would reach `reach` bytes.
+    Member {
+        reach: u64,
+        limit: u64,
+    },
+    // The job's archives would reach `written` bytes.
+    Output {
+        bound: OutputBound,
+        written: u64,
+        limit: u64,
+    },
+    Entries {
+        entries: u64,
+        limit: u64,
+    },
+    Deadline {
+        seconds: u64,
+    },
+    // What the job's members keep in memory.
+    Resident {
+        bytes: u64,
+        limit: u64,
+    },
+    // A name whose extension the unwanted extension policy lists.
+    UnwantedExtension {
+        name: String,
+    },
 }
 
 impl ExtractionFailure {
-    pub fn new(reason: ExtractionRejectionReason, detail: impl Into<String>) -> Self {
-        Self {
-            reason,
-            detail: detail.into(),
+    pub const fn reason(&self) -> ExtractionRejectionReason {
+        match self {
+            Self::Member { .. } => ExtractionRejectionReason::MemberBytes,
+            Self::Output {
+                bound: OutputBound::JobBytes,
+                ..
+            } => ExtractionRejectionReason::JobBytes,
+            Self::Output {
+                bound: OutputBound::Ratio,
+                ..
+            } => ExtractionRejectionReason::Ratio,
+            Self::Entries { .. } => ExtractionRejectionReason::Entries,
+            Self::Deadline { .. } => ExtractionRejectionReason::Deadline,
+            Self::Resident { .. } => ExtractionRejectionReason::Memory,
+            Self::UnwantedExtension { .. } => ExtractionRejectionReason::ContentPolicy,
         }
     }
 
-    pub fn reason(&self) -> ExtractionRejectionReason {
-        self.reason
+    // What was refused, as the log and a failed job's reason word it.
+    pub fn detail(&self) -> String {
+        match self {
+            Self::Member { reach, limit } => {
+                format!("member output would reach {reach} bytes, limit is {limit}")
+            }
+            Self::Output { written, limit, .. } => format!(
+                "archive output would reach {written} bytes, effective job limit is {limit}"
+            ),
+            Self::Entries { entries, limit } => {
+                format!("archive contains {entries} entries, limit is {limit}")
+            }
+            Self::Deadline { seconds } => {
+                format!("extraction exceeded the {seconds} second deadline")
+            }
+            Self::Resident { bytes, limit } => {
+                format!("members hold {bytes} bytes resident, limit is {limit}")
+            }
+            Self::UnwantedExtension { name } => unwanted_extension_reason(name),
+        }
     }
 
     // The reason a job keeps when it fails on this refusal. A content-policy
@@ -229,11 +332,28 @@ impl ExtractionFailure {
     // consumer app and the Jobs screen show it as it stands. Every other
     // refusal keeps the whole rendering.
     pub fn job_failure_reason(&self) -> String {
-        match self.reason {
-            ExtractionRejectionReason::ContentPolicy => self.detail.clone(),
-            _ => self.to_string(),
+        match self {
+            Self::UnwantedExtension { .. } => self.detail(),
+            Self::Member { .. }
+            | Self::Output { .. }
+            | Self::Entries { .. }
+            | Self::Deadline { .. }
+            | Self::Resident { .. } => self.to_string(),
         }
     }
+}
+
+// The reason a job fails with when the unwanted extension policy refuses
+// `relative_path`: the file's extension and the file that carried it, as
+// the consumer app and the Jobs screen show it.
+pub fn unwanted_extension_reason(relative_path: &str) -> String {
+    let relative_path = relative_path.replace('\\', "/");
+    let extension = relative_path
+        .rsplit('/')
+        .next()
+        .and_then(|name| name.rsplit_once('.'))
+        .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
+    format!("unwanted extension '.{extension}' in '{relative_path}'")
 }
 
 impl std::error::Error for ExtractionFailure {}
@@ -249,8 +369,8 @@ impl std::fmt::Display for ExtractionFailure {
         write!(
             formatter,
             "WEAVER_EXTRACTION_REJECTED[{}]: {}",
-            self.reason.as_str(),
-            self.detail
+            self.reason().as_str(),
+            self.detail()
         )
     }
 }
@@ -420,6 +540,65 @@ mod tests {
 
     // The default reserve is a twentieth of the filesystem, never under
     // 512 MiB and never over 5 GiB, and 512 MiB when the size is unknown.
+    #[test]
+    fn a_refusal_words_what_it_refused() {
+        let (reach, limit) = (20, 10);
+        let output = |bound| ExtractionFailure::Output {
+            bound,
+            written: reach,
+            limit,
+        };
+        for (failure, reason, rendered) in [
+            (
+                ExtractionFailure::Member { reach, limit },
+                ExtractionRejectionReason::MemberBytes,
+                "WEAVER_EXTRACTION_REJECTED[member_bytes]: member output would reach 20 bytes, limit is 10",
+            ),
+            (
+                output(OutputBound::JobBytes),
+                ExtractionRejectionReason::JobBytes,
+                "WEAVER_EXTRACTION_REJECTED[job_bytes]: archive output would reach 20 bytes, effective job limit is 10",
+            ),
+            (
+                output(OutputBound::Ratio),
+                ExtractionRejectionReason::Ratio,
+                "WEAVER_EXTRACTION_REJECTED[ratio]: archive output would reach 20 bytes, effective job limit is 10",
+            ),
+            (
+                ExtractionFailure::Entries { entries: 20, limit },
+                ExtractionRejectionReason::Entries,
+                "WEAVER_EXTRACTION_REJECTED[entries]: archive contains 20 entries, limit is 10",
+            ),
+            (
+                ExtractionFailure::Deadline { seconds: 30 },
+                ExtractionRejectionReason::Deadline,
+                "WEAVER_EXTRACTION_REJECTED[deadline]: extraction exceeded the 30 second deadline",
+            ),
+            (
+                ExtractionFailure::Resident { bytes: 20, limit },
+                ExtractionRejectionReason::Memory,
+                "WEAVER_EXTRACTION_REJECTED[memory]: members hold 20 bytes resident, limit is 10",
+            ),
+        ] {
+            assert_eq!(failure.reason(), reason);
+            assert_eq!(failure.to_string(), rendered);
+            assert_eq!(failure.job_failure_reason(), rendered);
+        }
+        let unwanted = ExtractionFailure::UnwantedExtension {
+            name: "extras\\Payload.EXE".to_owned(),
+        };
+        assert_eq!(unwanted.reason(), ExtractionRejectionReason::ContentPolicy);
+        assert_eq!(
+            unwanted.to_string(),
+            "WEAVER_EXTRACTION_REJECTED[content_policy]: unwanted extension '.exe' in 'extras/Payload.EXE'"
+        );
+        // A job keeps this one as its own sentence, without the marker.
+        assert_eq!(
+            unwanted.job_failure_reason(),
+            "unwanted extension '.exe' in 'extras/Payload.EXE'"
+        );
+    }
+
     #[test]
     fn the_default_disk_reserve_is_a_twentieth_between_512_mib_and_5_gib() {
         assert_eq!(default_disk_reserve_bytes(None), 512 * MIB);

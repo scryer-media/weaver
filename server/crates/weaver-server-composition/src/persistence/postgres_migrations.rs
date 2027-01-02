@@ -133,7 +133,7 @@ async fn run_postgres_rust_hook(
         stored_forms_v200::HOOK_ID => {
             stored_forms_v200::store_one_form(
                 &mut SqlConn::Postgres(tx),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .await
         }
@@ -699,12 +699,12 @@ mod tests {
         .await;
     }
 
-    // 0207: a feed that had failed keeps its text, and has no cause.
+    // 0207: a feed that had failed keeps its text.
     #[tokio::test]
     async fn postgres_0207_a_failed_feed_keeps_its_text_when_configured() {
         use crate::persistence::sql_runtime::StoreDatastore;
         use crate::schema_migrations::rss_feed_faults_v207::{
-            A_FAILED_FEED, the_feed_keeps_its_text_and_has_no_cause,
+            A_FAILED_FEED, the_feed_keeps_its_text,
         };
 
         in_scoped_schema(|pool| async move {
@@ -712,7 +712,7 @@ mod tests {
                 sqlx::raw_sql(A_FAILED_FEED).execute(&pool).await.unwrap();
             })
             .await;
-            the_feed_keeps_its_text_and_has_no_cause(&StoreDatastore::Postgres { pool }).await;
+            the_feed_keeps_its_text(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
     }
@@ -780,6 +780,86 @@ mod tests {
         .await;
     }
 
+    // 0215: a proxy a key was registered for before it keeps its row, with
+    // the DNS servers that key came with not known.
+    #[tokio::test]
+    async fn postgres_0215_a_proxy_registered_before_it_keeps_its_row_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::registered_dns_servers_v215::{
+            PROXY, a_proxy_before_it_has_none_known,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 214, |pool| async move {
+                sqlx::raw_sql(PROXY).execute(&pool).await.unwrap();
+            })
+            .await;
+            a_proxy_before_it_has_none_known(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0214: a failed poll stored without its cause takes the code of one not
+    // known.
+    #[tokio::test]
+    async fn postgres_0214_a_failure_without_a_cause_takes_one_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rss_feed_fault_backfill_v214::{
+            FEEDS, only_a_failure_without_a_cause_takes_one,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 213, |pool| async move {
+                sqlx::raw_sql(FEEDS).execute(&pool).await.unwrap();
+            })
+            .await;
+            only_a_failure_without_a_cause_takes_one(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0216: the script runs of rules that have not begun are held once each, and
+    // go with their rule.
+    #[tokio::test]
+    async fn postgres_0216_holds_the_script_runs_of_rules_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rule_script_runs_v216::{
+            RULES, runs_are_held_once_and_go_with_their_rule,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 215, |pool| async move {
+                sqlx::raw_sql(RULES).execute(&pool).await.unwrap();
+            })
+            .await;
+            runs_are_held_once_and_go_with_their_rule(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0218: a torrent's row and a history row take where their folder leads, and
+    // those from before have none.
+    #[tokio::test]
+    async fn postgres_0218_records_where_a_torrents_folder_leads_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::torrent_resolved_folder_v218::{
+            earlier_rows_have_no_folder_recorded, rows,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 217, |pool| async move {
+                let rows = rows("'\\x0707070707070707070707070707070707070707'::bytea");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            earlier_rows_have_no_folder_recorded(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
     // 0212: the icon of a site shown is held as last saved, and the oldest goes
     // first.
     #[tokio::test]
@@ -805,6 +885,30 @@ mod tests {
             an_own_site_takes_its_icon_with_it(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
+    }
+
+    // 0213: a failed upgrade run stored without its cause takes the one its
+    // text says.
+    #[tokio::test]
+    async fn postgres_0213_a_failed_upgrade_takes_its_cause_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::upgrade_run_failure_v213::{
+            RUNS, held, the_run_has_the_cause,
+        };
+
+        for (status, error, cause) in RUNS {
+            in_scoped_schema(|pool| async move {
+                upgrade_from(&pool, 212, |pool| async move {
+                    sqlx::raw_sql(AssertSqlSafe(held(status, error)))
+                        .execute(&pool)
+                        .await
+                        .unwrap();
+                })
+                .await;
+                the_run_has_the_cause(&StoreDatastore::Postgres { pool }, cause).await;
+            })
+            .await;
+        }
     }
 
     // 0200: a tracker rule's client is one a torrent may go as.

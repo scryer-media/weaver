@@ -14,7 +14,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::time::Duration;
 use weaver_nntp::transfer::StableServerId;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 
 struct ScriptStep {
     expect_prefix: Option<&'static str>,
@@ -280,6 +280,7 @@ async fn server_download_limits_roundtrip_preserve_and_reset() {
                         windowStartsAtEpochMs
                         windowEndsAtEpochMs
                         timezoneName
+                        timezone { name offsetSeconds }
                     }
                 }
             }"#,
@@ -303,6 +304,7 @@ async fn server_download_limits_roundtrip_preserve_and_reset() {
             .as_str()
             .is_some_and(|value| !value.is_empty())
     );
+    assert!(quota["timezone"]["offsetSeconds"].is_i64());
 
     let resp = h
         .execute(&format!(
@@ -982,7 +984,7 @@ async fn remove_server_dropped_mid_delete_still_retires_its_usage() {
         .await;
     assert_no_errors(&resp);
     let id = response_data(&resp)["addServer"]["id"].as_u64().unwrap();
-    let today = chrono::Local::now().date_naive();
+    let today = weaver_server_core::local_zone::now().date();
     recorder.prime(&UsageReading::default(), 1_000);
     recorder.note_next_expiry(None);
     assert_eq!(recorder.take(today).expire_removed_at, None);

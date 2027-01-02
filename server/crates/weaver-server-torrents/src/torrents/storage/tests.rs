@@ -23,6 +23,7 @@ use crate::torrents::intake::Holds;
 use crate::torrents::layout::{PieceFile, PieceLayout, layout_of};
 use crate::torrents::relocate::{Existing, Shares};
 use crate::torrents::service::{FilesFolder, Listed, delete_written, deletion, move_listed};
+use crate::torrents::side::SideReset;
 use crate::torrents::store::{Kept, TorrentStore};
 use weaver_server_disk::store::Location;
 use weaver_torrent::storage::{
@@ -3012,7 +3013,7 @@ fn a_short_side_store_opens_empty_and_its_pieces_are_checked_again() {
     std::fs::write(&side, [0x48, 0x53, 0x44]).unwrap();
 
     let again = wanted_then_ignored(work.path(), dir, Some(&kept));
-    assert_eq!(again.store.side_reset(), Some("its head is short"));
+    assert_eq!(again.store.side_reset(), Some(SideReset::ShortHead));
     assert!(again.store.side_pieces().is_empty());
     assert!(!side.exists());
     assert!(!again.store.has(0) && !again.store.has(1));

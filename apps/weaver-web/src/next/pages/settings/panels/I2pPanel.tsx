@@ -55,6 +55,7 @@ import { useSaveProxy } from "@/next/features/networking/save-proxy";
 import { countLabel } from "@/next/i18n/labels";
 import { testIds } from "@/next/testids";
 import {
+  choiceControl,
   FieldControlView,
   SettingsBlocks,
   type FieldSpec,
@@ -550,7 +551,7 @@ function RouterForm({
     const choice: FieldSpec = {
       id: inherit,
       label,
-      control: {
+      control: choiceControl({
         kind: "select",
         value: mode,
         options: [
@@ -568,7 +569,7 @@ function RouterForm({
                   ? (value ?? 1024)
                   : value,
           }),
-      },
+      }),
     };
     if (mode !== "limit") return [choice];
     // The value goes under the choice in one row, so the label is said once.
@@ -667,7 +668,7 @@ function RouterForm({
     {
       id: "reachability",
       label: t("next.i2p.reachability"),
-      control: {
+      control: choiceControl({
         kind: "select",
         value: draft.reachability,
         options: [
@@ -675,9 +676,8 @@ function RouterForm({
           { value: "PUBLISHED", label: t("next.i2p.published") },
           { value: "FIREWALLED", label: t("next.i2p.firewalled") },
         ],
-        onChange: (value) =>
-          edit({ reachability: value as I2pSettings["reachability"] }),
-      },
+        onChange: (value) => edit({ reachability: value }),
+      }),
     },
     {
       id: "publicEndpoint",
@@ -723,7 +723,7 @@ function RouterForm({
       {
         id: "relayFamily",
         label: "IP",
-        control: {
+        control: choiceControl({
           kind: "select",
           options: [
             { value: "IPV4", label: "IPv4" },
@@ -732,9 +732,9 @@ function RouterForm({
           value: r.family,
           onChange: (value) =>
             edit({
-              relay: { ...r, family: value === "IPV6" ? "IPV6" : "IPV4" },
+              relay: { ...r, family: value },
             }),
-        },
+        }),
       },
       number(
         "sharePercent",

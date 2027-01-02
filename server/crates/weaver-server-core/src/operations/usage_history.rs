@@ -20,11 +20,15 @@ use std::sync::Mutex;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::store_fault::StoreFault;
 
-use chrono::{Datelike, Days, Local, NaiveDate, TimeZone};
+use jiff::ToSpan;
+use jiff::civil::{Date, Time};
+use weaver_server_base::date_text;
+use weaver_server_base::local_zone::{first_instant, local_zone};
 
 use crate::StateError;
 use crate::jobs::job_failure::{JobFailureCode, StoredFailureCause};
 use crate::jobs::model::HistoryStatus;
+use crate::operations::instrumentation::JobStageKind;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRow, SqlRuntime};
 use crate::torrents::metrics::LedgerTotals;
@@ -35,14 +39,13 @@ mod tests;
 /// How often the recorder reads the counters and writes what moved.
 pub const USAGE_FLUSH_INTERVAL_SECS: u64 = 5;
 /// Daily rows older than this many days fold into one row per consumer.
-pub const USAGE_RETENTION_DAYS: u64 = 400;
+pub const USAGE_RETENTION_DAYS: i32 = 400;
 /// The most down time one reading may add. A host that slept, or a clock
 /// stepped forward, would otherwise land the whole gap on one day.
 pub const USAGE_MAX_DOWN_STEP_SECS: i64 = 60;
 /// The day a consumer's folded older rows are kept under. It sorts before
 /// every real date, so a range with a start never reads it.
 const EARLIER_DAY: &str = "0000-00-00";
-const DAY_FORMAT: &str = "%Y-%m-%d";
 pub use weaver_server_base::operations::usage_history::{
     REMOVED_SERVER_ID_PREFIX, UsageConsumerKind,
 };
@@ -97,8 +100,8 @@ impl UsageCounts {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageDayRow {
     /// `None` for the folded row of days past retention.
-    pub day: Option<NaiveDate>,
-    pub kind: String,
+    pub day: Option<Date>,
+    pub kind: UsageConsumerKind,
     pub consumer_id: String,
     pub counts: UsageCounts,
 }
@@ -106,7 +109,7 @@ pub struct UsageDayRow {
 /// A consumer's whole kept history, summed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageConsumerTotal {
-    pub kind: String,
+    pub kind: UsageConsumerKind,
     pub consumer_id: String,
     pub counts: UsageCounts,
 }
@@ -148,19 +151,19 @@ pub enum UsagePeriod {
     All,
     /// Both ends included.
     Custom {
-        from: NaiveDate,
-        to: NaiveDate,
+        from: Date,
+        to: Date,
     },
 }
 
 /// The first and last date of `period`, both included. `None` as the first
 /// date is every kept day.
-pub fn period_bounds(period: UsagePeriod, today: NaiveDate) -> (Option<NaiveDate>, NaiveDate) {
+pub fn period_bounds(period: UsagePeriod, today: Date) -> (Option<Date>, Date) {
     match period {
         UsagePeriod::Today => (Some(today), today),
         UsagePeriod::Week => (Some(week_start(today)), today),
-        UsagePeriod::Month => (today.with_day(1), today),
-        UsagePeriod::Year => (today.with_ordinal(1), today),
+        UsagePeriod::Month => (Some(today.first_of_month()), today),
+        UsagePeriod::Year => (Some(today.first_of_year()), today),
         UsagePeriod::All => (None, today),
         UsagePeriod::Custom { from, to } => {
             if from <= to {
@@ -172,36 +175,34 @@ pub fn period_bounds(period: UsagePeriod, today: NaiveDate) -> (Option<NaiveDate
     }
 }
 
-pub fn week_start(today: NaiveDate) -> NaiveDate {
-    today
-        .checked_sub_days(Days::new(u64::from(today.weekday().num_days_from_monday())))
-        .unwrap_or(today)
+pub fn week_start(today: Date) -> Date {
+    let since_monday = today.weekday().to_monday_zero_offset();
+    today.checked_sub(since_monday.days()).unwrap_or(today)
 }
 
 /// The seconds a local date really has: 86,400, or an hour either way on
 /// the days the clocks change.
-pub fn seconds_in_day(day: NaiveDate) -> u64 {
-    let start = |date: NaiveDate| {
-        date.and_hms_opt(0, 0, 0)
-            .and_then(|midnight| Local.from_local_datetime(&midnight).earliest())
-            .map(|moment| moment.timestamp())
+pub fn seconds_in_day(day: Date) -> u64 {
+    let zone = local_zone();
+    let start = |date: Date| {
+        first_instant(&zone, date.to_datetime(Time::midnight())).map(|moment| moment.as_second())
     };
-    match (start(day), day.succ_opt().and_then(start)) {
+    match (start(day), day.tomorrow().ok().and_then(start)) {
         (Some(from), Some(to)) if to > from => u64::try_from(to - from).unwrap_or(86_400),
         _ => 86_400,
     }
 }
 
-fn retention_cutoff(today: NaiveDate) -> NaiveDate {
+fn retention_cutoff(today: Date) -> Date {
     today
-        .checked_sub_days(Days::new(USAGE_RETENTION_DAYS))
+        .checked_sub(USAGE_RETENTION_DAYS.days())
         .unwrap_or(today)
 }
 
 /// One consumer's use over each standard span and the asked range.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageConsumerSummary {
-    pub kind: String,
+    pub kind: UsageConsumerKind,
     pub consumer_id: String,
     pub today: UsageCounts,
     pub week: UsageCounts,
@@ -210,13 +211,13 @@ pub struct UsageConsumerSummary {
     pub all_time: UsageCounts,
     pub range: UsageCounts,
     /// Every date of the range in order, days with nothing at zero.
-    pub days: Vec<(NaiveDate, UsageCounts)>,
+    pub days: Vec<(Date, UsageCounts)>,
 }
 
 impl UsageConsumerSummary {
-    fn empty(kind: &str, consumer_id: &str) -> Self {
+    fn empty(kind: UsageConsumerKind, consumer_id: &str) -> Self {
         Self {
-            kind: kind.to_string(),
+            kind,
             consumer_id: consumer_id.to_string(),
             today: UsageCounts::default(),
             week: UsageCounts::default(),
@@ -231,9 +232,9 @@ impl UsageConsumerSummary {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UsageSummary {
-    pub today: NaiveDate,
-    pub range_start: NaiveDate,
-    pub range_end: NaiveDate,
+    pub today: Date,
+    pub range_start: Date,
+    pub range_end: Date,
     /// The sum over the consumers of `total_kind`.
     pub total: UsageConsumerSummary,
     pub consumers: Vec<UsageConsumerSummary>,
@@ -241,10 +242,10 @@ pub struct UsageSummary {
 
 /// What a range read needs from the database: daily rows from this date on
 /// (`None` is every kept row), and the totals over everything kept.
-pub fn summary_read_from(period: UsagePeriod, today: NaiveDate) -> Option<NaiveDate> {
+pub fn summary_read_from(period: UsagePeriod, today: Date) -> Option<Date> {
     let (start, _) = period_bounds(period, today);
     let start = start?;
-    let year = today.with_ordinal(1).unwrap_or(today);
+    let year = today.first_of_year();
     Some(start.min(year).min(week_start(today)))
 }
 
@@ -257,7 +258,7 @@ pub fn summary_read_from(period: UsagePeriod, today: NaiveDate) -> Option<NaiveD
 pub fn summarize_usage(
     rows: &[UsageDayRow],
     all_time: &[UsageConsumerTotal],
-    today: NaiveDate,
+    today: Date,
     period: UsagePeriod,
     total_kind: UsageConsumerKind,
 ) -> UsageSummary {
@@ -265,15 +266,16 @@ pub fn summarize_usage(
     let earliest = rows.iter().filter_map(|row| row.day).min();
     let range_start = start.or(earliest).unwrap_or(today).min(end);
     let week = week_start(today);
-    let month = today.with_day(1).unwrap_or(today);
-    let year = today.with_ordinal(1).unwrap_or(today);
+    let month = today.first_of_month();
+    let year = today.first_of_year();
 
-    let mut consumers: BTreeMap<(String, String), UsageConsumerSummary> = BTreeMap::new();
-    let mut by_day: BTreeMap<(String, String), BTreeMap<NaiveDate, UsageCounts>> = BTreeMap::new();
+    // Keyed by the kind's stored word, which orders the consumers.
+    let mut consumers: BTreeMap<(&'static str, String), UsageConsumerSummary> = BTreeMap::new();
+    let mut by_day: BTreeMap<(&'static str, String), BTreeMap<Date, UsageCounts>> = BTreeMap::new();
     for total in all_time {
         consumers
-            .entry((total.kind.clone(), total.consumer_id.clone()))
-            .or_insert_with(|| UsageConsumerSummary::empty(&total.kind, &total.consumer_id))
+            .entry((total.kind.as_str(), total.consumer_id.clone()))
+            .or_insert_with(|| UsageConsumerSummary::empty(total.kind, &total.consumer_id))
             .all_time
             .add(&total.counts);
     }
@@ -283,17 +285,17 @@ pub fn summarize_usage(
             // reaches back to them.
             if start.is_none() {
                 consumers
-                    .entry((row.kind.clone(), row.consumer_id.clone()))
-                    .or_insert_with(|| UsageConsumerSummary::empty(&row.kind, &row.consumer_id))
+                    .entry((row.kind.as_str(), row.consumer_id.clone()))
+                    .or_insert_with(|| UsageConsumerSummary::empty(row.kind, &row.consumer_id))
                     .range
                     .add(&row.counts);
             }
             continue;
         };
-        let key = (row.kind.clone(), row.consumer_id.clone());
+        let key = (row.kind.as_str(), row.consumer_id.clone());
         let summary = consumers
             .entry(key.clone())
-            .or_insert_with(|| UsageConsumerSummary::empty(&row.kind, &row.consumer_id));
+            .or_insert_with(|| UsageConsumerSummary::empty(row.kind, &row.consumer_id));
         if day == today {
             summary.today.add(&row.counts);
         }
@@ -317,11 +319,11 @@ pub fn summarize_usage(
         }
     }
 
-    let dates: Vec<NaiveDate> = range_start
-        .iter_days()
+    let dates: Vec<Date> = range_start
+        .series(1.day())
         .take_while(|day| *day <= end)
         .collect();
-    let mut total = UsageConsumerSummary::empty(total_kind.as_str(), "");
+    let mut total = UsageConsumerSummary::empty(total_kind, "");
     total.days = dates
         .iter()
         .map(|day| (*day, UsageCounts::default()))
@@ -334,7 +336,7 @@ pub fn summarize_usage(
                 .iter()
                 .map(|day| (*day, days.get(day).copied().unwrap_or_default()))
                 .collect();
-            if summary.kind == total_kind.as_str() {
+            if summary.kind == total_kind {
                 total.today.add(&summary.today);
                 total.week.add(&summary.week);
                 total.month.add(&summary.month);
@@ -395,9 +397,9 @@ pub struct ServerUsageReading {
 }
 
 /// One stage's timed runs since the process started.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct StageReading {
-    pub stage: &'static str,
+    pub stage: JobStageKind,
     pub runs: u64,
     pub total_ms: u64,
 }
@@ -452,7 +454,7 @@ struct StateMark {
     since_epoch_sec: i64,
 }
 
-type PendingKey = (NaiveDate, UsageConsumerKind, String);
+type PendingKey = (Date, UsageConsumerKind, String);
 
 #[derive(Debug, Default)]
 struct RecorderState {
@@ -461,12 +463,12 @@ struct RecorderState {
     categories: HashMap<String, u64>,
     jobs_finished: u64,
     jobs_repaired: u64,
-    stages: HashMap<&'static str, (u64, u64)>,
+    stages: HashMap<JobStageKind, (u64, u64)>,
     torrents: HashMap<u64, LedgerTotals>,
     states: HashMap<u32, StateMark>,
     last_tick_epoch_sec: Option<i64>,
     pending: HashMap<PendingKey, UsageCounts>,
-    pruned_through: Option<NaiveDate>,
+    pruned_through: Option<Date>,
     /// Removed servers whose id no new server has taken yet: the consumer
     /// id what readings still show of them goes to, or `None` to drop it.
     retired: HashMap<u32, Option<String>>,
@@ -498,13 +500,7 @@ impl RecorderState {
         }
     }
 
-    fn add_pending(
-        &mut self,
-        day: NaiveDate,
-        kind: UsageConsumerKind,
-        id: &str,
-        counts: UsageCounts,
-    ) {
+    fn add_pending(&mut self, day: Date, kind: UsageConsumerKind, id: &str, counts: UsageCounts) {
         self.pending
             .entry((day, kind, id.to_string()))
             .or_default()
@@ -519,7 +515,7 @@ impl RecorderState {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct UsageFlush {
     pub rows: Vec<UsageDayRow>,
-    pub fold_before: Option<NaiveDate>,
+    pub fold_before: Option<Date>,
     /// In epoch seconds: kept rows whose removal time is at or before it go.
     pub expire_removed_at: Option<i64>,
 }
@@ -694,7 +690,7 @@ impl UsageRecorder {
     /// but its bytes from now, since those carry its kept lifetime. A torrent
     /// first seen counts from its start. A server down at this reading and
     /// the last counts the time between them as down.
-    pub fn observe(&self, reading: &UsageReading, today: NaiveDate, now_epoch_sec: i64) {
+    pub fn observe(&self, reading: &UsageReading, today: Date, now_epoch_sec: i64) {
         let mut state = self.lock();
         if !state.primed {
             drop(state);
@@ -825,7 +821,7 @@ impl UsageRecorder {
             }
         }
         for stage in &reading.stages {
-            let (runs, total_ms) = state.stages.get(stage.stage).copied().unwrap_or((0, 0));
+            let (runs, total_ms) = state.stages.get(&stage.stage).copied().unwrap_or((0, 0));
             state
                 .stages
                 .insert(stage.stage, (stage.runs, stage.total_ms));
@@ -835,7 +831,12 @@ impl UsageRecorder {
                 ..UsageCounts::default()
             };
             if !counts.is_zero() {
-                state.add_pending(today, UsageConsumerKind::Stage, stage.stage, counts);
+                state.add_pending(
+                    today,
+                    UsageConsumerKind::Stage,
+                    stage.stage.as_str(),
+                    counts,
+                );
             }
         }
 
@@ -880,14 +881,14 @@ impl UsageRecorder {
     /// new date. Hand the batch back with [`restore`] if the write fails.
     ///
     /// [`restore`]: UsageRecorder::restore
-    pub fn take(&self, today: NaiveDate) -> UsageFlush {
+    pub fn take(&self, today: Date) -> UsageFlush {
         let mut state = self.lock();
         let rows = state
             .pending
             .drain()
             .map(|((day, kind, consumer_id), counts)| UsageDayRow {
                 day: Some(day),
-                kind: kind.as_str().to_string(),
+                kind,
                 consumer_id,
                 counts,
             })
@@ -917,9 +918,10 @@ impl UsageRecorder {
     pub fn restore(&self, flush: UsageFlush) {
         let mut state = self.lock();
         for row in flush.rows {
-            let (Some(day), Some(kind)) = (row.day, UsageConsumerKind::parse(&row.kind)) else {
+            let Some(day) = row.day else {
                 continue;
             };
+            let kind = row.kind;
             let consumer = match row.consumer_id.parse::<u32>() {
                 Ok(server_id) if kind == UsageConsumerKind::Server => {
                     state.server_consumer(server_id)
@@ -959,25 +961,20 @@ const fn forward(baseline: u64, now: u64) -> u64 {
 // Storage
 // ---------------------------------------------------------------------------
 
-fn day_text(day: Option<NaiveDate>) -> String {
-    day.map_or_else(
-        || EARLIER_DAY.to_string(),
-        |day| day.format(DAY_FORMAT).to_string(),
-    )
+fn day_text(day: Option<Date>) -> String {
+    day.map_or_else(|| EARLIER_DAY.to_string(), date_text::day)
 }
 
-fn parse_day(text: &str) -> Result<Option<NaiveDate>, StateError> {
+fn parse_day(text: &str) -> Result<Option<Date>, StateError> {
     if text == EARLIER_DAY {
         return Ok(None);
     }
-    NaiveDate::parse_from_str(text, DAY_FORMAT)
-        .map(Some)
-        .map_err(|error| {
-            StateError::Database(StoreFault::UsageDay {
-                day: text.to_owned(),
-                error,
-            })
+    date_text::parse_day(text).map(Some).map_err(|error| {
+        StateError::Database(StoreFault::UsageDay {
+            day: text.to_owned(),
+            error,
         })
+    })
 }
 
 fn to_u64(value: i64) -> u64 {
@@ -986,6 +983,20 @@ fn to_u64(value: i64) -> u64 {
 
 fn to_i64(value: u64) -> i64 {
     i64::try_from(value).unwrap_or(i64::MAX)
+}
+
+/// The kind a row counts for. A kind this version does not know, as a later
+/// one may have written, is no consumer to count: `None`, and told once.
+fn kind_from_row(row: &SqlRow) -> Result<Option<UsageConsumerKind>, StateError> {
+    static TOLD: std::sync::Once = std::sync::Once::new();
+    let stored = row.text("consumer_kind")?;
+    let kind = UsageConsumerKind::parse(&stored);
+    if kind.is_none() {
+        TOLD.call_once(|| {
+            tracing::warn!(kind = %stored, "usage rows of an unknown kind are left out");
+        });
+    }
+    Ok(kind)
 }
 
 fn counts_from_row(row: &SqlRow) -> Result<UsageCounts, StateError> {
@@ -1058,8 +1069,8 @@ pub trait OperationsUsageHistoryQueries {
     fn write_usage_flush(&self, flush: &UsageFlush) -> Result<(), StateError>;
     fn read_usage_days(
         &self,
-        from: Option<NaiveDate>,
-        to: NaiveDate,
+        from: Option<Date>,
+        to: Date,
         kind: Option<UsageConsumerKind>,
     ) -> Result<Vec<UsageDayRow>, StateError>;
     fn read_usage_totals(
@@ -1103,7 +1114,7 @@ impl OperationsUsageHistoryQueries for Database {
                     ADD_USAGE_DAY,
                     vec![
                         SqlArg::Text(day_text(row.day)),
-                        SqlArg::Text(row.kind.clone()),
+                        SqlArg::Text(row.kind.as_str().to_string()),
                         SqlArg::Text(row.consumer_id.clone()),
                         SqlArg::I64(to_i64(row.counts.bytes)),
                         SqlArg::I64(to_i64(row.counts.articles_tried)),
@@ -1163,8 +1174,8 @@ impl OperationsUsageHistoryQueries for Database {
     /// for one kind or all.
     fn read_usage_days(
         &self,
-        from: Option<NaiveDate>,
-        to: NaiveDate,
+        from: Option<Date>,
+        to: Date,
         kind: Option<UsageConsumerKind>,
     ) -> Result<Vec<UsageDayRow>, StateError> {
         let mut sql = String::from(
@@ -1190,13 +1201,17 @@ impl OperationsUsageHistoryQueries for Database {
                 .await?
                 .iter()
                 .map(|row| {
-                    Ok(UsageDayRow {
+                    let Some(kind) = kind_from_row(row)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(UsageDayRow {
                         day: parse_day(&row.text("day")?)?,
-                        kind: row.text("consumer_kind")?,
+                        kind,
                         consumer_id: row.text("consumer_id")?,
                         counts: counts_from_row(row)?,
-                    })
+                    }))
                 })
+                .filter_map(Result::transpose)
                 .collect()
         })
     }
@@ -1229,12 +1244,16 @@ impl OperationsUsageHistoryQueries for Database {
                 .await?
                 .iter()
                 .map(|row| {
-                    Ok(UsageConsumerTotal {
-                        kind: row.text("consumer_kind")?,
+                    let Some(kind) = kind_from_row(row)? else {
+                        return Ok(None);
+                    };
+                    Ok(Some(UsageConsumerTotal {
+                        kind,
                         consumer_id: row.text("consumer_id")?,
                         counts: counts_from_row(row)?,
-                    })
+                    }))
                 })
+                .filter_map(Result::transpose)
                 .collect()
         })
     }
@@ -1486,7 +1505,7 @@ pub enum UsageStart {
     /// count is no longer known.
     Folded,
     /// The first day a row is kept for.
-    Day(NaiveDate),
+    Day(Date),
 }
 
 /// What a span's finished jobs posted as recovery and fetched of it.

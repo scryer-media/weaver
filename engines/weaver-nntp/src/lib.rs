@@ -71,7 +71,7 @@ pub use client::{
 };
 pub use codec::StreamChunk;
 pub use connection::{PipeliningCapability, ServerConfig};
-pub use error::{NntpError, Result};
+pub use error::{NntpError, Result, SoftRead};
 pub use health::{CooldownReason, HealthConfig, HealthTracker, ServerHealth, ServerState};
 pub use pool::{NntpPool, PoolConfig, ServerId, ServerIdentity, ServerPoolConfig};
 pub use post_article::{

@@ -9,7 +9,9 @@ use weaver_server_disk::store::Location;
 use weaver_graph::holds::{HoldBudgets, ScratchHold};
 
 use crate::pipeline::graph::checkpoint::HoldRecord;
-use weaver_graph::recovery::{MemberAccess, Recovery, RepairOutcome, SliceVerdict};
+use weaver_graph::recovery::{
+    MemberAccess, Recovery, RepairOperation, RepairOutcome, SliceVerdict,
+};
 use weaver_graph::{
     Delivery, Emit, Extent, Kind, Located, Object, ObjectId, Pull, RecoveryKind, Seek,
 };
@@ -665,7 +667,7 @@ impl Par {
                 }
             }
             let error = Injected(std::io::Error::other("injected storage cause"));
-            access.repair_error("execute recovery", "set-a", &error);
+            access.repair_error(RepairOperation::Execute, "set-a", &error);
         }
         let mut volume = Vec::new();
         let span = ByteRange::new(0, PAR2_SIGNATURE.len() as u64);
@@ -4029,14 +4031,40 @@ fn a_member_given_back_logs_object_refused() {
     );
 }
 
+#[test]
+fn a_listing_over_the_entry_limit_fails_the_job() {
+    use crate::pipeline::extraction::ExtractionRejectionReason;
+    let mut job = Job::new(PLENTY);
+    let (_, child) = bound_store(&mut job);
+    let mut build = job.build();
+    let refused = job.writer.said(
+        &mut job.tree,
+        &mut build,
+        &Source,
+        child,
+        Emit::Refuse(Why::TooMany {
+            entries: 6,
+            limit: 5,
+        }),
+        &mut job.out,
+    );
+    assert!(refused.is_err());
+    let refusal = job.writer.refusal().expect("refused");
+    assert_eq!(refusal.reason(), ExtractionRejectionReason::Entries);
+}
+
 // Every reason an object can give a member back for reaches the job's
 // events, with the member and the archive that gave it back; the same
 // reason again says nothing new. A volume refused as scattered is not
 // given back: it moves to the namespace above (`Why::gives_back`), and
-// says nothing.
+// says nothing. One of too many entries fails the job instead, as the
+// job's entry limit does (`a_listing_over_the_entry_limit_fails_the_job`).
 #[test]
 fn every_reason_a_member_is_given_back_for_is_noted_once() {
-    for why in crate::pipeline::graph::checkpoint::REASONS {
+    let given_back = crate::pipeline::graph::checkpoint::REASONS
+        .into_iter()
+        .filter(|why| !matches!(why, Why::TooMany { .. }));
+    for why in given_back {
         let mut job = Job::new(PLENTY);
         let (_, child) = bound_store(&mut job);
         for _ in 0..2 {
@@ -4162,8 +4190,23 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
         let _waiting = decoding.wait();
         tokio::time::advance(past).await;
     }
+    // A run that decodes on and writes nothing is held to it too.
+    let (inner, _) = job.tree.child_of(NodeId::ROOT, store).expect("the archive");
+    let decodes_on = |job: &mut Job| {
+        let mut build = job.build();
+        job.writer.said(
+            &mut job.tree,
+            &mut build,
+            &Source,
+            inner,
+            Emit::Passed { bytes: 1 },
+            &mut job.out,
+        )
+    };
+    assert!(decodes_on(&mut job).is_ok());
     tokio::time::advance(past).await;
     drop(decoding);
+    assert!(decodes_on(&mut job).is_err());
     let mut build = job.build();
     let refused = job.writer.deliver(
         &mut job.tree,
@@ -4181,6 +4224,50 @@ async fn the_deadline_counts_only_the_time_a_decoder_executes() {
             "WEAVER_EXTRACTION_REJECTED[deadline]: extraction exceeded the {DEADLINE} second deadline"
         )
     );
+}
+
+// What a run decodes of no member counts toward the job's output with what
+// is written, and a run that starts over counts it once.
+#[tokio::test]
+async fn bytes_decoded_of_no_member_count_toward_the_output_limit_once() {
+    use crate::pipeline::extraction::{ExtractionLimits, ExtractionRejectionReason};
+    use crate::post_processing::model::PostProcessingSettings;
+
+    let mut limits = ExtractionLimits::unbounded();
+    limits.max_ratio = 1;
+    limits.ratio_floor_bytes = 100;
+    let policy = PostProcessingSettings {
+        unacceptable_extensions: Vec::new(),
+        ..PostProcessingSettings::default()
+    };
+    let mut job = Job::new(PLENTY);
+    job.writer = job.writer.capped(Caps::new(
+        Arc::new(limits),
+        crate::pipeline::graph::limits::known_policy(policy),
+        Vec::new(),
+    ));
+    let store = job.member("show.rar", None);
+    job.send(store, 0, SIGNATURE, Provenance::Fresh);
+    let (run, _) = job.tree.child_of(NodeId::ROOT, store).expect("the archive");
+    let passed = |job: &mut Job, bytes: u64| {
+        let mut build = job.build();
+        job.writer.said(
+            &mut job.tree,
+            &mut build,
+            &Source,
+            run,
+            Emit::Passed { bytes },
+            &mut job.out,
+        )
+    };
+    job.writer.run_starts(run);
+    assert!(passed(&mut job, 60).is_ok());
+    job.writer.run_starts(run);
+    assert!(passed(&mut job, 60).is_ok());
+    assert!(passed(&mut job, 40).is_ok());
+    assert!(passed(&mut job, 1).is_err());
+    let refusal = job.writer.refusal().expect("refused");
+    assert_eq!(refusal.reason(), ExtractionRejectionReason::Ratio);
 }
 
 // Time the job spends paused is not extraction: a decoder that executes
@@ -5633,7 +5720,7 @@ fn worker_diagnostics_are_published_only_for_current_acknowledgment() {
             let [diagnostic] = job.writer.diagnostics.as_slice() else {
                 panic!("one accepted diagnostic");
             };
-            assert_eq!(diagnostic.operation, "execute recovery");
+            assert_eq!(diagnostic.operation, RepairOperation::Execute);
             assert_eq!(diagnostic.context, "set-a");
             assert_eq!(diagnostic.error, "injected reconstruction failure");
             assert_eq!(diagnostic.causes, ["injected storage cause"]);

@@ -11,7 +11,7 @@ use std::sync::Arc;
 use graphql_turbo::Response;
 use serde_json::{Value, json};
 use support::{CLIENT_ID, CLIENT_SECRET, DISCOVERY, EcKey, Idp, Method, Reply, SUBJECT};
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::oidc_sign_in::{OidcSignIn, ProviderConnector, SystemClock};
 use weaver_server_core::auth::repository::{AuthRepositoryQueries, BrowserSession};
 use weaver_server_core::auth::{CallerScope, OidcProviderQueries, SignInMethod, hash_api_key};
@@ -94,7 +94,7 @@ impl Api {
     }
 
     async fn test(&self, input: Value) -> Value {
-        let query = "mutation($input: OidcProviderInput!) { testOidcProvider(input: $input) { ok step code } }";
+        let query = "mutation($input: OidcProviderInput!) { testOidcProvider(input: $input) { ok step reason code } }";
         let answer = self.run(query, input, SignInMethod::Password).await;
         assert!(answer.errors.is_empty(), "{:?}", answer.errors);
         serde_json::to_value(&answer.data).unwrap()["testOidcProvider"].clone()
@@ -227,7 +227,7 @@ async fn a_test_names_the_step_it_stopped_at_and_saves_nothing() {
     let api = Api::new().await;
     assert_eq!(
         api.test(api.input()).await,
-        json!({"ok": true, "step": null, "code": null})
+        json!({"ok": true, "step": null, "reason": null, "code": null})
     );
     assert!(api.harness.db.oidc_provider().unwrap().is_none());
 
@@ -239,7 +239,10 @@ async fn a_test_names_the_step_it_stopped_at_and_saves_nothing() {
     };
     assert_eq!(
         api.test(api.input()).await,
-        json!({"ok": false, "step": "TLS", "code": "OAUTH_PROVIDER_TLS"})
+        json!({
+            "ok": false, "step": "TLS", "reason": "OAUTH_PROVIDER_TLS",
+            "code": "OAUTH_PROVIDER_TLS",
+        })
     );
 }
 

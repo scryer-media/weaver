@@ -59,7 +59,28 @@ pub struct Side {
     count: u32,
     // Why the file found there was not this torrent's side store, when it
     // was not.
-    reset: Option<&'static str>,
+    reset: Option<SideReset>,
+}
+
+/// Why a file found at the side store's path was not the torrent's side
+/// store.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SideReset {
+    #[error("its head is short")]
+    ShortHead,
+    #[error("its head is not this torrent's")]
+    OtherHead,
+    #[error("it is longer than any side store")]
+    TooLong,
+}
+
+/// What the side store was asked for that it does not hold.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SideFault {
+    #[error("the torrent has no side store")]
+    NoStore,
+    #[error("the piece is not in the side store")]
+    PieceAbsent,
 }
 
 // The head's length for `files` files: the magic, the count, the bits,
@@ -171,23 +192,23 @@ impl Side {
 
     // The head and slots of `file`, or why it is not this torrent's side
     // store; nothing is taken from it then.
-    fn load(&mut self, file: &DiskFile) -> io::Result<Option<&'static str>> {
+    fn load(&mut self, file: &DiskFile) -> io::Result<Option<SideReset>> {
         let len = file.len()?;
         let mut found = vec![0; self.base as usize];
         match file.read_exact_at(0, &mut found) {
             Ok(()) => {}
             Err(error) if error.cause() == Cause::Other(io::ErrorKind::UnexpectedEof) => {
-                return Ok(Some("its head is short"));
+                return Ok(Some(SideReset::ShortHead));
             }
             Err(error) => return Err(error.into()),
         }
         let magic = u32::from_le_bytes(found[..4].try_into().unwrap_or_default());
         let count = u32::from_le_bytes(found[4..8].try_into().unwrap_or_default());
         if magic != HEAD_MAGIC || count as usize != self.recorded.len() {
-            return Ok(Some("its head is not this torrent's"));
+            return Ok(Some(SideReset::OtherHead));
         }
         let Ok(slots) = u32::try_from(len.saturating_sub(self.base).div_ceil(self.slot_len)) else {
-            return Ok(Some("it is longer than any side store"));
+            return Ok(Some(SideReset::TooLong));
         };
         for (file, set) in self.recorded.iter_mut().enumerate() {
             *set = found[8 + file / 8] & (1 << (file % 8)) != 0;
@@ -214,7 +235,7 @@ impl Side {
 
     // Why the file found at open was not this torrent's side store, and was
     // removed, when it was not.
-    pub fn reset(&self) -> Option<&'static str> {
+    pub fn reset(&self) -> Option<SideReset> {
         self.reset
     }
 
@@ -240,9 +261,9 @@ impl Side {
     }
 
     fn file_path(&self) -> io::Result<&Location> {
-        self.path.as_ref().ok_or_else(|| {
-            io::Error::new(io::ErrorKind::Unsupported, "the torrent has no side store")
-        })
+        self.path
+            .as_ref()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::Unsupported, SideFault::NoStore))
     }
 
     // Whether the head names the file: its shares of the pieces kept may be
@@ -385,12 +406,7 @@ impl Side {
             .pending
             .get(&piece)
             .or(self.slots.get(&piece))
-            .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::NotFound,
-                    "the piece is not in the side store",
-                )
-            })?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, SideFault::PieceAbsent))?;
         let file = Disk::local().open_blocking(self.file_path()?, OpenMode::Read)?;
         Ok(file.read_exact_at(self.base + u64::from(*slot) * self.slot_len + TAG + at, out)?)
     }
@@ -594,10 +610,10 @@ mod tests {
         let mut magic = head(&[false, true]);
         magic[0] ^= 1;
         magic.extend_from_slice(&three[head_len(3) as usize..]);
-        let cases: [(&str, Vec<u8>); 3] = [
-            ("its head is short", vec![0x48, 0x53, 0x44]),
-            ("its head is not this torrent's", magic),
-            ("its head is not this torrent's", three),
+        let cases: [(SideReset, Vec<u8>); 3] = [
+            (SideReset::ShortHead, vec![0x48, 0x53, 0x44]),
+            (SideReset::OtherHead, magic),
+            (SideReset::OtherHead, three),
         ];
         for (reason, bytes) in cases {
             std::fs::write(&path, &bytes).unwrap();

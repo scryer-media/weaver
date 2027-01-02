@@ -6,6 +6,7 @@ import { Link } from "react-router";
 import { useQuery } from "urql";
 import { MONITORING_COMPUTE_QUERY } from "@/graphql/queries";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
+import type { DecoderTier } from "@/lib/decoder-tier";
 import type { MetricsHistoryRange } from "@/lib/metrics";
 import {
   Bar,
@@ -23,6 +24,7 @@ import { StatRow } from "../components/cards";
 import {
   useNextData,
   useNextDataSelector,
+  type LatencyBand,
   type ProviderHealth,
 } from "../data/next-data";
 import { shallowEqual, useSettled } from "../data/settled";
@@ -74,7 +76,7 @@ const RANGES: { value: RangeId; label: string; range: MetricsHistoryRange }[] =
 
 interface SystemInfoResponse {
   systemInfo: {
-    compute: { decoderTier: string; logicalCores: number } | null;
+    compute: { decoderTier: DecoderTier; logicalCores: number } | null;
   } | null;
 }
 
@@ -167,7 +169,7 @@ const MonitoringScreen = memo(function MonitoringScreen({
   rangeId: RangeId;
   onRangeChange: (rangeId: RangeId) => void;
   series: MetricsSeries;
-  compute: { decoderTier: string; logicalCores: number } | null;
+  compute: { decoderTier: DecoderTier; logicalCores: number } | null;
 }) {
   const t = useTranslate();
   const labels = useMemo(
@@ -353,7 +355,7 @@ function connectionTotals(providers: readonly ProviderHealth[]) {
 const MonitoringStrip = memo(function MonitoringStrip({
   compute,
 }: {
-  compute: { decoderTier: string; logicalCores: number } | null;
+  compute: { decoderTier: DecoderTier; logicalCores: number } | null;
 }) {
   const t = useTranslate();
   const metrics = useContext(MetricsSnapshotContext);
@@ -469,7 +471,7 @@ const ProvidersSection = memo(function ProvidersSection() {
                     (provider.connectionsActive / connectionsActive) * 100,
                   )
                 : 0;
-            const degraded = provider.state !== "healthy";
+            const degraded = provider.state !== "HEALTHY";
             const sequential =
               provider.bodyPipeliningPinnedSequential ||
               provider.bodyPipelineDepth <= 1;
@@ -782,6 +784,12 @@ function EgressQuotaSection() {
   );
 }
 
+const LATENCY_BAND_LABELS: Record<LatencyBand, string> = {
+  GOOD: "metrics.serverLatencyBand.good",
+  MODERATE: "metrics.serverLatencyBand.moderate",
+  SLOW: "metrics.serverLatencyBand.slow",
+};
+
 /**
  * The hover text for a provider's BODY depth: what the number is, and the
  * latency and transfer halves the lanes derived it from when both are known.
@@ -789,7 +797,7 @@ function EgressQuotaSection() {
 function bodyDepthTitle(t: Translate, provider: ProviderHealth): string {
   const parts = [t("metrics.serverBodyDepth")];
   if (provider.bodyLatencyBand) {
-    parts.push(t(`metrics.serverLatencyBand.${provider.bodyLatencyBand}`));
+    parts.push(t(LATENCY_BAND_LABELS[provider.bodyLatencyBand]));
   }
   if (provider.bodyLatencyMs != null && provider.bodyTransferMs != null) {
     parts.push(

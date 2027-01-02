@@ -9,10 +9,12 @@ import {
   WATCH_FOLDER_SETTINGS_QUERY,
 } from "@/graphql/queries";
 import { useTranslate } from "@/lib/context/translate-context";
+import { knownLabel } from "@/next/i18n/labels";
 import { settingsIds } from "@/next/testids";
 import { KeyValueRow } from "../../../components/chrome";
 import { SecondaryButton } from "../../../components/controls";
 import {
+  choiceControl,
   PanelControls,
   SettingsBlocks,
   useDraft,
@@ -28,7 +30,7 @@ import {
  * a file is the whole reason this screen exists.
  */
 
-type WatchFolderMode = "off" | "polling" | "realtime";
+type WatchFolderMode = "OFF" | "POLLING" | "REALTIME";
 
 interface WatchFolder {
   mode: WatchFolderMode;
@@ -43,9 +45,61 @@ interface WatchFolderForm extends Omit<WatchFolder, "path"> {
   path: string;
 }
 
+/** Why a scan skipped, refused or put off an input. */
+type ScanReason =
+  | "UNKNOWN_CATEGORY"
+  | "MARKED"
+  | "AWAITS_FIRST_VOLUME"
+  | "UNSUPPORTED"
+  | "NOT_UTF8"
+  | "NOT_STABLE"
+  | "CLAIM_FAILED"
+  | "INTAKE_FAILED"
+  | "NOT_READABLE"
+  | "NO_NZBS"
+  | "TOO_MANY_NZBS"
+  | "TOO_LARGE"
+  | "DAMAGED"
+  | "UNSAFE_PATH"
+  | "ALL_REFUSED"
+  | "ENTRY_REFUSED"
+  | "ALL_PUT_OFF"
+  | "PUT_OFF_TOO_LONG"
+  | "RESTORE_FAILED"
+  | "MARK_FAILED"
+  | "FOLDER_NOT_READABLE"
+  | "CLAIM_RECOVERY_FAILED";
+
+const SCAN_REASON_LABELS: Record<ScanReason, string> = {
+  UNKNOWN_CATEGORY: "next.watchFolder.reason.unknown_category",
+  MARKED: "next.watchFolder.reason.marked",
+  AWAITS_FIRST_VOLUME: "next.watchFolder.reason.awaits_first_volume",
+  UNSUPPORTED: "next.watchFolder.reason.unsupported",
+  NOT_UTF8: "next.watchFolder.reason.not_utf8",
+  NOT_STABLE: "next.watchFolder.reason.not_stable",
+  CLAIM_FAILED: "next.watchFolder.reason.claim_failed",
+  INTAKE_FAILED: "next.watchFolder.reason.intake_failed",
+  NOT_READABLE: "next.watchFolder.reason.not_readable",
+  NO_NZBS: "next.watchFolder.reason.no_nzbs",
+  TOO_MANY_NZBS: "next.watchFolder.reason.too_many_nzbs",
+  TOO_LARGE: "next.watchFolder.reason.too_large",
+  DAMAGED: "next.watchFolder.reason.damaged",
+  UNSAFE_PATH: "next.watchFolder.reason.unsafe_path",
+  ALL_REFUSED: "next.watchFolder.reason.all_refused",
+  ENTRY_REFUSED: "next.watchFolder.reason.entry_refused",
+  ALL_PUT_OFF: "next.watchFolder.reason.all_put_off",
+  PUT_OFF_TOO_LONG: "next.watchFolder.reason.put_off_too_long",
+  RESTORE_FAILED: "next.watchFolder.reason.restore_failed",
+  MARK_FAILED: "next.watchFolder.reason.mark_failed",
+  FOLDER_NOT_READABLE: "next.watchFolder.reason.folder_not_readable",
+  CLAIM_RECOVERY_FAILED: "next.watchFolder.reason.claim_recovery_failed",
+};
+
 interface PathProblem {
   path: string;
-  reason: string;
+  reason: ScanReason;
+  /** The file, size or error it is about, where there is one. */
+  detail: string | null;
 }
 
 interface ScanReport {
@@ -57,7 +111,7 @@ interface ScanReport {
 }
 
 const DEFAULTS: WatchFolder = {
-  mode: "off",
+  mode: "OFF",
   path: null,
   pollIntervalSecs: 60,
   stabilitySecs: 3,
@@ -66,10 +120,10 @@ const DEFAULTS: WatchFolder = {
 };
 
 /** Option labels are translation keys, resolved when the panel renders. */
-const MODES: { value: string; label: string }[] = [
-  { value: "off", label: "next.common.off" },
-  { value: "polling", label: "next.watchFolder.polling" },
-  { value: "realtime", label: "next.watchFolder.live" },
+const MODES: { value: WatchFolderMode; label: string }[] = [
+  { value: "OFF", label: "next.common.off" },
+  { value: "POLLING", label: "next.watchFolder.polling" },
+  { value: "REALTIME", label: "next.watchFolder.live" },
 ];
 
 export function WatchFolderPanel() {
@@ -106,7 +160,7 @@ export function WatchFolderPanel() {
       draft.revert();
     },
     save: () => {
-      if (values.mode !== "off" && !values.path.trim()) {
+      if (values.mode !== "OFF" && !values.path.trim()) {
         setError(t("next.watchFolder.folderRequired"));
         return;
       }
@@ -174,15 +228,15 @@ export function WatchFolderPanel() {
           id: "mode",
           label: t("next.watchFolder.watching"),
           keywords: "off polling realtime inotify",
-          control: {
+          control: choiceControl({
             kind: "segmented",
             value: values.mode,
             options: MODES.map((option) => ({
               ...option,
               label: t(option.label),
             })),
-            onChange: (next) => draft.set({ mode: next as WatchFolderMode }),
-          },
+            onChange: (next) => draft.set({ mode: next }),
+          }),
         },
         {
           id: "path",
@@ -195,7 +249,7 @@ export function WatchFolderPanel() {
             onChange: (next) => draft.set({ path: next }),
           },
         },
-        ...(values.mode === "polling"
+        ...(values.mode === "POLLING"
           ? [
               {
                 id: "pollIntervalSecs",
@@ -288,7 +342,12 @@ export function WatchFolderPanel() {
                             : "text-wv-muted"
                       }`}
                     >
-                      {problem.reason}
+                      {knownLabel(t, SCAN_REASON_LABELS, problem.reason)}
+                      {problem.detail ? (
+                        <div className="text-[12px] text-wv-muted">
+                          {problem.detail}
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 ))

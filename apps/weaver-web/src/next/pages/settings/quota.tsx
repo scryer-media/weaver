@@ -6,7 +6,7 @@ import { usePasswordManagerIgnore } from "@/lib/password-manager";
 import type { DownloadQuota, QuotaPeriod, Weekday } from "@/lib/networking";
 import { UnitStrip } from "../../components/controls";
 import { formatSize } from "../../data/format";
-import type { FieldSpec } from "./framework";
+import { choiceControl, type FieldSpec } from "./framework";
 import { testIds } from "../../testids";
 
 /**
@@ -282,15 +282,15 @@ export function periodField(
   return {
     id: "quotaPeriod",
     label: t("next.providers.quotaWindow"),
-    control: {
+    control: choiceControl({
       kind: "select",
       value: period,
       options: QUOTA_PERIODS.map((option) => ({
         ...option,
         label: t(option.label),
       })),
-      onChange: (next) => onChange(next as QuotaPeriod),
-    },
+      onChange: (next) => onChange(next),
+    }),
   };
 }
 
@@ -319,16 +319,15 @@ export function windowFields(
           {
             id: "quotaWeekday",
             label: t("next.bandwidth.resetDay"),
-            control: {
-              kind: "select" as const,
+            control: choiceControl({
+              kind: "select",
               value: window.weeklyResetWeekday,
               options: WEEKDAYS.map((option) => ({
                 ...option,
                 label: t(option.label),
               })),
-              onChange: (next: string) =>
-                patch({ weeklyResetWeekday: next as Weekday }),
-            },
+              onChange: (next) => patch({ weeklyResetWeekday: next }),
+            }),
           },
         ]
       : []),

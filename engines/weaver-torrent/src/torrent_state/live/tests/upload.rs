@@ -405,9 +405,35 @@ async fn allowed_fast_from_a_peer_names_only_pieces_we_lack() {
     }
     let allowed = h
         .peers
-        .with_live(peer.addr, |live| live.allowed_fast_from_peer.clone())
+        .with_live(peer.addr, |live| {
+            let allowed = &live.allowed_fast_from_peer;
+            (allowed.len(), allowed.contains(h.piece(1)))
+        })
         .unwrap();
-    assert_eq!(allowed, vec![h.piece(1)]);
+    assert_eq!(allowed, (1, true));
+}
+
+// Allowed Fast for a piece the peer does not have, or a second time for one
+// it has, gives us nothing to ask it: the requester is not woken to look.
+#[tokio::test]
+async fn an_allowed_fast_that_gives_nothing_to_ask_wakes_no_one() {
+    let h = Harness::new("allowed_fast_wakes").await;
+    let (peer, _rx) = h.new_peer("127.0.0.1:6881");
+    h.speak_fast(&peer);
+    let peer = &peer;
+    peer.on_received_message(Message::Have(1)).await.unwrap();
+    let notify = h
+        .peers
+        .with_live(peer.addr, |live| live.request_slots_changed())
+        .unwrap();
+    for (index, wakes) in [(1, true), (1, false), (0, false)] {
+        let mut woken = Box::pin(notify.notified());
+        woken.as_mut().enable();
+        peer.on_received_message(Message::AllowedFast(index))
+            .await
+            .unwrap();
+        assert_eq!(woken.now_or_never().is_some(), wakes, "{index}");
+    }
 }
 
 #[tokio::test]

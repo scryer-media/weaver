@@ -33,7 +33,8 @@ pub use weaver_utp::{
 
 pub use crate::core::net::{
     BoxFuture, DatagramSend, DatagramSocket, Departure, DepartureSlot, Fragmenting, NoI2p, NoNames,
-    OffI2p, RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name, tracker_url,
+    OffI2p, RecordsDeparture, Resolved, Resolver, TorrentNaming, is_i2p_name, is_local_name,
+    tracker_url,
 };
 pub use crate::type_aliases::{BoxAsyncReadVectored, BoxAsyncWrite};
 pub use crate::vectored_traits::{
@@ -227,7 +228,7 @@ pub trait SocketFactory: Send + Sync + 'static {
         Box::pin(async move {
             Err(io::Error::new(
                 io::ErrorKind::Unsupported,
-                format!("no socket to ask the gateway from {local}"),
+                crate::core::net::NetFault::NoGatewaySocket { local },
             ))
         })
     }
@@ -420,7 +421,7 @@ impl DatagramSocket for SharedDhtSocket {
             let Some((message, from)) = self.messages.lock().await.recv().await else {
                 return Err(io::Error::new(
                     io::ErrorKind::BrokenPipe,
-                    "the uTP socket the DHT shares has closed",
+                    SocketFault::SharedClosed,
                 ));
             };
             let len = message.len().min(buf.len());
@@ -1280,7 +1281,7 @@ impl KernelUdp {
                 Some(_) => Ok(()),
                 None => Err(io::Error::new(
                     io::ErrorKind::NotConnected,
-                    "the socket's registration failed",
+                    SocketFault::RegistrationFailed,
                 )),
             };
         };
@@ -1293,12 +1294,9 @@ impl KernelUdp {
     // comes in once one of them is revoked.
     fn io(&self) -> io::Result<&polled::Polled> {
         self.gate.check()?;
-        self.socket.get().ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotConnected,
-                "the socket is not registered with a runtime",
-            )
-        })
+        self.socket
+            .get()
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotConnected, SocketFault::Unregistered))
     }
 
     // One datagram read into `head` and on into `spill`, in one system call
@@ -1759,7 +1757,7 @@ fn receive_one(
 // The sender the host named.
 fn ip_sender(from: &socket2::SockAddr) -> io::Result<SocketAddr> {
     from.as_socket()
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "a datagram from no IP address"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, SocketFault::NoIpSender))
 }
 
 // `buf` as bytes a read may fill.
@@ -1933,6 +1931,19 @@ mod mapped_endpoint_tests;
 
 #[cfg(test)]
 mod leg_gate_tests;
+
+/// Why a socket of the session gave nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum SocketFault {
+    #[error("the uTP socket the DHT shares has closed")]
+    SharedClosed,
+    #[error("the socket's registration failed")]
+    RegistrationFailed,
+    #[error("the socket is not registered with a runtime")]
+    Unregistered,
+    #[error("a datagram from no IP address")]
+    NoIpSender,
+}
 
 #[cfg(all(test, any(target_os = "linux", target_os = "macos")))]
 mod tests {

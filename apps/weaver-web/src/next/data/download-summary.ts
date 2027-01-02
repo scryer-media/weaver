@@ -71,7 +71,7 @@ export interface DownloadSummaryData {
 /** The three places a password can come from, as the page names them. */
 export type PasswordOriginGroup = "nzb" | "api" | "list";
 
-const ORIGIN_GROUP: Record<string, PasswordOriginGroup | undefined> = {
+const ORIGIN_GROUP: Record<ArchivePasswordOrigin, PasswordOriginGroup> = {
   NZB_META: "nzb",
   FILENAME_CONVENTION: "nzb",
   DNZB_HEADER: "nzb",
@@ -81,10 +81,16 @@ const ORIGIN_GROUP: Record<string, PasswordOriginGroup | undefined> = {
   PASSWORD_FILE: "list",
 };
 
+function isPasswordOrigin(
+  origin: string | null | undefined,
+): origin is ArchivePasswordOrigin {
+  return typeof origin === "string" && Object.hasOwn(ORIGIN_GROUP, origin);
+}
+
 export function passwordOriginGroup(
   origin: string | null | undefined,
 ): PasswordOriginGroup | null {
-  return origin ? (ORIGIN_GROUP[origin] ?? null) : null;
+  return isPasswordOrigin(origin) ? ORIGIN_GROUP[origin] : null;
 }
 
 /**
@@ -163,94 +169,105 @@ export function downloadTree(
 
 /** What a node of the tree is, or what a recovery was made from. */
 export type DownloadKind =
-  | "rar_store"
-  | "sevenz_store"
-  | "zip"
-  | "tar"
-  | "stream_xz"
-  | "stream_gz"
-  | "stream_bzip2"
-  | "stream_zstd"
-  | "stream_brotli"
-  | "stream_deflate"
-  | "split"
-  | "rar_engine"
-  | "sevenz_engine"
-  | "zip_engine"
-  | "par2"
-  | "par3"
-  | "sfv"
-  | "rar_recovery"
-  | "rar_record";
+  | "RAR_STORE"
+  | "SEVEN_ZIP_STORE"
+  | "ZIP"
+  | "TAR"
+  | "XZ"
+  | "GZIP"
+  | "BZIP2"
+  | "ZSTD"
+  | "BROTLI"
+  | "DEFLATE"
+  | "SPLIT"
+  | "RAR_ENGINE"
+  | "SEVEN_ZIP_ENGINE"
+  | "ZIP_ENGINE"
+  | "PAR2"
+  | "PAR3"
+  | "SFV"
+  | "RAR_RECOVERY"
+  | "RAR_RECORD"
+  | "UNKNOWN";
 
 /** What came of a recovery. */
 export type DownloadOutcome =
-  "clean" | "repaired" | "impossible" | "waiting" | "unread";
+  "CLEAN" | "REPAIRED" | "IMPOSSIBLE" | "WAITING" | "UNREAD" | "UNKNOWN";
 
 /** Why a node gave up. */
 export type GiveUpReason =
-  | "compressed"
-  | "tail_unreachable"
-  | "encrypted_header"
-  | "encrypted"
-  | "unbounded_entry"
-  | "not_a_file"
-  | "unrepairable"
-  | "first_bytes_lost"
-  | "holds_breached"
-  | "unsupported"
-  | "unmapped"
-  | "too_deep"
-  | "invalid_archive"
-  | "too_large"
-  | "over_machine";
+  | "COMPRESSED"
+  | "TAIL_UNREACHABLE"
+  | "ENCRYPTED_HEADER"
+  | "ENCRYPTED"
+  | "UNBOUNDED_ENTRY"
+  | "NOT_A_FILE"
+  | "UNREPAIRABLE"
+  | "FIRST_BYTES_LOST"
+  | "HOLDS_BREACHED"
+  | "UNSUPPORTED"
+  | "UNMAPPED"
+  | "UNFOUND"
+  | "TOO_DEEP"
+  | "INVALID_ARCHIVE"
+  | "SCATTERED"
+  | "TOO_LARGE"
+  | "OVER_MACHINE"
+  | "PACKED"
+  | "TOO_MANY"
+  | "UNKNOWN";
 
-const KIND_LABELS: Record<DownloadKind, string> = {
-  rar_store: "next.download.kind.rar_store",
-  sevenz_store: "next.download.kind.sevenz_store",
-  zip: "next.download.kind.zip",
-  tar: "next.download.kind.tar",
-  stream_xz: "next.download.kind.stream_xz",
-  stream_gz: "next.download.kind.stream_gz",
-  stream_bzip2: "next.download.kind.stream_bzip2",
-  stream_zstd: "next.download.kind.stream_zstd",
-  stream_brotli: "next.download.kind.stream_brotli",
-  stream_deflate: "next.download.kind.stream_deflate",
-  split: "next.download.kind.split",
-  rar_engine: "next.download.kind.rar_engine",
-  sevenz_engine: "next.download.kind.sevenz_engine",
-  zip_engine: "next.download.kind.zip_engine",
-  par2: "next.download.kind.par2",
-  par3: "next.download.kind.par3",
-  sfv: "next.download.kind.sfv",
-  rar_recovery: "next.download.kind.rar_recovery",
-  rar_record: "next.download.kind.rar_record",
+const KIND_LABELS: Record<Exclude<DownloadKind, "UNKNOWN">, string> = {
+  RAR_STORE: "next.download.kind.rar_store",
+  SEVEN_ZIP_STORE: "next.download.kind.sevenz_store",
+  ZIP: "next.download.kind.zip",
+  TAR: "next.download.kind.tar",
+  XZ: "next.download.kind.stream_xz",
+  GZIP: "next.download.kind.stream_gz",
+  BZIP2: "next.download.kind.stream_bzip2",
+  ZSTD: "next.download.kind.stream_zstd",
+  BROTLI: "next.download.kind.stream_brotli",
+  DEFLATE: "next.download.kind.stream_deflate",
+  SPLIT: "next.download.kind.split",
+  RAR_ENGINE: "next.download.kind.rar_engine",
+  SEVEN_ZIP_ENGINE: "next.download.kind.sevenz_engine",
+  ZIP_ENGINE: "next.download.kind.zip_engine",
+  PAR2: "next.download.kind.par2",
+  PAR3: "next.download.kind.par3",
+  SFV: "next.download.kind.sfv",
+  RAR_RECOVERY: "next.download.kind.rar_recovery",
+  RAR_RECORD: "next.download.kind.rar_record",
 };
 
-const OUTCOME_LABELS: Record<DownloadOutcome, string> = {
-  clean: "next.download.outcome.clean",
-  repaired: "next.download.outcome.repaired",
-  impossible: "next.download.outcome.impossible",
-  waiting: "next.download.outcome.waiting",
-  unread: "next.download.outcome.unread",
+const OUTCOME_LABELS: Record<Exclude<DownloadOutcome, "UNKNOWN">, string> = {
+  CLEAN: "next.download.outcome.clean",
+  REPAIRED: "next.download.outcome.repaired",
+  IMPOSSIBLE: "next.download.outcome.impossible",
+  WAITING: "next.download.outcome.waiting",
+  UNREAD: "next.download.outcome.unread",
 };
 
-const REASON_LABELS: Record<GiveUpReason, string> = {
-  compressed: "next.download.reason.compressed",
-  tail_unreachable: "next.download.reason.tail_unreachable",
-  encrypted_header: "next.download.reason.encrypted_header",
-  encrypted: "next.download.reason.encrypted",
-  unbounded_entry: "next.download.reason.unbounded_entry",
-  not_a_file: "next.download.reason.not_a_file",
-  unrepairable: "next.download.reason.unrepairable",
-  first_bytes_lost: "next.download.reason.first_bytes_lost",
-  holds_breached: "next.download.reason.holds_breached",
-  unsupported: "next.download.reason.unsupported",
-  unmapped: "next.download.reason.unmapped",
-  too_deep: "next.download.reason.too_deep",
-  invalid_archive: "next.download.reason.invalid_archive",
-  too_large: "next.download.reason.too_large",
-  over_machine: "next.download.reason.over_machine",
+/** A reason a later version gave is told as unknown. */
+const REASON_LABELS: Record<Exclude<GiveUpReason, "UNKNOWN">, string> = {
+  COMPRESSED: "next.download.reason.compressed",
+  TAIL_UNREACHABLE: "next.download.reason.tail_unreachable",
+  ENCRYPTED_HEADER: "next.download.reason.encrypted_header",
+  ENCRYPTED: "next.download.reason.encrypted",
+  UNBOUNDED_ENTRY: "next.download.reason.unbounded_entry",
+  NOT_A_FILE: "next.download.reason.not_a_file",
+  UNREPAIRABLE: "next.download.reason.unrepairable",
+  FIRST_BYTES_LOST: "next.download.reason.first_bytes_lost",
+  HOLDS_BREACHED: "next.download.reason.holds_breached",
+  UNSUPPORTED: "next.download.reason.unsupported",
+  UNMAPPED: "next.download.reason.unmapped",
+  TOO_DEEP: "next.download.reason.too_deep",
+  INVALID_ARCHIVE: "next.download.reason.invalid_archive",
+  TOO_LARGE: "next.download.reason.too_large",
+  OVER_MACHINE: "next.download.reason.over_machine",
+  UNFOUND: "next.download.reason.unfound",
+  SCATTERED: "next.download.reason.scattered",
+  PACKED: "next.download.reason.packed",
+  TOO_MANY: "next.download.reason.too_many",
 };
 
 export const downloadKindLabel = (t: Translate, kind: DownloadKind) =>

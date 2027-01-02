@@ -18,7 +18,7 @@
 // because by then there is no server left to fetch it from.
 //
 // Nothing here is authenticated because nothing here is private: the page
-// shows a count of migrations. Every non-page request is refused with 503, so
+// shows a count of migrations and what the one running does. Every non-page request is refused with 503, so
 // an integration retries rather than mistaking the holding page for Weaver.
 
 use std::borrow::Cow;
@@ -27,16 +27,17 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use axum::Router;
-use axum::extract::State;
+use axum::extract::{ConnectInfo, State};
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri, header};
 use axum::response::{IntoResponse, Response};
+use axum::{Extension, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tracing::{info, warn};
 
+use crate::desktop_proof::{PROOF_PATH, ProofSecret};
 use crate::http::json_response::JsonResponse;
 use weaver_server_core::schema_upgrade::{self, SchemaUpgrade};
 use weaver_server_core::security::{
@@ -67,7 +68,12 @@ pub(crate) struct UpgradeSplash {
 impl UpgradeSplash {
     // Watch this process's schema upgrade and serve the page on `port` while
     // one runs.
-    pub(crate) fn watch(config_path: PathBuf, port: u16, base_url: &str) -> Self {
+    pub(crate) fn watch(
+        config_path: PathBuf,
+        port: u16,
+        base_url: &str,
+        desktop_secret: Option<ProofSecret>,
+    ) -> Self {
         let (stop, mut stopped) = oneshot::channel();
         let base_url = normalize_base_url(base_url);
         let task = tokio::spawn(async move {
@@ -91,12 +97,15 @@ impl UpgradeSplash {
             if let Ok(addr) = listener.local_addr() {
                 info!(%addr, "serving the upgrade page while the database is upgraded");
             }
-            let app = router(SplashState::new(progress, base_url));
-            let served = axum::serve(listener, app)
-                .with_graceful_shutdown(async move {
-                    let _ = stopped.await;
-                })
-                .await;
+            let app = router(SplashState::new(progress, base_url, desktop_secret));
+            let served = axum::serve(
+                listener,
+                app.into_make_service_with_connect_info::<SocketAddr>(),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .await;
             if let Err(error) = served {
                 warn!(%error, "upgrade page stopped unexpectedly");
             }
@@ -173,6 +182,7 @@ struct SplashState {
     mark_still: Option<Cow<'static, [u8]>>,
     title_font: Option<Cow<'static, [u8]>>,
     ui_font: Option<Cow<'static, [u8]>>,
+    desktop_secret: Option<ProofSecret>,
 }
 
 // The loading marks, by the names the web app imports them under: the build
@@ -181,7 +191,11 @@ const MARK: &str = "shuttle-160";
 const MARK_STILL: &str = "still-160";
 
 impl SplashState {
-    fn new(progress: watch::Receiver<SchemaUpgrade>, base_url: String) -> Self {
+    fn new(
+        progress: watch::Receiver<SchemaUpgrade>,
+        base_url: String,
+        desktop_secret: Option<ProofSecret>,
+    ) -> Self {
         Self {
             progress,
             page: render_page(&base_url).into(),
@@ -190,6 +204,7 @@ impl SplashState {
             mark_still: super::assets::built_asset(MARK_STILL, "webp"),
             title_font: super::assets::built_asset("sora-latin-wght-normal", "woff2"),
             ui_font: super::assets::built_asset("fira-code-latin-wght-normal", "woff2"),
+            desktop_secret,
         }
     }
 }
@@ -200,6 +215,7 @@ fn router(state: SplashState) -> Router {
 
 async fn handle(
     State(state): State<SplashState>,
+    peer: Option<Extension<ConnectInfo<SocketAddr>>>,
     method: Method,
     uri: Uri,
     headers: HeaderMap,
@@ -211,6 +227,11 @@ async fn handle(
         .unwrap_or(uri.path());
     let mut response = match (method == Method::GET || method == Method::HEAD, path) {
         (true, "/healthz") => (StatusCode::OK, "ok").into_response(),
+        // The desktop app asks this page who it is as it asks the server.
+        (true, PROOF_PATH) if let Some(secret) = &state.desktop_secret => {
+            let peer = peer.map(|Extension(ConnectInfo(peer))| peer);
+            super::desktop_proof::answer(secret, peer, uri.query())
+        }
         (true, path) if path.starts_with(SPLASH_PATH) => {
             splash_resource(&state, &path[SPLASH_PATH.len()..])
         }
@@ -242,12 +263,17 @@ fn splash_resource(state: &SplashState, resource: &str) -> Response {
     };
     match resource {
         "/status" => {
-            let body = match *state.progress.borrow() {
+            let body = match &*state.progress.borrow() {
                 SchemaUpgrade::BackingUp => weaver_json::json!({ "state": "backing_up" }),
-                SchemaUpgrade::Running { applied, total } => weaver_json::json!({
+                SchemaUpgrade::Running {
+                    applied,
+                    total,
+                    change,
+                } => weaver_json::json!({
                     "state": "upgrading",
                     "applied": applied,
                     "total": total,
+                    "change": change.as_deref(),
                 }),
                 // The migrations are in and the rest of startup is running.
                 SchemaUpgrade::Idle => weaver_json::json!({ "state": "starting" }),
@@ -331,6 +357,7 @@ h1 { margin: 28px 0 0; font: 600 22px/1.3 "Sora Variable", ui-sans-serif, system
 p { margin: 8px 0 0; color: #a09d96; }
 .meter { width: 100%; height: 2px; margin-top: 24px; background: #33343a; }
 .meter span { display: block; width: 0; height: 100%; background: #3fb39c; transition: width 400ms ease; }
+.change:empty { display: none; }
 .note { margin-top: 20px; font-size: 12px; color: #84817a; }
 button {
   height: 34px; margin-top: 24px; padding: 0 16px; border: 0; border-radius: 0; cursor: pointer;
@@ -350,6 +377,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
   </picture>
   <h1>Upgrading the database</h1>
   <p id="progress" role="status" aria-live="polite">Applying changes</p>
+  <p class="change" id="change"></p>
   <div class="meter" aria-hidden="true"><span id="meter"></span></div>
   <p class="note">Leave Weaver running. This page opens it when the upgrade is done.</p>
 </main>
@@ -371,6 +399,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
   // install that takes a while.
   var LOST_AFTER_MS = 60000;
   var progress = document.getElementById("progress");
+  var change = document.getElementById("change");
   var meter = document.getElementById("meter");
   var unanswered = null;
 
@@ -383,6 +412,7 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
   }
   function starting() {
     progress.textContent = "Starting Weaver";
+    change.textContent = "";
     meter.style.width = "100%";
   }
   function silent() {
@@ -414,9 +444,11 @@ button:focus-visible { outline: 2px solid #3fb39c; outline-offset: 2px; }
         unanswered = null;
         if (body && body.state === "upgrading") {
           progress.textContent = "Applying change " + Math.min(body.applied + 1, body.total) + " of " + body.total;
+          change.textContent = body.change || "";
           meter.style.width = (body.total ? (body.applied / body.total) * 100 : 0) + "%";
         } else if (body && body.state === "backing_up") {
           progress.textContent = "Backing up first";
+          change.textContent = "";
           meter.style.width = "0%";
         } else if (body && body.state === "starting") {
           starting();
@@ -499,7 +531,11 @@ mod tests {
 
     fn state(upgrade: SchemaUpgrade, base_url: &str) -> (watch::Sender<SchemaUpgrade>, Router) {
         let (sender, receiver) = watch::channel(upgrade);
-        let app = router(SplashState::new(receiver, normalize_base_url(base_url)));
+        let app = router(SplashState::new(
+            receiver,
+            normalize_base_url(base_url),
+            None,
+        ));
         (sender, app)
     }
 
@@ -532,6 +568,7 @@ mod tests {
             SchemaUpgrade::Running {
                 applied: 1,
                 total: 4,
+                change: Some("An index".into()),
             },
             "/weaver/",
         );
@@ -556,6 +593,7 @@ mod tests {
             SchemaUpgrade::Running {
                 applied: 1,
                 total: 4,
+                change: Some("An index".into()),
             },
             "",
         );
@@ -566,7 +604,9 @@ mod tests {
         let body: serde_json::Value = serde_json::from_str(&body).unwrap();
         assert_eq!(
             body,
-            serde_json::json!({ "state": "upgrading", "applied": 1, "total": 4 })
+            serde_json::json!({
+                "state": "upgrading", "applied": 1, "total": 4, "change": "An index"
+            })
         );
 
         sender.send_replace(SchemaUpgrade::Idle);
@@ -580,6 +620,7 @@ mod tests {
             SchemaUpgrade::Running {
                 applied: 0,
                 total: 1,
+                change: None,
             },
             "/weaver",
         );
@@ -589,6 +630,27 @@ mod tests {
             get(&app, "/weaver/readyz", "*/*").await.0,
             StatusCode::SERVICE_UNAVAILABLE
         );
+    }
+
+    // The desktop app's reload during an upgrade must still find its server.
+    #[tokio::test]
+    async fn the_page_proves_itself_to_the_desktop_app_that_started_it() {
+        let secret = ProofSecret::generate().unwrap();
+        let nonce = crate::desktop_proof::ProofNonce::generate().unwrap();
+        for held in [Some(secret.clone()), None] {
+            let answers = held.is_some();
+            let (_sender, receiver) = watch::channel(SchemaUpgrade::BackingUp);
+            let app = router(SplashState::new(receiver, String::new(), held));
+            let request = Request::get(nonce.question())
+                .extension(ConnectInfo(SocketAddr::from(([127, 0, 0, 1], 50_000))))
+                .body(Body::empty())
+                .unwrap();
+            let response = app.oneshot(request).await.unwrap();
+            let body = axum::body::to_bytes(response.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            assert_eq!(secret.proved_by(&nonce, &body), answers);
+        }
     }
 
     #[tokio::test]
@@ -605,6 +667,7 @@ mod tests {
         sender.send_replace(SchemaUpgrade::Running {
             applied: 0,
             total: 2,
+            change: None,
         });
         let (_, _, body) = get(&app, "/__weaver/upgrade/status", "*/*").await;
         crate::http::json_response::tests::written_as_before(body.as_bytes());
@@ -639,13 +702,17 @@ mod tests {
         let (_sender, receiver) = watch::channel(SchemaUpgrade::Running {
             applied: 0,
             total: 1,
+            change: None,
         });
         let task = tokio::spawn(async move {
-            let _ = axum::serve(listener, router(SplashState::new(receiver, String::new())))
-                .with_graceful_shutdown(async move {
-                    let _ = stopped.await;
-                })
-                .await;
+            let _ = axum::serve(
+                listener,
+                router(SplashState::new(receiver, String::new(), None)),
+            )
+            .with_graceful_shutdown(async move {
+                let _ = stopped.await;
+            })
+            .await;
         });
         UpgradeSplash { stop, task }.stop().await;
         tokio::net::TcpListener::bind(addr).await.unwrap();

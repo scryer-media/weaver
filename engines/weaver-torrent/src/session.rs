@@ -94,7 +94,24 @@ pub(crate) use peer_sources::{Hosts, Networks, a_tracker_answered};
 use external_ip::ExternalIps;
 use options::AddressFilter;
 
-pub const SUPPORTED_SCHEMES: [&str; 3] = ["http:", "https:", "magnet:"];
+/// The schemes an add's text may name what it adds by.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum AddScheme {
+    Http,
+    Https,
+    Magnet,
+}
+
+impl AddScheme {
+    fn of(text: &str) -> Option<Self> {
+        match text.split_once(':')?.0 {
+            "http" => Some(Self::Http),
+            "https" => Some(Self::Https),
+            "magnet" => Some(Self::Magnet),
+            _ => None,
+        }
+    }
+}
 
 pub type TorrentId = usize;
 
@@ -1546,11 +1563,7 @@ impl Session {
         handle: &ManagedTorrentHandle,
         identity: Option<SslIdentity>,
     ) -> anyhow::Result<()> {
-        let ssl = handle
-            .shared()
-            .ssl
-            .as_ref()
-            .context("the torrent is not an SSL torrent")?;
+        let ssl = handle.shared().ssl.as_ref().context(NotSslTorrent)?;
         ssl.set_identity(identity)?;
         if !ssl.has_identity() {
             return Ok(handle.wait_for_certificate()?);
@@ -1650,3 +1663,8 @@ pub enum Ipv6RouteChange {
     /// kept.
     Stopped,
 }
+
+/// An identity was given to a torrent that has no certificate of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the torrent is not an SSL torrent")]
+struct NotSslTorrent;

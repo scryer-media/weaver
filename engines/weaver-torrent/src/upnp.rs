@@ -197,20 +197,38 @@ async fn read_body(mut response: reqwest::Response) -> anyhow::Result<String> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if chunk.len() > MAX_RESPONSE_BODY - body.len() {
-            bail!("the body is longer than {MAX_RESPONSE_BODY} bytes");
+            bail!(UpnpFault::BodyTooLong);
         }
         body.extend_from_slice(&chunk);
     }
     Ok(String::from_utf8_lossy_owned(body))
 }
 
-pub fn make_ssdp_search_request(kind: &str) -> String {
+/// An action asked of a gateway's port-mapping service.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SoapAction {
+    ExternalAddress,
+    AddMapping,
+    DeleteMapping,
+}
+
+impl std::fmt::Display for SoapAction {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::ExternalAddress => "GetExternalIPAddress",
+            Self::AddMapping => "AddPortMapping",
+            Self::DeleteMapping => "DeletePortMapping",
+        })
+    }
+}
+
+pub fn make_ssdp_search_request() -> String {
     format!(
         "M-SEARCH * HTTP/1.1\r\n\
             Host: 239.255.255.250:1900\r\n\
             Man: \"ssdp:discover\"\r\n\
             MX: 3\r\n\
-            ST: {kind}\r\n\
+            ST: {SSDP_SEARCH_ROOT_ST}\r\n\
             \r\n"
     )
 }
@@ -258,7 +276,7 @@ pub fn get_local_ip_relative_to(
             }
         }
     }
-    bail!("couldn't find a local ip address")
+    bail!(UpnpFault::NoLocalAddress)
 }
 
 /// The address a gateway at `gateway` forwards a mapped port to: `from`,
@@ -413,7 +431,7 @@ pub fn parse_upnp_discover_response(
     trace!(?resp, "parsed SSDP response");
     match resp.code {
         Some(200) => {}
-        other => anyhow::bail!("bad response code {other:?}, expected 200"),
+        other => anyhow::bail!(UpnpFault::Code { code: other }),
     }
     let mut location = None;
     for header in resp.headers {
@@ -422,18 +440,18 @@ pub fn parse_upnp_discover_response(
                 Some(std::str::from_utf8(header.value).context("bad utf-8 in location header")?)
         }
     }
-    let location = location.context("missing location header")?;
+    let location = location.context(UpnpFault::NoLocation)?;
     let location =
         Url::parse(location).with_context(|| format!("failed parsing location {location}"))?;
     // libtorrent `on_reply`: plain HTTP on a real port at a plausible host.
-    if location.scheme() != "http" {
-        bail!("unsupported protocol in location {location}");
+    if weaver_model::UrlScheme::of(location.scheme()) != weaver_model::UrlScheme::Http {
+        bail!(UpnpFault::NotHttp { location });
     }
     if location.port_or_known_default() == Some(0) {
-        bail!("location {location} has port 0");
+        bail!(UpnpFault::PortZero { location });
     }
     if invalid_upnp_host(&location) {
-        bail!("location {location} names an address no gateway uses");
+        bail!(UpnpFault::BadHost { location });
     }
     Ok(UpnpDiscoverResponse {
         location,
@@ -453,7 +471,7 @@ pub(crate) fn host_ssdp_socket(from: Ipv4Addr) -> std::io::Result<tokio::net::Ud
     tokio::net::UdpSocket::from_std(socket.into())
 }
 
-/// Search for devices of `kind` over `socket`, bound on the interface to
+/// Search for root devices over `socket`, bound on the interface to
 /// search, for `timeout`, sending each that answers to `tx`; returns how
 /// many answered.
 // How much of an SSDP answer that does not parse a log line carries.
@@ -461,11 +479,10 @@ const SSDP_RESPONSE_LOG_BYTES: usize = 256;
 
 pub(crate) async fn discover_once(
     tx: &UnboundedSender<Discovered>,
-    kind: &str,
     timeout: Duration,
     socket: &dyn DatagramSocket,
 ) -> anyhow::Result<usize> {
-    let message = make_ssdp_search_request(kind);
+    let message = make_ssdp_search_request();
     socket
         .send_to(message.as_bytes(), SSDP_MULTICAST_IP)
         .await
@@ -737,7 +754,7 @@ impl UpnpPortForwarder {
         clients: std::sync::Arc<dyn HttpClients>,
     ) -> anyhow::Result<Self> {
         if mappings.is_empty() {
-            bail!("empty ports")
+            bail!(UpnpFault::NoPorts)
         }
         // The gateway is on the local network: never reach it through a proxy.
         let client = clients
@@ -788,13 +805,7 @@ impl UpnpPortForwarder {
             .ssdp_socket(from)
             .await
             .with_context(|| format!("error binding the SSDP socket to {from}"))?;
-        discover_once(
-            tx,
-            SSDP_SEARCH_ROOT_ST,
-            self.opts.discover_timeout,
-            socket.as_ref(),
-        )
-        .await
+        discover_once(tx, self.opts.discover_timeout, socket.as_ref()).await
     }
 
     fn report(
@@ -819,7 +830,7 @@ impl UpnpPortForwarder {
     async fn soap(
         &self,
         gateway: &Gateway,
-        action: &str,
+        action: SoapAction,
         arguments: &str,
     ) -> anyhow::Result<(StatusCode, String)> {
         let namespace = &gateway.service_type;
@@ -844,7 +855,7 @@ impl UpnpPortForwarder {
         let text = read_body(response)
             .await
             .with_context(|| format!("error reading the {action} response"))?;
-        trace!(%status, text, action, "SOAP response");
+        trace!(%status, text, %action, "SOAP response");
         Ok((status, text))
     }
 
@@ -860,7 +871,9 @@ impl UpnpPortForwarder {
             .await
             .context("failed to fetch the device description")?;
         if response.status() != StatusCode::OK {
-            bail!("device description answered {}", response.status());
+            bail!(UpnpFault::Description {
+                status: response.status()
+            });
         }
         let text = read_body(response)
             .await
@@ -868,9 +881,7 @@ impl UpnpPortForwarder {
         trace!(location = %found.location, text, "device description");
         let desc: RootDesc =
             quick_xml::de::from_str(&text).context("failed to parse the device description")?;
-        let service = desc
-            .port_mapping_service()
-            .context("no port mapping service in the device description")?;
+        let service = desc.port_mapping_service().context(UpnpFault::NoService)?;
         let base = match desc.url_base.as_deref() {
             Some(base) => Url::parse(base).context("bad URLBase")?,
             None => found.location.clone(),
@@ -879,10 +890,10 @@ impl UpnpPortForwarder {
         // The description is untrusted, like the SSDP reply: its control URL
         // must stay on the host that served it.
         if control_url.host() != found.location.host() {
-            bail!(
-                "control URL {control_url} is not on the device at {}",
-                found.location
-            );
+            bail!(UpnpFault::ControlElsewhere {
+                control: control_url,
+                device: found.location.clone(),
+            });
         }
         let nics = NetworkInterface::show().context("error listing network interfaces")?;
         let from = self.search_from.as_ref().ok().copied();
@@ -900,7 +911,7 @@ impl UpnpPortForwarder {
             external_ip: None,
         };
         // A gateway that does not say its address still maps ports.
-        match self.soap(&gateway, "GetExternalIPAddress", "").await {
+        match self.soap(&gateway, SoapAction::ExternalAddress, "").await {
             Ok((status, body)) if status.is_success() => {
                 gateway.external_ip =
                     xml_element_text(&body, "NewExternalIPAddress").and_then(|ip| ip.parse().ok());
@@ -951,7 +962,8 @@ impl UpnpPortForwarder {
                 self.opts.description,
                 lease.as_secs(),
             );
-            let (status, body) = match self.soap(gateway, "AddPortMapping", &arguments).await {
+            let (status, body) = match self.soap(gateway, SoapAction::AddMapping, &arguments).await
+            {
                 Ok(r) => r,
                 Err(e) => {
                     let unmapped = Unmapped::Gateway(Arc::new(e));
@@ -1035,7 +1047,10 @@ impl UpnpPortForwarder {
                 external_port,
                 mapping.request.protocol.upnp_name(),
             );
-            let error = match self.soap(gateway, "DeletePortMapping", &arguments).await {
+            let error = match self
+                .soap(gateway, SoapAction::DeleteMapping, &arguments)
+                .await
+            {
                 Ok((status, body)) => Refused::of(status, &body).map(Unmapped::Refused),
                 Err(e) => Some(Unmapped::Gateway(Arc::new(e))),
             };
@@ -1183,6 +1198,33 @@ impl PortMapper for UpnpPortForwarder {
     ) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
         UpnpPortForwarder::run(*self, cancel, events).boxed()
     }
+}
+
+/// Why a gateway was not found, or what it answered not taken.
+#[derive(Debug, thiserror::Error)]
+enum UpnpFault {
+    #[error("the body is longer than {MAX_RESPONSE_BODY} bytes")]
+    BodyTooLong,
+    #[error("couldn't find a local ip address")]
+    NoLocalAddress,
+    #[error("missing location header")]
+    NoLocation,
+    #[error("empty ports")]
+    NoPorts,
+    #[error("no port mapping service in the device description")]
+    NoService,
+    #[error("bad response code {code:?}, expected 200")]
+    Code { code: Option<u16> },
+    #[error("unsupported protocol in location {location}")]
+    NotHttp { location: Url },
+    #[error("location {location} has port 0")]
+    PortZero { location: Url },
+    #[error("location {location} names an address no gateway uses")]
+    BadHost { location: Url },
+    #[error("device description answered {status}")]
+    Description { status: StatusCode },
+    #[error("control URL {control} is not on the device at {device}")]
+    ControlElsewhere { control: Url, device: Url },
 }
 
 #[cfg(test)]

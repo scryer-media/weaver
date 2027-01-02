@@ -58,7 +58,7 @@ async fn a_torrent_session_through_its_leg_counts_its_reads_on_that_leg() {
     let row = metrics
         .legs
         .iter()
-        .find(|leg| leg.consumer == consumer.key() && leg.position == 0)
+        .find(|leg| leg.consumer == consumer && leg.position == 0)
         .unwrap();
     assert_eq!((row.live, row.open), (true, 1));
     assert!(row.bytes_per_second > 0);
@@ -107,7 +107,7 @@ async fn a_torrent_leg_counts_open_only_its_established_peers() {
         let row = metrics
             .legs
             .iter()
-            .find(|leg| leg.consumer == consumer.key() && leg.position == 0)
+            .find(|leg| leg.consumer == consumer && leg.position == 0)
             .unwrap();
         (row.open, row.opening)
     };

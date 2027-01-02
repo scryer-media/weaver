@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { NetworkReason } from "./network-reason.ts";
 import type { ProxyKind } from "./proxies";
+import type { ProxyFaultCode } from "./proxy-fault.ts";
 
 export type Rung = {
   kind: "PROXY" | "POOL" | "CHAIN";
@@ -20,6 +22,8 @@ export type NetworkRoute = {
   failover: "REDISTRIBUTE" | "HOLD";
   dnsProfileId?: number;
 };
+/** Whether an egress carries traffic, as its last look found it. */
+export type EgressHealth = "UP" | "DOWN" | "UNKNOWN";
 export type Egress = {
   addresses?: string[];
   id: number;
@@ -32,8 +36,8 @@ export type Egress = {
   uploadBps: number | null;
   quota?: EgressQuota;
   quotaUsage?: EgressQuotaUsage | null;
-  health: string;
-  reason: string | null;
+  health: EgressHealth;
+  reasons: NetworkReason[];
 };
 export type QuotaPeriod = "ONE_TIME" | "DAILY" | "WEEKLY" | "MONTHLY";
 export type Weekday = "MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN";
@@ -65,6 +69,17 @@ export type QuotaDirectionUsage = {
   remainingBytes: number | null;
   state: QuotaState;
 };
+/** The zone a local window is reckoned in; `name` is null when it has no IANA name. */
+export type LocalTimeZone = { name: string | null; offsetSeconds: number };
+/** A zone by its name, else by its offset from UTC. */
+export function zoneText({ name, offsetSeconds }: LocalTimeZone): string {
+  if (name !== null) {
+    return name;
+  }
+  const minutes = Math.trunc(Math.abs(offsetSeconds) / 60);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${offsetSeconds < 0 ? "-" : "+"}${two(Math.trunc(minutes / 60))}:${two(minutes % 60)}`;
+}
 /** An egress's spend this period in each direction; `state` is the tighter of the two. */
 export type EgressQuotaUsage = {
   down: QuotaDirectionUsage;
@@ -72,7 +87,7 @@ export type EgressQuotaUsage = {
   state: QuotaState;
   periodStartEpochMs: number | null;
   periodEndEpochMs: number | null;
-  timezoneName: string;
+  timezone: LocalTimeZone;
 };
 /** Bytes per second in each direction over every egress together; null is no limit. */
 /** Usenet's percentage of the global download limit; torrents get the rest. */
@@ -96,15 +111,26 @@ export type ProxyPool = {
   memberIds: number[];
   enabled: boolean;
 };
+/** Where one leg of a route stands, as the daemon reports it. */
+export type LegState =
+  "UP" | "DOWN" | "IDLE" | "OPENING" | "PROBING" | "BLOCKED";
+/** What one rung of a leg's ladder is doing, as the daemon reports it. */
+export type RungState = "STANDBY" | "FAILING" | "COOLDOWN";
+/**
+ * A leg as the flow draws it: one the daemon sampled, or one of a route drawn
+ * ahead of it or from a speed test, which carries traffic or has a part taken
+ * out by hand.
+ */
 export type LegFlow = Leg & {
-  rungStates?: string[];
+  rungStates?: (RungState | "DOWN")[];
   consumer: string;
+  consumerKind: ConsumerKind;
   position: number;
   target: number;
   open: number;
   opening: number;
-  state: string;
-  reason: string | null;
+  state: LegState | "ACTIVE";
+  reasons: NetworkReason[];
   pinnedAddress: string | null;
   sourceAddress?: string | null;
   /** On a torrent leg, the address its trackers and peers report seeing it at. */
@@ -127,11 +153,24 @@ export type FailingHop = {
   rung: number;
   proxyId: number;
   reason: string;
-  code: string;
+  code: ProxyFaultCode;
   params?: unknown;
 };
+/** Where a pool's member stands on one egress, as the daemon reports it. */
+export type PoolMemberFlowState =
+  | "BLOCKED"
+  | "DISABLED"
+  | "HOLDOFF"
+  | "SUSPECT"
+  | "PROBING"
+  | "PINNED"
+  | "LEADER"
+  | "CHALLENGER"
+  | "FAILING"
+  | "UNMEASURED"
+  | "HEALTHY";
 export type PoolMemberFlow = {
-  state?: string;
+  state?: PoolMemberFlowState;
   id: number;
   open: number;
   opening: number;
@@ -221,18 +260,6 @@ export function mayReachI2p(kind: ConsumerKind): boolean {
 /** Whether a consumer is there for torrents alone: their traffic, or the search for cross-seeds. */
 export const isTorrentOnlyConsumer = (kind: ConsumerKind): boolean =>
   isTorrentConsumer(kind) || kind === "CROSS_SEED_SEARCH";
-/** Default outbound's key: there is one, and it is never made or removed. */
-export const OUTBOUND_CONSUMER = "outbound";
-/** The sign-in provider's key: there is one, and it is never made or removed. */
-export const SIGN_IN_CONSUMER = "sign-in";
-/** The key of the route cross-seeds are searched for on: there is one. */
-export const CROSS_SEED_SEARCH_CONSUMER = "cross_seed_search";
-/** The default torrent route's key: there is one, like Default outbound. */
-export const TORRENT_DEFAULT_CONSUMER = "torrent:default";
-/** The key of the search for SMB servers: there is one, like Default outbound. */
-export const SHARE_DISCOVERY_CONSUMER = "share-discovery";
-/** What the key of an SMB share's route starts with, before the share's id. */
-export const SHARE_CONSUMER_PREFIX = "share:";
 export const directLeg = (): Leg => ({
   egressId: 0,
   weight: 100,
@@ -588,7 +615,7 @@ export type TestedLeg = {
   egressId: number;
   weight: number;
   down: boolean;
-  downReason: string | null;
+  downReasons: NetworkReason[];
   path: Leg["path"];
   target: number;
 };
@@ -710,14 +737,28 @@ export type SpeedTestFailure = {
   message: string;
   params: Record<string, unknown>;
 };
+/** Where a running test is, in the order it goes. */
+export type SpeedTestPhase =
+  | "PREPARING"
+  | "PAUSING"
+  | "DRAINING"
+  | "LEASING"
+  | "MEASURING"
+  | "UPLOADING"
+  | "RELEASING";
+/** What a name kept with a run is the name of. */
+export type SpeedTestNamedKind = "EGRESS" | "PROXY" | "POOL";
 export type SpeedTestRun = {
   id: number;
   consumer: string;
+  consumerKind: ConsumerKind;
   consumerName: string;
   kind: SpeedTestKind;
   request: SpeedTestRequest;
   status: SpeedTestStatus;
-  phase: string | null;
+  phase: SpeedTestPhase | null;
+  /** The articles a draining run still waits for. */
+  drainingArticles: number | null;
   /** Epoch milliseconds. */
   startedAt: number;
   finishedAt: number | null;
@@ -726,7 +767,7 @@ export type SpeedTestRun = {
     legs: TestedLeg[];
     failover: NetworkRoute["failover"];
     overrides: PathOverride;
-    names: { kind: string; id: number; name: string }[];
+    names: { kind: SpeedTestNamedKind; id: number; name: string }[];
   };
   result: SpeedTestResult | null;
 };

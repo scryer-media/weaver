@@ -11,6 +11,7 @@ use crate::jobs::assembly::DetectedArchiveIdentity;
 use crate::jobs::record::ActiveFileIdentity;
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::JobId;
+use weaver_server_base::local_zone::{self, WindowZone};
 use weaver_server_disk::store::Location;
 
 use crate::jobs::error::SchedulerError;
@@ -19,6 +20,7 @@ use crate::jobs::model::{
     StoredState, StoredStatus,
 };
 use crate::jobs::wait_reason::WaitReason;
+use weaver_server_base::operations::latency_band::LatencyBand;
 
 pub const FINISHED_JOBS_RUNTIME_CAP: usize = 1_000;
 // What the download lanes have learned about one server's BODY transport.
@@ -30,8 +32,8 @@ pub struct ServerTransportHealth {
     pub latency_ms: Option<f64>,
     // Status-line-to-terminator wait for one article.
     pub transfer_ms: Option<f64>,
-    // "good", "moderate" or "slow"; absent until a latency is measured.
-    pub latency_band: Option<String>,
+    // Absent until a latency is measured.
+    pub latency_band: Option<LatencyBand>,
     // BODY pipelining depth in use, where 1 means sequential.
     pub pipeline_depth: u32,
     // Set while a server is held sequential after twice failing a pipelined
@@ -286,39 +288,60 @@ impl HoldSet {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+// Why the schedule holds new downloads back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ScheduleHoldReason {
+    // The schedules have not been applied since startup yet.
+    InitialReplay,
+    StateUnavailable,
+    ActionFailed,
+    EvaluationFailed,
+}
+
+impl ScheduleHoldReason {
+    pub const ALL: [Self; 4] = [
+        Self::InitialReplay,
+        Self::StateUnavailable,
+        Self::ActionFailed,
+        Self::EvaluationFailed,
+    ];
+
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::InitialReplay => "initial_replay",
+            Self::StateUnavailable => "state_unavailable",
+            Self::ActionFailed => "action_failed",
+            Self::EvaluationFailed => "evaluation_failed",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct DownloadBlockState {
     pub kind: DownloadBlockKind,
     // The egress whose download quota is reached, while one is. The byte
     // and window fields below describe that egress's quota.
-    #[serde(default)]
     pub egress_id: Option<u32>,
-    #[serde(default)]
     pub egress_name: Option<String>,
     pub used_bytes: u64,
     pub limit_bytes: u64,
     pub remaining_bytes: u64,
     pub window_starts_at_epoch_ms: Option<f64>,
     pub window_ends_at_epoch_ms: Option<f64>,
-    pub timezone_name: String,
+    pub timezone: WindowZone,
     // Download limit imposed by the active schedule.
-    #[serde(default)]
     pub scheduled_speed_limit: Option<u64>,
     // Download limit the downloads run under now: the tighter of the
     // configured one and the schedule's; none is unlimited.
-    #[serde(default)]
     pub speed_limit_in_force: Option<u64>,
     // Whether a schedule window sets the limit in force, even to unlimited.
-    #[serde(default)]
     pub speed_limit_by_schedule: bool,
     // Why a schedule rule is holding new downloads, while one is.
-    #[serde(default)]
-    pub schedule_hold_reason: Option<String>,
+    pub schedule_hold_reason: Option<ScheduleHoldReason>,
     // Every volume whose writer holds the downloads back, as the vote of
     // the last seconds has it, and every volume a job with nothing left to
     // fetch is still writing to, each with its figures as last published.
     // Empty while no disk is the limit and nothing is being written out.
-    #[serde(default)]
     pub disk_volumes: Vec<DiskVolumeState>,
 }
 
@@ -348,7 +371,7 @@ pub struct EgressQuotaBlock {
     pub remaining_bytes: u64,
     pub window_starts_at_epoch_ms: Option<f64>,
     pub window_ends_at_epoch_ms: Option<f64>,
-    pub timezone_name: String,
+    pub timezone: WindowZone,
 }
 
 impl Default for DownloadBlockState {
@@ -362,7 +385,7 @@ impl Default for DownloadBlockState {
             remaining_bytes: 0,
             window_starts_at_epoch_ms: None,
             window_ends_at_epoch_ms: None,
-            timezone_name: chrono::Local::now().offset().to_string(),
+            timezone: WindowZone::new(None, &local_zone::now()),
             scheduled_speed_limit: None,
             speed_limit_in_force: None,
             speed_limit_by_schedule: false,
@@ -538,8 +561,7 @@ impl ArchiveHistoryOutcome {
         }
     }
 
-    // The outcome a kept code names; `None` for any other code, such as a
-    // archive a delete superseded.
+    // The outcome a kept code names; `None` for any other code.
     pub fn parse(code: &str) -> Option<Self> {
         Some(match code {
             "archived" => Self::Archived,

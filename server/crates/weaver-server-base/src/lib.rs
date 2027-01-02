@@ -4,27 +4,36 @@
 #![deny(clippy::await_holding_lock)]
 
 pub mod clock;
+pub mod closed_words;
+pub mod date_text;
 pub mod e2e_clock;
 pub mod e2e_failpoint;
 pub mod error;
 pub mod events;
+pub mod local_zone;
 pub mod jobs {
+    pub mod give_up_reason;
     pub mod graph_checkpoint;
     pub mod ids;
     pub mod job_failure;
     pub mod model;
+    pub mod submission_origin;
 }
 pub mod operations {
     pub mod instrumentation;
+    pub mod latency_band;
     pub mod metrics;
     pub mod speed_test;
+    pub mod storage;
     pub mod usage_history;
 }
 pub mod random_text;
 pub mod runtime;
 pub mod security;
+pub mod sql_engine;
 
 pub use error::Error;
+pub use weaver_model::UrlScheme;
 
 // Allocation counter for the tests that assert a hot path allocates nothing.
 //

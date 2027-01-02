@@ -29,7 +29,7 @@ const read = (path: string) =>
 const t = (key: string) => (nextEn as Record<string, string>)[key] ?? key;
 
 const NAMES = read("engines/weaver-rules/src/job/names.rs");
-const API = read("server/crates/weaver-server-api/src/rules/types.rs");
+const API = read("server/crates/weaver-server-api-settings/src/rules/types.rs");
 /** The body of an enum: its name, then what is between its braces. */
 const body = (source: string, opening: string) => {
   const found = new RegExp(`${opening} \\{\\n([\\s\\S]*?)\\n *\\}`).exec(

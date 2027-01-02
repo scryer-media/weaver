@@ -1,16 +1,16 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
-use chrono::{DateTime, Utc};
+use jiff::Timestamp;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ServerDownloadUsage {
     pub server_id: u32,
     pub lifetime_bytes: u64,
     pub quota_baseline_bytes: u64,
-    pub window_start: Option<DateTime<Utc>>,
-    pub window_end: Option<DateTime<Utc>>,
-    pub updated_at: DateTime<Utc>,
+    pub window_start: Option<Timestamp>,
+    pub window_end: Option<Timestamp>,
+    pub updated_at: Timestamp,
 }
 
 impl ServerDownloadUsage {
@@ -21,7 +21,7 @@ impl ServerDownloadUsage {
             quota_baseline_bytes: 0,
             window_start: None,
             window_end: None,
-            updated_at: Utc::now(),
+            updated_at: Timestamp::now(),
         }
     }
 

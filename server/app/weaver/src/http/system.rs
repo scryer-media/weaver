@@ -8,7 +8,7 @@ use axum::extract::{ConnectInfo, Extension};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::runtime::restart::RestartController;
 
 use crate::http::json_response::JsonResponse;

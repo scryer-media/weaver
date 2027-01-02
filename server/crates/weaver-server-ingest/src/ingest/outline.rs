@@ -189,7 +189,7 @@ impl StoredRead {
 }
 
 // Keeps an error the zstd stream gave, so a stored NZB that does not decode
-// is reported as unreadable, not as bad XML.
+// is reported as unreadable, not as bad XML. The parser is told its kind alone.
 struct ErrorTap<R> {
     inner: R,
     error: Option<io::Error>,
@@ -197,8 +197,10 @@ struct ErrorTap<R> {
 
 impl<R: Read> Read for ErrorTap<R> {
     fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
-        self.inner.read(buffer).inspect_err(|error| {
-            self.error = Some(io::Error::new(error.kind(), error.to_string()));
+        self.inner.read(buffer).map_err(|error| {
+            let kind = error.kind();
+            self.error = Some(error);
+            kind.into()
         })
     }
 }

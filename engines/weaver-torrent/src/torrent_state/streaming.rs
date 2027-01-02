@@ -196,7 +196,7 @@ impl AsyncRead for FileStream {
             self.metadata
                 .lengths()
                 .compute_current_piece(self.position, self.file_torrent_abs_offset)
-                .context("invalid position")
+                .context(StreamFault::Position)
         );
 
         // if the piece is not there, register to wake when it is
@@ -270,7 +270,7 @@ impl AsyncSeek for FileStream {
         if new_pos < 0 || new_pos > end_i64 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::InvalidInput,
-                anyhow::anyhow!("invalid seek"),
+                StreamFault::Seek,
             ));
         }
 
@@ -307,9 +307,12 @@ impl ManagedTorrent {
             let files = match s {
                 crate::ManagedTorrentState::Paused(p) => &*p.files,
                 crate::ManagedTorrentState::Live(l) => &**l.files,
-                s => anyhow::bail!("with_storage_and_file: invalid state: {}", s.name()),
+                s => anyhow::bail!(StreamFault::NoStorage { state: s.name() }),
             };
-            let fi = metadata.file_infos.get(file_id).context("invalid file")?;
+            let fi = metadata
+                .file_infos
+                .get(file_id)
+                .context(StreamFault::NoFile)?;
             Ok(f(files, fi))
         })
     }
@@ -318,7 +321,7 @@ impl ManagedTorrent {
         self.with_state(|s| match s {
             crate::ManagedTorrentState::Paused(p) => Ok(p.streams.clone()),
             crate::ManagedTorrentState::Live(l) => Ok(l.streams.clone()),
-            s => anyhow::bail!("streams: invalid state {}", s.name()),
+            s => anyhow::bail!(StreamFault::NoStreams { state: s.name() }),
         })
     }
 
@@ -353,7 +356,7 @@ impl ManagedTorrent {
         let metadata = self
             .metadata
             .load_full()
-            .context("torrent metadata is not resolved")?;
+            .context(StreamFault::NotResolved)?;
         let (fd_len, fd_offset) = self.with_storage_and_file(
             file_id,
             |_fd, fi| (fi.len, fi.offset_in_torrent),
@@ -416,4 +419,21 @@ impl FileStream {
     pub fn len(&self) -> u64 {
         self.file_len
     }
+}
+
+/// Why a file was not streamed.
+#[derive(Debug, thiserror::Error)]
+enum StreamFault {
+    #[error("invalid position")]
+    Position,
+    #[error("invalid seek")]
+    Seek,
+    #[error("invalid file")]
+    NoFile,
+    #[error("torrent metadata is not resolved")]
+    NotResolved,
+    #[error("with_storage_and_file: invalid state: {state}")]
+    NoStorage { state: &'static str },
+    #[error("streams: invalid state {state}")]
+    NoStreams { state: &'static str },
 }

@@ -3,10 +3,17 @@
 // Lifted from librqbit-utp 0.7.0 (Apache-2.0), Copyright (c) the librqbit authors.
 // Modified by the Weaver authors, 2026-11-13.
 
-#[derive(thiserror::Error, Debug)]
+use std::sync::Arc;
+
+/// Cloned to the reader, the log line and the task of a stream that ends, so
+/// what the system answered is shared.
+#[derive(thiserror::Error, Debug, Clone)]
 pub enum Error {
     #[error("error sending SYN: {0}")]
-    ErrorSendingSyn(std::io::Error),
+    ErrorSendingSyn(Arc<std::io::Error>),
+
+    #[error("the SYN datagram was not fully accepted")]
+    SynCutShort,
 
     #[error("all connection IDs for this endpoint and parity are reserved")]
     ConnectionIdsExhausted,
@@ -15,10 +22,10 @@ pub enum Error {
     TaskCancelled,
 
     #[error("error receiving: {0}")]
-    Recv(std::io::Error),
+    Recv(Arc<std::io::Error>),
 
     #[error("error sending UDP packet: {0}")]
-    Send(std::io::Error),
+    Send(Arc<std::io::Error>),
 
     #[error("ST_RESET received")]
     StResetReceived,
@@ -85,8 +92,25 @@ pub enum Error {
     #[error("dispatcher dead")]
     DispatcherDead,
 
+    // What a read or a write on a stream that is over answers.
+    #[error("socket closed")]
+    SocketClosed,
+    #[error("socket died")]
+    SocketDied,
+    #[error("no writing after shutdown")]
+    WriteAfterShutdown,
+    #[error("shutdown was initiated, can't write")]
+    WriterDropped,
+    #[error("bug in UtpStreamReadHalf: payload is empty")]
+    BugEmptyPayload,
+
+    #[error("runtime unavailable during shutdown")]
+    ShutdownWithoutRuntime,
+    #[error("shutdown owner disappeared")]
+    ShutdownOwnerGone,
+
     #[error("error registering the transport: {0}")]
-    Register(std::io::Error),
+    Register(Arc<std::io::Error>),
 }
 
 impl Error {

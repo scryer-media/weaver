@@ -5,7 +5,7 @@
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use serde_json::json;
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::proxies::ProxiesDnsPersistenceQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
@@ -45,7 +45,7 @@ async fn networking_browser_against_isolated_graphql() {
                         .execute(
                             request
                                 .data(CallerScope::Local)
-                                .data(weaver_server_api::auth::CallerIdentity::Local([7; 32])),
+                                .data(weaver_server_api_core::auth::CallerIdentity::Local([7; 32])),
                         )
                         .await,
                 )
@@ -72,7 +72,7 @@ async fn networking_browser_against_isolated_graphql() {
                         });
                         let mut data = graphql_turbo::Data::default();
                         data.insert(CallerScope::Local);
-                        data.insert(weaver_server_api::auth::CallerIdentity::Local([7; 32]));
+                        data.insert(weaver_server_api_core::auth::CallerIdentity::Local([7; 32]));
                         let accepted = WebSocketOptions::default()
                             .accept(&RequestHead::new(
                                 "GET",
@@ -393,7 +393,10 @@ async fn egress_and_pool_refusals_carry_their_codes() {
         .await;
     let (message, code, _) = refusal(&response);
     assert_eq!(code, "PROXY_IN_USE");
-    assert_eq!(message, format!("proxy is used by RSS feed {feed}"));
+    assert_eq!(
+        message,
+        format!("proxy is used by RSS feed {feed}; replace it there or take it out first")
+    );
     // A pool saves empty, but no route can name it until it has a member.
     let response = h
         .execute(r#"mutation{createProxyPool(input:{name:"Empty",kind:SOCKS5,memberIds:[]}){id}}"#)
@@ -408,6 +411,115 @@ async fn egress_and_pool_refusals_carry_their_codes() {
     assert_eq!(message, "route references a pool with no members");
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
+// A proxy that is in use is deleted once the caller says what becomes of the
+// routes on it: the running route moves with the save, still with no direct
+// fallback, and a route is never left with no proxy.
+#[tokio::test]
+async fn a_proxy_in_use_is_deleted_once_its_routes_have_another() {
+    use weaver_server_core::proxies::{Consumer, LegPath, Rung};
+    let h = harness().await;
+    let (feed, proxy) = feed_and_proxy(&h).await;
+    assert_no_errors(&h.execute(&format!("mutation{{saveNetworkRoute(kind:RSS,id:{feed},input:{{failover:HOLD,legs:[{{egressId:0,weight:100,path:{{ladder:{{rungs:[{{proxy:{proxy}}}],directFallback:false}}}}}}]}}){{consumer}}}}")).await);
+    let runtime = h.handle.proxy_runtime().unwrap();
+    let on = || {
+        runtime
+            .route(
+                Consumer::Rss(feed as u32),
+                std::time::Duration::from_secs(30),
+            )
+            .unwrap()
+    };
+    let running = on();
+    let delete = |more: &str| format!("mutation{{deleteProxyProfile(id:{proxy}{more})}}");
+    assert_has_errors(
+        &h.execute_as(&delete(",takeOut:true"), CallerScope::Control)
+            .await,
+    );
+
+    let response = h.execute(&delete(",takeOut:true")).await;
+    let (_, code, params) = refusal(&response);
+    assert_eq!(code, "PROXY_LAST_ON_ROUTE");
+    assert_eq!(params["routes"], serde_json::json!([format!("rss:{feed}")]));
+    let response = h.execute(&delete(",takeOut:true,replaceWith:1")).await;
+    assert_eq!(refusal(&response).1, "INVALID_INPUT");
+    let response = h.execute(&delete(",replaceWith:999")).await;
+    assert_eq!(refusal(&response).1, "PROXY_NOT_FOUND");
+    assert!(!running.is_revoked());
+
+    let response = h
+        .execute(r#"mutation{saveProxyProfile(input:{name:"next",kind:SOCKS5,enabled:true,host:"127.0.0.1",port:1081}){id}}"#)
+        .await;
+    assert_no_errors(&response);
+    let next = response_data(&response)["saveProxyProfile"]["id"]
+        .as_u64()
+        .unwrap();
+    assert_no_errors(&h.execute(&delete(&format!(",replaceWith:{next}"))).await);
+    assert!(running.is_revoked());
+    assert!(!on().is_revoked());
+    let kept =
+        h.db.proxy_routing_policy(Consumer::Rss(feed as u32))
+            .unwrap();
+    assert_eq!(
+        kept.legs[0].path,
+        LegPath::Ladder {
+            rungs: vec![Rung::Proxy { id: next as u32 }],
+            direct_fallback: false,
+        }
+    );
+    let profiles = h.db.list_proxy_profiles().unwrap();
+    assert!(
+        profiles
+            .iter()
+            .all(|profile| u64::from(profile.id) != proxy)
+    );
+    runtime.stop_all().await;
+}
+
+// A delete that moves routes puts them in force as saving each would: a moved
+// posting route has the usenet pools built again, a feed's does not.
+#[tokio::test]
+async fn a_delete_that_moves_a_posting_route_rebuilds_the_usenet_pools() {
+    use weaver_server_core::proxies::{Consumer, RoutingPolicy};
+    let h = harness().await;
+    let (feed, first) = feed_and_proxy(&h).await;
+    let mut proxies = vec![first as u32];
+    for name in ["second", "third"] {
+        let response = h
+            .execute(&format!(r#"mutation{{saveProxyProfile(input:{{name:"{name}",kind:SOCKS5,enabled:false,host:"127.0.0.1",port:1080}}){{id}}}}"#))
+            .await;
+        assert_no_errors(&response);
+        let id = &response_data(&response)["saveProxyProfile"]["id"];
+        proxies.push(id.as_u64().unwrap() as u32);
+    }
+    let over = |proxy: u32| RoutingPolicy {
+        proxy_ids: vec![proxy],
+        allow_direct: false,
+        ..Default::default()
+    };
+    h.db.save_proxy_routing_policy(Consumer::Rss(feed as u32), &over(proxies[0]))
+        .unwrap();
+    h.db.save_proxy_routing_policy(Consumer::Post(1), &over(proxies[1]))
+        .unwrap();
+    let built = || {
+        h.handle
+            .nntp_runtime_activation()
+            .map(|active| active.generation)
+    };
+    let before = built();
+    let delete = |id: u32| {
+        format!(
+            "mutation{{deleteProxyProfile(id:{id},replaceWith:{})}}",
+            proxies[2]
+        )
+    };
+
+    assert_no_errors(&h.execute(&delete(proxies[0])).await);
+    assert_eq!(built(), before);
+    assert_no_errors(&h.execute(&delete(proxies[1])).await);
+    assert!(built() > before);
+    h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
 #[tokio::test]
 async fn advanced_route_round_trip_refuses_lossy_legacy_writes_and_preserves_unrelated_edits() {
     let h = harness().await;
@@ -511,6 +623,29 @@ async fn pool_route_keeps_member_projection_and_prevents_pool_deletion() {
             .await,
     );
     h.handle.proxy_runtime().unwrap().stop_all().await;
+}
+
+// The system as its enum, beside the deprecated name Rust gives it.
+#[tokio::test]
+async fn the_platform_is_an_operating_system_beside_its_deprecated_name() {
+    let h = harness().await;
+    let result = h
+        .execute("{ platformNetworking { platform operatingSystem } }")
+        .await;
+    assert_no_errors(&result);
+    let (platform, system) = if cfg!(target_os = "linux") {
+        ("linux", "LINUX")
+    } else if cfg!(target_os = "macos") {
+        ("macos", "MACOS")
+    } else if cfg!(windows) {
+        ("windows", "WINDOWS")
+    } else {
+        (std::env::consts::OS, "UNKNOWN")
+    };
+    assert_eq!(
+        response_data(&result)["platformNetworking"],
+        serde_json::json!({ "platform": platform, "operatingSystem": system })
+    );
 }
 
 #[tokio::test]
@@ -840,7 +975,7 @@ async fn a_leg_through_a_disabled_proxy_reads_down_with_why() {
     assert_no_errors(&h.execute(&format!("mutation{{saveNetworkRoute(kind:TORRENT_DEFAULT,id:0,input:{{legs:[{{egressId:0,weight:100,path:{{ladder:{{rungs:[{{proxy:{proxy}}}],directFallback:false}}}}}}]}}){{consumer}}}}")).await);
     let leg = || async {
         let response = h
-            .execute("{ networkFlow { legs { consumer position state reason } } }")
+            .execute("{ networkFlow { legs { consumer position state reason reasons { code proxyId } } } }")
             .await;
         assert_no_errors(&response);
         let legs = response_data(&response)["networkFlow"]["legs"].clone();
@@ -851,7 +986,11 @@ async fn a_leg_through_a_disabled_proxy_reads_down_with_why() {
             .find(|leg| leg["consumer"] == "torrent:default" && leg["position"] == 0)
             .unwrap_or_else(|| panic!("no default torrent leg in {legs}"))
             .clone();
-        (leg["state"].clone(), leg["reason"].clone())
+        (
+            leg["state"].clone(),
+            leg["reason"].clone(),
+            leg["reasons"].clone(),
+        )
     };
     assert_eq!(leg().await.0, "IDLE");
 
@@ -860,7 +999,8 @@ async fn a_leg_through_a_disabled_proxy_reads_down_with_why() {
         leg().await,
         (
             serde_json::json!("DOWN"),
-            serde_json::json!(format!("proxy {proxy} is disabled"))
+            serde_json::json!(format!("proxy {proxy} is disabled")),
+            serde_json::json!([{ "code": "PROXY_DISABLED", "proxyId": proxy }])
         )
     );
 
@@ -1063,7 +1203,7 @@ async fn quota_harness() -> TestHarness {
     h
 }
 
-const EGRESS_QUOTA_SHAPE: &str = "id health reason downloadBps uploadBps quota{downloadBytes uploadSoftBytes uploadTrickleBps uploadHardBytes period resetTimeMinutesLocal weeklyResetWeekday monthlyResetDay} quotaUsage{down{usedBytes remainingBytes state} up{usedBytes remainingBytes state} state}";
+const EGRESS_QUOTA_SHAPE: &str = "id health reason reasons{code message} downloadBps uploadBps quota{downloadBytes uploadSoftBytes uploadTrickleBps uploadHardBytes period resetTimeMinutesLocal weeklyResetWeekday monthlyResetDay} quotaUsage{down{usedBytes remainingBytes state} up{usedBytes remainingBytes state} state}";
 
 #[tokio::test]
 async fn egress_rates_and_quota_round_trip_and_an_update_keeps_the_quota() {
@@ -1237,6 +1377,10 @@ async fn egress_quota_usage_reports_recorded_bytes_and_a_used_up_quota_takes_the
         .clone();
     assert_eq!(egress["health"], "DOWN");
     assert_eq!(egress["reason"], "Quota reached");
+    assert_eq!(
+        egress["reasons"],
+        serde_json::json!([{ "code": "QUOTA_REACHED", "message": "Quota reached" }])
+    );
     h.handle.proxy_runtime().unwrap().stop_all().await;
 }
 
@@ -1252,11 +1396,14 @@ async fn download_block_names_the_egress_whose_quota_holds_downloads() {
             remaining_bytes: 0,
             window_starts_at_epoch_ms: Some(1_000.0),
             window_ends_at_epoch_ms: Some(2_000.0),
-            timezone_name: "UTC".into(),
+            timezone: weaver_server_core::local_zone::WindowZone::new(
+                Some("UTC".into()),
+                &jiff::Timestamp::UNIX_EPOCH.to_zoned_datetime(jiff::tz::TimeZone::UTC),
+            ),
         }));
     // A server quota does not displace the egress that holds everything back.
     h.shared_state.set_server_quota_blocked(true);
-    let query = "{downloadBlock{kind egressId egressName usedBytes limitBytes remainingBytes windowEndsAtEpochMs timezoneName}}";
+    let query = "{downloadBlock{kind egressId egressName usedBytes limitBytes remainingBytes windowEndsAtEpochMs timezoneName timezone{name offsetSeconds}}}";
     let response = h.execute(query).await;
     assert_no_errors(&response);
     assert_eq!(
@@ -1270,6 +1417,7 @@ async fn download_block_names_the_egress_whose_quota_holds_downloads() {
             "remainingBytes": 0,
             "windowEndsAtEpochMs": 2_000.0,
             "timezoneName": "UTC",
+            "timezone": { "name": "UTC", "offsetSeconds": 0 },
         })
     );
     h.shared_state.set_egress_quota_block(None);

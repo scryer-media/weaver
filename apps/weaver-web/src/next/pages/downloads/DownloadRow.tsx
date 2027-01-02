@@ -6,7 +6,11 @@ import { cn } from "@/lib/utils";
 import { useTranslate } from "@/lib/context/translate-context";
 import { formatJobReleaseName, type JobData } from "@/lib/job-types";
 import { seedingGoalProgress, type TorrentSummaryData } from "@/lib/torrents";
-import { isActiveStatus, statusToken } from "@/lib/status-tokens";
+import {
+  isActiveStatus,
+  statusToken,
+  type JobStatus,
+} from "@/lib/status-tokens";
 import { Bar, Square } from "@/next/components/chrome";
 import type { MenuPoint } from "@/next/components/ContextMenu";
 import { CheckBox } from "@/next/components/controls";
@@ -53,7 +57,7 @@ export const DownloadRow = memo(function DownloadRow({
   /** Ticked for a bulk action. */
   picked: boolean;
   onPick: (id: number) => void;
-  statusLabel: (status: string) => string;
+  statusLabel: (status: JobStatus) => string;
   /** What stands in for time left while the download is held; null to show its estimate. */
   held: string | null;
   /** Why the download is held back despite its status, in a word: `ISP cap`. */
@@ -411,8 +415,11 @@ const RowActions = memo(function RowActions({
  * it had while it stays in the same status, so its speed line stays put. A
  * new status starts from its own rate, never one carried over from the last.
  */
-export function useHeldRate(rate: number, activeStatus: string | null): number {
-  const last = useRef<{ status: string | null; rate: number }>({
+export function useHeldRate(
+  rate: number,
+  activeStatus: JobStatus | null,
+): number {
+  const last = useRef<{ status: JobStatus | null; rate: number }>({
     status: null,
     rate: 0,
   });

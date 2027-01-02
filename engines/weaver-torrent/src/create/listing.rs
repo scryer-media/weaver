@@ -189,6 +189,11 @@ pub fn list_source(source: &Path, ignore_dotfiles: bool) -> Result<Listing, Crea
     })
 }
 
+// A walk that failed and gave no cause of its own.
+#[derive(Debug, thiserror::Error)]
+#[error("walk failed")]
+struct WalkFailed;
+
 /// A walk's error: a link that leads to a folder above it, or a read that
 /// failed.
 fn walk_error(source: &Path, e: walkdir::Error) -> CreateError {
@@ -198,7 +203,7 @@ fn walk_error(source: &Path, e: walkdir::Error) -> CreateError {
     let path = e.path().unwrap_or(source).to_path_buf();
     let io = e
         .into_io_error()
-        .unwrap_or_else(|| std::io::Error::other("walk failed"));
+        .unwrap_or_else(|| std::io::Error::other(WalkFailed));
     CreateError::Io { path, source: io }
 }
 

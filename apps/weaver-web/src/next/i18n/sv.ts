@@ -83,6 +83,14 @@ export const nextSv: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} misslyckanden i rad",
   "next.attention.quotaReached": "Leverantörskvoten är nådd",
   "next.attention.scheduleHold": "Nedladdningar hålls kvar av ett schema",
+  "next.attention.hold.initial_replay":
+    "Nedladdningar hålls tills schemana har tillämpats",
+  "next.attention.hold.state_unavailable":
+    "Nedladdningar hålls: schemana kunde inte läsas",
+  "next.attention.hold.action_failed":
+    "Nedladdningar hålls: en schemaåtgärd misslyckades",
+  "next.attention.hold.evaluation_failed":
+    "Nedladdningar hålls: schemana kunde inte utvärderas",
   "next.attention.waitingForWifi": "Väntar på wifi",
   "next.attention.resumes": "återupptas {{time}}",
   "next.provider.state.healthy": "felfri",
@@ -246,6 +254,8 @@ export const nextSv: LocaleDictionary = {
     "Släpp NZB- eller torrentfiler här, eller klicka för att välja",
   "next.addNzb.dropZoneNzb": "Släpp NZB-filer här, eller klicka för att välja",
   "next.addNzb.unsupportedFile": "Filändelsen stöds inte.",
+  "next.addNzb.tooManyWaiting":
+    "För många filer väntar redan på att läggas till.",
   "next.addNzb.status.queued": "i kö",
   "next.addNzb.status.staging": "förbereder",
   "next.addNzb.status.staged": "förberedd",
@@ -439,6 +449,10 @@ export const nextSv: LocaleDictionary = {
   "next.download.reason.invalid_archive": "Ogiltigt arkiv",
   "next.download.reason.too_large": "Kräver för mycket minne",
   "next.download.reason.over_machine": "Kräver mer minne än den här datorn har",
+  "next.download.reason.unfound": "Arkivdel saknas",
+  "next.download.reason.scattered": "Arkivdelar i olika mappar",
+  "next.download.reason.packed": "Levererad som arkiv",
+  "next.download.reason.too_many": "Innehåller för många filer",
   "next.completed.outcome": "Resultat",
   "next.completed.done": "Klar",
   "next.completed.freeOn": "{{size}} ledigt på {{volume}}",
@@ -987,6 +1001,31 @@ export const nextSv: LocaleDictionary = {
   "next.watchFolder.problems": "Problem",
   "next.watchFolder.scanning": "Skannar…",
   "next.watchFolder.scanNow": "Skanna nu",
+  "next.watchFolder.reason.unknown_category": "Undermappen är ingen kategori",
+  "next.watchFolder.reason.marked": "Markerad av en tidigare genomsökning",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Väntar på den första arkivdelen",
+  "next.watchFolder.reason.unsupported": "Filen stöds inte",
+  "next.watchFolder.reason.not_utf8": "Filnamnet är inte giltig UTF-8",
+  "next.watchFolder.reason.not_stable": "Skrivs fortfarande",
+  "next.watchFolder.reason.claim_failed": "Kunde inte reserveras för läsning",
+  "next.watchFolder.reason.intake_failed": "Läsningen avbröts oväntat",
+  "next.watchFolder.reason.not_readable": "Kunde inte läsas",
+  "next.watchFolder.reason.no_nzbs": "Ingen NZB i filen",
+  "next.watchFolder.reason.too_many_nzbs": "För många NZB-filer i filen",
+  "next.watchFolder.reason.too_large": "Över storleksgränsen",
+  "next.watchFolder.reason.damaged": "Skadat arkiv",
+  "next.watchFolder.reason.unsafe_path": "Osäker sökväg i arkivet",
+  "next.watchFolder.reason.all_refused": "Alla NZB-filer nekades",
+  "next.watchFolder.reason.entry_refused": "Inte tillagd i kön",
+  "next.watchFolder.reason.all_put_off": "Inget kunde läggas till ännu",
+  "next.watchFolder.reason.put_off_too_long": "Uppskjuten för länge",
+  "next.watchFolder.reason.restore_failed": "Kunde inte återfå sitt namn",
+  "next.watchFolder.reason.mark_failed": "Kunde inte markeras som klar",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mappobjektet kunde inte läsas",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest från en tidigare körning kunde inte återställas",
   "next.proxies.needsPrivateKey": "WireGuard behöver en privat nyckel.",
   "next.proxies.malformedPrivateKey":
     "Den privata nyckeln ser inte ut som en WireGuard-nyckel: 32 byte i base64, precis som wg genkey skriver ut dem.",
@@ -1250,7 +1289,13 @@ export const nextSv: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint har inte formen host:port.",
   "next.proxies.configBadNumber": "{{key}} är inte ett tal.",
   "next.proxies.removeBody":
-    "Allt som routas genom den här proxyn faller tillbaka på sin nästa rutt, eller på en direktanslutning när en sådan är tillåten.",
+    "Proxyn och dess sparade inloggningsuppgifter tas bort. Om något fortfarande använder den väljer du vad som ska användas i stället.",
+  "next.proxies.useInstead": "Använd i stället",
+  "next.proxies.chooseInstead": "Välj en proxy",
+  "next.proxies.takeOut": "Inget: ta bara bort den",
+  "next.proxies.noOther": "Ingen annan proxy",
+  "next.proxies.inUseByBoth":
+    "Används fortfarande av: {{routes}}. Ingår också i en pool: {{pools}}.",
   "next.proxies.forgetKey": "Glöm nyckel",
   "next.proxies.forgetBody":
     "Nästa anslutning litar på vilken nyckel värden än visar upp. Gör bara detta när du vet att värden har byggts om.",
@@ -2200,6 +2245,11 @@ export const nextSv: LocaleDictionary = {
   "next.networking.state.unmeasured": "Inte mätt",
   "next.networking.state.disabled": "Inaktiverad",
   "next.networking.state.unreached": "Inte nådd",
+  "next.networking.state.opening": "Öppnar",
+  "next.networking.state.holdoff": "Hålls tillbaka",
+  "next.networking.state.hold": "På vänt",
+  "next.networking.state.leader": "Ledande",
+  "next.networking.state.healthy": "Frisk",
   "next.networking.binding.system": "Systemets routning",
   "next.networking.binding.interface": "Nätverksgränssnitt",
   "next.networking.binding.sourceAddress": "Källadress",
@@ -2489,9 +2539,10 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Proxyn har ändrats någon annanstans. Öppna den igen och försök på nytt.",
   "next.refusal.PROXY_NOT_FOUND": "Proxyn finns inte längre.",
-  "next.refusal.PROXY_IN_POOL":
-    "Proxyn ingår i en pool. Ta bort den från poolen först.",
-  "next.refusal.PROXY_IN_USE": "En rutt använder fortfarande den här proxyn.",
+  "next.refusal.PROXY_IN_POOL": "Ingår fortfarande i en pool: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Används fortfarande av: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Det skulle inte finnas någon proxy kvar för: {{routes}}. Välj en proxy att använda i stället, eller ändra rutten först.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Bara SSH-proxyer har en värdnyckel.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Hastighetstestet {{runId}} pågår fortfarande.",
@@ -2841,6 +2892,8 @@ export const nextSv: LocaleDictionary = {
     "Stoppad: delar filer med en annan torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stoppad: en annan torrent har samma fil",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stoppad: mappen har ändrats, kontrollera igen",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Väntar: kontrollerar om en annan torrent har filerna",
   "next.torrents.routesEmpty": "Inga rutter.",
@@ -3429,6 +3482,10 @@ export const nextSv: LocaleDictionary = {
     "{{name}} kan inte låna ut sina anslutningar: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Servern lämnade anslutningspoolen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "tillståndsövervakningen har tagit den ur drift",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "den har färre anslutningar ({{configured}}) än testet planerar ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Hastighetstestet stoppades.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hastighetstestet stoppades oväntat.",
@@ -3734,6 +3791,12 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "Kontot måste logga in igen först.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Den här leverantören behöver kontots e-postadress och lösenord.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Ange kontots e-postadress eller användarnamn, inte båda.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Den här leverantören behöver en WireGuard-konfiguration från kontot.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Den här leverantören tar ingen WireGuard-konfiguration. Weaver registrerar egna nycklar.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Den här leverantören stöds inte.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Den här leverantören har ingen inloggning.",
@@ -3780,6 +3843,10 @@ export const nextSv: LocaleDictionary = {
     "Verifieringstoken och metod hör ihop.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "En vald server finns inte längre i listan. Uppdatera listan och välj igen.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systemet gav inga slumpmässiga byte, så ingen nyckel skapades. Försök igen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Serverlistan saknar leverantörens giltiga signatur, så den användes inte.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Välj mellan 1 och {{max}} olika servrar.",
   "next.posting.refusal.POSTING_DISABLED":

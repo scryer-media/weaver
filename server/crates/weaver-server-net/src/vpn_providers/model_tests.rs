@@ -141,6 +141,77 @@ fn natpmp_needs_a_forwarding_server_and_the_configurations_flag() {
     }
 }
 
+// A registered tunnel replaces the key, the server and the address, and
+// leaves what the operator may have set on the proxy.
+#[test]
+fn a_registered_tunnel_replaces_the_key_and_keeps_the_operators_settings() {
+    let registered = |host| registered_at(host, &DNS);
+    let mut profile = registered("192.0.2.1").into_proxy(4, "CH".into());
+    profile.validate().unwrap();
+    // The editor's defaults, as a proxy of an account's tunnel has.
+    let pasted = proxy_from_server(
+        4,
+        "CH".into(),
+        &server(false),
+        &bare_tunnel(false),
+        &DEFAULTS,
+    );
+    assert_eq!(
+        (profile.mtu, profile.keepalive_seconds, profile.enabled),
+        (pasted.mtu, pasted.keepalive_seconds, pasted.enabled)
+    );
+    assert_eq!((profile.host.as_str(), profile.port), ("192.0.2.1", 1337));
+    assert_eq!(profile.secrets.private_key.as_deref(), Some(KEY));
+    assert_eq!(profile.dns_servers, DNS.to_vec());
+
+    profile.dns_servers = vec!["10.7.7.7".parse().unwrap()];
+    profile.mtu = 1400;
+    profile.enabled = false;
+    registered("192.0.2.2").apply(&mut profile);
+    assert_eq!(profile.host, "192.0.2.2");
+    assert_eq!(profile.dns_servers, ["10.7.7.7".parse::<IpAddr>().unwrap()]);
+    assert_eq!((profile.mtu, profile.enabled), (1400, false));
+    assert!(!format!("{:?}", registered("192.0.2.2")).contains(KEY));
+}
+
+fn registered_at(host: &str, dns_servers: &[IpAddr]) -> RegisteredTunnel {
+    RegisteredTunnel {
+        private_key: KEY.into(),
+        host: host.into(),
+        port: 1337,
+        peer_public_key: PEER.into(),
+        tunnel_addresses: vec!["10.1.2.3/32".into()],
+        dns_servers: dns_servers.to_vec(),
+    }
+}
+
+// The next key's DNS servers replace the last one's, never the operator's,
+// and what each key came with is recorded either way.
+#[test]
+fn a_registered_tunnel_replaces_only_the_dns_servers_the_last_one_gave() {
+    let of = |last: u8| vec![IpAddr::from([10, 0, 0, last])];
+    let (old, new, own) = (of(1), of(2), of(9));
+    for (case, listed, known, expected) in [
+        ("the last key's", &old, Some(&old), &new),
+        ("the operator's", &own, Some(&old), &own),
+        ("taken away", &vec![], Some(&old), &new),
+        ("not known", &old, None, &old),
+        ("not known and none", &vec![], None, &new),
+    ] {
+        let mut profile = registered_at("192.0.2.1", &old).into_proxy(4, "CH".into());
+        assert_eq!(profile.registered_dns_servers.as_ref(), Some(&old));
+        profile.dns_servers = listed.clone();
+        profile.registered_dns_servers = known.cloned();
+        registered_at("192.0.2.2", &new).apply(&mut profile);
+        assert_eq!(&profile.dns_servers, expected, "{case}");
+        assert_eq!(
+            profile.registered_dns_servers.as_ref(),
+            Some(&new),
+            "{case}"
+        );
+    }
+}
+
 #[test]
 fn a_tunnel_with_a_bad_key_is_refused() {
     assert!(bare_tunnel(false).validate(&DEFAULTS).is_ok());
@@ -157,11 +228,23 @@ fn a_sealed_tunnel_reads_back_and_another_format_does_not() {
         mtu: Some(1400),
         ..bare_tunnel(true)
     };
-    let sealed = tunnel.to_sealed_json();
-    assert_eq!(AccountTunnel::from_sealed_json(&sealed), Some(tunnel));
+    let sealed = account_tunnel_to_sealed_json(Some(&tunnel));
+    assert_eq!(account_tunnel_from_sealed_json(&sealed), Ok(Some(tunnel)));
     let other = sealed.replace("\"format\":1", "\"format\":99");
-    assert_eq!(AccountTunnel::from_sealed_json(&other), None);
-    assert_eq!(AccountTunnel::from_sealed_json("garbage"), None);
+    for unreadable in [other.as_str(), "garbage", "{\"format\":1}"] {
+        assert_eq!(
+            account_tunnel_from_sealed_json(unreadable),
+            Err(TunnelUnreadable)
+        );
+    }
+}
+
+// An account that holds no tunnel says so, and holds no key.
+#[test]
+fn a_sealed_absence_of_a_tunnel_reads_back_as_none() {
+    let sealed = account_tunnel_to_sealed_json(None);
+    assert_eq!(sealed, "{\"format\":1,\"tunnel\":null}");
+    assert_eq!(account_tunnel_from_sealed_json(&sealed), Ok(None));
 }
 
 #[test]
@@ -205,7 +288,7 @@ fn a_filter_names_the_kinds_it_sets() {
 #[test]
 fn secrets_print_redacted() {
     let session = SessionBlob {
-        format: "test-v1".into(),
+        format: SessionFormat::ProtonVpnV1,
         data: serde_json::json!({ "token": "token-secret" }),
     };
     let tunnel = AccountTunnel {
@@ -223,4 +306,19 @@ fn a_wireguard_key_is_32_bytes_of_base64() {
     assert!(is_wireguard_key(PEER));
     assert!(!is_wireguard_key("not a key"));
     assert!(!is_wireguard_key("AAAA"));
+}
+
+// The stored spelling of a session, and a stored one of a format this build
+// does not list, which is no session.
+#[test]
+fn a_stored_session_names_its_format() {
+    let session = SessionBlob {
+        format: SessionFormat::ProtonVpnV1,
+        data: serde_json::json!({}),
+    };
+    let stored = r#"{"format":"protonvpn-session-v1","data":{}}"#;
+    assert_eq!(weaver_json::to_string(&session).unwrap(), stored);
+    assert!(weaver_json::from_str::<SessionBlob>(stored).unwrap() == session);
+    let unlisted = r#"{"format":"protonvpn-session-v2","data":{}}"#;
+    assert!(weaver_json::from_str::<SessionBlob>(unlisted).is_err());
 }

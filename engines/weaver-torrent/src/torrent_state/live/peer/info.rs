@@ -133,7 +133,7 @@ impl PeerInfo {
         optimistic: bool,
     ) -> Option<Self> {
         let live = peer.get_live()?;
-        let pieces = u32::try_from(live.bitfield.count_ones()).unwrap_or(u32::MAX);
+        let pieces = u32::try_from(live.pieces.held(total_pieces as usize)).unwrap_or(u32::MAX);
         let moved = live.this_connection(&peer.stats.counters);
         Some(Self {
             addr,

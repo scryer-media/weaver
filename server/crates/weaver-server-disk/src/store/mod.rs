@@ -50,8 +50,8 @@ mod tests;
 
 pub(crate) use backend::{Backend, Folder, Handle, Walk};
 pub use backend::{
-    CacheHint, EntryKind, FileId, HintAnswer, LinkTo, Listed, Listing, Look, OpenMode, Owner, Stat,
-    Synced,
+    CacheHint, EntryKind, EntryLook, FileId, HintAnswer, LinkTo, Listed, Listing, Look, OpenMode,
+    Owner, Stat, Synced,
 };
 #[cfg(all(
     test,
@@ -582,7 +582,7 @@ impl DiskFile {
                 Ok(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        "failed to fill whole buffer",
+                        error::StoreFault::EndsEarly,
                     )
                     .into());
                 }
@@ -697,6 +697,18 @@ impl DiskFile {
     // no such call or not between these two, and nothing is made.
     pub fn clone_to(&self, to: &Location) -> Result<()> {
         self.0.clone_to(to)
+    }
+
+    // `clone_to` the entry `name` directly in `folder`.
+    pub(crate) fn clone_into(&self, folder: &DiskFolder, name: &Path) -> Result<()> {
+        self.0.clone_into(folder.raw(), name)
+    }
+
+    // The file's bytes and permissions as the entry `name` of `folder`, which
+    // must be free, by the system's own copy: `Cause::Unsupported` where there
+    // is none between the two, and nothing is made.
+    pub(crate) fn copy_into(&self, folder: &DiskFolder, name: &Path) -> Result<()> {
+        self.0.copy_into(folder.raw(), name)
     }
 
     pub fn set_permissions(&self, permissions: Permissions) -> Result<()> {

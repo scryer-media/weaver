@@ -23,8 +23,8 @@ use smb_share::{Entry, FileFacts, ReadHandle, SparseFiles, WorkHandle, WorkOpen}
 use tokio::runtime::{Handle as Threads, RuntimeFlavor};
 
 use super::backend::{
-    Backend, CacheHint, EntryKind, FileId, Folder, Handle, HintAnswer, LinkTo, Listed, ListedEntry,
-    Listing, Look, OpenMode, Owner, Stat, Synced, Walk,
+    Backend, CacheHint, EntryKind, EntryLook, FileId, Folder, Handle, HeldBy, HintAnswer, LinkTo,
+    Listed, ListedEntry, Listing, Look, OpenMode, Owner, Stat, Synced, Walk,
 };
 use super::error::{Cause, DiskError, Result};
 use super::folder::Names;
@@ -411,7 +411,7 @@ impl Backend for SmbBackend {
 
     fn open_folder(&self, at: &Location) -> Result<Box<dyn Folder>> {
         let (wire, path) = self.reach(at)?;
-        wire.folder(&path)
+        wire.folder(at.share_key().ok_or_else(unsupported)?, &path)
     }
 
     // A file this machine opened is on no share.
@@ -630,15 +630,17 @@ impl Handle for ShareFile {
 
 // A folder on a share, known by its path: the server holds nothing open for
 // it, so each part of a name under it is looked at before it is used.
-struct ShareFolder {
+pub(crate) struct ShareFolder {
+    key: ShareKey,
     wire: Wire,
     path: SharePath,
 }
 
 impl Wire {
-    fn folder(&self, path: &SharePath) -> Result<Box<dyn Folder>> {
+    fn folder(&self, key: &ShareKey, path: &SharePath) -> Result<Box<dyn Folder>> {
         match unlinked(self.stat(path)?)? {
             EntryKind::Folder => Ok(Box::new(ShareFolder {
+                key: key.clone(),
                 wire: self.clone(),
                 path: path.clone(),
             })),
@@ -664,7 +666,7 @@ impl ShareFolder {
     }
 
     // The path of an entry directly in the folder.
-    fn entry(&self, name: &Path) -> Result<SharePath> {
+    fn path_of(&self, name: &Path) -> Result<SharePath> {
         let place = SharePlace::at(self.path.clone()).join(name);
         let path = place.path()?;
         if path.parent().as_ref() == Some(&self.path) {
@@ -693,9 +695,19 @@ impl ShareFolder {
         }
     }
 
+    // `to` as a folder of the same share.
+    fn beside<'a>(&self, to: &'a dyn Folder) -> Result<&'a Self> {
+        match to.held_by() {
+            HeldBy::Share(to) if to.key == self.key => Ok(to),
+            HeldBy::Share(_) | HeldBy::Local(_) => {
+                Err(io::Error::from(io::ErrorKind::CrossesDevices).into())
+            }
+        }
+    }
+
     // An entry that is no link.
     fn plain_entry(&self, name: &Path) -> Result<SharePath> {
-        let path = self.entry(name)?;
+        let path = self.path_of(name)?;
         unlinked(self.wire.stat(&path)?)?;
         Ok(path)
     }
@@ -772,8 +784,12 @@ impl Folder for ShareFolder {
         Ok(self.wire.stat(&self.path)?.id)
     }
 
-    fn entry_kind(&self, name: &Path) -> Result<EntryKind> {
-        Ok(self.wire.stat(&self.entry(name)?)?.kind)
+    fn entry(&self, name: &Path) -> Result<EntryLook> {
+        let found = self.wire.stat(&self.path_of(name)?)?;
+        Ok(EntryLook {
+            kind: found.kind,
+            id: found.id,
+        })
     }
 
     fn names(&self) -> Result<Names> {
@@ -784,7 +800,7 @@ impl Folder for ShareFolder {
     }
 
     fn entry_folder(&self, name: &Path) -> Result<Box<dyn Folder>> {
-        self.wire.folder(&self.entry(name)?)
+        self.wire.folder(&self.key, &self.path_of(name)?)
     }
 
     fn open_entry(&self, name: &Path) -> Result<Box<dyn Handle>> {
@@ -793,11 +809,11 @@ impl Folder for ShareFolder {
     }
 
     fn create_entry(&self, name: &Path) -> Result<Box<dyn Handle>> {
-        Ok(self.wire.open(&self.entry(name)?, OpenMode::CreateNew)?)
+        Ok(self.wire.open(&self.path_of(name)?, OpenMode::CreateNew)?)
     }
 
     fn create_dir(&self, name: &Path) -> Result<()> {
-        let path = self.entry(name)?;
+        let path = self.path_of(name)?;
         Ok(self
             .wire
             .runtime
@@ -805,7 +821,7 @@ impl Folder for ShareFolder {
     }
 
     fn remove_file(&self, name: &Path) -> Result<()> {
-        let path = self.entry(name)?;
+        let path = self.path_of(name)?;
         Ok(self
             .wire
             .runtime
@@ -813,7 +829,7 @@ impl Folder for ShareFolder {
     }
 
     fn remove_dir(&self, name: &Path) -> Result<()> {
-        let path = self.entry(name)?;
+        let path = self.path_of(name)?;
         Ok(self
             .wire
             .runtime
@@ -821,11 +837,39 @@ impl Folder for ShareFolder {
     }
 
     fn remove_dir_all(&self, name: &Path) -> Result<()> {
-        Ok(self.wire.remove_dir_all(&self.entry(name)?)?)
+        Ok(self.wire.remove_dir_all(&self.path_of(name)?)?)
     }
 
-    fn rename(&self, from: &Path, to: &Path) -> Result<()> {
-        self.wire.rename(&self.entry(from)?, &self.entry(to)?)
+    fn rename(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        let to = self.beside(to)?.path_of(name)?;
+        self.wire.rename(&self.path_of(from)?, &to)
+    }
+
+    fn rename_no_replace(&self, from: &Path, to: &dyn Folder, name: &Path) -> Result<()> {
+        let to = self.beside(to)?.path_of(name)?;
+        let from = self.path_of(from)?;
+        Ok(self
+            .wire
+            .runtime
+            .block_on(self.wire.share.rename_no_replace(&from, &to))?)
+    }
+
+    // A share makes no links.
+    fn hard_link(&self, _from: &Path, to: &dyn Folder, _name: &Path) -> Result<()> {
+        self.beside(to)?;
+        Err(unsupported())
+    }
+
+    fn read_link(&self, _name: &Path) -> Result<PathBuf> {
+        Err(unsupported())
+    }
+
+    fn symlink(&self, _target: &Path, _name: &Path, _to: LinkTo) -> Result<()> {
+        Err(unsupported())
+    }
+
+    fn held_by(&self) -> HeldBy<'_> {
+        HeldBy::Share(self)
     }
 
     fn remove_with_contents(self: Box<Self>) -> Result<()> {

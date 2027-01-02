@@ -24,7 +24,7 @@ use super::checkpoint::SaveState;
 use super::stack::{ReadyArticle, Stack};
 use super::{
     CHECK_BATCH, CheckpointMisfit, FailedTry, FileCheckpoint, IDLE_LANE_HOLD, PartFailure, PostJob,
-    PostJobError, PostProgress, PostStage, Run, ServerRefusal, WholeFileHashes, reply_line,
+    PostJobError, PostProgress, PostStage, Run, ServerRefusal, TryFault, WholeFileHashes,
     reply_text,
 };
 use crate::archive::ArchiveCheckpoint;
@@ -108,7 +108,7 @@ pub(super) enum CheckKind {
 // one, and whether it answered at all (see `At`).
 #[derive(Debug, Clone)]
 pub(super) struct Cause {
-    pub(super) error: String,
+    pub(super) error: TryFault,
     pub(super) stage: PostStage,
     pub(super) reply: Option<(u16, String)>,
     pub(super) answered: bool,
@@ -256,7 +256,7 @@ impl<'s> At<'s> {
 }
 
 impl Cause {
-    fn of(error: String, at: &At<'_>) -> Box<Self> {
+    fn of(error: TryFault, at: &At<'_>) -> Box<Self> {
         Box::new(Self {
             error,
             stage: at.stage,
@@ -282,7 +282,10 @@ pub(super) fn refusal_of(disposition: PostDisposition) -> Option<ServerRefusal> 
         PostDisposition::ServerRefusesPosting | PostDisposition::ServerConfiguration => {
             Some(ServerRefusal::NotPermitted)
         }
-        _ => None,
+        PostDisposition::ResendSameId
+        | PostDisposition::CheckBeforeResend
+        | PostDisposition::WaitForConnectionRoom
+        | PostDisposition::Rejected => None,
     }
 }
 
@@ -474,7 +477,7 @@ pub(super) fn connection_fault(error: &NntpError) -> bool {
             | NntpError::ConnectionClosed
             | NntpError::ServerDisconnectedMidBody
             | NntpError::TruncatedMultilineBody
-            | NntpError::SoftTimeout(_)
+            | NntpError::SoftTimeout { .. }
     )
 }
 
@@ -567,7 +570,7 @@ pub(super) struct State {
     // The job's lanes on each server, and its doubts of each, by its pool
     // index.
     on_servers: Vec<OnServer>,
-    refusal_message: String,
+    refusal_why: TryFault,
     refusal_at: Option<Box<FailedTry>>,
     quiet: Duration,
     // Each server's host and stable id, by its pool index, from the last
@@ -745,7 +748,7 @@ impl<'b> Ledger<'b> {
             servers: Vec::new(),
             refused: Vec::new(),
             on_servers: Vec::new(),
-            refusal_message: String::new(),
+            refusal_why: TryFault::ReplyLost,
             refusal_at: None,
             // The pool's own quiet time after a refused login.
             quiet: timing().login_refusal_cooldown,
@@ -1565,7 +1568,7 @@ impl State {
         &mut self,
         server: ServerId,
         refusal: ServerRefusal,
-        message: String,
+        why: TryFault,
         at: Option<Box<FailedTry>>,
         now: Duration,
     ) {
@@ -1577,7 +1580,7 @@ impl State {
             let on = self.on_server_now(server);
             let redialled = on.doubt == Some(true);
             if on.live > 0 || !redialled {
-                self.refusal_message = message;
+                self.refusal_why = why;
                 self.refusal_at = at;
                 if on.live > 0 {
                     self.on_server_mut(server).doubt = Some(redialled);
@@ -1596,7 +1599,7 @@ impl State {
             Some(_) => None,
         };
         self.refused[server.0] = Some(SetAside { refusal, until });
-        self.refusal_message = message;
+        self.refusal_why = why;
         self.refusal_at = at;
         self.stop_if_all_refused(now);
     }
@@ -1636,13 +1639,9 @@ impl State {
         } else {
             ServerRefusal::Account
         };
-        let message = std::mem::take(&mut self.refusal_message);
+        let why = self.refusal_why.clone();
         let at = self.refusal_at.take();
-        self.stop_with(PostJobError::ServersRefused {
-            refusal,
-            message,
-            at,
-        });
+        self.stop_with(PostJobError::ServersRefused { refusal, why, at });
     }
 
     fn on_server_mut(&mut self, server: ServerId) -> &mut OnServer {
@@ -1732,9 +1731,9 @@ impl State {
         if on.doubt != Some(true) || on.live > 0 {
             return false;
         }
-        let message = std::mem::take(&mut self.refusal_message);
+        let why = self.refusal_why.clone();
         let at = self.refusal_at.take();
-        self.refuse(server, ServerRefusal::Account, message, at, now);
+        self.refuse(server, ServerRefusal::Account, why, at, now);
         true
     }
 
@@ -1906,7 +1905,7 @@ impl State {
         job: &PostJob,
         mut post: Post,
         at: At<'_>,
-        error: String,
+        error: TryFault,
         progress: &PostProgress,
     ) {
         let limits = send_limits();
@@ -2122,7 +2121,7 @@ impl State {
         job: &PostJob,
         mut post: Post,
         at: At<'_>,
-        error: String,
+        error: TryFault,
         check_first: Option<u32>,
         progress: &PostProgress,
     ) {
@@ -2164,7 +2163,7 @@ impl State {
     }
 
     // Send `post` again under the same Message-ID, if its resends allow.
-    fn resend(&mut self, job: &PostJob, mut post: Post, error: String, at: At<'_>) {
+    fn resend(&mut self, job: &PostJob, mut post: Post, error: TryFault, at: At<'_>) {
         post.tries.resends += 1;
         if post.tries.resends > job.limits.resends {
             self.fail(job, post, PartFailure::Resends(error), at);
@@ -2258,21 +2257,24 @@ impl State {
         message_id: String,
         encoded_bytes: u32,
         body_sent: bool,
-        failure: (&PostFailure, PostVerdict),
+        failure: (PostFailure, PostVerdict),
         now: Duration,
     ) {
         let (failure, verdict) = failure;
-        let (nntp_error, point) = (&failure.error, failure.point);
+        let point = failure.point;
+        let nntp_error = Arc::new(failure.error);
         let mut post = post;
         post.tries.sends = post.tries.sends.saturating_add(1);
         let disposition = verdict.disposition;
-        let error = match (&failure.reply, nntp_error) {
-            // What failed it is the server's own line: one error stands for
-            // several codes.
-            (Some((code, text)), _) => reply_line(*code, text),
-            // It may quote the whole line the server sent.
-            (None, NntpError::MalformedResponse(_)) => reply_text(&nntp_error.to_string()),
-            (None, other) => other.to_string(),
+        let error = match (&failure.reply, &*nntp_error) {
+            (Some((code, text)), _) => TryFault::Reply {
+                code: *code,
+                text: reply_text(text),
+            },
+            (None, NntpError::MalformedResponse(_)) => {
+                TryFault::Unreadable(Arc::clone(&nntp_error))
+            }
+            (None, _) => TryFault::Nntp(Arc::clone(&nntp_error)),
         };
         let at = At {
             server,
@@ -2283,7 +2285,7 @@ impl State {
                 .as_ref()
                 .map(|(code, text)| (*code, text.as_str())),
             answered: failure.reply.is_some()
-                || matches!(nntp_error, NntpError::MalformedResponse(_)),
+                || matches!(&*nntp_error, NntpError::MalformedResponse(_)),
         };
         // The server refuses the job (its account, or posting): it is set
         // aside (see `refuse`), and the article goes to another server,
@@ -2309,7 +2311,7 @@ impl State {
             // off. Lost before any of the body, the article goes again as
             // it was; after some of it, the loss counts against the article.
             PostDisposition::ResendSameId
-                if point != PostPoint::AwaitingReply && connection_fault(nntp_error) =>
+                if point != PostPoint::AwaitingReply && connection_fault(&nntp_error) =>
             {
                 self.connection_faulted(server, now);
                 if body_sent {
@@ -2435,7 +2437,7 @@ impl State {
                     post.tries.reply_lost = true;
                     let error = match check.cause.as_deref() {
                         Some(cause) if cause.answered => cause.error.clone(),
-                        _ => "the reply to the post was lost".into(),
+                        _ => TryFault::ReplyLost,
                     };
                     self.send_lost(job, post, At::caused(server, &check), error, progress);
                 }
@@ -2445,8 +2447,7 @@ impl State {
                     let error = check
                         .cause
                         .as_ref()
-                        .map(|cause| cause.error.clone())
-                        .unwrap_or_default();
+                        .map_or(TryFault::ReplyLost, |cause| cause.error.clone());
                     self.rejected(
                         job,
                         check.post,

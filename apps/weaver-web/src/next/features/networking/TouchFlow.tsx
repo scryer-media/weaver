@@ -53,7 +53,7 @@ import {
   type FlowTarget,
   type Way,
 } from "./flow-facts";
-import { stateColor, stateLabel } from "./presentation";
+import { stateColor, stateLabel, type FlowState } from "./presentation";
 import { laneBoxes, proxyLane, slotOrdinal, type LaneBox } from "./proxy-lane";
 import { SideRouteCard, sidewaysWidth, useElementWidth } from "./SideFlow";
 
@@ -63,7 +63,7 @@ function StateWord({
   label,
   testId,
 }: {
-  state: string;
+  state: FlowState;
   label?: string;
   testId?: string;
 }) {
@@ -99,7 +99,7 @@ function Hop({
   icon: IconName;
   title: string;
   detail?: string;
-  state: string;
+  state: FlowState;
   /** Said in place of the state's own word. */
   stateLabel?: string;
   stateTestId?: string;
@@ -163,7 +163,7 @@ function Link({
   text,
   testId,
 }: {
-  state: string;
+  state: FlowState;
   carrying: boolean;
   open: number;
   text?: string;
@@ -447,7 +447,7 @@ function LegWay({
         );
 
   /** Boxes one after another, with the link between each two. */
-  const linked = (boxes: ReactNode[], state: string, open: boolean) =>
+  const linked = (boxes: ReactNode[], state: FlowState, open: boolean) =>
     boxes.flatMap((box, index) => [
       ...(index > 0
         ? [

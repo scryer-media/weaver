@@ -19,6 +19,7 @@ import {
   type SabTestSize,
   type SpeedTestInput,
   type SpeedTestKind,
+  type SpeedTestPhase,
   type SpeedTestRun,
   type SpeedTestUpload,
 } from "@/lib/networking";
@@ -41,7 +42,6 @@ import {
   Select,
 } from "../../components/controls";
 import { EM_DASH, splitBytes, splitSpeed } from "../../data/format";
-import { knownLabel } from "../../i18n/labels";
 import { useNextDataSelector } from "../../data/next-data";
 import { usePasswordCheck } from "../PasswordCheckDialog";
 import { secretTextProblem } from "../secrets/refusal";
@@ -772,32 +772,35 @@ export function rateSeries(
   });
 }
 
-/** The word a running test's phase starts with, as the daemon reports it: "draining 3" is "draining". */
-const phaseKey = (phase: string | null) =>
-  phase?.trim().split(/\s+/)[0]?.toLowerCase() || "running";
-
-/** What a running test reports doing, in the order it does it. */
-const PHASE_LABELS = {
-  preparing: "next.networking.speed.phase.preparing",
-  pausing: "next.networking.speed.phase.pausing",
-  leasing: "next.networking.speed.phase.leasing",
-  measuring: "next.networking.speed.phase.measuring",
-  uploading: "next.networking.speed.phase.uploading",
-  releasing: "next.networking.speed.phase.releasing",
-};
+/** How a running test's phase is named in its test id. */
+const phaseKey = (phase: SpeedTestPhase | null) =>
+  phase?.toLowerCase() ?? "running";
 
 /** What the gate is doing, in words: pausing downloads, waiting for what is in flight, or measuring. */
-export function phaseLabel(t: Translate, phase: string | null): string {
-  if (!phase) {
-    return t("next.networking.speed.status.RUNNING");
+export function phaseLabel(
+  t: Translate,
+  run: Pick<SpeedTestRun, "phase" | "drainingArticles">,
+): string {
+  switch (run.phase) {
+    case null:
+      return t("next.networking.speed.status.RUNNING");
+    case "PREPARING":
+      return t("next.networking.speed.phase.preparing");
+    case "PAUSING":
+      return t("next.networking.speed.phase.pausing");
+    case "DRAINING":
+      return t("next.networking.speed.phase.draining", {
+        count: run.drainingArticles ?? 0,
+      });
+    case "LEASING":
+      return t("next.networking.speed.phase.leasing");
+    case "MEASURING":
+      return t("next.networking.speed.phase.measuring");
+    case "UPLOADING":
+      return t("next.networking.speed.phase.uploading");
+    case "RELEASING":
+      return t("next.networking.speed.phase.releasing");
   }
-  const draining = /^draining\s+(\d+)$/i.exec(phase.trim());
-  if (draining) {
-    return t("next.networking.speed.phase.draining", {
-      count: Number(draining[1]),
-    });
-  }
-  return knownLabel(t, PHASE_LABELS, phase.trim().toLowerCase());
 }
 
 /** One rate a running test follows: the figure now, large, over a chart chasing it. */
@@ -870,7 +873,7 @@ export function RunProgress({
             data-testid={networkIds.speedPhase(phaseKey(run.phase))}
             className="truncate text-[13px] text-wv-fg"
           >
-            {phaseLabel(t, run.phase)}
+            {phaseLabel(t, run)}
           </span>
         </span>
         <DangerButton

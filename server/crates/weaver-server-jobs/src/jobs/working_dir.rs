@@ -1173,22 +1173,92 @@ pub fn mark_weaver_owned_output_dir(dir: &Location, job_id: JobId) -> std::io::R
     Ok(Disk::local().write_blocking(&dir.join(OUTPUT_DIR_MARKER), &value)?)
 }
 
+// An output directory held open, with the owner its marker names: what is
+// judged and removed through it is the directory the marker was read in,
+// whatever its path leads to since.
+pub struct HeldOutputDir {
+    // The folder it is directly in, and its name there.
+    parent: DiskFolder,
+    name: std::ffi::OsString,
+    dir: DiskFolder,
+    #[cfg(any(test, feature = "test-support"))]
+    at: Location,
+    owner: OutputDirOwner,
+}
+
+impl HeldOutputDir {
+    // `dir`, when it is a real directory holding a marker made for this very
+    // directory; `None` otherwise.
+    pub fn open(dir: &Location) -> Option<Self> {
+        let disk = Disk::local();
+        let name = dir.file_name()?.to_owned();
+        let parent = disk.folder_blocking(&dir.parent()?).ok()?;
+        let held = parent.folder(&name).ok()?;
+        if held.kind_of(OUTPUT_DIR_MARKER).ok()? != EntryKind::File {
+            return None;
+        }
+        let marker = held.open(OUTPUT_DIR_MARKER).ok()?;
+        if !marker.stat().ok()?.is_plain_file() {
+            return None;
+        }
+        let stored = marker.read_up_to(OUTPUT_MARKER_MOST).ok()?;
+        let canonical = disk.canonicalize_blocking(dir).ok()?;
+        let owner = parse_output_marker(&stored, &output_path_digest(&canonical))?;
+        Some(Self {
+            parent,
+            name,
+            dir: held,
+            #[cfg(any(test, feature = "test-support"))]
+            at: dir.clone(),
+            owner,
+        })
+    }
+
+    pub fn owner(&self) -> OutputDirOwner {
+        self.owner
+    }
+
+    // Removes the directory, the marker last: everything else in it first,
+    // then the marker, then the directory. A removal that fails part way
+    // leaves the marker, so a retry still proves the rest Weaver's and
+    // finishes. A link inside is removed, never followed, and something else
+    // put at the directory's name meanwhile stays: only an empty directory is
+    // taken from there.
+    pub fn remove(self) -> std::io::Result<()> {
+        for name in self.dir.names()? {
+            let name = name?;
+            if *name == *OUTPUT_DIR_MARKER {
+                continue;
+            }
+            match self.dir.kind_of(&name)? {
+                EntryKind::Folder => self.dir.remove_dir_all(&name)?,
+                // A directory link on Windows goes as a directory.
+                EntryKind::Link => self
+                    .dir
+                    .remove_file(&name)
+                    .or_else(|error| self.dir.remove_dir(&name).map_err(|_| error))?,
+                EntryKind::File | EntryKind::Other => self.dir.remove_file(&name)?,
+            }
+            #[cfg(any(test, feature = "test-support"))]
+            injected_removal_failure(&self.at)?;
+        }
+        match self.dir.remove_file(OUTPUT_DIR_MARKER) {
+            Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
+            _ => {}
+        }
+        // Windows removes no directory that is held open.
+        drop(self.dir);
+        Ok(self.parent.remove_dir(&self.name)?)
+    }
+}
+
+// More than any marker holds.
+const OUTPUT_MARKER_MOST: u64 = 256;
+
 // The owner `dir`'s marker names, when `dir` is a real directory holding a
 // marker made for this very directory; `None` otherwise.
 pub fn output_dir_owner(dir: &Location) -> Option<OutputDirOwner> {
-    let disk = Disk::local();
-    if !disk.stat_entry_blocking(dir).ok()?.is_folder() {
-        return None;
-    }
-    let marker = dir.join(OUTPUT_DIR_MARKER);
-    if !disk.stat_entry_blocking(&marker).ok()?.is_plain_file() {
-        return None;
-    }
-    let canonical = disk.canonicalize_blocking(dir).ok()?;
-    parse_output_marker(
-        &disk.read_blocking(&marker).ok()?,
-        &output_path_digest(&canonical),
-    )
+    HeldOutputDir::open(dir).map(|held| held.owner())
 }
 
 // Whether `dir` carries a valid marker of any owner.
@@ -1431,37 +1501,6 @@ fn remove_emptied_shared(dir: &Location, stays: impl Fn(&Location) -> bool) {
             return;
         }
     }
-}
-
-// Removes an output directory its marker proved Weaver's, the marker last:
-// everything else in it first, then the marker, then the directory. A
-// removal that fails part way leaves the marker, so a retry still proves the
-// rest Weaver's and finishes. A link inside is removed, never followed.
-pub fn remove_owned_output_dir(dir: &Location) -> std::io::Result<()> {
-    let disk = Disk::local();
-    for entry in disk.list_blocking(dir)? {
-        let entry = entry?;
-        if *entry.name() == *OUTPUT_DIR_MARKER {
-            continue;
-        }
-        match entry.kind_blocking()? {
-            EntryKind::Folder => disk.remove_dir_all_blocking(&entry.at())?,
-            // A directory link on Windows goes as a directory.
-            EntryKind::Link => {
-                let at = entry.at();
-                disk.remove_file_blocking(&at)
-                    .or_else(|error| disk.remove_dir_blocking(&at).map_err(|_| error))?;
-            }
-            EntryKind::File | EntryKind::Other => disk.remove_file_blocking(&entry.at())?,
-        }
-        #[cfg(any(test, feature = "test-support"))]
-        injected_removal_failure(dir)?;
-    }
-    match disk.remove_file_blocking(&dir.join(OUTPUT_DIR_MARKER)) {
-        Err(error) if error.cause() != Cause::NotFound => return Err(error.into()),
-        _ => {}
-    }
-    Ok(disk.remove_dir_blocking(dir)?)
 }
 
 // Output directories whose removal fails once one entry is gone, for tests

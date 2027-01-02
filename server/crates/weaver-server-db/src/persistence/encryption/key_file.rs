@@ -7,7 +7,7 @@ use std::path::PathBuf;
 use weaver_server_disk::store::{Cause, Disk, Location, OpenMode};
 
 use super::fault::{KeyFileAct, KeyStageStep, KeyStoreFault};
-use super::keystore::KeyStore;
+use super::keystore::{KeySource, KeyStore};
 
 // File-based key store. Stores the encryption master key as a plain text file
 // with restrictive permissions (0600 on Unix). Available on all platforms.
@@ -157,8 +157,8 @@ impl KeyStore for KeyFile {
         }
     }
 
-    fn name(&self) -> &'static str {
-        "key file"
+    fn name(&self) -> KeySource {
+        KeySource::KeyFile
     }
 }
 

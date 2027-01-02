@@ -82,6 +82,14 @@ export const nextDa: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} fejl i træk",
   "next.attention.quotaReached": "Udbyderens kvote er nået",
   "next.attention.scheduleHold": "Downloads holdes tilbage af en tidsplan",
+  "next.attention.hold.initial_replay":
+    "Downloads holdes tilbage, indtil tidsplanerne er anvendt",
+  "next.attention.hold.state_unavailable":
+    "Downloads holdes tilbage: tidsplanerne kunne ikke læses",
+  "next.attention.hold.action_failed":
+    "Downloads holdes tilbage: en tidsplanshandling mislykkedes",
+  "next.attention.hold.evaluation_failed":
+    "Downloads holdes tilbage: tidsplanerne kunne ikke evalueres",
   "next.attention.waitingForWifi": "Venter på wi-fi",
   "next.attention.resumes": "genoptages {{time}}",
   "next.provider.state.healthy": "i orden",
@@ -245,6 +253,8 @@ export const nextDa: LocaleDictionary = {
     "Slip NZB- eller torrentfiler her, eller klik for at vælge",
   "next.addNzb.dropZoneNzb": "Slip NZB-filer her, eller klik for at vælge",
   "next.addNzb.unsupportedFile": "Filtypen understøttes ikke.",
+  "next.addNzb.tooManyWaiting":
+    "Der venter allerede for mange filer på at blive tilføjet.",
   "next.addNzb.status.queued": "i kø",
   "next.addNzb.status.staging": "klargøres",
   "next.addNzb.status.staged": "klargjort",
@@ -438,6 +448,10 @@ export const nextDa: LocaleDictionary = {
   "next.download.reason.too_large": "Kræver for meget hukommelse",
   "next.download.reason.over_machine":
     "Kræver mere hukommelse, end denne maskine har",
+  "next.download.reason.unfound": "Arkivdel mangler",
+  "next.download.reason.scattered": "Arkivdele i forskellige mapper",
+  "next.download.reason.packed": "Leveret som arkiv",
+  "next.download.reason.too_many": "Indeholder for mange filer",
   "next.completed.outcome": "Resultat",
   "next.completed.done": "Færdig",
   "next.completed.freeOn": "{{size}} ledig på {{volume}}",
@@ -987,6 +1001,31 @@ export const nextDa: LocaleDictionary = {
   "next.watchFolder.problems": "Problemer",
   "next.watchFolder.scanning": "Scanner…",
   "next.watchFolder.scanNow": "Scan nu",
+  "next.watchFolder.reason.unknown_category": "Undermappen er ikke en kategori",
+  "next.watchFolder.reason.marked": "Markeret af en tidligere scanning",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Venter på den første arkivdel",
+  "next.watchFolder.reason.unsupported": "Filen understøttes ikke",
+  "next.watchFolder.reason.not_utf8": "Filnavnet er ikke gyldig UTF-8",
+  "next.watchFolder.reason.not_stable": "Skrives stadig",
+  "next.watchFolder.reason.claim_failed": "Kunne ikke reserveres til læsning",
+  "next.watchFolder.reason.intake_failed": "Læsningen stoppede uventet",
+  "next.watchFolder.reason.not_readable": "Kunne ikke læses",
+  "next.watchFolder.reason.no_nzbs": "Ingen NZB i filen",
+  "next.watchFolder.reason.too_many_nzbs": "For mange NZB’er i filen",
+  "next.watchFolder.reason.too_large": "Over størrelsesgrænsen",
+  "next.watchFolder.reason.damaged": "Beskadiget arkiv",
+  "next.watchFolder.reason.unsafe_path": "Usikker sti i arkivet",
+  "next.watchFolder.reason.all_refused": "Alle NZB’er blev afvist",
+  "next.watchFolder.reason.entry_refused": "Ikke føjet til køen",
+  "next.watchFolder.reason.all_put_off": "Intet kunne tilføjes endnu",
+  "next.watchFolder.reason.put_off_too_long": "Udsat for længe",
+  "next.watchFolder.reason.restore_failed": "Kunne ikke få sit navn tilbage",
+  "next.watchFolder.reason.mark_failed": "Kunne ikke markeres som færdig",
+  "next.watchFolder.reason.folder_not_readable":
+    "Mappeelementet kunne ikke læses",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Rest fra en tidligere kørsel kunne ikke gendannes",
   "next.proxies.needsPrivateKey": "WireGuard kræver en privat nøgle.",
   "next.proxies.malformedPrivateKey":
     "Den private nøgle ligner ikke en WireGuard-nøgle: 32 bytes i base64, præcis som wg genkey udskriver dem.",
@@ -1251,7 +1290,13 @@ export const nextDa: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint er ikke host:port.",
   "next.proxies.configBadNumber": "{{key}} er ikke et tal.",
   "next.proxies.removeBody":
-    "Alt, der routes gennem denne proxy, falder tilbage til sin næste rute eller til en direkte forbindelse, hvor det er tilladt.",
+    "Proxyen og dens gemte loginoplysninger slettes. Hvis noget stadig bruger den, vælger du, hvad der skal bruges i stedet.",
+  "next.proxies.useInstead": "Brug i stedet",
+  "next.proxies.chooseInstead": "Vælg en proxy",
+  "next.proxies.takeOut": "Intet: tag den bare ud",
+  "next.proxies.noOther": "Ingen anden proxy",
+  "next.proxies.inUseByBoth":
+    "Bruges stadig af: {{routes}}. Er også i en pulje: {{pools}}.",
   "next.proxies.forgetKey": "Glem nøgle",
   "next.proxies.forgetBody":
     "Næste forbindelse vil stole på den nøgle, værten viser. Gør det kun, når du ved, at værten er blevet genopbygget.",
@@ -2191,6 +2236,11 @@ export const nextDa: LocaleDictionary = {
   "next.networking.state.unmeasured": "Ikke målt",
   "next.networking.state.disabled": "Deaktiveret",
   "next.networking.state.unreached": "Ikke nået",
+  "next.networking.state.opening": "Åbner",
+  "next.networking.state.holdoff": "Holdes tilbage",
+  "next.networking.state.hold": "På hold",
+  "next.networking.state.leader": "Førende",
+  "next.networking.state.healthy": "Sund",
   "next.networking.binding.system": "Systemrouting",
   "next.networking.binding.interface": "Netværksinterface",
   "next.networking.binding.sourceAddress": "Kildeadresse",
@@ -2475,9 +2525,10 @@ export const nextDa: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Denne proxy er ændret et andet sted. Åbn den igen, og prøv igen.",
   "next.refusal.PROXY_NOT_FOUND": "Denne proxy findes ikke længere.",
-  "next.refusal.PROXY_IN_POOL":
-    "Denne proxy er i en pulje. Fjern den først fra puljen.",
-  "next.refusal.PROXY_IN_USE": "En rute bruger stadig denne proxy.",
+  "next.refusal.PROXY_IN_POOL": "Er stadig i en pulje: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Bruges stadig af: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Dette ville ikke efterlade nogen proxy til: {{routes}}. Vælg en proxy at bruge i stedet, eller skift ruten først.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Kun SSH-proxyer har en værtsnøgle.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Hastighedstest {{runId}} kører stadig.",
@@ -2828,6 +2879,8 @@ export const nextDa: LocaleDictionary = {
     "Stoppet: deler filer med en anden torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stoppet: en anden torrent har samme fil",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stoppet: mappen er ændret, gentjek kræves",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Venter: undersøger, om andre har filerne",
   "next.torrents.routesEmpty": "Ingen ruter.",
@@ -3418,6 +3471,10 @@ export const nextDa: LocaleDictionary = {
     "{{name}} kan ikke udlåne sine forbindelser: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serveren forlod forbindelsespuljen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "tilstandsovervågningen har taget den ud af drift",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "den har færre forbindelser ({{configured}}), end testen planlægger ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Hastighedstesten blev stoppet.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hastighedstesten stoppede uventet.",
@@ -3722,6 +3779,12 @@ export const nextDa: LocaleDictionary = {
     "Kontoen skal først logge ind igen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne udbyder kræver kontoens e-mail og adgangskode.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Angiv kontoens e-mail eller brugernavn, ikke begge.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Denne udbyder kræver en WireGuard-konfiguration fra kontoen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Denne udbyder bruger ikke en WireGuard-konfiguration. Weaver registrerer sine egne nøgler.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Denne udbyder understøttes ikke.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "Denne udbyder bruger ikke login.",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3766,6 +3829,10 @@ export const nextDa: LocaleDictionary = {
     "Verificeringstoken og metode hører sammen.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "En valgt server er ikke længere på listen. Opdater listen, og vælg igen.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systemet gav ingen tilfældige bytes, så der blev ikke lavet en nøgle. Prøv igen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Serverlisten har ikke udbyderens gyldige signatur, så den blev ikke brugt.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Vælg mellem 1 og {{max}} forskellige servere.",
   "next.posting.refusal.POSTING_DISABLED":

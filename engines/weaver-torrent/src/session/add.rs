@@ -21,6 +21,7 @@ use super::peer_sources::merge_tracker_tiers;
 use super::peer_sources::metainfo_tracker_tiers;
 use super::peer_sources::own_tracker_tiers;
 use std::{
+    borrow::Cow,
     collections::HashSet,
     net::SocketAddr,
     path::{Component, Path, PathBuf},
@@ -71,9 +72,46 @@ use tokio::sync::Notify;
 use tracing::{Instrument, debug_span, info, trace};
 
 use super::{
-    AddEnded, FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Grown, Registered,
-    ResolveMagnetResult, Session, decoded, is_bare_info_hash, torrent_from_url,
+    AddEnded, AddScheme, FETCH_INCOMING_QUEUE, FetchRegistration, FetchingMagnet, Grown,
+    Registered, ResolveMagnetResult, Session, decoded, is_bare_info_hash, torrent_from_url,
 };
+
+// What an add starts from, its text read once.
+enum AddFrom<'a> {
+    // A magnet link, or a bare info hash.
+    Magnet(Cow<'a, str>),
+    File(FileFrom<'a>),
+}
+
+enum FileFrom<'a> {
+    Web(Cow<'a, str>),
+    Bytes(Bytes),
+    Unsupported(Cow<'a, str>),
+}
+
+// `//` follows the scheme.
+fn names_a_host(url: &str) -> bool {
+    url.split_once(':')
+        .is_some_and(|(_, rest)| rest.starts_with("//"))
+}
+
+impl<'a> From<AddTorrent<'a>> for AddFrom<'a> {
+    fn from(add: AddTorrent<'a>) -> Self {
+        let url = match add {
+            AddTorrent::Url(url) => url,
+            AddTorrent::TorrentFileBytes(bytes) => return Self::File(FileFrom::Bytes(bytes)),
+        };
+        match AddScheme::of(&url) {
+            Some(AddScheme::Magnet) => Self::Magnet(url),
+            Some(AddScheme::Http | AddScheme::Https) if names_a_host(&url) => {
+                Self::File(FileFrom::Web(url))
+            }
+            Some(AddScheme::Http | AddScheme::Https) => Self::File(FileFrom::Unsupported(url)),
+            None if is_bare_info_hash(&url) => Self::Magnet(url),
+            None => Self::File(FileFrom::Unsupported(url)),
+        }
+    }
+}
 
 // `step`, raced against the session ending a magnet's add (`ending`).
 async fn unless_ended<T>(
@@ -243,10 +281,8 @@ impl Session {
     ) -> BoxFuture<'a, Result<AddTorrentResponse, AddFault>> {
         async move {
             let mut opts = opts.unwrap_or_default();
-            let add_res = match add {
-                AddTorrent::Url(magnet)
-                    if magnet.starts_with("magnet:") || is_bare_info_hash(&magnet) =>
-                {
+            let add_res = match AddFrom::from(add) {
+                AddFrom::Magnet(magnet) => {
                     let magnet = Magnet::parse(&magnet)
                         .context("provided path is not a valid magnet URL")
                         .map_err(AddFault::Magnet)?;
@@ -297,11 +333,9 @@ impl Session {
                         name: magnet.name,
                     }
                 }
-                other => {
-                    let torrent = match other {
-                        AddTorrent::Url(url)
-                            if url.starts_with("http://") || url.starts_with("https://") =>
-                        {
+                AddFrom::File(from) => {
+                    let torrent = match from {
+                        FileFrom::Web(url) => {
                             // Fetched as the torrent names, when it names
                             // its own way.
                             let clients = opts
@@ -310,12 +344,12 @@ impl Session {
                                 .map_or(&self.http_clients, |naming| &naming.http_clients);
                             torrent_from_url(clients.as_ref(), &url).await?
                         }
-                        AddTorrent::Url(url) => {
+                        FileFrom::Unsupported(url) => {
                             return Err(AddFault::UnsupportedUrl(
                                 crate::tracker::redacted_tracker_url(&url),
                             ));
                         }
-                        AddTorrent::TorrentFileBytes(bytes) => decoded(bytes)?,
+                        FileFrom::Bytes(bytes) => decoded(bytes)?,
                     };
 
                     let own_tiers = metainfo_tracker_tiers(&torrent.meta);

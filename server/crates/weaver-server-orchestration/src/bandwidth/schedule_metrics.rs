@@ -12,10 +12,12 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 
 use super::model::{ScheduleAction, ScheduleTrack};
 use super::schedule::SharedSchedules;
+use crate::jobs::control::ScheduleHoldReason;
 use crate::jobs::{ByProtocol, HeldClass, Protocol};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -244,36 +246,6 @@ impl ActionOutcome {
     }
 }
 
-// Why the evaluator holds new downloads back, or `None`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum HoldReason {
-    None,
-    InitialReplay,
-    StateUnavailable,
-    ActionFailed,
-    EvaluationFailed,
-}
-
-impl HoldReason {
-    pub const ALL: [Self; 5] = [
-        Self::None,
-        Self::InitialReplay,
-        Self::StateUnavailable,
-        Self::ActionFailed,
-        Self::EvaluationFailed,
-    ];
-
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::None => "none",
-            Self::InitialReplay => "initial_replay",
-            Self::StateUnavailable => "state_unavailable",
-            Self::ActionFailed => "action_failed",
-            Self::EvaluationFailed => "evaluation_failed",
-        }
-    }
-}
-
 // Why an evaluator applied rules again from scratch: its first tick after
 // startup, a clock jump, or a one-shot it caught up on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -331,7 +303,9 @@ static REPLAYS: [AtomicU64; ReplayReason::ALL.len()] =
     [const { AtomicU64::new(0) }; ReplayReason::ALL.len()];
 static CLOCK_JUMPS: [AtomicU64; Evaluator::ALL.len()] =
     [const { AtomicU64::new(0) }; Evaluator::ALL.len()];
-static HOLD: AtomicU8 = AtomicU8::new(HoldReason::None as u8);
+// The hold in force by its place in `ScheduleHoldReason::ALL`, or `NO_HOLD`.
+static HOLD: AtomicU8 = AtomicU8::new(NO_HOLD);
+const NO_HOLD: u8 = u8::MAX;
 
 const NEVER: i64 = i64::MIN;
 
@@ -376,7 +350,7 @@ pub(crate) fn record_action(
     action: &ScheduleAction,
     track: Option<ScheduleTrack>,
     outcome: ActionOutcome,
-    utc: NaiveDateTime,
+    utc: DateTime,
     replay: Option<ReplayReason>,
 ) {
     let kind = ActionKind::of(action);
@@ -401,9 +375,10 @@ pub(crate) fn record_action(
     }
     let slots = rule(id);
     slots.fires[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    let at = Offset::UTC.to_timestamp(utc).unwrap_or_default();
     slots
         .last_fire_ms
-        .store(utc.and_utc().timestamp_millis(), Ordering::Relaxed);
+        .store(at.as_millisecond(), Ordering::Relaxed);
     slots.last_outcome.store(outcome as u8, Ordering::Relaxed);
 }
 
@@ -425,11 +400,12 @@ pub(crate) fn set_admission_hold(
     handle: &crate::jobs::handle::SchedulerHandle,
     hold: Option<super::schedule::AdmissionHold>,
 ) {
-    let reason = hold
-        .as_ref()
-        .map_or(HoldReason::None, super::schedule::AdmissionHold::reason);
-    HOLD.store(reason as u8, Ordering::Relaxed);
-    handle.set_schedule_admission_hold(hold.map(|hold| hold.to_string()));
+    let reason = hold.as_ref().map(super::schedule::AdmissionHold::reason);
+    HOLD.store(
+        reason.map_or(NO_HOLD, |reason| reason as u8),
+        Ordering::Relaxed,
+    );
+    handle.set_schedule_admission_hold(reason);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -451,7 +427,7 @@ pub struct ScheduleMetricsSnapshot {
     pub one_shot_fires: Vec<(ActionKind, u64)>,
     pub replays: Vec<(ReplayReason, u64)>,
     pub clock_jumps: Vec<(Evaluator, u64)>,
-    pub hold: Option<HoldReason>,
+    pub hold: Option<ScheduleHoldReason>,
     // Configured rules by action kind: (kind, total, enabled).
     pub rules_by_action: Vec<(ActionKind, u64, u64)>,
     // One per configured rule, in configured order.
@@ -518,7 +494,7 @@ pub fn counters_snapshot() -> ScheduleMetricsSnapshot {
             .into_iter()
             .map(|evaluator| (evaluator, load(&CLOCK_JUMPS[evaluator as usize])))
             .collect(),
-        hold: HoldReason::ALL
+        hold: ScheduleHoldReason::ALL
             .into_iter()
             .find(|reason| *reason as u8 == hold),
         rules_by_action: Vec::new(),
@@ -600,9 +576,7 @@ mod tests {
         // Rule ids no other test records under keep the shared registry's
         // counts this test's own.
         let fired = "schedule-metrics-fired";
-        let at = chrono::DateTime::from_timestamp(1_700_000_060, 0)
-            .unwrap()
-            .naive_utc();
+        let at = Offset::UTC.to_datetime(jiff::Timestamp::from_second(1_700_000_060).unwrap());
         record_action(
             fired,
             &ScheduleAction::Pause,
@@ -671,9 +645,7 @@ mod tests {
     #[test]
     fn a_class_action_is_counted_per_class() {
         let class = crate::torrents::CLASS;
-        let at = chrono::DateTime::from_timestamp(1_700_000_060, 0)
-            .unwrap()
-            .naive_utc();
+        let at = Offset::UTC.to_datetime(jiff::Timestamp::from_second(1_700_000_060).unwrap());
         let count = |snapshot: &ScheduleMetricsSnapshot, kind: ActionKind| {
             snapshot
                 .actions

@@ -81,6 +81,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "連續失敗 {{count}} 次",
   "next.attention.quotaReached": "已達供應商配額",
   "next.attention.scheduleHold": "下載已被排程暫緩",
+  "next.attention.hold.initial_replay": "在套用排程之前，下載會暫緩",
+  "next.attention.hold.state_unavailable": "下載已暫緩：無法讀取排程",
+  "next.attention.hold.action_failed": "下載已暫緩：排程動作失敗",
+  "next.attention.hold.evaluation_failed": "下載已暫緩：無法評估排程",
   "next.attention.waitingForWifi": "正在等待 Wi-Fi",
   "next.attention.resumes": "{{time}} 繼續",
   "next.provider.state.healthy": "正常",
@@ -236,6 +240,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.addNzb.dropZone": "將 NZB 或 Torrent 檔案拖放到這裡，或按一下以選擇",
   "next.addNzb.dropZoneNzb": "將 NZB 檔案拖放到這裡，或按一下以選擇",
   "next.addNzb.unsupportedFile": "不支援的副檔名。",
+  "next.addNzb.tooManyWaiting": "等待新增的檔案過多。",
   "next.addNzb.status.queued": "已排入佇列",
   "next.addNzb.status.staging": "暫存中",
   "next.addNzb.status.staged": "已暫存",
@@ -424,6 +429,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.download.reason.invalid_archive": "無效的壓縮檔",
   "next.download.reason.too_large": "需要過多記憶體",
   "next.download.reason.over_machine": "所需記憶體超過這台機器的容量",
+  "next.download.reason.unfound": "缺少分卷",
+  "next.download.reason.scattered": "分卷位於不同資料夾",
+  "next.download.reason.packed": "以壓縮檔形式交付",
+  "next.download.reason.too_many": "檔案數量過多",
   "next.completed.outcome": "結果",
   "next.completed.done": "完成時間",
   "next.completed.freeOn": "{{volume}} 可用 {{size}}",
@@ -952,6 +961,28 @@ export const nextZhTw: LocaleDictionary = {
   "next.watchFolder.problems": "問題",
   "next.watchFolder.scanning": "正在掃描…",
   "next.watchFolder.scanNow": "立即掃描",
+  "next.watchFolder.reason.unknown_category": "子資料夾不是分類",
+  "next.watchFolder.reason.marked": "已由先前的掃描標記",
+  "next.watchFolder.reason.awaits_first_volume": "正在等待第一個分卷",
+  "next.watchFolder.reason.unsupported": "不支援的檔案",
+  "next.watchFolder.reason.not_utf8": "檔案名稱不是有效的 UTF-8",
+  "next.watchFolder.reason.not_stable": "仍在寫入",
+  "next.watchFolder.reason.claim_failed": "無法佔用以供讀取",
+  "next.watchFolder.reason.intake_failed": "讀取意外停止",
+  "next.watchFolder.reason.not_readable": "無法讀取",
+  "next.watchFolder.reason.no_nzbs": "其中沒有 NZB",
+  "next.watchFolder.reason.too_many_nzbs": "其中的 NZB 過多",
+  "next.watchFolder.reason.too_large": "超出大小限制",
+  "next.watchFolder.reason.damaged": "壓縮檔已損毀",
+  "next.watchFolder.reason.unsafe_path": "壓縮檔內有不安全的路徑",
+  "next.watchFolder.reason.all_refused": "所有 NZB 都遭拒絕",
+  "next.watchFolder.reason.entry_refused": "未加入佇列",
+  "next.watchFolder.reason.all_put_off": "暫時無法加入任何內容",
+  "next.watchFolder.reason.put_off_too_long": "延後過久",
+  "next.watchFolder.reason.restore_failed": "無法還原原本的名稱",
+  "next.watchFolder.reason.mark_failed": "無法標記為已完成",
+  "next.watchFolder.reason.folder_not_readable": "無法讀取資料夾項目",
+  "next.watchFolder.reason.claim_recovery_failed": "無法復原先前執行的殘留項目",
   "next.proxies.needsPrivateKey": "WireGuard 需要私密金鑰。",
   "next.proxies.malformedPrivateKey":
     "私密金鑰看起來不是 WireGuard 金鑰：應為 32 位元組的 base64，與 wg genkey 的輸出完全相同。",
@@ -1210,7 +1241,12 @@ export const nextZhTw: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint 不是 host:port 格式。",
   "next.proxies.configBadNumber": "{{key}} 不是數字。",
   "next.proxies.removeBody":
-    "透過此代理伺服器路由的流量會改走其下一條路由；若允許直接連線，則改為直接連線。",
+    "此代理伺服器及其儲存的憑證將被刪除。若仍有項目使用它，由您選擇改用什麼。",
+  "next.proxies.useInstead": "改用",
+  "next.proxies.chooseInstead": "選擇代理伺服器",
+  "next.proxies.takeOut": "無：僅將它移出",
+  "next.proxies.noOther": "沒有其他代理",
+  "next.proxies.inUseByBoth": "仍在使用：{{routes}}。也在集區中：{{pools}}。",
   "next.proxies.forgetKey": "清除金鑰",
   "next.proxies.forgetBody":
     "下次連線時會信任主機出示的任何金鑰。請只在確定主機已重建時才這麼做。",
@@ -2086,6 +2122,11 @@ export const nextZhTw: LocaleDictionary = {
   "next.networking.state.unmeasured": "未測量",
   "next.networking.state.disabled": "已停用",
   "next.networking.state.unreached": "無法抵達",
+  "next.networking.state.opening": "正在開啟",
+  "next.networking.state.holdoff": "暫緩",
+  "next.networking.state.hold": "保留中",
+  "next.networking.state.leader": "領先",
+  "next.networking.state.healthy": "健康",
   "next.networking.binding.system": "系統路由",
   "next.networking.binding.interface": "網路介面",
   "next.networking.binding.sourceAddress": "來源位址",
@@ -2333,8 +2374,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "此代理伺服器已在其他地方變更。請重新開啟後再試一次。",
   "next.refusal.PROXY_NOT_FOUND": "此代理伺服器已不存在。",
-  "next.refusal.PROXY_IN_POOL": "此代理伺服器位於集區中。請先將它從集區移除。",
-  "next.refusal.PROXY_IN_USE": "仍有路由在使用此代理伺服器。",
+  "next.refusal.PROXY_IN_POOL": "仍在集區中：{{pools}}。",
+  "next.refusal.PROXY_IN_USE": "仍在使用：{{routes}}。",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "以下路由將沒有代理伺服器：{{routes}}。請選擇要改用的代理伺服器，或先變更路由。",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "只有 SSH 代理伺服器有主機金鑰。",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING": "測速 {{runId}} 仍在執行中。",
   "next.refusal.SPEED_TEST_QUEUE_BUSY": "上一次測速仍在釋放佇列。",
@@ -2655,6 +2698,7 @@ export const nextZhTw: LocaleDictionary = {
   "next.torrents.stated.COPY_FAILED": "已停止：無法複製檔案的資料",
   "next.torrents.stated.LINKED_FILES": "已停止：與其他種子共用檔案",
   "next.torrents.stated.LISTED_FILES": "已停止：其他種子有相同的檔案",
+  "next.torrents.stated.FOLDER_CHANGED": "已停止：資料夾已變更，需要重新檢查",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "等待中：正在檢查其他種子是否有這些檔案",
   "next.torrents.routesEmpty": "沒有路由。",
@@ -3215,6 +3259,9 @@ export const nextZhTw: LocaleDictionary = {
   "next.networking.speed.failure.LEASE_REFUSED":
     "{{name}} 無法出借其連線：{{reason}}。",
   "next.networking.speed.failure.SERVER_LEFT_POOL": "伺服器已離開連線集區。",
+  "next.networking.speed.lease.OUT_OF_SERVICE": "健康狀態監測已將其停用",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "其連線數（{{configured}}）少於測試規劃的數量（{{planned}}）",
   "next.networking.speed.failure.STOPPED": "測速已停止。",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY": "測速意外停止。",
   "next.networking.speed.failure.NO_BYTES": "未收到任何位元組。",
@@ -3504,6 +3551,12 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "此帳戶必須先重新登入。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "此供應商需要帳戶的電子郵件與密碼。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "請只填寫帳戶的電子郵件或使用者名稱其中一項。",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "此供應商需要帳戶中的 WireGuard 設定。",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "此供應商不接受 WireGuard 設定。Weaver 會註冊自己的金鑰。",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "不支援此供應商。",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED": "此供應商不需要登入。",
   "next.refusal.VPN_SERVER_FILTER_UNSUPPORTED":
@@ -3542,6 +3595,10 @@ export const nextZhTw: LocaleDictionary = {
   "next.refusal.VPN_VERIFICATION_INVALID": "驗證權杖與驗證方式必須一起提供。",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "已選擇的伺服器不在清單中。請重新整理清單後再選擇一次。",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "系統未提供隨機位元組，因此未產生金鑰。請再試一次。",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "伺服器清單沒有供應商的有效簽章，因此未使用。",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "請選擇 1 到 {{max}} 台不同的伺服器。",
   "next.posting.refusal.POSTING_DISABLED": "發文已關閉。請在「設定」中開啟。",

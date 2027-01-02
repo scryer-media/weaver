@@ -37,6 +37,16 @@ mod tests {
         );
     }
 
+    // The database of a folder whose path holds a question mark, as a
+    // Windows path that opens with `\\?\` does, is the file at that path.
+    #[test]
+    fn a_question_mark_in_a_path_is_part_of_the_files_name() {
+        for path in [r"\\?\C:\data\weaver.db", "/data/what?/weaver.db"] {
+            let options = sqlite_connect_options(&sqlite_url_with_create(path), false).unwrap();
+            assert_eq!(options.get_filename(), std::path::Path::new(path));
+        }
+    }
+
     #[test]
     fn sqlite_url_with_create_keeps_existing_mode() {
         assert_eq!(
@@ -55,15 +65,21 @@ mod tests {
 
     #[test]
     fn synchronous_commit_defaults_off_to_match_the_sqlite_posture() {
-        assert_eq!(parse_postgres_synchronous_commit(None), "off");
+        assert_eq!(parse_postgres_synchronous_commit(None).as_str(), "off");
     }
 
     #[test]
     fn synchronous_commit_accepts_postgres_vocabulary_case_insensitively() {
-        assert_eq!(parse_postgres_synchronous_commit(Some(" ON ")), "on");
-        assert_eq!(parse_postgres_synchronous_commit(Some("local")), "local");
         assert_eq!(
-            parse_postgres_synchronous_commit(Some("remote_apply")),
+            parse_postgres_synchronous_commit(Some(" ON ")).as_str(),
+            "on"
+        );
+        assert_eq!(
+            parse_postgres_synchronous_commit(Some("local")).as_str(),
+            "local"
+        );
+        assert_eq!(
+            parse_postgres_synchronous_commit(Some("remote_apply")).as_str(),
             "remote_apply"
         );
     }
@@ -73,9 +89,12 @@ mod tests {
         // The value lands in connection startup options, so anything outside
         // the setting's own vocabulary falls back to the default instead of
         // being passed through.
-        assert_eq!(parse_postgres_synchronous_commit(Some("true")), "off");
         assert_eq!(
-            parse_postgres_synchronous_commit(Some("off; DROP TABLE jobs")),
+            parse_postgres_synchronous_commit(Some("true")).as_str(),
+            "off"
+        );
+        assert_eq!(
+            parse_postgres_synchronous_commit(Some("off; DROP TABLE jobs")).as_str(),
             "off"
         );
     }

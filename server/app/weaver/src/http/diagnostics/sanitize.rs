@@ -94,6 +94,7 @@ use weaver_server_disk::store::{Disk, Location};
 use weaver_server_rules_store::RuleId;
 
 use super::archive::{Component, Form};
+use super::bounded::ComponentReason;
 
 // A name shorter than this is replaced only as a whole string: as a word of
 // running text, "a", "tv" or "nas" is indistinguishable from prose.
@@ -372,7 +373,7 @@ pub(super) fn left_out(
     local: &LocalNames,
     components: Vec<Component>,
     reason: &TableUnbuilt,
-    code: Option<&'static str>,
+    code: Option<ComponentReason>,
 ) -> Vec<Component> {
     let table = StandIns::build(&[], local, &StoredNames::default()).ok();
     let sanitize = |text: &str| match &table {
@@ -3361,6 +3362,7 @@ mod json_log_spellings {
             forwarded_port: None,
             i2p: None,
             i2p_mode: Default::default(),
+            registered_dns_servers: None,
             secrets: ProxySecrets {
                 private_key: Some(private_key),
                 preshared_key: Some(STANDARD.encode([5u8; 32])),

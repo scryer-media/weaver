@@ -11,7 +11,7 @@ use weaver_server_core::post_processing::settings::PostProcessingSettingsQueries
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerScope;
+use weaver_server_core::auth::CallerScope;
 
 // Every field of a saved instance.
 const INSTANCE: &str = "id name script trigger queueEvent inputs { name value secret { id name } sealed } categories enabled blocking timeoutSeconds runOrder scriptProblem headerDrift";
@@ -1366,7 +1366,7 @@ async fn a_script_runs_token_may_not_create_change_or_delete_a_secret() {
             .execute(
                 graphql_turbo::Request::new(mutation.as_str())
                     .data(CallerScope::ScriptRun)
-                    .data(weaver_server_api::auth::CallerIdentity::ScriptRun(
+                    .data(weaver_server_api_core::auth::CallerIdentity::ScriptRun(
                         "run-1".into(),
                     )),
             )
@@ -1416,7 +1416,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
             .execute(
                 graphql_turbo::Request::new(mutation.as_str())
                     .data(CallerScope::Admin)
-                    .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
+                    .data(weaver_server_api_core::auth::CallerIdentity::Jwt([7; 32])),
             )
             .await;
         assert_has_errors(&response);
@@ -1430,7 +1430,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
         .execute(
             graphql_turbo::Request::new(create.as_str())
                 .data(CallerScope::Admin)
-                .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
+                .data(weaver_server_api_core::auth::CallerIdentity::Jwt([7; 32])),
         )
         .await;
     assert_no_errors(&added);
@@ -1444,7 +1444,7 @@ async fn a_browser_session_without_a_recent_password_check_may_add_a_secret_but_
         .execute(
             graphql_turbo::Request::new("{ secrets { name } }")
                 .data(CallerScope::Admin)
-                .data(weaver_server_api::auth::CallerIdentity::Jwt([7; 32])),
+                .data(weaver_server_api_core::auth::CallerIdentity::Jwt([7; 32])),
         )
         .await;
     assert_no_errors(&listed);
@@ -1567,7 +1567,7 @@ async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     .await;
     let created = create_instance(
         &harness,
-        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: ["sat", "mon"], times: ["23:00", "*:5", "01:00"], runAtStartup: true }"#,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: [SAT, MON], times: ["23:00", "*:5", "01:00"], runAtStartup: true }"#,
     )
     .await;
     let job = id(&created);
@@ -1577,13 +1577,13 @@ async fn a_schedule_job_keeps_its_run_times_and_another_trigger_drops_them() {
     assert_no_errors(&read);
     assert_eq!(
         response_data(&read)["scriptInstances"][0]["schedule"],
-        json!({ "days": ["mon", "sat"], "times": ["*:05", "01:00", "23:00"], "runAtStartup": true })
+        json!({ "days": ["MON", "SAT"], "times": ["*:05", "01:00", "23:00"], "runAtStartup": true })
     );
 
     for refused in [
         r#"schedule: { times: ["25:00"] }"#,
         r#"schedule: { times: ["*"] }"#,
-        r#"schedule: { days: ["someday"] }"#,
+        r#"schedule: { days: [SOMEDAY] }"#,
     ] {
         let response = harness
             .execute(&format!(
@@ -1629,11 +1629,11 @@ async fn an_update_that_leaves_out_the_schedule_keeps_the_saved_one() {
     .await;
     let created = create_instance(
         &harness,
-        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: ["mon"], times: ["23:00"], runAtStartup: true }"#,
+        r#"script: "nightly.sh", trigger: SCHEDULER, schedule: { days: [MON], times: ["23:00"], runAtStartup: true }"#,
     )
     .await;
     let job = id(&created);
-    let kept = json!({ "days": ["mon"], "times": ["23:00"], "runAtStartup": true });
+    let kept = json!({ "days": ["MON"], "times": ["23:00"], "runAtStartup": true });
 
     for left_out in ["", "schedule: null,"] {
         let updated = harness

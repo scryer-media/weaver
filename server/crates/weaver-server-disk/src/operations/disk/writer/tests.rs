@@ -10,7 +10,7 @@ use crate::clock::ManualClock;
 use crate::store::OpenMode;
 
 // Opens the file with nothing said of its length: every close sets it.
-fn open(at: &Location, _length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn open(at: &Location, _length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     Ok(Opened {
         file: open_file(at)?,
         length: None,
@@ -103,7 +103,7 @@ fn a_written_buffer_is_let_go_on_the_writer() {
 }
 
 // Opens a file a second after the writer's clock, as a slow open would.
-fn open_slowly(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn open_slowly(at: &Location, length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     step_clock(Duration::from_secs(1));
     open(at, length, None)
 }
@@ -1774,7 +1774,7 @@ fn an_operation_its_caller_makes_itself_is_no_failure_on_a_volume_with_no_thread
 // A refusal still to be heard is not a failure of the key.
 #[test]
 fn a_refused_name_is_not_a_failed_barrier() {
-    fn refuse(_: &Location, _: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+    fn refuse(_: &Location, _: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
         Err(io::ErrorKind::InvalidFilename.into())
     }
     let dir = tempfile::tempdir().unwrap();
@@ -2273,7 +2273,7 @@ fn a_write_given_up_at_the_stops_end_leaves_nothing_counted() {
 
 // Opens a new file sized to its declared length, as a file system that makes
 // holes is given it, and says so.
-fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     let file = open_file(at)?;
     let length = length.unwrap_or(0);
     file.set_len(length)?;
@@ -2285,7 +2285,7 @@ fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::R
 }
 
 // Opens a new file that grows as it is written, and says it is empty.
-fn open_grown(at: &Location, _length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn open_grown(at: &Location, _length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     Ok(Opened {
         file: open_file(at)?,
         length: Some(0),
@@ -2376,7 +2376,7 @@ fn a_file_grown_by_its_writes_is_set_at_close_only_when_short() {
     assert_eq!((skipped, sets), (1, 1));
 }
 
-fn graphs_opener(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn graphs_opener(at: &Location, length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     use crate::pipeline::graph::sparse::{PlatformMarker, create_sized_known};
     create_sized_known(at, &PlatformMarker, length)
 }
@@ -3529,7 +3529,7 @@ fn a_write_the_disk_has_no_room_for_fails_as_out_of_space() {
     use crate::store::recording::{self, Op, Script};
 
     static FULL: OnceLock<Disk> = OnceLock::new();
-    fn open_on_full(at: &Location, _: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+    fn open_on_full(at: &Location, _: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
         let disk = FULL.get().expect("the test's disk");
         Ok(Opened {
             file: disk.open_blocking(at, OpenMode::ReadWrite)?,

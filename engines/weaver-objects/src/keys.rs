@@ -30,11 +30,29 @@ pub const CAPACITY: usize = 256;
 // The longest key an entry holds.
 pub const MAX_KEY: usize = 64;
 
+// The formats whose keys are kept.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum KeyFormat {
+    Rar4,
+    Rar5,
+    SevenZipAes,
+}
+
+impl KeyFormat {
+    const fn tag(self) -> &'static [u8] {
+        match self {
+            Self::Rar4 => b"rar4",
+            Self::Rar5 => b"rar5",
+            Self::SevenZipAes => b"7z-aes",
+        }
+    }
+}
+
 // What a key is derived from. The format names its own tag, so two formats
 // with the same password and salt never share an entry.
 #[derive(Clone, Copy)]
 pub struct Tuple<'a> {
-    pub format: &'static str,
+    pub format: KeyFormat,
     pub password: &'a str,
     pub salt: &'a [u8],
     pub params: &'a [u8],
@@ -50,7 +68,7 @@ impl Tuple<'_> {
     fn digest(&self) -> [u8; 32] {
         let mut context = Context::new(&SHA256);
         for field in [
-            self.format.as_bytes(),
+            self.format.tag(),
             self.password.as_bytes(),
             self.salt,
             self.params,
@@ -225,7 +243,7 @@ mod tests {
 
     fn tuple(password: &str) -> Tuple<'_> {
         Tuple {
-            format: "test",
+            format: KeyFormat::Rar5,
             password,
             salt: b"salt",
             params: &[4],

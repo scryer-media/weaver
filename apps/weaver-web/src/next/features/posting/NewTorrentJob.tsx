@@ -21,7 +21,11 @@ import {
 } from "../../components/controls";
 import { formatCount, formatSize } from "../../data/format";
 import { postingIds, testIds } from "../../testids";
-import { FieldRows, type FieldSpec } from "../../pages/settings/framework";
+import {
+  choiceControl,
+  FieldRows,
+  type FieldSpec,
+} from "../../pages/settings/framework";
 import { DirectoryBrowserDialog } from "../DirectoryBrowserDialog";
 import {
   EMPTY_TORRENT_DRAFT,
@@ -171,15 +175,15 @@ export function NewTorrentJob() {
     {
       id: "torrent-format",
       label: t("next.posting.torrent.format"),
-      control: {
+      control: choiceControl({
         kind: "segmented",
         value: draft.format,
         options: FORMATS.map((format) => ({
           value: format,
           label: t(`next.posting.torrentFormat.${format}`),
         })),
-        onChange: (format) => change({ format: format as TorrentCreateFormat }),
-      },
+        onChange: (format) => change({ format: format }),
+      }),
     },
     {
       id: "torrent-piece-size",

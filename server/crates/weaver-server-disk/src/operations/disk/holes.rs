@@ -11,6 +11,8 @@
 
 use std::sync::Mutex;
 
+#[cfg(any(test, target_vendor = "apple"))]
+use crate::runtime::system_profile::FilesystemType;
 use crate::store::{DiskFile, Stat};
 
 // The most devices an answer is held for. A host has a handful; past this
@@ -103,8 +105,8 @@ pub(crate) fn linux_makes_holes(magic: u64) -> bool {
 // On macOS only APFS keeps an unwritten length as a hole; HFS+ fills it with
 // zeroes, and a share is not known.
 #[cfg(any(test, target_vendor = "apple"))]
-pub(crate) fn apple_makes_holes(filesystem: &str) -> bool {
-    filesystem == "apfs"
+pub(crate) fn apple_makes_holes(filesystem: &FilesystemType) -> bool {
+    *filesystem == FilesystemType::Apfs
 }
 
 #[cfg(test)]
@@ -212,11 +214,14 @@ mod tests {
     // not.
     #[test]
     fn macos_sizes_only_apfs() {
-        assert!(apple_makes_holes("apfs"));
+        assert!(apple_makes_holes(&FilesystemType::named("apfs")));
         for filesystem in [
             "hfs", "smbfs", "nfs", "afpfs", "exfat", "msdos", "macfuse", "",
         ] {
-            assert!(!apple_makes_holes(filesystem), "{filesystem}");
+            assert!(
+                !apple_makes_holes(&FilesystemType::named(filesystem)),
+                "{filesystem}"
+            );
         }
     }
 }

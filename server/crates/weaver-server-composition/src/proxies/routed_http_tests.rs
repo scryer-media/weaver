@@ -112,6 +112,7 @@ async fn origin() -> (SocketAddr, Requests, tokio::task::JoinHandle<()>) {
             match uri.path() {
                 "/to-second" => found("http://second.test/final"),
                 "/to-private" => found("http://127.0.0.1/private"),
+                "/to-local" => found("http://router.lan/private"),
                 "/cdn-cgi/trace" => "fl=1\nh=lookup.test\nip=198.51.100.7\nts=1\n".into_response(),
                 _ => "fetched".into_response(),
             }
@@ -250,6 +251,36 @@ async fn a_redirect_to_a_private_address_is_refused_before_it_is_dialed() {
         .unwrap();
     assert_eq!(read_body(response, 1024).await.unwrap(), b"fetched");
     assert_eq!(path.dials().last().unwrap().0, "127.0.0.1");
+    task.abort();
+}
+
+// A name the exit resolves has no address to check here, so a plainly local
+// one is refused by its name, asked for or redirected to.
+#[tokio::test]
+async fn a_local_name_the_exit_would_resolve_is_refused() {
+    let (addr, log, task) = origin().await;
+    let path = Mapped::new(addr, None);
+    for url in [
+        "http://localhost/start",
+        "http://nas/start",
+        "http://router.lan./start",
+        "http://first.test/to-local",
+    ] {
+        let error = fetch(&path, url, false).await.unwrap_err();
+        assert!(
+            matches!(&error, AttemptError::Destination(failure) if failure.kind == FetchFailureKind::AddressRefused),
+            "{url}: {error:?}"
+        );
+    }
+    assert_eq!(path.dials(), [("first.test".to_owned(), Vec::new())]);
+    assert_eq!(requests(&log), [pair("/to-local", "first.test")]);
+
+    // Allowed, a local name is the exit's to find.
+    let response = fetch(&path, "http://first.test/to-local", true)
+        .await
+        .unwrap();
+    assert_eq!(read_body(response, 1024).await.unwrap(), b"fetched");
+    assert_eq!(path.dials().last().unwrap().0, "router.lan");
     task.abort();
 }
 
@@ -673,6 +704,7 @@ fn stand_in_profile(id: u32) -> crate::proxies::ProxyProfile {
         i2p: None,
         i2p_mode: Default::default(),
         revision: 1,
+        registered_dns_servers: None,
         secrets: crate::proxies::ProxySecrets {
             username: Some("fixture".into()),
             password: Some("fixture-only".into()),
@@ -2469,4 +2501,199 @@ async fn an_i2p_host_off_an_i2p_route_is_refused_and_its_name_asked_of_no_one() 
     );
     runtime.stop_all().await;
     task.abort();
+}
+
+// An authority, and a server on loopback it certified as `name`, answering
+// each request with its path and query.
+async fn certified_as(name: &str) -> (&'static [u8], SocketAddr, tokio::task::JoinHandle<()>) {
+    use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio_rustls::rustls;
+    let authority_key = KeyPair::generate().unwrap();
+    let mut authority = CertificateParams::new(Vec::<String>::new()).unwrap();
+    authority.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+    let pem = authority.self_signed(&authority_key).unwrap().pem();
+    let issuer = Issuer::new(authority, authority_key);
+    let key = KeyPair::generate().unwrap();
+    let leaf = CertificateParams::new(vec![name.to_owned()])
+        .unwrap()
+        .signed_by(&key, &issuer)
+        .unwrap();
+    let config = rustls::ServerConfig::builder_with_provider(Arc::new(
+        rustls::crypto::aws_lc_rs::default_provider(),
+    ))
+    .with_safe_default_protocol_versions()
+    .unwrap()
+    .with_no_client_auth()
+    .with_single_cert(
+        vec![leaf.der().clone()],
+        rustls::pki_types::PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+    )
+    .unwrap();
+    let acceptor = tokio_rustls::TlsAcceptor::from(Arc::new(config));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    let task = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            // A client that refuses the certificate ends the handshake.
+            let Ok(mut stream) = acceptor.accept(stream).await else {
+                continue;
+            };
+            let mut request = Vec::new();
+            while !request.ends_with(b"\r\n\r\n") {
+                match stream.read_u8().await {
+                    Ok(byte) => request.push(byte),
+                    Err(_) => break,
+                }
+            }
+            let line = String::from_utf8_lossy(&request);
+            let target = line.split(' ').nth(1).unwrap_or_default().to_owned();
+            // Asked, and never answered.
+            if target.starts_with("/cut") {
+                continue;
+            }
+            let answer = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{target}",
+                target.len()
+            );
+            let _ = stream.write_all(answer.as_bytes()).await;
+            let _ = stream.shutdown().await;
+        }
+    });
+    (Box::leak(pem.into_bytes().into_boxed_slice()), addr, task)
+}
+
+// A server a provider lists by address is dialled there, on the route, and
+// answers for the name its provider certified it as: another name, another
+// authority or the public roots do not vouch for it.
+#[tokio::test]
+async fn a_pinned_provider_server_answers_for_its_certified_name_only() {
+    use weaver_server_net_runtime::vpn_providers::{
+        PinnedCertificate, ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    let (authority, addr, task) = certified_as("Server-1-0a").await;
+    let (other_authority, _, other_task) = certified_as("Server-1-0a").await;
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    let send = async |certificate: Option<(&'static [u8], &str)>| {
+        let mut request = provider_request(format!("https://{addr}/addKey?pubkey=k"), false);
+        request.certificate = certificate.map(|(authority, name)| PinnedCertificate {
+            authority,
+            name: name.into(),
+        });
+        http.send(request).await
+    };
+    let answered = send(Some((authority, "Server-1-0a"))).await.unwrap();
+    assert_eq!(answered.status, 200);
+    assert_eq!(answered.body, b"/addKey?pubkey=k");
+    for refused in [
+        Some((authority, "Server-2-0a")),
+        Some((other_authority, "Server-1-0a")),
+        None,
+    ] {
+        assert_eq!(
+            send(refused).await,
+            Err(VpnProviderRefusal::TlsFailed {
+                host: "127.0.0.1".into()
+            })
+        );
+    }
+    runtime.stop_all().await;
+    task.abort();
+    other_task.abort();
+}
+
+// Each field of every line this crate's own code logs on the thread.
+#[derive(Clone, Default)]
+struct Logged(Arc<std::sync::Mutex<String>>);
+
+impl tracing::field::Visit for Logged {
+    fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn std::fmt::Debug) {
+        use std::fmt::Write as _;
+        writeln!(self.0.lock().unwrap(), "{field}={value:?}").unwrap();
+    }
+}
+
+impl tracing::Subscriber for Logged {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.target().starts_with("weaver")
+    }
+    fn new_span(&self, attributes: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        attributes.record(&mut self.clone());
+        tracing::span::Id::from_u64(1)
+    }
+    fn record(&self, _: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        values.record(&mut self.clone());
+    }
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(&mut self.clone());
+    }
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+}
+
+// A provider may take its token in the address. A request that fails names
+// the host alone, in its refusal and in the log, whether the public roots or
+// the provider's own authority vouch for the server, and whether it failed
+// before the request was sent or after.
+#[tokio::test]
+async fn a_failed_provider_request_tells_nothing_of_its_query() {
+    use weaver_server_net_runtime::vpn_providers::{
+        PinnedCertificate, ProviderHttp, RoutedProviderHttp, VpnProviderRefusal,
+    };
+    const TOKEN: &str = "vpn_token_recognisable";
+    let (authority, addr, task) = certified_as("Server-1-0a").await;
+    // Takes the connection and drops it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let dropping = listener.local_addr().unwrap();
+    let drops = tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            drop(stream);
+        }
+    });
+    let runtime = direct_runtime();
+    runtime.set_allow_private_network(true);
+    let http = RoutedProviderHttp {
+        runtime: runtime.clone(),
+    };
+    let host = || "127.0.0.1".to_owned();
+    let tls = VpnProviderRefusal::TlsFailed { host: host() };
+    let dropped = VpnProviderRefusal::ConnectionFailed { host: host() };
+    for (at, path, certified, expected) in [
+        (addr, "addKey", None, &tls),
+        (addr, "addKey", Some("Server-2-0a"), &tls),
+        (addr, "cut", Some("Server-1-0a"), &dropped),
+        (dropping, "addKey", None, &dropped),
+        (dropping, "addKey", Some("Server-1-0a"), &dropped),
+    ] {
+        let logged = Logged::default();
+        let refusal = {
+            let _here = tracing::subscriber::set_default(logged.clone());
+            let url = format!("https://{at}/{path}?pt={TOKEN}&pubkey=recognisable%2Bkey");
+            let mut request = provider_request(url, false);
+            request.certificate = certified.map(|name| PinnedCertificate {
+                authority,
+                name: name.into(),
+            });
+            assert!(!format!("{request:?}").contains("recognisable"));
+            http.send(request).await.unwrap_err()
+        };
+        assert_eq!(&refusal, expected, "{at} {path} {certified:?}");
+        let logged = logged.0.lock().unwrap().clone();
+        assert!(logged.contains("VPN provider request failed"), "{logged}");
+        assert!(logged.contains("error="), "{logged}");
+        let told = format!("{refusal} {refusal:?} {:?}", refusal.params());
+        for text in [&logged, &told] {
+            for part in ["recognisable", "pt=", "pubkey"] {
+                assert!(!text.contains(part), "{part} in {text}");
+            }
+        }
+    }
+    runtime.stop_all().await;
+    task.abort();
+    drops.abort();
 }

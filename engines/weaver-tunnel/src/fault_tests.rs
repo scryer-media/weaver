@@ -98,11 +98,15 @@ async fn a_socks_proxy_that_hangs_up_during_sign_in_says_so() {
 async fn a_server_that_is_not_a_socks_proxy_is_named() {
     assert_eq!(
         answered(&socks(), b"HTTP/1.1 400 Bad Request\r\n\r\n").await,
-        ProxyFault::NotAProxy { protocol: "SOCKS5" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Socks5
+        }
     );
     assert_eq!(
         answered(&socks(), &[5, 0, 9, 9, 9, 9]).await,
-        ProxyFault::NotAProxy { protocol: "SOCKS5" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Socks5
+        }
     );
 }
 
@@ -131,14 +135,14 @@ async fn a_socks_reply_names_what_became_of_the_destination() {
         answered(&socks(), &reply(4)).await,
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "SOCKS reply 4".into()
+            reply: Unopened::Proxy(Reply::Socks(4))
         }
     );
     assert_eq!(
         answered(&socks(), &reply(1)).await,
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "SOCKS reply 1".into()
+            reply: Unopened::Proxy(Reply::Socks(1))
         }
     );
 }
@@ -186,7 +190,7 @@ async fn an_http_status_names_what_the_proxy_did() {
         answered(&http(), b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await,
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "HTTP 502".into()
+            reply: Unopened::Proxy(Reply::Http(502))
         }
     );
     assert_eq!(
@@ -201,7 +205,9 @@ async fn an_http_status_names_what_the_proxy_did() {
 async fn a_server_that_is_not_an_http_proxy_is_named() {
     assert_eq!(
         answered(&http(), b"SSH-2.0-OpenSSH_9.9\r\n\r\n").await,
-        ProxyFault::NotAProxy { protocol: "HTTP" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Http
+        }
     );
 }
 
@@ -224,7 +230,7 @@ fn the_hop_before_a_proxy_is_read_back() {
         classify(&error(Reply::Http(503)), WAIT),
         ProxyFault::DestinationUnreachable {
             target: target("192.0.2.2:8080"),
-            reply: "HTTP 503".into()
+            reply: Unopened::Proxy(Reply::Http(503))
         }
     );
 }
@@ -376,12 +382,12 @@ fn an_mldsa_key_is_accepted_where_an_ed25519_key_is() {
 #[test]
 fn a_key_of_another_algorithm_is_named() {
     let error = TunnelError::Configuration(ConfigFault::SshKeyUnsupported {
-        algorithm: Some("ssh-rsa".into()),
+        algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Rsa),
     });
     assert_eq!(
         classify(&error, WAIT),
         ProxyFault::SshKeyNotEd25519 {
-            algorithm: Some("ssh-rsa".into())
+            algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Rsa)
         }
     );
     assert_eq!(
@@ -450,9 +456,7 @@ fn ssh_session_failures_are_named() {
     };
     assert_eq!(
         classify(&other, WAIT),
-        ProxyFault::SshHandshakeFailed {
-            detail: cause.to_string()
-        }
+        ProxyFault::SshHandshakeFailed { cause }
     );
 }
 
@@ -486,7 +490,7 @@ fn a_tunnel_that_cannot_reach_a_destination_says_why() {
         ),
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "the server could not connect to the destination".into()
+            reply: Unopened::Tunnel(DialCause::ChannelRefused(ChannelRefusal::ConnectFailed))
         }
     );
 }
@@ -540,16 +544,101 @@ fn wireguard_tunnel_failures_are_named() {
     let refused = HopFault::Io(io::Error::from(io::ErrorKind::ConnectionRefused)).engine();
     assert_eq!(
         classify(&connect(WireGuardCause::Carrier(Box::new(refused))), WAIT),
-        ProxyFault::ConnectionRefused
+        ProxyFault::Beneath(Box::new(ProxyFault::ConnectionRefused))
     );
     assert_eq!(
         classify(&connect(WireGuardCause::StackStopped), WAIT),
         ProxyFault::WireGuardFailed {
-            detail: WireGuardCause::StackStopped.to_string()
+            cause: WireGuardCause::StackStopped
         }
     );
     let no_dns = TunnelError::Configuration(ConfigFault::NoDns);
     assert_eq!(classify(&no_dns, WAIT), ProxyFault::WireGuardNoDns);
+}
+
+fn wireguard_failed(cause: WireGuardCause) -> TunnelError {
+    TunnelError::WireGuardConnect {
+        host: "wg.example".into(),
+        port: 51820,
+        cause,
+    }
+}
+
+// A peer that went silent is its own fault, shown as it was before it had
+// one: the code, the sentence and the detail its translations name.
+#[test]
+fn a_silent_peer_is_shown_as_a_failed_tunnel() {
+    let fault = classify(
+        &wireguard_failed(WireGuardCause::PeerSilent { seconds: 12 }),
+        WAIT,
+    );
+    assert_eq!(fault, ProxyFault::WireGuardPeerSilent { seconds: 12 });
+    assert_eq!(fault.code().as_str(), "WIREGUARD_FAILED");
+    assert_eq!(
+        fault.to_string(),
+        "The WireGuard tunnel could not start: the peer did not answer a new handshake within 12s; the tunnel stays up and keeps trying"
+    );
+    assert_eq!(
+        fault.params(),
+        vec![(
+            "detail",
+            Param::Text(
+                "the peer did not answer a new handshake within 12s; the tunnel stays up and keeps trying"
+                    .into()
+            )
+        )]
+    );
+}
+
+// A key goes unanswered on the hop whose handshake did, and on none above
+// it: what a hop passes up is shown the same and is not its own.
+#[test]
+fn a_key_goes_unanswered_only_on_the_hop_it_is_of() {
+    for cause in [
+        WireGuardCause::NoHandshake {
+            seconds: 12,
+            public_key: "KEY".into(),
+        },
+        WireGuardCause::PeerSilent { seconds: 12 },
+    ] {
+        let lower = wireguard_failed(cause);
+        let own = classify(&lower, WAIT);
+        assert!(own.key_unanswered(), "{own:?}");
+        let dial = DialError::Hop {
+            proxy: 7,
+            source: lower.clone(),
+        };
+        let passed_up = [
+            wireguard_failed(WireGuardCause::Carrier(Box::new(lower.clone()))),
+            wireguard_failed(WireGuardCause::Carrier(Box::new(wireguard_failed(
+                WireGuardCause::Carrier(Box::new(lower.clone())),
+            )))),
+            TunnelError::Connect {
+                host: "ssh.example".into(),
+                port: 22,
+                cause: ConnectCause::Beneath(Box::new(lower)),
+            },
+            HopFault::Dial(Box::new(dial)).engine(),
+        ];
+        for error in passed_up {
+            let upper = classify(&error, WAIT);
+            assert_eq!(upper, ProxyFault::Beneath(Box::new(own.clone())));
+            assert!(!upper.key_unanswered());
+            assert_eq!(upper.code(), own.code());
+            assert_eq!(upper.params(), own.params());
+            assert_eq!(upper.to_string(), own.to_string());
+        }
+    }
+    for fault in [
+        classify(&wireguard_failed(WireGuardCause::EndpointNoAddress), WAIT),
+        classify(&wireguard_failed(WireGuardCause::StackStopped), WAIT),
+        ProxyFault::ConnectionRefused,
+        timed_out(WAIT),
+    ] {
+        assert!(!fault.key_unanswered(), "{fault:?}");
+    }
+    let egress = ProxyFault::NoRouteVia { via: "eth1".into() };
+    assert!(egress.beneath().is_egress_own());
 }
 
 #[test]
@@ -573,12 +662,14 @@ fn http3_failures_are_named() {
     );
     assert_eq!(
         classify(&connect(Http3Cause::Response), WAIT),
-        ProxyFault::NotAProxy { protocol: "HTTP/3" }
+        ProxyFault::NotAProxy {
+            protocol: ProxyProtocol::Http3
+        }
     );
     assert_eq!(
         classify(&connect(Http3Cause::NoStream), WAIT),
         ProxyFault::Http3Failed {
-            detail: Http3Cause::NoStream.to_string()
+            cause: Http3Cause::NoStream
         }
     );
     let tls = TunnelError::Http3Tls {
@@ -635,9 +726,9 @@ fn anything_else_keeps_its_own_words() {
     let error = crate::error::saying("tunnel provider stopped");
     assert_eq!(
         classify(&error, WAIT),
-        ProxyFault::Other {
-            detail: "tunnel provider stopped".into()
-        }
+        ProxyFault::from(OtherCause::refused(HopFault::Above(
+            "tunnel provider stopped".into()
+        )))
     );
     assert_eq!(
         classify(&error, WAIT).to_string(),
@@ -646,9 +737,7 @@ fn anything_else_keeps_its_own_words() {
     let error = io::Error::other("something new");
     assert_eq!(
         from_io(&error, WAIT),
-        ProxyFault::Other {
-            detail: "something new".into()
-        }
+        ProxyFault::from(OtherCause::Io(io::Error::other("something new").into()))
     );
 }
 
@@ -658,7 +747,7 @@ fn params_carry_the_names_the_sentences_use() {
         seconds: 12,
         public_key: "KEY".into(),
     };
-    assert_eq!(fault.code(), "WIREGUARD_NO_HANDSHAKE");
+    assert_eq!(fault.code(), ProxyFaultCode::WireGuardNoHandshake);
     assert_eq!(
         fault.params(),
         vec![
@@ -668,6 +757,20 @@ fn params_carry_the_names_the_sentences_use() {
     );
     assert_eq!(
         ProxyFault::SshKeyNotEd25519 { algorithm: None }.params(),
+        Vec::new()
+    );
+    assert_eq!(
+        ProxyFault::SshKeyNotEd25519 {
+            algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Rsa)
+        }
+        .params(),
+        vec![("algorithm", Param::Text("ssh-rsa".into()))]
+    );
+    assert_eq!(
+        ProxyFault::SshKeyNotEd25519 {
+            algorithm: Some(proxy_tunnels::SshKeyAlgorithm::Other)
+        }
+        .params(),
         Vec::new()
     );
     assert_eq!(
@@ -728,6 +831,6 @@ fn an_i2p_legs_bridge_and_session_are_told_apart() {
         ProxyFault::I2pSessionFailed,
     ] {
         assert!(fault.params().is_empty());
-        assert!(fault.code().starts_with("I2P_"));
+        assert!(fault.code().as_str().starts_with("I2P_"));
     }
 }

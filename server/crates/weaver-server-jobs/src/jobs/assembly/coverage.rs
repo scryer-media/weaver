@@ -68,12 +68,26 @@ pub struct FileCoverage {
     runs: Vec<CoverageRun>,
 }
 
+// What of a coverage body does not read.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum MalformedCoverage {
+    // What the decoder said of it.
+    #[error("{0}")]
+    Body(String),
+    #[error("trailing bytes after the coverage body")]
+    TrailingBytes,
+    #[error("invalid run {0:?}")]
+    Run(CoverageRun),
+    #[error("runs are not sorted and disjoint")]
+    Unsorted,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum CoverageError {
     Truncated { len: usize },
     BadMagic,
     UnsupportedVersion { found: u16, supported: u16 },
-    Malformed(String),
+    Malformed(MalformedCoverage),
 }
 
 impl std::fmt::Display for CoverageError {
@@ -164,12 +178,12 @@ impl FileCoverage {
         }
         let body = &blob[FRAME_HEADER_LEN..];
         let mut deserializer = rmp_serde::Deserializer::new(std::io::Cursor::new(body));
-        let runs = Vec::<(u32, u32, u64, u64)>::deserialize(&mut deserializer)
-            .map_err(|error| CoverageError::Malformed(error.to_string()))?;
+        let runs =
+            Vec::<(u32, u32, u64, u64)>::deserialize(&mut deserializer).map_err(|error| {
+                CoverageError::Malformed(MalformedCoverage::Body(error.to_string()))
+            })?;
         if deserializer.position() != body.len() as u64 {
-            return Err(CoverageError::Malformed(
-                "trailing bytes after the coverage body".into(),
-            ));
+            return Err(CoverageError::Malformed(MalformedCoverage::TrailingBytes));
         }
         let mut previous: Option<CoverageRun> = None;
         let mut validated = Vec::with_capacity(runs.len());
@@ -181,14 +195,12 @@ impl FileCoverage {
                 end,
             };
             if ordinals == 0 || end < start || first_ordinal.checked_add(ordinals).is_none() {
-                return Err(CoverageError::Malformed(format!("invalid run {run:?}")));
+                return Err(CoverageError::Malformed(MalformedCoverage::Run(run)));
             }
             if let Some(previous) = previous
                 && (run.first_ordinal < previous.end_ordinal() || run.start < previous.end)
             {
-                return Err(CoverageError::Malformed(
-                    "runs are not sorted and disjoint".into(),
-                ));
+                return Err(CoverageError::Malformed(MalformedCoverage::Unsorted));
             }
             previous = Some(run);
             validated.push(run);

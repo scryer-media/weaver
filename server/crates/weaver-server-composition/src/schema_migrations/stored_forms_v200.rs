@@ -64,7 +64,7 @@ pub(crate) mod tests {
     #[tokio::test]
     async fn older_values_take_the_one_form_the_readers_accept() {
         let directory = tempfile::tempdir().unwrap();
-        let before = chrono::Utc::now().timestamp();
+        let before = jiff::Timestamp::now().as_second();
         let db = upgraded_from_199(&directory, OLDER).await;
         tokio::task::spawn_blocking(move || {
             let mut keys: Vec<(i64, CallerScope)> = db

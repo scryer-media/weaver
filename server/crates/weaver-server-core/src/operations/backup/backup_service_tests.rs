@@ -20,12 +20,14 @@ use crate::tags::TagsQueries;
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc as StdArc;
+use weaver_server_base::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_db::persistence::WriteLabel;
 
 use crate::JobHistoryRow;
 use crate::categories::CategoryConfig;
+use crate::jobs::stored_word::StoredWord;
 use crate::operations::backup::manifest::BackupInstanceSecrets;
-use crate::persistence::sql_runtime::{SqlConn, SqlRuntime};
+use crate::persistence::sql_runtime::{SqlConn, SqlEngine, SqlRuntime};
 use crate::settings::Config;
 use crate::{PipelineMetrics, SharedPipelineState};
 use tokio::sync::{RwLock, broadcast};
@@ -268,7 +270,10 @@ async fn password_protected_backup_roundtrip_inspects() {
         .inspect_backup(temp.path(), Some("secret-pass".into()))
         .await
         .unwrap();
-    assert_eq!(inspect.manifest.scope, BACKUP_SCOPE);
+    assert_eq!(
+        inspect.manifest.scope.known(),
+        Some(BackupScope::StableState)
+    );
     assert_eq!(inspect.required_category_remaps.len(), 1);
     assert_eq!(inspect.required_category_remaps[0].category_name, "movies");
 
@@ -299,7 +304,10 @@ async fn logical_v2_postgres_source_restores_to_sqlite_and_postgres() {
         .inspect_backup(&artifact.path, Some("cross-engine-secret".into()))
         .await
         .unwrap();
-    assert_eq!(inspect.manifest.source_engine, "postgres");
+    assert_eq!(
+        inspect.manifest.source_engine.known(),
+        Some(SqlEngine::Postgres)
+    );
 
     let target_root = tempfile::tempdir().unwrap();
     let target_db = open_temp_db();
@@ -418,7 +426,7 @@ async fn logical_backup_rejects_a_master_key_that_cannot_decrypt_its_data() {
     let secrets = BackupInstanceSecrets {
         encryption_master_key: crate::persistence::encryption::EncryptionKey::generate()
             .to_base64(),
-        key_source: "test".into(),
+        key_source: StoredWord::read("test".into()),
     };
     let secrets_bytes = weaver_json::to_vec_pretty(&secrets).unwrap();
     std::fs::write(
@@ -726,7 +734,7 @@ async fn plaintext_archive_cannot_claim_the_bundle_v2_format() {
     source_db.export_stable_state(&exported_db).unwrap();
     let mut manifest: BackupManifest = weaver_json::from_slice(&plain_test_manifest()).unwrap();
     manifest.format_version =
-        super::manifest::BackupFormatVersion::Named(super::manifest::BACKUP_FORMAT_VERSION.into());
+        super::manifest::BackupFormatVersion::Named(super::manifest::BundleFormat::V2.into());
     let archive_path = root.path().join("ambiguous-v2.tar.zst");
     archive::write_plain_archive(&archive_path, &manifest, &exported_db).unwrap();
 
@@ -1086,7 +1094,7 @@ fn background_egress_usage_keeps_a_restore_target_pristine() {
         quota_baseline_bytes: 0,
         window_start: None,
         window_end: None,
-        updated_at: chrono::Utc::now(),
+        updated_at: jiff::Timestamp::now(),
     };
     db.upsert_egress_download_usage(&usage).unwrap();
     assert!(db.restore_target_is_pristine().unwrap());
@@ -1164,7 +1172,7 @@ fn write_plain_test_archive_with_extra_entry(
 fn plain_test_manifest() -> Vec<u8> {
     weaver_json::to_vec(&weaver_json::json!({
         "format_version": 1,
-        "scope": BACKUP_SCOPE,
+        "scope": BackupScope::StableState.as_str(),
         "created_at_epoch_ms": 0,
         "weaver_schema_version": 0,
         "included_tables": [],
@@ -2442,7 +2450,7 @@ async fn backup_download_tokens_expire_without_wall_clock_waits() {
 
 #[tokio::test(start_paused = true)]
 async fn automatic_scheduler_follows_injected_calendar_and_settings_without_duplicate_runs() {
-    use chrono::TimeZone;
+    use jiff::{SignedDuration, Timestamp};
     use std::sync::atomic::{AtomicI64, Ordering};
     let root = tempfile::tempdir().unwrap();
     let db = Database::open(&root.path().join("state.db")).unwrap();
@@ -2457,10 +2465,14 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
         })
         .await
         .unwrap();
-    let before = chrono::Local
-        .with_ymd_and_hms(2026, 1, 2, 2, 59, 0)
+    let zone = weaver_server_base::local_zone::local_zone();
+    let before = jiff::civil::date(2026, 1, 2)
+        .at(2, 59, 0, 0)
+        .to_zoned_datetime(zone.clone())
         .unwrap();
-    let clock = StdArc::new(AtomicI64::new(before.timestamp()));
+    let reported =
+        |at: jiff::ZonedDateTime| rfc3339(at.timestamp(), Fraction::Shortest, UtcMark::Numeric);
+    let clock = StdArc::new(AtomicI64::new(before.timestamp().as_second()));
     // Keep Tokio from auto-advancing past blocking database/archive work. Only
     // the paired calendar + timer advances below move the simulated clocks.
     let runnable = tokio::spawn(async {
@@ -2470,13 +2482,11 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
     });
     let source = clock.clone();
     let scheduler = service.start_auto_backup_scheduler_with_clock(move || {
-        chrono::Local
-            .timestamp_opt(source.load(Ordering::SeqCst), 0)
+        Timestamp::from_second(source.load(Ordering::SeqCst))
             .unwrap()
+            .to_zoned_datetime(zone.clone())
     });
-    let scheduled = (before + chrono::Duration::minutes(1))
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339();
+    let scheduled = reported(&before + SignedDuration::from_mins(1));
     while service.inner.next_run.read().unwrap().as_deref() != Some(scheduled.as_str()) {
         tokio::task::yield_now().await;
     }
@@ -2493,9 +2503,7 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
         }
         tokio::task::yield_now().await;
     };
-    let tomorrow = (before + chrono::Duration::days(1) + chrono::Duration::minutes(1))
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339();
+    let tomorrow = reported(&before + SignedDuration::from_mins(24 * 60 + 1));
     while service.inner.next_run.read().unwrap().as_deref() != Some(tomorrow.as_str()) {
         tokio::task::yield_now().await;
     }
@@ -2508,9 +2516,7 @@ async fn automatic_scheduler_follows_injected_calendar_and_settings_without_dupl
         })
         .await
         .unwrap();
-    let changed = (before + chrono::Duration::minutes(61))
-        .with_timezone(&chrono::Utc)
-        .to_rfc3339();
+    let changed = reported(&before + SignedDuration::from_mins(61));
     while service.inner.next_run.read().unwrap().as_deref() != Some(changed.as_str()) {
         tokio::task::yield_now().await;
     }
@@ -2546,7 +2552,7 @@ async fn failed_automatic_backup_never_prunes_retained_ready_artifacts() {
     for _ in 0..5 {
         let mut info = super::stored::new_backup_info(
             BackupTrigger::Auto,
-            "sqlite",
+            SqlEngine::Sqlite,
             env!("CARGO_PKG_VERSION"),
         )
         .unwrap();

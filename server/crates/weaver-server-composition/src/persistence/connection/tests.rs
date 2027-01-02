@@ -43,7 +43,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::bandwidth::QuotaWeekday;
+use crate::bandwidth::Weekday;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::{SqlArg, SqlEngine, SqlRuntime, StoreDatastore};
 use crate::rss::{RssFeedRow, RssRuleAction, RssRuleRow, RssSeenItemRow};
@@ -2824,7 +2824,7 @@ async fn postgres_runtime_smoke_when_configured() {
                 limit_bytes: 20_000_000,
                 period: crate::servers::ServerDownloadQuotaPeriod::Weekly,
                 reset_time_minutes_local: 120,
-                weekly_reset_weekday: QuotaWeekday::Thu,
+                weekly_reset_weekday: Weekday::Thu,
                 monthly_reset_day: 10,
             },
             tls_ca_cert: Some(PathBuf::from("/tmp/ca.pem")),
@@ -2928,7 +2928,7 @@ async fn postgres_runtime_smoke_when_configured() {
         server_id: 8,
         cipher_suite: "TLS_AES_128_GCM_SHA256".to_string(),
         honors_client_cipher_order: Some(true),
-        probed_at: chrono::DateTime::from_timestamp(1_700_000_321, 0).unwrap(),
+        probed_at: jiff::Timestamp::from_second(1_700_000_321).unwrap(),
     };
     db.upsert_server_tls_diagnostics(&tls_diagnostics).unwrap();
     assert_eq!(
@@ -3086,13 +3086,13 @@ async fn postgres_runtime_smoke_when_configured() {
     assert!(db.load_active_jobs().unwrap().is_empty());
     assert!(db.get_job_history(job_id.0).unwrap().is_some());
 
-    let usage_updated_at = chrono::DateTime::from_timestamp(1_700_000_123, 0).unwrap();
+    let usage_updated_at = jiff::Timestamp::from_second(1_700_000_123).unwrap();
     let usage = crate::servers::ServerDownloadUsage {
         server_id: 7,
         lifetime_bytes: 8_000,
         quota_baseline_bytes: 3_000,
-        window_start: Some(chrono::DateTime::from_timestamp(1_700_000_000, 0).unwrap()),
-        window_end: Some(chrono::DateTime::from_timestamp(1_700_086_400, 0).unwrap()),
+        window_start: Some(jiff::Timestamp::from_second(1_700_000_000).unwrap()),
+        window_end: Some(jiff::Timestamp::from_second(1_700_086_400).unwrap()),
         updated_at: usage_updated_at,
     };
     db.upsert_server_download_usage(&usage).unwrap();

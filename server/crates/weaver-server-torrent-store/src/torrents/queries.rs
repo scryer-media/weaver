@@ -22,7 +22,7 @@ pub const TORRENT_COLUMNS: &str = "job_id, infohash_v1, infohash_v2, name, custo
      category_id, added_at_ms, state, forced, completed_at_ms, storage_dir, \
      policy_override, unpack, unpack_in_force, upload_limit, download_limit, \
      sequential, first_last_piece_first, super_seeding, save_path, content_layout, files_dir, seed_mode, move_to, \
-     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause, i2p";
+     queue_position, pool_member, private, unpack_over, download_ends, unpack_end, unpack_why, unpack_cause, i2p, resolved_dir";
 
 pub fn corrupt(what: TorrentColumn, value: impl std::fmt::Display) -> StateError {
     TorrentRowFault::NotValid {
@@ -360,6 +360,7 @@ pub fn torrent_from_row(row: &SqlRow) -> Result<TorrentRecord, StateError> {
             })
             .transpose()?,
         files_dir: row.opt_text("files_dir")?,
+        resolved_dir: row.opt_text("resolved_dir")?,
         seed_mode: row.bool("seed_mode")?,
         move_to: row.opt_text("move_to")?,
         queue_position: row.i64("queue_position")?,
@@ -428,6 +429,11 @@ pub struct CategoryIds {
 const IS_SET_APART: &str = "EXISTS (SELECT 1 FROM torrent_cross_seeds placed \
       WHERE placed.job_id = torrents.job_id AND placed.origin <> 'operator')";
 
+// The predicate that keeps every torrent.
+fn every() -> String {
+    "1 = 1".to_owned()
+}
+
 impl CategoryIds {
     // Each id it keeps, with what is asked of a torrent beside it.
     fn asked(&self) -> impl Iterator<Item = (u32, Option<String>)> {
@@ -444,8 +450,9 @@ impl CategoryIds {
     }
 
     // What it asks of a torrent in no category, and the ids that are some
-    // category's; none when it keeps no such torrent.
-    fn uncategorised(&self) -> Option<(String, Vec<SqlArg>)> {
+    // category's; none when it keeps no such torrent, and no predicate when
+    // it keeps every one.
+    fn uncategorised(&self) -> Option<(Option<String>, Vec<SqlArg>)> {
         let apart = match (self.none, self.none_set_apart) {
             (false, false) => return None,
             (true, true) => None,
@@ -459,9 +466,9 @@ impl CategoryIds {
             )
         });
         let asked = match (none, apart) {
-            (None, None) => "1 = 1".to_owned(),
-            (Some(asked), None) | (None, Some(asked)) => asked,
-            (Some(none), Some(apart)) => format!("({none} AND {apart})"),
+            (None, None) => None,
+            (Some(asked), None) | (None, Some(asked)) => Some(asked),
+            (Some(none), Some(apart)) => Some(format!("({none} AND {apart})")),
         };
         let known = self.known.iter().map(|id| SqlArg::I64(i64::from(*id)));
         Some((asked, known.collect()))
@@ -502,7 +509,7 @@ impl TorrentListFilter {
                 }
             }
             if let Some((asked, known)) = categories.uncategorised() {
-                kept.push(asked);
+                kept.push(asked.unwrap_or_else(every));
                 args.extend(known);
             }
             terms.push(match kept.len() {
@@ -533,7 +540,7 @@ impl TorrentListFilter {
             args.push(SqlArg::Bool(private));
         }
         match terms.len() {
-            0 => "1 = 1".to_owned(),
+            0 => every(),
             _ => terms.join(" AND "),
         }
     }
@@ -547,33 +554,37 @@ impl TorrentListFilter {
     fn arms(&self) -> Vec<(String, Vec<SqlArg>)> {
         let arms = self.category_arms();
         let Some(private) = self.private else {
-            return arms;
+            return arms
+                .into_iter()
+                .map(|(predicate, binds)| (predicate.unwrap_or_else(every), binds))
+                .collect();
         };
         arms.into_iter()
             .map(|(predicate, mut binds)| {
                 binds.push(SqlArg::Bool(private));
-                let predicate = match predicate.as_str() {
-                    "1 = 1" => "private = {}".to_owned(),
-                    _ => format!("{predicate} AND private = {{}}"),
+                let predicate = match predicate {
+                    None => "private = {}".to_owned(),
+                    Some(asked) => format!("{asked} AND private = {{}}"),
                 };
                 (predicate, binds)
             })
             .collect()
     }
 
-    // Its category match as `arms` gives it, with no privacy.
-    fn category_arms(&self) -> Vec<(String, Vec<SqlArg>)> {
+    // Its category match as `arms` gives it, with no privacy; an arm with no
+    // predicate keeps every torrent.
+    fn category_arms(&self) -> Vec<(Option<String>, Vec<SqlArg>)> {
         let Some(categories) = &self.categories else {
-            return vec![("1 = 1".to_owned(), Vec::new())];
+            return vec![(None, Vec::new())];
         };
-        let mut arms: Vec<(String, Vec<SqlArg>)> = categories
+        let mut arms: Vec<(Option<String>, Vec<SqlArg>)> = categories
             .asked()
             .map(|(id, also)| {
                 (
-                    match also {
+                    Some(match also {
                         Some(also) => format!("category_id = {{}} AND {also}"),
                         None => "category_id = {}".to_owned(),
-                    },
+                    }),
                     vec![SqlArg::I64(i64::from(id))],
                 )
             })

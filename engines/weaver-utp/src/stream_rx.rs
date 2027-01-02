@@ -26,11 +26,11 @@ use parking_lot::Mutex;
 use tokio::io::AsyncRead;
 use tracing::{debug, trace};
 
-#[derive(Debug, PartialEq, Eq)]
+#[derive(Debug)]
 enum UserRxMessage {
     Payload(Payload),
     Eof,
-    Error(String),
+    Error(crate::Error),
 }
 
 impl UserRxMessage {
@@ -227,9 +227,7 @@ impl UtpStreamReadHalf {
             if let Some(current) = self.current.as_mut() {
                 let payload = &current.payload[current.offset..];
                 if payload.is_empty() {
-                    return Poll::Ready(Err(std::io::Error::other(
-                        "bug in UtpStreamReadHalf: payload is empty",
-                    )));
+                    return Poll::Ready(Err(std::io::Error::other(crate::Error::BugEmptyPayload)));
                 }
 
                 let len = current_buf.len().min(payload.len());
@@ -295,11 +293,11 @@ impl UtpStreamReadHalf {
                 Some(UserRxMessage::Payload(payload)) => {
                     self.current = Some(BeingRead { payload, offset: 0 })
                 }
-                Some(UserRxMessage::Error(msg)) => {
+                Some(UserRxMessage::Error(error)) => {
                     if let Some(waker) = dispatcher_waker {
                         waker.wake();
                     }
-                    return Poll::Ready(Err(std::io::Error::other(msg)));
+                    return Poll::Ready(Err(std::io::Error::other(error)));
                 }
                 None => break,
             }
@@ -335,7 +333,7 @@ impl UtpStreamReadHalf {
         }
 
         if dispatcher_dead {
-            return Poll::Ready(Err(std::io::Error::other("dispatcher dead")));
+            return Poll::Ready(Err(std::io::Error::other(crate::Error::DispatcherDead)));
         }
 
         Poll::Pending
@@ -371,7 +369,7 @@ impl UtpStreamReadHalf {
                 UserRxMessage::Eof => {
                     break;
                 }
-                UserRxMessage::Error(e) => return Err(std::io::Error::other(e)),
+                UserRxMessage::Error(error) => return Err(std::io::Error::other(error)),
             }
         }
         buf.truncate(offset);
@@ -594,9 +592,9 @@ impl UserRx {
     }
 
     /// Enqueue an error into read half to be consumed by the user.
-    pub fn enqueue_error(&self, msg: String) {
+    pub fn enqueue_error(&self, error: crate::Error) {
         let mut g = self.shared.locked.lock();
-        g.queue.push_back(UserRxMessage::Error(msg));
+        g.queue.push_back(UserRxMessage::Error(error));
         let waker = g.reader_waker.take();
         if let Some(waker) = waker {
             drop(g);
@@ -959,7 +957,9 @@ impl OutOfOrderQueue {
             Type::Data if msg.payload().is_empty() => return Err(Error::ZeroPayloadStData),
             Type::Data => OoqMessage::Payload(msg.data),
             Type::Fin => OoqMessage::Eof,
-            _ => return Err(Error::BugInvalidMessageExpectedStDataOrFin),
+            Type::State | Type::Reset | Type::Syn => {
+                return Err(Error::BugInvalidMessageExpectedStDataOrFin);
+            }
         };
 
         let slot = self

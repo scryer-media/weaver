@@ -13,6 +13,7 @@
 
 use super::{Globals, JobRow, QueueInner};
 use crate::jobs::JobId;
+use crate::jobs::model::JobPriority;
 
 // A job's place in dispatch order. Keys compare by priority, then position,
 // then id; positions are unique, so the id only makes the order total.
@@ -45,18 +46,11 @@ impl DispatchKey {
 
 // A job's priority from its metadata: high 0, normal 1, low 2.
 pub fn metadata_priority(metadata: &[(String, String)]) -> u8 {
-    metadata
-        .iter()
-        .find(|(key, _)| key.eq_ignore_ascii_case("priority"))
-        .map_or(1, |(_, value)| {
-            if value.eq_ignore_ascii_case("high") {
-                0
-            } else if value.eq_ignore_ascii_case("low") {
-                2
-            } else {
-                1
-            }
-        })
+    match JobPriority::of_metadata(metadata) {
+        JobPriority::High => 0,
+        JobPriority::Normal => 1,
+        JobPriority::Low => 2,
+    }
 }
 
 // The row's priority, with an edit not yet applied in force. Only a pending

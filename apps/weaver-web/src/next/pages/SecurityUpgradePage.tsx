@@ -45,7 +45,7 @@ export default function SecurityUpgradePage({
         />
         <RestartActions
           supported={state.restartSupported}
-          unsupportedReason={state.restartUnsupportedReason}
+          refusal={state.restartRefusal}
           onContinue={onDone}
         />
       </SetupFrame>
@@ -90,7 +90,7 @@ export default function SecurityUpgradePage({
               onSelect={() => form.setBindWide(choice === "network")}
             />
           ))}
-          {form.bindWide && form.mode === "no_login" ? (
+          {form.bindWide && form.mode === "NO_LOGIN" ? (
             <p className="pt-1 text-[12px] leading-[1.5] text-wv-warn">
               {NO_LOGIN_NETWORK_WARNING}
             </p>

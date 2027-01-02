@@ -9,6 +9,7 @@ use quick_xml::{Reader, XmlVersion};
 use regex::Regex;
 use tracing::warn;
 
+use weaver_server_base::date_text;
 use weaver_server_ingest::ingest::classify::{Kind, classify};
 use weaver_server_rss::rss::record::{RssFeedRow, RssRuleAction, RssRuleRow};
 use weaver_server_settings::settings::model::CrossSeedingState;
@@ -512,10 +513,10 @@ fn attr_value_by_name<R: std::io::BufRead>(
 }
 
 fn parse_feed_timestamp(value: &str) -> Option<i64> {
-    chrono::DateTime::parse_from_rfc3339(value)
-        .or_else(|_| chrono::DateTime::parse_from_rfc2822(value))
+    date_text::parse_rfc3339(value)
+        .or_else(|_| date_text::parse_rfc2822(value))
         .ok()
-        .map(|timestamp| timestamp.timestamp())
+        .map(date_text::unix_seconds)
 }
 
 fn local_name(name: &str) -> &str {

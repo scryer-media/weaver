@@ -1045,6 +1045,25 @@ async fn a_request_follows_at_most_five_redirects() {
     }
 }
 
+// A connection keeps the clients of the addresses it asked last, however
+// many hosts a server moves its requests to.
+#[test]
+fn a_connection_keeps_a_bounded_number_of_clients() {
+    let to = |n: usize| (format!("h{n}.test"), 80, Some(ip("127.0.0.1")));
+    let client = direct().client(None, &ClientShape::FETCH).unwrap();
+    let mut pinned = PinnedClients::default();
+    for n in 0..PINNED_CLIENTS {
+        pinned.insert(to(n), client.clone());
+    }
+    assert!(pinned.get(&to(0)).is_some());
+    for n in PINNED_CLIENTS..2 * PINNED_CLIENTS - 1 {
+        pinned.insert(to(n), client.clone());
+    }
+    assert_eq!(pinned.keys().count(), PINNED_CLIENTS);
+    assert!(pinned.get(&to(0)).is_some());
+    assert!(pinned.get(&to(1)).is_none());
+}
+
 // The session's IP filter holds for the address a seed's name resolves
 // to: a blocked address is not asked, and the seed is tried again later.
 #[tokio::test(start_paused = true)]
@@ -1158,6 +1177,51 @@ async fn a_local_name_resolved_at_the_exit_is_asked_only_when_the_operator_named
         assert!(fetched.is_ok(), "{host}: {fetched:?}");
         assert_eq!(seen, 1, "{host}");
         assert!(!disabled, "{host}");
+    }
+}
+
+// A seed the operator named, its name resolved where the network exits, may
+// not move the torrent to a local name or a private address: nobody here knows
+// where it was, so what it names is held as the torrent's own.
+#[tokio::test(start_paused = true)]
+async fn a_seed_resolved_at_the_exit_moves_to_no_local_host() {
+    struct AtExit;
+    impl Resolver for AtExit {
+        fn resolve<'a>(
+            &'a self,
+            _: &'a str,
+            _: u16,
+        ) -> crate::core::net::BoxFuture<'a, std::io::Result<Resolved>> {
+            Box::pin(async { Ok(Resolved::AtExit) })
+        }
+    }
+    for (to, followed) in [
+        ("nas.lan", false),
+        ("localhost", false),
+        ("127.0.0.1", false),
+        ("mirror.example.org", true),
+    ] {
+        let f = content(100, 10);
+        let moved = Server::start(move |head| Reply::ranged(&f, head));
+        let port = moved.addr.port();
+        let server = Server::start(move |_| {
+            Reply::status(302).header("Location", format!("http://{to}:{port}/moved"))
+        });
+        let url = format!("http://files.example.org:{}/f", server.addr.port());
+        let layout = layout(&[("f", 100, false)]);
+        let (_seeds, link) = seed_named(url, WebSeedKind::Url, NamedBy::Operator);
+        let conn = WebSeedConnection::new(
+            Wired::new(server.addr),
+            Arc::new(AtExit),
+            ALL,
+            &layout,
+            &link,
+            UA,
+        );
+        let fetched = drive(&conn, &Fake::default(), &blocks(&layout, 0..1), 1).await;
+        assert_eq!(fetched.is_ok(), followed, "{to}: {fetched:?}");
+        assert_eq!(server.seen().len(), 1, "{to}");
+        assert_eq!(moved.seen().len(), usize::from(followed), "{to}");
     }
 }
 
@@ -1833,7 +1897,7 @@ async fn a_web_seed_on_i2p_is_asked_by_name_with_no_lookup() {
     assert_eq!(server.seen().len(), 1);
     assert!(asked.0.lock().is_empty());
     assert!(clients.built().is_empty(), "{:?}", clients.built());
-    assert!(conn.pinned.lock().is_empty());
+    assert_eq!(conn.pinned.lock().keys().count(), 0);
     assert_eq!(
         *clients.leg.asked.lock(),
         [("seed.i2p".to_owned(), server.addr.port())]

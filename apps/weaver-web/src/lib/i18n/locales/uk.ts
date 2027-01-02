@@ -21,6 +21,24 @@ const uk: LocaleDictionary = {
   "applicationUpgrade.install": "Встановити v{{version}}",
   "applicationUpgrade.notEligible":
     "Weaver не може оновити цю інсталяцію із застосунку ({{reason}}).",
+  "applicationUpgrade.eligibility.disabled_by_operator":
+    "оновлення в застосунку вимкнено",
+  "applicationUpgrade.eligibility.managed_by_docker": "воно працює в Docker",
+  "applicationUpgrade.eligibility.managed_by_homebrew": "ним керує Homebrew",
+  "applicationUpgrade.eligibility.windows_supervised":
+    "ним керує диспетчер Windows",
+  "applicationUpgrade.eligibility.managed_by_winget": "ним керує WinGet",
+  "applicationUpgrade.eligibility.eligible": "його можна оновити",
+  "applicationUpgrade.eligibility.unsupported_layout":
+    "структура його теки не підтримується",
+  "applicationUpgrade.eligibility.install_dir_not_writable":
+    "його тека недоступна для запису",
+  "applicationUpgrade.eligibility.app_bundle_translocated":
+    "macOS запускає застосунок із тимчасової копії",
+  "applicationUpgrade.eligibility.app_bundle_read_only_volume":
+    "застосунок розташований на томі лише для читання",
+  "applicationUpgrade.eligibility.app_bundle_not_tray_supervised":
+    "застосунок запущено не через значок у рядку меню",
   "applicationUpgrade.failed": "Не вдалося оновити до v{{version}}: {{error}}",
   "applicationUpgrade.githubUnavailable":
     "GitHub тимчасово недоступний. Спробуйте оновити пізніше.",

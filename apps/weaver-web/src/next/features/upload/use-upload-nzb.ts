@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobPriority } from "@/lib/job-types";
 import {
   useCallback,
   useEffect,
@@ -32,7 +33,11 @@ import {
   duplicateSubmissionInput,
   type DuplicateSubmissionMode,
 } from "@/next/features/upload/duplicate-submission";
-import { submissionStatusIsDurable } from "@/next/features/duplicates/duplicate-presentation";
+import {
+  submissionStatusIsDurable,
+  type DuplicateSubmissionStatus,
+  type SemanticCandidateState,
+} from "@/next/features/duplicates/duplicate-presentation";
 
 const NO_CATEGORY_VALUE = "__none__";
 
@@ -158,11 +163,11 @@ export type UploadNzbEntry = {
   displayName?: string;
   totalFiles?: number;
   totalBytes?: number;
-  submissionStatus?: string;
+  submissionStatus?: DuplicateSubmissionStatus;
   semanticDuplicate?: {
     groupId: number;
     score: number;
-    state: string;
+    state: SemanticCandidateState;
     supersededJobId?: number | null;
   };
 };
@@ -208,11 +213,11 @@ type SubmitStagedNzbsResponse = {
         stagedUploadId: string;
         accepted: boolean;
         retained: boolean;
-        status?: string | null;
+        status?: DuplicateSubmissionStatus | null;
         semanticDuplicate?: {
           groupId: number;
           score: number;
-          state: string;
+          state: SemanticCandidateState;
           supersededJobId?: number | null;
         } | null;
         error?: string | null;
@@ -289,7 +294,7 @@ async function submitStagedNzbs(
     password: string;
     category: string;
     tags: string[];
-    priority: string;
+    priority: JobPriority;
     paused: boolean;
     existingDir: string;
     duplicate: ReturnType<typeof duplicateSubmissionInput>;
@@ -339,7 +344,7 @@ type SubmitResponse = {
   data?: {
     submit?: {
       accepted: boolean;
-      status: string;
+      status: DuplicateSubmissionStatus;
       message?: string | null;
     } | null;
   };
@@ -534,7 +539,7 @@ export function useUploadNzb(options: {
   const [crossSeedMatch, setCrossSeedMatch] = useState<CrossSeedMatch | null>(
     null,
   );
-  const [priority, setPriority] = useState("NORMAL");
+  const [priority, setPriority] = useState<JobPriority>("NORMAL");
   const [paused, setPaused] = useState(false);
   const [unpack, setUnpack] = useState<boolean | null>(null);
   const [existingDir, setExistingDir] = useState("");

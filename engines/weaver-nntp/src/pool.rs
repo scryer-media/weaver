@@ -350,9 +350,36 @@ pub(crate) fn path_failure(error: &NntpError) -> bool {
         | NntpError::TruncatedMultilineBody
         | NntpError::ServerDisconnectedMidBody
         | NntpError::MalformedMultilineTerminator
-        | NntpError::SoftTimeout(_) => true,
+        | NntpError::SoftTimeout { .. } => true,
         NntpError::Route(route) => route.is_evidence(),
-        _ => false,
+        NntpError::Tls(_)
+        | NntpError::UnexpectedResponse { .. }
+        | NntpError::MalformedResponse(_)
+        | NntpError::ServerRecovering
+        | NntpError::SessionExpired
+        | NntpError::AuthenticationRequired
+        | NntpError::AuthenticationFailed
+        | NntpError::AuthenticationRejected
+        | NntpError::NoSuchArticle { .. }
+        | NntpError::ArticleNotFound
+        | NntpError::NoSuchGroup
+        | NntpError::NoGroupSelected
+        | NntpError::NoArticleWithNumber
+        | NntpError::ServiceUnavailable
+        | NntpError::CommandNotRecognized
+        | NntpError::TooManyConnections
+        | NntpError::AccessDenied
+        | NntpError::GreetingAccessDenied
+        | NntpError::ServerOverLimit { .. }
+        | NntpError::TlsRequired
+        | NntpError::PostingNotPermitted
+        | NntpError::PostingFailed { .. }
+        | NntpError::PoolExhausted
+        | NntpError::PoolShutdown
+        | NntpError::Stopped
+        | NntpError::AcquireTimeout(_)
+        | NntpError::QuotaBlocked(_)
+        | NntpError::BodyNotRequestedDueToQuota { .. } => false,
     }
 }
 

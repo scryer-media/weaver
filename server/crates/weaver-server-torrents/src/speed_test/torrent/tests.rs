@@ -3,7 +3,9 @@
 
 use super::*;
 use crate::settings::TorrentEncryption;
-use crate::speed_test::torrent_fixture::{Answer, CONTENT_LEN, LISTED, PIECE_LEN, TorrentFixture};
+use crate::speed_test::torrent_fixture::{
+    AnnounceEvent, Answer, CONTENT_LEN, LISTED, PIECE_LEN, TorrentFixture,
+};
 
 fn loopback() -> Arc<dyn Dialer> {
     Arc::new(weaver_tunnel::pipe::Egress::new(
@@ -158,12 +160,12 @@ async fn every_rung_passes_against_a_loopback_tracker_and_seeder() {
         .wait_for(|announces| {
             announces
                 .iter()
-                .any(|announce| announce.event.as_deref() == Some("stopped"))
+                .any(|announce| announce.event == Some(AnnounceEvent::Stopped))
         })
         .await
         .unwrap()
         .clone();
-    assert_eq!(announces[0].event.as_deref(), Some("started"));
+    assert_eq!(announces[0].event, Some(AnnounceEvent::Started));
     // As libtorrent announces it: a tracker may refuse port 0.
     assert_eq!(announces[0].port, 1);
     fixture.stop().await;
@@ -452,10 +454,8 @@ async fn a_pull_counts_every_block_and_holds_no_more_than_it_keeps() {
     announces
         .wait_for(|announces| {
             matches!(
-                announces
-                    .last()
-                    .and_then(|announce| announce.event.as_deref()),
-                Some("stopped" | "completed")
+                announces.last().and_then(|announce| announce.event),
+                Some(AnnounceEvent::Stopped | AnnounceEvent::Completed)
             )
         })
         .await

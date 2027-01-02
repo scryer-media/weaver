@@ -8,7 +8,8 @@ use weaver_server_core::post_processing::callbacks::PostProcessingCallbacksQueri
 use crate::common::{TestHarness, assert_no_errors, response_data};
 use graphql_turbo::{Request, Response};
 use serde_json::json;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::post_processing::callbacks::{
     RequestRefused, RunAction, RunRequest, RunRequests,
 };
@@ -124,8 +125,7 @@ async fn only_a_running_script_has_a_run_of_its_own() {
 async fn a_script_reads_its_own_run_and_the_download_it_is_about() {
     let harness = TestHarness::new().await;
     let job_id = harness.submit_test_nzb("CallbackSample").await;
-    const RUN: &str =
-        "{ scriptRun { runId instanceId instanceName event kind test jobId job { id name } } }";
+    const RUN: &str = "{ scriptRun { runId instanceId instanceName event kind queueEvent test jobId job { id name } } }";
 
     let _queue = open(
         &harness,
@@ -143,6 +143,7 @@ async fn a_script_reads_its_own_run_and_the_download_it_is_about() {
             "instanceName": "Tidy up",
             "event": "queue:NZB_ADDED",
             "kind": "QUEUE",
+            "queueEvent": "NZB_ADDED",
             "test": false,
             "jobId": job_id,
             "job": { "id": job_id, "name": "CallbackSample" },

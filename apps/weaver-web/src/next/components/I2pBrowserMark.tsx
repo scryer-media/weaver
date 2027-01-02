@@ -40,7 +40,6 @@ export function BrowserExtensionMark({
   return (
     <span role="status">
       <StatusMark
-        state={kind}
         tone={EXTENSION_TONE[kind]}
         label={t(browserExtensionKey[kind])}
         testId={testIds.field("i2p-browsing-extension")}
@@ -55,7 +54,6 @@ export function I2pBrowserMark({ check }: { check: I2pBrowserCheck | null }) {
   return (
     <span role="status">
       <StatusMark
-        state={check ?? "CHECKING"}
         tone={check === null ? "busy" : TONE[check]}
         label={t(
           check === null ? "next.common.loading" : i2pBrowserCheckKey[check],

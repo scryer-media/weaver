@@ -156,6 +156,69 @@ fn a_directory_of_more_than_eight_mib_is_read_by_the_store() {
     }
 }
 
+// A directory may be as long as its entries can make it, each with the
+// longest name, extra field and comment, and no longer.
+#[test]
+fn a_directory_is_as_long_as_its_entries_can_make_it() {
+    let end = |entries, size| records::End {
+        at: 0,
+        this_disk: 0,
+        directory_disk: 0,
+        entries,
+        size,
+        offset: 0,
+        wide: false,
+    };
+    let longest = records::LONGEST_ENTRY as u64;
+    assert!(end(0, 0).filled());
+    assert!(!end(0, 1).filled());
+    assert!(end(3, 3 * longest).filled());
+    assert!(!end(3, 3 * longest + 1).filled());
+    assert!(end(u64::MAX, u64::MAX).filled());
+    // The longest directory here whose entries are real has each comment as
+    // long as one can be, and is a third of what its entries could make it.
+    let real = records::find_end(&oversized_directory()).unwrap();
+    assert!(real.size * 2 < real.entries * longest);
+}
+
+// A directory longer than its entries can fill is said damaged, and is not
+// held for it. A walk from the front says the same, over what it keeps of the
+// envelope.
+#[test]
+fn a_directory_longer_than_its_entries_can_fill_is_not_held() {
+    let original = archive();
+    let end = records::find_end(&original).unwrap();
+    let offset = end.offset as usize;
+    let (body, ending) = original.split_at(offset + end.size as usize);
+    let size = end.entries as usize * records::LONGEST_ENTRY + 1;
+    let mut bytes = body.to_vec();
+    bytes.resize(offset + size, 0);
+    bytes.extend(ending);
+    let at = bytes.len() - ending.len();
+    bytes[at + 12..at + 16].copy_from_slice(&u32::try_from(size).unwrap().to_le_bytes());
+    for pull in [None, Some(Pull::Unseekable)] {
+        let mut owner = Owner::single(Zip::new(), bytes.clone());
+        if let Some(pull) = pull {
+            owner.pull = pull;
+        }
+        owner.frames(0, 4096);
+        owner.close(0);
+        assert_eq!(
+            owner.said,
+            vec![Emit::Damaged {
+                volume: VolumeIndex(0),
+                range: ByteRange::at(end.offset, size as u64)
+            }]
+        );
+        let (held, _) = owner.object.kept.held();
+        assert!(
+            owner.object.walking || held < 2 * records::TAIL as usize,
+            "{held} of {size} bytes held"
+        );
+        assert_eq!(owner.object.walking, pull.is_some());
+    }
+}
+
 #[test]
 fn bytes_ahead_of_the_tail_are_held_until_it_arrives() {
     let mut owner = Owner::single(Zip::new(), archive());
@@ -839,8 +902,7 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
     let before = super::looked::counts();
     let mut owner = Owner::single(Zip::new(), archive);
     owner.whole(64 * 1024);
-    let (locals, opened) = super::looked::counts();
-    let (locals, opened) = (locals - before.0, opened - before.1);
+    let looked = super::looked::counts().since(before);
     no_trouble(&owner);
     assert_eq!(owner.members.len(), ENTRIES);
     for (name, bytes) in &files {
@@ -848,8 +910,8 @@ fn a_delivery_looks_at_the_local_headers_it_brings_not_every_waiting_one() {
         assert!(got.closed, "{name} closed");
         assert_eq!(&got.bytes, bytes, "{name}");
     }
-    assert_eq!(opened, 0);
-    assert!(locals < 3 * ENTRIES as u64, "{locals}");
+    assert_eq!(looked.opened, 0);
+    assert!(looked.locals < 3 * ENTRIES as u64, "{looked:?}");
 }
 
 // One stored member too long for its fold to survive one-byte pieces apart,
@@ -1100,5 +1162,227 @@ fn volumes_longer_together_than_any_position_go_to_an_engine() {
             [Emit::NeedsEngine(Why::Unsupported)],
             "{first} {second}"
         );
+    }
+}
+
+// An archive of links alone, which are no members, and what a store granted
+// `budget` says of it read from its directory or from the front.
+fn links_read(walked: bool, budget: weaver_graph::Budget) -> Owner {
+    let names: Vec<String> = (0..6).map(|index| format!("link{index}")).collect();
+    let links: Vec<Entry<'_>> = names
+        .iter()
+        .map(|name| Entry::Link(name, "alpha.bin"))
+        .collect();
+    let mut owner = Owner::single(Zip::new().within(budget), write(&links));
+    if walked {
+        owner.pull = Pull::Unseekable;
+        owner.frames(0, 4096);
+        owner.close(0);
+    } else {
+        owner.whole(4096);
+    }
+    owner
+}
+
+#[test]
+fn a_zip_that_lists_more_entries_than_allowed_is_refused() {
+    for walked in [false, true] {
+        let allowed = |limit| weaver_graph::Budget {
+            entries: Some(limit),
+            ..Default::default()
+        };
+        no_trouble(&links_read(walked, allowed(6)));
+        let refused = links_read(walked, allowed(5));
+        assert!(
+            has(
+                &refused,
+                &Emit::Refuse(Why::TooMany {
+                    entries: 6,
+                    limit: 5
+                })
+            ),
+            "walked {walked}: {:?}",
+            refused.said
+        );
+    }
+}
+
+// What its directory and headers take is no part of the memory granted to
+// decode with.
+#[test]
+fn a_zip_is_read_whatever_memory_is_granted() {
+    for walked in [false, true] {
+        let granted = weaver_graph::Budget {
+            memory_bytes: Some(1),
+            ..Default::default()
+        };
+        let owner = links_read(walked, granted);
+        no_trouble(&owner);
+        assert!(owner.object.map.as_ref().is_some_and(|map| map.checked));
+    }
+}
+
+// An entry read whole stands as one stretch of header that came one way and
+// one run of its member: nothing but bytes that come apart makes a map.
+#[test]
+fn an_entry_read_whole_is_held_without_a_map() {
+    let names: Vec<String> = (0..40).map(|index| format!("ember{index}.bin")).collect();
+    let entries: Vec<Entry<'_>> = names
+        .iter()
+        .map(|name| Entry::File(name, b"ember", stored()))
+        .collect();
+    let bytes = write(&entries);
+    let maps = |owner: &Owner| {
+        let members = owner.object.members.iter();
+        let mapped = members.filter(|member| member.coverage.mapped()).count();
+        (owner.object.kept.mapped(), mapped)
+    };
+    for walked in [false, true] {
+        let mut owner = Owner::single(Zip::new(), bytes.clone());
+        if walked {
+            owner.pull = Pull::Unseekable;
+        }
+        owner.whole(bytes.len());
+        no_trouble(&owner);
+        assert!(owner.object.members.iter().all(|member| member.closed));
+        assert_eq!(maps(&owner), (0, 0), "walked {walked}");
+    }
+    // The first member's bytes with their middle last.
+    let data = LOCAL_LEN + names[0].len() as u64;
+    let mut owner = Owner::single(Zip::new(), bytes.clone());
+    owner.pull = Pull::Unseekable;
+    for part in [
+        0..data + 1,
+        data + 2..bytes.len() as u64,
+        data + 1..data + 2,
+    ] {
+        owner.deliver(0, ByteRange::new(part.start, part.end));
+    }
+    owner.close(0);
+    no_trouble(&owner);
+    assert_eq!(maps(&owner).1, 1);
+}
+
+// Stored entries of a few bytes each, and some of none.
+fn small_files(count: usize) -> Vec<(String, Vec<u8>)> {
+    (0..count)
+        .map(|index| {
+            let length = if index % 7 == 3 { 0 } else { 1 + index % 5 };
+            (format!("f{index:05}"), payload(index as u64, length))
+        })
+        .collect()
+}
+
+fn stored_archive(files: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let entries: Vec<_> = files
+        .iter()
+        .map(|(name, bytes)| Entry::File(name, bytes, stored()))
+        .collect();
+    write(&entries)
+}
+
+// The same archive ended by zip64 records and the longest comment, so the
+// locator, the record it points at and the directory all lie ahead of the
+// window the end record is looked for in, and each is wanted in turn.
+fn ended_far_ahead(mut archive: Vec<u8>) -> Vec<u8> {
+    zip64_end(&mut archive, 1, |_| {});
+    let comment = archive.len() - 2;
+    archive[comment..].copy_from_slice(&u16::MAX.to_le_bytes());
+    archive.extend(vec![b'x'; usize::from(u16::MAX)]);
+    archive
+}
+
+// What walking an archive that comes in one delivery looked at, and how
+// many kept bytes the delivery was held against.
+fn walked_in_one_delivery(archive: Vec<u8>) -> (super::looked::Counts, u64) {
+    let length = archive.len() as u64;
+    let mut owner = Owner::single(Zip::new(), archive);
+    owner.pull = Pull::Unseekable;
+    owner.settle();
+    assert!(owner.object.walking);
+    let looked = super::looked::counts();
+    let compared = crate::kept::compared::count();
+    owner.deliver(0, ByteRange::new(0, length));
+    let compared = crate::kept::compared::count() - compared;
+    let looked = super::looked::counts().since(looked);
+    owner.close(0);
+    no_trouble(&owner);
+    assert!(owner.members.values().all(|got| got.closed));
+    (looked, compared)
+}
+
+// Twice the members cost no more than twice as much, and a tenth.
+fn no_faster_than_members(small: u64, large: u64) {
+    assert!(large * 10 <= small * 22, "{small}, then {large}");
+}
+
+// Every header of a walked archive is wanted after the delivery that brings
+// it: what each round holds against what is kept, and reads again of what
+// the map stands on, is what that round wanted and not the whole delivery.
+#[test]
+fn walked_headers_in_one_delivery_cost_their_own_bytes() {
+    // Enough that the directory starts ahead of the window the end record
+    // is looked for in at both sizes, and is wanted on its own.
+    const SMALL: usize = 2_000;
+    for far in [false, true] {
+        let walked = |count: usize| {
+            let archive = stored_archive(&small_files(count));
+            let archive = if far {
+                ended_far_ahead(archive)
+            } else {
+                archive
+            };
+            let length = archive.len() as u64;
+            let (looked, compared) = walked_in_one_delivery(archive);
+            // A few rounds span the delivery, whatever it holds.
+            assert!(looked.spanned < 8 * length, "{looked:?} of {length}");
+            assert!(compared < 8 * length, "{compared} of {length}");
+            assert!(looked.rechecked <= 4 * count as u64, "{looked:?}");
+            assert_eq!(looked.opened, 0);
+            assert!(looked.searched < 8, "{looked:?}");
+            (looked, compared)
+        };
+        let (small, large) = (walked(SMALL), walked(2 * SMALL));
+        no_faster_than_members(small.0.spanned, large.0.spanned);
+        no_faster_than_members(small.1, large.1);
+    }
+}
+
+// Everything an archive's members are, however it comes.
+fn ended(owner: &Owner, archive: &[u8]) -> Vec<Ended> {
+    assert_eq!(owner.posted(0).as_deref(), Some(archive));
+    owner
+        .members
+        .values()
+        .map(|got| (got.name.clone(), got.length, got.bytes.clone(), got.closed))
+        .collect()
+}
+
+#[test]
+fn a_zip_walked_in_one_delivery_in_many_and_read_from_its_directory_is_the_same() {
+    let files = small_files(60);
+    for archive in [
+        stored_archive(&files),
+        ended_far_ahead(stored_archive(&files)),
+    ] {
+        let read = |pull: Pull, frame: usize| {
+            let mut owner = Owner::single(Zip::new(), archive.clone());
+            owner.pull = pull;
+            owner.settle();
+            assert_eq!(owner.object.walking, pull == Pull::Unseekable);
+            owner.whole(frame);
+            no_trouble(&owner);
+            ended(&owner, &archive)
+        };
+        let directory = read(Pull::Moved(1), 4096);
+        let wanted: Vec<Ended> = files
+            .iter()
+            .map(|(name, bytes)| (name.clone(), Some(bytes.len() as u64), bytes.clone(), true))
+            .collect();
+        assert!(directory == wanted);
+        assert!(read(Pull::Unseekable, archive.len()) == wanted);
+        for frame in [4096, 101, 37] {
+            assert!(read(Pull::Unseekable, frame) == wanted, "{frame}");
+        }
     }
 }

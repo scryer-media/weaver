@@ -84,6 +84,14 @@ export const nextFi: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} peräkkäistä virhettä",
   "next.attention.quotaReached": "Palveluntarjoajan kiintiö täynnä",
   "next.attention.scheduleHold": "Aikataulu pitää lataukset odottamassa",
+  "next.attention.hold.initial_replay":
+    "Lataukset odottavat, kunnes aikataulut on otettu käyttöön",
+  "next.attention.hold.state_unavailable":
+    "Lataukset odottavat: aikatauluja ei voitu lukea",
+  "next.attention.hold.action_failed":
+    "Lataukset odottavat: aikataulun toiminto epäonnistui",
+  "next.attention.hold.evaluation_failed":
+    "Lataukset odottavat: aikatauluja ei voitu arvioida",
   "next.attention.waitingForWifi": "Odotetaan Wi-Fi-yhteyttä",
   "next.attention.resumes": "jatkuu {{time}}",
   "next.provider.state.healthy": "kunnossa",
@@ -248,6 +256,7 @@ export const nextFi: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Pudota NZB-tiedostot tähän tai valitse napsauttamalla",
   "next.addNzb.unsupportedFile": "Tiedostopäätettä ei tueta.",
+  "next.addNzb.tooManyWaiting": "Liian monta tiedostoa odottaa jo lisäämistä.",
   "next.addNzb.status.queued": "jonossa",
   "next.addNzb.status.staging": "valmistellaan",
   "next.addNzb.status.staged": "valmisteltu",
@@ -441,6 +450,10 @@ export const nextFi: LocaleDictionary = {
   "next.download.reason.too_large": "Vaatii liikaa muistia",
   "next.download.reason.over_machine":
     "Vaatii enemmän muistia kuin tässä koneessa on",
+  "next.download.reason.unfound": "Arkiston osa puuttuu",
+  "next.download.reason.scattered": "Arkiston osat eri kansioissa",
+  "next.download.reason.packed": "Toimitettu arkistona",
+  "next.download.reason.too_many": "Sisältää liian monta tiedostoa",
   "next.completed.outcome": "Lopputulos",
   "next.completed.done": "Valmis",
   "next.completed.freeOn": "{{size}} vapaana (taltio {{volume}})",
@@ -1001,6 +1014,33 @@ export const nextFi: LocaleDictionary = {
   "next.watchFolder.problems": "Ongelmat",
   "next.watchFolder.scanning": "Tarkistetaan…",
   "next.watchFolder.scanNow": "Tarkista nyt",
+  "next.watchFolder.reason.unknown_category": "Alikansio ei ole luokka",
+  "next.watchFolder.reason.marked": "Merkitty aiemmassa tarkistuksessa",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Odottaa arkiston ensimmäistä osaa",
+  "next.watchFolder.reason.unsupported": "Tiedostoa ei tueta",
+  "next.watchFolder.reason.not_utf8":
+    "Tiedostonimi ei ole kelvollista UTF-8:aa",
+  "next.watchFolder.reason.not_stable": "Kirjoitetaan yhä",
+  "next.watchFolder.reason.claim_failed": "Ei voitu varata lukemista varten",
+  "next.watchFolder.reason.intake_failed": "Lukeminen päättyi odottamatta",
+  "next.watchFolder.reason.not_readable": "Ei voitu lukea",
+  "next.watchFolder.reason.no_nzbs": "Ei sisällä NZB-tiedostoa",
+  "next.watchFolder.reason.too_many_nzbs": "Sisältää liikaa NZB-tiedostoja",
+  "next.watchFolder.reason.too_large": "Ylittää kokorajan",
+  "next.watchFolder.reason.damaged": "Vioittunut arkisto",
+  "next.watchFolder.reason.unsafe_path": "Vaarallinen polku arkistossa",
+  "next.watchFolder.reason.all_refused": "Kaikki NZB-tiedostot hylättiin",
+  "next.watchFolder.reason.entry_refused": "Ei lisätty jonoon",
+  "next.watchFolder.reason.all_put_off": "Mitään ei voitu vielä lisätä",
+  "next.watchFolder.reason.put_off_too_long": "Lykätty liian kauan",
+  "next.watchFolder.reason.restore_failed":
+    "Alkuperäistä nimeä ei voitu palauttaa",
+  "next.watchFolder.reason.mark_failed": "Ei voitu merkitä valmiiksi",
+  "next.watchFolder.reason.folder_not_readable":
+    "Kansion kohdetta ei voitu lukea",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Aiemman ajon jäännöstä ei voitu palauttaa",
   "next.proxies.needsPrivateKey": "WireGuard tarvitsee yksityisen avaimen.",
   "next.proxies.malformedPrivateKey":
     "Yksityinen avain ei näytä WireGuard-avaimelta: 32 tavua base64-muodossa, täsmälleen niin kuin wg genkey ne tulostaa.",
@@ -1270,7 +1310,13 @@ export const nextFi: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint ei ole muotoa host:port.",
   "next.proxies.configBadNumber": "{{key}} ei ole luku.",
   "next.proxies.removeBody":
-    "Kaikki tämän välityspalvelimen kautta reititetty siirtyy seuraavalle reitilleen tai suoraan yhteyteen, jos se on sallittu.",
+    "Välityspalvelin ja sen tallennetut tunnukset poistetaan. Jos jokin käyttää sitä vielä, valitset, mitä se käyttää tilalla.",
+  "next.proxies.useInstead": "Käytä tilalla",
+  "next.proxies.chooseInstead": "Valitse välityspalvelin",
+  "next.proxies.takeOut": "Ei mitään: poista vain",
+  "next.proxies.noOther": "Ei muuta välityspalvelinta",
+  "next.proxies.inUseByBoth":
+    "Yhä käytössä: {{routes}}. Lisäksi poolissa: {{pools}}.",
   "next.proxies.forgetKey": "Unohda avain",
   "next.proxies.forgetBody":
     "Seuraava yhteys luottaa mihin tahansa avaimeen, jonka isäntä esittää. Tee tämä vain, jos tiedät isännän rakennetun uudelleen.",
@@ -2221,6 +2267,11 @@ export const nextFi: LocaleDictionary = {
   "next.networking.state.unmeasured": "Mittaamaton",
   "next.networking.state.disabled": "Pois käytöstä",
   "next.networking.state.unreached": "Ei tavoitettu",
+  "next.networking.state.opening": "Avautuu",
+  "next.networking.state.holdoff": "Pidätetty",
+  "next.networking.state.hold": "Pidossa",
+  "next.networking.state.leader": "Johtava",
+  "next.networking.state.healthy": "Kunnossa",
   "next.networking.binding.system": "Järjestelmän reititys",
   "next.networking.binding.interface": "Verkkoliitäntä",
   "next.networking.binding.sourceAddress": "Lähdeosoite",
@@ -2515,10 +2566,10 @@ export const nextFi: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Tätä välityspalvelinta muutettiin muualla. Avaa se uudelleen ja yritä uudelleen.",
   "next.refusal.PROXY_NOT_FOUND": "Tätä välityspalvelinta ei enää ole.",
-  "next.refusal.PROXY_IN_POOL":
-    "Tämä välityspalvelin on poolissa. Poista se ensin poolista.",
-  "next.refusal.PROXY_IN_USE":
-    "Jokin reitti käyttää yhä tätä välityspalvelinta.",
+  "next.refusal.PROXY_IN_POOL": "Yhä poolissa: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Yhä käytössä: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Ilman välityspalvelinta jäisi: {{routes}}. Valitse tilalle välityspalvelin tai muuta ensin reittiä.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH":
     "Vain SSH-välityspalvelimilla on isäntäavain.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
@@ -2879,6 +2930,8 @@ export const nextFi: LocaleDictionary = {
     "Pysäytetty: jakaa tiedostoja toisen torrentin kanssa",
   "next.torrents.stated.LISTED_FILES":
     "Pysäytetty: toisella torrentilla on sama tiedosto",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Pysäytetty: kansio vaihtui, tarkista uudelleen",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Odottaa: tarkistetaan, onko tiedostot toisella torrentilla",
   "next.torrents.routesEmpty": "Ei reittejä.",
@@ -3476,6 +3529,10 @@ export const nextFi: LocaleDictionary = {
     "{{name}} ei voi lainata yhteyksiään: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Palvelin poistui yhteyspoolista.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "kunnonvalvonta on ottanut sen pois käytöstä",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "sillä on vähemmän yhteyksiä ({{configured}}) kuin testi suunnittelee ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Nopeustesti pysäytettiin.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Nopeustesti pysähtyi odottamatta.",
@@ -3781,6 +3838,12 @@ export const nextFi: LocaleDictionary = {
     "Tilin on ensin kirjauduttava uudelleen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin sähköpostiosoitteen ja salasanan.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Anna tilin sähköpostiosoite tai käyttäjänimi, ei molempia.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Tämä palveluntarjoaja tarvitsee tilin WireGuard-määrityksen.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Tämä palveluntarjoaja ei käytä WireGuard-määritystä. Weaver rekisteröi omat avaimensa.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Tätä palveluntarjoajaa ei tueta.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Tämä palveluntarjoaja ei käytä kirjautumista.",
@@ -3829,6 +3892,10 @@ export const nextFi: LocaleDictionary = {
     "Vahvistustunniste ja -tapa kuuluvat yhteen.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Valittua palvelinta ei enää luetella. Päivitä luettelo ja valitse uudelleen.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Järjestelmä ei antanut satunnaisia tavuja, joten avainta ei luotu. Yritä uudelleen.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Palvelinluettelossa ei ole palveluntarjoajan kelvollista allekirjoitusta, joten sitä ei käytetty.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Valitse 1–{{max}} eri palvelinta.",
   "next.posting.refusal.POSTING_DISABLED":

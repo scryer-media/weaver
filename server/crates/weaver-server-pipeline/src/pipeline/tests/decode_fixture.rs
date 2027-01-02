@@ -30,7 +30,7 @@ pub async fn run_queue_intents(pipeline: &mut Pipeline) {
 }
 pub fn set_storage_classification(
     pipeline: &Pipeline,
-    storage: StorageClass,
+    storage: StorageKind,
     filesystem: FilesystemType,
 ) {
     pipeline.shared_state.queue.write_intent(|inner| {
@@ -93,7 +93,7 @@ pub fn decode_failure(
 ) {
     pipeline.handle_decode_failure(
         id,
-        message,
+        &message,
         PoolServers::stamped(pipeline.pool_generation, source, excluded),
     );
 }
@@ -133,7 +133,7 @@ pub fn rebuild(pipeline: &mut Pipeline, hosts: &[usize], connections: usize, gen
     pipeline.activate_nntp(hosts_client(hosts), connections, generation);
 }
 pub fn fail_from(pipeline: &mut Pipeline, id: SegmentId, msg: &str, source: Source) {
-    pipeline.handle_decode_failure(id, msg, source.0);
+    pipeline.handle_decode_failure(id, &msg, source.0);
 }
 pub async fn next_generation_retry(pipeline: &mut Pipeline) -> (u64, DownloadWork) {
     let retry = pipeline

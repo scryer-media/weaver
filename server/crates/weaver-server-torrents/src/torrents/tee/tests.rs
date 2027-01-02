@@ -738,12 +738,13 @@ mod numbered_outputs {
     use std::io;
     use std::path::{Path, PathBuf};
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use weaver_server_disk::operations::disk::beneath::Under;
     use weaver_server_disk::store::Location;
 
     use super::super::{GOES, Placed, place_outputs, walk};
 
     // The product's move, as one job's.
-    fn move_file_exclusive(from: &Location, to: &Location) -> io::Result<()> {
+    fn move_file_exclusive(from: Under<'_>, to: Under<'_>) -> io::Result<()> {
         weaver_server_disk::runtime::fs::JobMoves::of(1).move_file(from, to)
     }
 
@@ -758,7 +759,7 @@ mod numbered_outputs {
         dir: &Path,
         kept: &[&str],
         listed: &[&str],
-        moved: impl Fn(&Location, &Location) -> io::Result<()>,
+        moved: impl Fn(Under<'_>, Under<'_>) -> io::Result<()>,
     ) -> Placed {
         let kept: Vec<String> = kept.iter().map(|name| (*name).to_owned()).collect();
         place_outputs(
@@ -862,8 +863,8 @@ mod numbered_outputs {
         std::fs::write(work.join("movie.mkv"), b"unpacked").unwrap();
         std::fs::write(work.join("subs.srt"), b"subs").unwrap();
         let placed = place_using(&work, &dir, &[], &[], |from, to| {
-            if to.ends_with("movie.mkv") {
-                std::fs::write(to, b"another's").unwrap();
+            if to.1.ends_with("movie.mkv") {
+                std::fs::write(to.1, b"another's").unwrap();
             }
             move_file_exclusive(from, to)
         });
@@ -888,7 +889,7 @@ mod numbered_outputs {
         std::fs::write(work.join("subs.srt"), b"subs").unwrap();
         let goes = AtomicUsize::new(0);
         let placed = place_using(&work, &dir, &[], &[], |from, to| {
-            if from.ends_with("movie.mkv") {
+            if from.1.ends_with("movie.mkv") {
                 goes.fetch_add(1, Ordering::Relaxed);
                 return Err(io::Error::from(io::ErrorKind::AlreadyExists));
             }
@@ -1169,8 +1170,8 @@ mod numbered_outputs {
         std::fs::write(work.join("movie.mkv"), b"unpacked").unwrap();
         std::fs::write(work.join("subs.srt"), b"subs").unwrap();
         let placed = place_using(&work, &dir, &[], &[], |from, to| {
-            if from.ends_with("subs.srt") {
-                std::fs::remove_file(from).unwrap();
+            if from.1.ends_with("subs.srt") {
+                std::fs::remove_file(from.1).unwrap();
             }
             move_file_exclusive(from, to)
         });

@@ -42,7 +42,9 @@ use std::panic::Location;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
+use crate::date_text::{Fraction, UtcMark, rfc3339_zoned};
 use crate::jobs::ids::JobId;
+use crate::local_zone;
 
 // The directory under the data folder the markers live in.
 pub const MARKER_DIR: &str = "panics";
@@ -182,7 +184,7 @@ impl Trap {
         let mut text = format!(
             "version: {}\ntime: {}\n",
             self.version,
-            chrono::Local::now().to_rfc3339_opts(chrono::SecondsFormat::Millis, false)
+            rfc3339_zoned(&local_zone::now(), Fraction::Millis, UtcMark::Numeric)
         );
         if let Some(location) = location {
             text.push_str(&format!(

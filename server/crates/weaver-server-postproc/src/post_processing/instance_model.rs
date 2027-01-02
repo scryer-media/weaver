@@ -96,8 +96,9 @@ impl std::str::FromStr for InstanceTrigger {
 
     fn from_str(value: &str) -> Result<Self, Self::Err> {
         let (kind, detail) = value.split_once(':').unwrap_or((value, ""));
-        Self::from_stored(kind, detail)
-            .ok_or(ScriptInstanceError::Invalid("unknown instance trigger"))
+        Self::from_stored(kind, detail).ok_or(ScriptInstanceError::Invalid(
+            InvalidInstance::UnknownTrigger,
+        ))
     }
 }
 
@@ -187,15 +188,13 @@ impl InstanceSchedule {
             days.clear();
         }
         if self.times.len() > MAX_SCHEDULE_TIMES {
-            return Err(ScriptInstanceError::Invalid("too many run times"));
+            return Err(ScriptInstanceError::Invalid(InvalidInstance::TooManyTimes));
         }
         let mut times = Vec::with_capacity(self.times.len());
         for time in &self.times {
             match time.trim().parse::<ScriptTaskTime>() {
                 Ok(ScriptTaskTime::Startup) | Err(_) => {
-                    return Err(ScriptInstanceError::Invalid(
-                        "a run time is HH:MM, or *:MM for every hour",
-                    ));
+                    return Err(ScriptInstanceError::Invalid(InvalidInstance::RunTime));
                 }
                 Ok(time) => times.push(time.to_string()),
             }
@@ -330,10 +329,36 @@ pub fn resolve_instances(
     global
 }
 
+weaver_server_base::closed_words::closed_words! {
+    // Why a script job as it was sent cannot be saved, in the words it is
+    // refused with.
+    InvalidInstance {
+        UnknownTrigger => "unknown instance trigger",
+        TooManyTimes => "too many run times",
+        RunTime => "a run time is HH:MM, or *:MM for every hour",
+        MissingSecret => "a linked secret does not exist",
+        InputValue => "input value is invalid",
+        NoEncryptionKey => "an encryption key is required to store a secret",
+        Name => "instance name is too long or holds a control character",
+        Timeout => "timeout must be between one second and seven days",
+        CategoryName => "category name is invalid",
+        TooManyCategories => "too many categories",
+        NotCategoryScoped => "only post-processing and queue instances can be narrowed to categories",
+        TooManyInputs => "too many inputs",
+        InputName => "input name is invalid",
+        RepeatedInput => "input names must be unique",
+        OwnAndLinkedSecret => "an input is a secret of its own or a link to a named secret, not both",
+        ValueOrSecret => "an input holds either a value or a secret",
+        RuleSchedule => "a script job a rule runs has no schedule",
+        NotForFeeds => "only a feed script job can be attached to a feed",
+        AttachedTwice => "a script job can be attached to a feed once",
+    }
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum ScriptInstanceError {
     #[error("{0}")]
-    Invalid(&'static str),
+    Invalid(InvalidInstance),
     // An input was sent as a secret of the instance's own with no value, and
     // the instance holds none under that name to keep.
     #[error("input \"{0}\" is marked secret but was given no value, and none is saved for it")]
@@ -371,7 +396,7 @@ pub async fn set_feed_scripts_tx(
             )
             .await?
             .ok_or_else(|| StateError::from(ConflictFault::ScriptNotFound))?;
-        if row.text("trigger_kind")? != "feed" {
+        if row.text("trigger_kind")? != InstanceTrigger::Feed.stored().0 {
             return Err(StateError::from(ConflictFault::ScriptNotForFeeds));
         }
     }

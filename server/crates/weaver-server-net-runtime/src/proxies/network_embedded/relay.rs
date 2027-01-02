@@ -78,7 +78,7 @@ impl NetworkRuntime {
         key: RouteKey,
         mut builds: impl FnMut(u32, &[u32], Duration) -> bool,
     ) -> bool {
-        for policy in config.policies.values() {
+        for policy in config.saved_policies() {
             for (_, egress, ids) in test_via::paths(&policy.route(), &config.pools) {
                 let Some((last, prefix)) = ids.split_last() else {
                     continue;
@@ -130,7 +130,8 @@ mod tests {
     use super::super::super::{Configuration, NetworkRuntime};
     use super::path_key;
     use crate::proxies::{
-        EgressInterface, LegPath, ProxyProfile, RouteLeg, RoutingPolicy, Rung, SYSTEM_EGRESS_ID,
+        Consumer, EgressInterface, LegPath, ProxyProfile, RouteLeg, RoutingPolicy, Rung,
+        SYSTEM_EGRESS_ID, TorrentScope,
     };
     use std::collections::{HashMap, HashSet};
 
@@ -153,7 +154,7 @@ mod tests {
             profiles: rungs.iter().map(|id| (*id, built_in(*id))).collect(),
             pools: HashMap::new(),
             policies: HashMap::from([(
-                "torrent".to_owned(),
+                Consumer::Torrent(TorrentScope::Default),
                 RoutingPolicy {
                     legs: vec![RouteLeg {
                         egress_id: SYSTEM_EGRESS_ID,
@@ -166,6 +167,7 @@ mod tests {
                     ..Default::default()
                 },
             )]),
+            ownerless: Vec::new(),
             warnings: HashMap::new(),
             before_budget: HashMap::new(),
             webrtc_ports: false,

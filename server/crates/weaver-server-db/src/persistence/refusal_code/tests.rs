@@ -220,6 +220,7 @@ fn every_domains_codes_are_as_released() {
             "PROXY_NOT_FOUND",
             "PROXY_IN_POOL",
             "PROXY_IN_USE",
+            "PROXY_LAST_ON_ROUTE",
             "FEED_ROUTE_IN_USE",
             "PROXY_HOST_KEY_NOT_SSH",
             "DNS_LIST_NAME_LENGTH",
@@ -266,6 +267,9 @@ fn every_domains_codes_are_as_released() {
             "VPN_ACCOUNT_LABEL_LENGTH",
             "VPN_ACCOUNT_NEEDS_SIGN_IN",
             "VPN_SIGN_IN_CREDENTIALS_MISSING",
+            "VPN_SIGN_IN_NAME_CONFLICT",
+            "VPN_CONFIGURATION_MISSING",
+            "VPN_CONFIGURATION_NOT_TAKEN",
             "VPN_PROVIDER_UNKNOWN",
             "VPN_SIGN_IN_NOT_SUPPORTED",
             "VPN_SERVER_FILTER_UNSUPPORTED",
@@ -292,6 +296,8 @@ fn every_domains_codes_are_as_released() {
             "VPN_VERIFICATION_INVALID",
             "VPN_SERVER_NOT_FOUND",
             "VPN_SERVER_SELECTION_INVALID",
+            "VPN_RANDOM_UNAVAILABLE",
+            "VPN_SERVER_LIST_UNVERIFIED",
         ]
     );
     assert_eq!(

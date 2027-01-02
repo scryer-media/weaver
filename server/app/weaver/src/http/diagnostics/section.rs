@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use serde_json::Value;
 use weaver_server_api::WeaverSchema;
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
 use weaver_server_core::auth::CallerScope;
 use weaver_server_core::operations::disk::StorageCapacity;
 use weaver_server_core::runtime::log_buffer::LogRingBuffer;
@@ -29,6 +29,7 @@ use weaver_server_core::settings::model::SharedConfig;
 use weaver_server_core::{Database, SchedulerHandle};
 
 use super::archive::{Component, Form};
+use super::bounded::ComponentReason;
 use super::graphql::SchemaShape;
 use super::{
     ConfiguredDirs, GRAPHQL_COMPONENTS, GRAPHQL_WAIT, cached_stored_names, collect_config_files,
@@ -167,7 +168,7 @@ pub(crate) struct SectionFile {
     pub name: String,
     pub value: SectionValue,
     // The stable code for why it is missing or partial, where there is one.
-    pub reason: Option<&'static str>,
+    pub reason: Option<ComponentReason>,
     // What a file that was served is short of.
     pub partial: Option<String>,
 }

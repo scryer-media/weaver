@@ -146,7 +146,22 @@ impl Pipeline {
                 JobStatus::Moving | JobStatus::Sending => {
                     crate::post_processing::model::PipelineFailureStage::Move
                 }
-                _ => crate::post_processing::model::PipelineFailureStage::Download,
+                JobStatus::AwaitingQueueScripts
+                | JobStatus::Queued
+                | JobStatus::Downloading
+                | JobStatus::Checking
+                | JobStatus::QueuedPostProcessing
+                | JobStatus::PostProcessing
+                | JobStatus::Complete
+                | JobStatus::Partial
+                | JobStatus::Failed { .. }
+                | JobStatus::Paused
+                | JobStatus::FetchingMetadata
+                | JobStatus::CheckingFiles
+                | JobStatus::Seeding
+                | JobStatus::Stalled => {
+                    crate::post_processing::model::PipelineFailureStage::Download
+                }
             })
             .unwrap_or(crate::post_processing::model::PipelineFailureStage::Download);
         // The first failure wins: a later fail_job for the same job comes

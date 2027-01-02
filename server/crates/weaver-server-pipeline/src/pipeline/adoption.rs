@@ -53,7 +53,7 @@ use super::graph::metadata::RecoveryFormat;
 use super::{DecodeResult, DecodedChunk, Pipeline};
 use crate::jobs::model::JobArticles;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
-use weaver_server_disk::store::{Disk, DiskFile, Location, OpenMode};
+use weaver_server_disk::store::{Disk, DiskError, DiskFile, Location, OpenMode};
 
 // Bound directory scanning and check-file buffering so a hostile or huge
 // directory or check file cannot exhaust memory or stall activation.
@@ -211,12 +211,35 @@ pub(crate) enum AdoptedMessage {
         job_id: JobId,
         activation: u64,
         file_index: u32,
-        error: String,
+        fault: AdoptedReadFault,
     },
     Finished {
         job_id: JobId,
         activation: u64,
     },
+}
+
+// Why an existing file was not streamed whole.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AdoptedReadFault {
+    #[error("existing file changed after it was verified")]
+    ChangedSinceVerified,
+    #[error("existing file changed while it was streamed")]
+    ChangedWhileStreamed,
+    #[error("{0}")]
+    Disk(#[from] DiskError),
+    #[cfg(any(test, feature = "pipeline-test-fixtures"))]
+    #[error("injected adoption read failure")]
+    Injected,
+}
+
+// Why an existing file was not hashed whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum HashedFileFault {
+    #[error("existing file was truncated while hashing")]
+    Truncated,
+    #[error("existing file grew past expected length while hashing")]
+    Grew,
 }
 
 // Accumulated chunks of a check file (PAR2/PAR3 index or `.sfv`) fetched over
@@ -810,7 +833,7 @@ fn read_whole(
         if read == 0 {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::UnexpectedEof,
-                "existing file was truncated while hashing",
+                HashedFileFault::Truncated,
             ));
         }
         update(&buf[..read]);
@@ -819,7 +842,7 @@ fn read_whole(
     if file.read_at(expected_len, &mut buf[..1])? != 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            "existing file grew past expected length while hashing",
+            HashedFileFault::Grew,
         ));
     }
     Ok(())
@@ -1321,7 +1344,7 @@ pub(crate) fn spawn_adopted_reader(
                         job_id,
                         activation,
                         file_index: file.file_index,
-                        error: "existing file changed after it was verified".to_string(),
+                        fault: AdoptedReadFault::ChangedSinceVerified,
                     });
                     continue;
                 }
@@ -1330,7 +1353,7 @@ pub(crate) fn spawn_adopted_reader(
                         job_id,
                         activation,
                         file_index: file.file_index,
-                        error: error.to_string(),
+                        fault: error.into(),
                     });
                     continue;
                 }
@@ -1350,7 +1373,7 @@ pub(crate) fn spawn_adopted_reader(
                         job_id,
                         activation,
                         file_index: file.file_index,
-                        error: "injected adoption read failure".to_string(),
+                        fault: AdoptedReadFault::Injected,
                     });
                     break;
                 }
@@ -1363,7 +1386,7 @@ pub(crate) fn spawn_adopted_reader(
                         job_id,
                         activation,
                         file_index: file.file_index,
-                        error: error.to_string(),
+                        fault: error.into(),
                     });
                     break;
                 }
@@ -1385,7 +1408,7 @@ pub(crate) fn spawn_adopted_reader(
                             job_id,
                             activation,
                             file_index: file.file_index,
-                            error: "existing file changed while it was streamed".to_string(),
+                            fault: AdoptedReadFault::ChangedWhileStreamed,
                         });
                         break;
                     }
@@ -2010,7 +2033,7 @@ impl Pipeline {
                 job_id,
                 activation,
                 file_index,
-                error,
+                fault,
             } => {
                 if self
                     .adopted_readers
@@ -2022,7 +2045,7 @@ impl Pipeline {
                 warn!(
                     job_id = job_id.0,
                     file_index,
-                    %error,
+                    error = %fault,
                     "failed to read adopted file from disk; sending back adopted slices and re-queuing whole file for NNTP"
                 );
                 self.revert_adopted_file_to_nntp(job_id, file_index);

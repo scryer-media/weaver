@@ -251,7 +251,7 @@ impl Registry {
             return;
         }
         let mut keep = HashMap::new();
-        for policy in next.policies.values() {
+        for policy in next.saved_policies() {
             for (_, egress, ids) in super::test_via::paths(&policy.route(), &next.pools) {
                 if let Some((last, prefix)) = ids.split_last()
                     && let Some(p) = next.profiles.get(last)

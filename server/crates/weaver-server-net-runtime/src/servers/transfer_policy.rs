@@ -6,7 +6,7 @@ use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 use tracing::{info, warn};
 use weaver_nntp::transfer::{
     QuotaRuntimeConfig, ServerTransferConfig, ServerTransferInitialState, ServerTransferRegistry,
@@ -14,6 +14,7 @@ use weaver_nntp::transfer::{
 };
 
 use crate::database::NetDb;
+use weaver_server_base::local_zone::WindowZone;
 use weaver_server_db::persistence::{PolicyOwner, ServerStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::{Direction, QuotaState, RateLimits, effective_rate};
 use weaver_server_net::bandwidth::service::QuotaCalendar;
@@ -31,27 +32,23 @@ pub struct ServerDownloadQuotaSnapshot {
     pub reserved_bytes: u64,
     pub remaining_bytes: Option<u64>,
     pub blocked: bool,
-    pub window_start: Option<DateTime<Utc>>,
-    pub window_end: Option<DateTime<Utc>>,
-    pub timezone: String,
+    pub window_start: Option<Timestamp>,
+    pub window_end: Option<Timestamp>,
+    pub timezone: WindowZone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ServerQuotaWindow {
-    pub start: DateTime<Utc>,
-    pub end: DateTime<Utc>,
+    pub start: Timestamp,
+    pub end: Timestamp,
 }
 
-pub fn quota_window(now: DateTime<Local>, calendar: QuotaCalendar) -> Option<ServerQuotaWindow> {
+pub fn quota_window(now: &ZonedDateTime, calendar: QuotaCalendar) -> Option<ServerQuotaWindow> {
     let window = weaver_server_net::bandwidth::service::compute_window(now, calendar)?;
     Some(ServerQuotaWindow {
-        start: window.starts_at().with_timezone(&Utc),
-        end: window.ends_at().with_timezone(&Utc),
+        start: window.starts_at().timestamp(),
+        end: window.ends_at().timestamp(),
     })
-}
-
-pub(crate) fn local_timezone_label(now: DateTime<Local>) -> String {
-    std::env::var("TZ").unwrap_or_else(|_| now.offset().to_string())
 }
 
 // A holder's quota as the registry runs it.
@@ -166,9 +163,9 @@ pub struct EgressQuotaUsage {
     pub egress_id: u32,
     pub download: DirectionUsage,
     pub upload: DirectionUsage,
-    pub window_start: Option<DateTime<Utc>>,
-    pub window_end: Option<DateTime<Utc>>,
-    pub timezone: String,
+    pub window_start: Option<Timestamp>,
+    pub window_end: Option<Timestamp>,
+    pub timezone: WindowZone,
 }
 
 // The policies and live controls for one kind of holder.
@@ -216,7 +213,7 @@ pub struct ServerTransferPolicyRegistry {
 struct FlushedUsage {
     lifetime_bytes: u64,
     quota_baseline_bytes: u64,
-    window_end: Option<DateTime<Utc>>,
+    window_end: Option<Timestamp>,
     upload: UploadCount,
 }
 
@@ -481,7 +478,7 @@ impl ServerTransferPolicyRegistry {
             .lock()
             .expect("server policy maintenance gate poisoned");
         let book = self.book(scope);
-        let now = weaver_server_base::e2e_clock::local_now();
+        let now = weaver_server_base::e2e_clock::zoned_now();
         let configured_ids = holders
             .iter()
             .map(|holder| holder.id)
@@ -507,7 +504,7 @@ impl ServerTransferPolicyRegistry {
 
         for (holder, (usage, stored_upload)) in holders.iter().zip(usages) {
             let previous = policies.get(&holder.id).cloned();
-            let mut window = quota_window(now, holder.quota.calendar);
+            let mut window = quota_window(&now, holder.quota.calendar);
             let mut baseline = usage.quota_baseline_bytes.min(usage.lifetime_bytes);
             let anchors_changed = previous
                 .as_ref()
@@ -588,7 +585,7 @@ impl ServerTransferPolicyRegistry {
                         quota_baseline_bytes: baseline,
                         window_start: window.map(|value| value.start),
                         window_end: window.map(|value| value.end),
-                        updated_at: weaver_server_base::e2e_clock::utc_now(),
+                        updated_at: weaver_server_base::e2e_clock::now(),
                     },
                     upload,
                 ));
@@ -611,19 +608,19 @@ impl ServerTransferPolicyRegistry {
             id,
             &snapshot,
             policy,
-            weaver_server_base::e2e_clock::local_now(),
+            &weaver_server_base::e2e_clock::zoned_now(),
         ))
     }
 
     fn snapshots_in(&self, scope: TransferScope) -> Vec<ServerDownloadQuotaSnapshot> {
-        let now = weaver_server_base::e2e_clock::local_now();
+        let now = weaver_server_base::e2e_clock::zoned_now();
         let book = self.book(scope);
         let policies = book.policies();
         let mut snapshots = policies
             .iter()
             .map(|(&id, policy)| {
                 let snapshot = book.transfers.snapshot(StableServerId(id));
-                snapshot_for_policy(id, &snapshot, policy, now)
+                snapshot_for_policy(id, &snapshot, policy, &now)
             })
             .collect::<Vec<_>>();
         snapshots.sort_unstable_by_key(|snapshot| snapshot.server_id);
@@ -754,7 +751,7 @@ impl ServerTransferPolicyRegistry {
             },
             window_start: policy.window.map(|value| value.start),
             window_end: policy.window.map(|value| value.end),
-            timezone: local_timezone_label(weaver_server_base::e2e_clock::local_now()),
+            timezone: WindowZone::from_env(&weaver_server_base::e2e_clock::zoned_now()),
         })
     }
 
@@ -778,7 +775,7 @@ impl ServerTransferPolicyRegistry {
             .maintenance_gate
             .lock()
             .expect("server policy maintenance gate poisoned");
-        let now = weaver_server_base::e2e_clock::local_now();
+        let now = weaver_server_base::e2e_clock::zoned_now();
         let book = self.book(scope);
         let (usage, upload, result) = {
             let mut policies = book.policies();
@@ -793,7 +790,7 @@ impl ServerTransferPolicyRegistry {
                 }
             })?;
             policy.generation = policy.generation.wrapping_add(1).max(1);
-            policy.window = quota_window(now, policy.quota.calendar);
+            policy.window = quota_window(&now, policy.quota.calendar);
             policy.upload = policy.upload.restart();
 
             book.transfers
@@ -805,9 +802,9 @@ impl ServerTransferPolicyRegistry {
                 quota_baseline_bytes: after.lifetime_body_bytes,
                 window_start: policy.window.map(|value| value.start),
                 window_end: policy.window.map(|value| value.end),
-                updated_at: weaver_server_base::e2e_clock::utc_now(),
+                updated_at: weaver_server_base::e2e_clock::now(),
             };
-            let result = snapshot_for_policy(server_id, &after, policy, now);
+            let result = snapshot_for_policy(server_id, &after, policy, &now);
             (usage, policy.upload, result)
         };
         self.notify_changed();
@@ -829,8 +826,8 @@ impl ServerTransferPolicyRegistry {
     // elapsed, which is nearly every call; the returned resets still have to
     // be written with [`persist_window_resets`](Self::persist_window_resets).
     fn advance_windows(&self) -> Vec<WindowReset> {
-        let now = weaver_server_base::e2e_clock::local_now();
-        let now_utc = now.with_timezone(&Utc);
+        let now = weaver_server_base::e2e_clock::zoned_now();
+        let now_utc = now.timestamp();
         let mut resets = Vec::new();
         for book in self.books() {
             let mut policies = book.policies();
@@ -841,7 +838,7 @@ impl ServerTransferPolicyRegistry {
                 if now_utc < window.end {
                     continue;
                 }
-                let Some(next_window) = quota_window(now, policy.quota.calendar) else {
+                let Some(next_window) = quota_window(&now, policy.quota.calendar) else {
                     continue;
                 };
                 let before = book.transfers.snapshot(StableServerId(id));
@@ -872,7 +869,7 @@ impl ServerTransferPolicyRegistry {
                 quota_baseline_bytes: reset.lifetime_bytes,
                 window_start: reset.policy.window.map(|value| value.start),
                 window_end: reset.policy.window.map(|value| value.end),
-                updated_at: weaver_server_base::e2e_clock::utc_now(),
+                updated_at: weaver_server_base::e2e_clock::now(),
             };
             self.store_usage(reset.scope, &usage, reset.policy.upload)?;
             self.record_flushed(reset.scope, &usage, reset.policy.upload);
@@ -920,7 +917,7 @@ impl ServerTransferPolicyRegistry {
                         .saturating_sub(snapshot.quota_used_bytes),
                     window_start: policy.window.map(|value| value.start),
                     window_end: policy.window.map(|value| value.end),
-                    updated_at: weaver_server_base::e2e_clock::utc_now(),
+                    updated_at: weaver_server_base::e2e_clock::now(),
                 };
                 let changed = flushed.get(&(book.scope, id))
                     != Some(&FlushedUsage::of(&usage, policy.upload));
@@ -1102,20 +1099,20 @@ fn quota_blocked(
 }
 
 fn monotonic_deadline(window: ServerQuotaWindow) -> Option<Instant> {
-    let delay = (window.end - weaver_server_base::e2e_clock::utc_now())
-        .to_std()
-        .ok()?;
-    Some(Instant::now() + delay)
+    let left = window
+        .end
+        .duration_since(weaver_server_base::e2e_clock::now());
+    Instant::now().checked_add(Duration::try_from(left).ok()?)
 }
 
 fn initial_generation(
     server_id: u32,
     window: Option<ServerQuotaWindow>,
-    updated_at: DateTime<Utc>,
+    updated_at: Timestamp,
 ) -> u64 {
     let epoch = window
-        .map(|value| value.start.timestamp())
-        .unwrap_or_else(|| updated_at.timestamp())
+        .map(|value| value.start.as_second())
+        .unwrap_or_else(|| updated_at.as_second())
         .unsigned_abs();
     (epoch << 16) ^ u64::from(server_id).max(1)
 }
@@ -1124,7 +1121,7 @@ fn snapshot_for_policy(
     server_id: u32,
     snapshot: &weaver_nntp::transfer::ServerTransferSnapshot,
     policy: &ServerPolicyState,
-    now: DateTime<Local>,
+    now: &ZonedDateTime,
 ) -> ServerDownloadQuotaSnapshot {
     ServerDownloadQuotaSnapshot {
         server_id,
@@ -1141,6 +1138,6 @@ fn snapshot_for_policy(
         blocked: quota_blocked(snapshot, policy),
         window_start: policy.window.map(|value| value.start),
         window_end: policy.window.map(|value| value.end),
-        timezone: local_timezone_label(now),
+        timezone: WindowZone::from_env(now),
     }
 }

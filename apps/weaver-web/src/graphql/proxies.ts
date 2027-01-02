@@ -77,8 +77,12 @@ export const SAVE_PROXY_MUTATION = gql`
   }
 `;
 export const DELETE_PROXY_MUTATION = gql`
-  mutation DeleteProxyProfile($id: Int!) {
-    deleteProxyProfile(id: $id)
+  mutation DeleteProxyProfile(
+    $id: Int!
+    $replaceWith: Int
+    $takeOut: Boolean! = false
+  ) {
+    deleteProxyProfile(id: $id, replaceWith: $replaceWith, takeOut: $takeOut)
   }
 `;
 export const RESET_PROXY_TRUST_MUTATION = gql`

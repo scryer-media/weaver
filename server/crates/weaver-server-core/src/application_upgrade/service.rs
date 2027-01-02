@@ -22,50 +22,110 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use application_updater::fault::HelperFault;
 use application_updater::helper_plan::{RebootRequiredOutcome, reboot_required_outcome};
 use application_updater::installation::{
     EligibilityReason, InstallationAssessment, InstallationKind, ManagementOwner,
 };
 use application_updater::journal::ApplicationUpgradeJournal;
+use application_updater::manifest::Tolerant;
 use application_updater::pipeline::{
     DownloadProgress, FetchedUpgradeManifest, PortablePromotionFailure, PortableUpgradePaths,
     ProgressFuture, rename_path,
 };
-use chrono::{DateTime, Utc};
+use jiff::{SignedDuration, Timestamp};
 use semver::Version;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, watch};
 use tracing::{debug, warn};
 
+use super::ApplicationUpgradePhase;
 use super::error::{
-    ApplicationUpgradeError, ApplicationUpgradeResult, map_updater_error, to_updater_error,
+    ApplicationUpgradeError, ApplicationUpgradeFailure, ApplicationUpgradeResult, UpgradeFault,
+    UpgradeRefusal, map_fetch_error, map_updater_error, to_updater_error,
 };
 use super::manifest::{UpgradeArtifact, UpgradeManifest};
 use super::product::{JOURNAL_SCHEMA, WEAVER_PRODUCT};
+use crate::jobs::stored_word::StoredWord;
 use crate::persistence::Database;
 use crate::proxies::{Consumer, ProxyRuntime, with_routed_client};
 use crate::update_check::{UpdateCheckService, release_tag_for_version};
+use weaver_server_base::date_text;
 use weaver_server_base::runtime::restart::RestartController;
 use weaver_server_disk::store::{Disk, Location};
-
-// Stable progress phase names the upgrade UI reads.
-pub use application_updater::phases;
 
 // The running version, as the manifest's `version` field spells it.
 const WEAVER_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-// What a run is failed with when the boot after its promotion is not the
-// build, or not the program file, its journal named.
+// What the run of a failure with fixed words says; an installer log's location
+// follows when the run recorded one.
 const UNEXPECTED_BOOT_ERROR: &str = "upgrade did not boot the expected version; backups preserved";
-
-// What a run waiting on a Windows restart is failed with when the restart
-// happened and the previous build is still the one running: the installer's
-// pending file replacement never took. Each is the start of the message; the
-// installer log's location follows when the run recorded one.
 const REBOOT_DID_NOT_INSTALL_ERROR: &str = "Windows restarted, but the upgrade it was waiting for did not install and the previous version is still running. Check the installer log, then try the upgrade again.";
-// What a run waiting on a Windows restart is failed with once it has waited
-// `REBOOT_WAIT_LIMIT` without one that finished it.
 const REBOOT_WAIT_EXPIRED_ERROR: &str = "The upgrade waited seven days for a Windows restart to finish installing it. Restart Windows to finish it, or try the upgrade again; the installer log says what is pending.";
+
+// Why a run failed, and the words for it.
+#[derive(Clone, Debug)]
+struct RunFailure {
+    cause: ApplicationUpgradeFailure,
+    message: String,
+}
+
+impl RunFailure {
+    fn other(message: impl Into<String>) -> Self {
+        Self {
+            cause: ApplicationUpgradeFailure::Other,
+            message: message.into(),
+        }
+    }
+}
+
+impl From<ApplicationUpgradeError> for RunFailure {
+    fn from(error: ApplicationUpgradeError) -> Self {
+        Self {
+            cause: (&error).into(),
+            message: error.to_string(),
+        }
+    }
+}
+
+// Why a run stopped waiting for a Windows restart.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum AbandonedReboot {
+    // The restart happened and the previous build is still the one running:
+    // the installer's pending file replacement never took.
+    DidNotInstall,
+    // `REBOOT_WAIT_LIMIT` passed without one that finished it.
+    WaitExpired,
+}
+
+impl AbandonedReboot {
+    const fn cause(self) -> ApplicationUpgradeFailure {
+        match self {
+            Self::DidNotInstall => ApplicationUpgradeFailure::RebootDidNotInstall,
+            Self::WaitExpired => ApplicationUpgradeFailure::RebootWaitExpired,
+        }
+    }
+
+    const fn message(self) -> &'static str {
+        match self {
+            Self::DidNotInstall => REBOOT_DID_NOT_INSTALL_ERROR,
+            Self::WaitExpired => REBOOT_WAIT_EXPIRED_ERROR,
+        }
+    }
+}
+
+// Whether a later boot of the build a failed run named shows the upgrade took
+// after all: what failed it was a verdict on a boot, not on the install.
+const fn a_later_boot_can_complete(cause: ApplicationUpgradeFailure) -> bool {
+    match cause {
+        ApplicationUpgradeFailure::UnexpectedBoot
+        | ApplicationUpgradeFailure::RebootDidNotInstall
+        | ApplicationUpgradeFailure::RebootWaitExpired => true,
+        ApplicationUpgradeFailure::ReleaseHostUnavailable | ApplicationUpgradeFailure::Other => {
+            false
+        }
+    }
+}
 
 // How long a run may wait on a Windows restart before it stops blocking the
 // next upgrade.
@@ -78,7 +138,7 @@ const REBOOT_WAIT_EXPIRED_ERROR: &str = "The upgrade waited seven days for a Win
 // indefinitely. Seven days is long past any reboot an operator meant to do
 // soon, and failing the run only reopens admission: a later boot of the
 // expected build still completes it.
-const REBOOT_WAIT_LIMIT: chrono::TimeDelta = chrono::TimeDelta::days(7);
+const REBOOT_WAIT_LIMIT: SignedDuration = SignedDuration::from_hours(7 * 24);
 
 // Settings key holding the JSON-encoded latest [`ApplicationUpgradeRun`].
 const APPLICATION_UPGRADE_RUN_SETTING_KEY: &str = "application_upgrade_run";
@@ -114,7 +174,8 @@ impl ApplicationUpgradeRunStatus {
 pub struct ApplicationUpgradeRun {
     pub run_id: String,
     pub status: ApplicationUpgradeRunStatus,
-    pub phase: String,
+    // A phase a later version wrote is kept as the word it is.
+    pub phase: Tolerant<ApplicationUpgradePhase>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     // The version this run installs.
@@ -124,6 +185,9 @@ pub struct ApplicationUpgradeRun {
     // The version the run started from, for the completion summary.
     pub from_version: String,
     pub error: Option<String>,
+    // Why it failed, beside the words in `error`.
+    #[serde(default)]
+    pub failure: Option<StoredWord<ApplicationUpgradeFailure>>,
     pub started_at_epoch_ms: i64,
     pub completed_at_epoch_ms: Option<i64>,
     // Where the Windows installer wrote its verbose log for this run, once
@@ -137,13 +201,14 @@ impl ApplicationUpgradeRun {
         Self {
             run_id,
             status: ApplicationUpgradeRunStatus::Running,
-            phase: phases::CHECKING.to_string(),
+            phase: Tolerant::Known(ApplicationUpgradePhase::Checking),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: request.expected_version.clone(),
             target_tag: request.expected_tag.clone(),
             from_version: WEAVER_VERSION.to_string(),
             error: None,
+            failure: None,
             started_at_epoch_ms: epoch_ms_now(),
             completed_at_epoch_ms: None,
             installer_log_path: None,
@@ -164,9 +229,10 @@ impl ApplicationUpgradeRun {
             target_tag: journal.expected_tag.clone(),
             from_version: String::new(),
             error: None,
+            failure: None,
             started_at_epoch_ms: journal
                 .written_at
-                .map_or_else(epoch_ms_now, |at| at.timestamp_millis()),
+                .map_or_else(epoch_ms_now, date_text::unix_millis),
             completed_at_epoch_ms: None,
             installer_log_path: None,
         }
@@ -346,60 +412,56 @@ impl ApplicationUpgradeService {
     ) -> ApplicationUpgradeResult<ApplicationUpgradeRun> {
         if request.expected_tag.trim().is_empty() {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedTag must not be empty".to_string(),
+                UpgradeRefusal::TagEmpty,
             ));
         }
         if request.expected_version.trim().is_empty() {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedVersion must not be empty".to_string(),
+                UpgradeRefusal::VersionEmpty,
             ));
         }
 
         let update = self.inner.update_check.status();
         if !update.update_available {
             return Err(ApplicationUpgradeError::Validation(
-                "no application update is available".to_string(),
+                UpgradeRefusal::NothingAvailable,
             ));
         }
-        let latest_version = update.latest_version.clone().ok_or_else(|| {
-            ApplicationUpgradeError::Validation("no application update is available".to_string())
-        })?;
+        let latest_version = update
+            .latest_version
+            .clone()
+            .ok_or_else(|| ApplicationUpgradeError::Validation(UpgradeRefusal::NothingAvailable))?;
         if latest_version != request.expected_version {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedVersion does not match the available release".to_string(),
+                UpgradeRefusal::VersionMismatch,
             ));
         }
         if release_tag_for_version(&latest_version) != request.expected_tag {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedTag does not match the available release".to_string(),
+                UpgradeRefusal::TagMismatch,
             ));
         }
 
         let expected_version = Version::parse(&request.expected_version).map_err(|error| {
-            ApplicationUpgradeError::Validation(format!(
-                "expectedVersion must be valid semver: {error}"
-            ))
+            ApplicationUpgradeError::Validation(UpgradeRefusal::VersionNotSemver(error))
         })?;
         let running_version = Version::parse(WEAVER_VERSION).map_err(|error| {
-            ApplicationUpgradeError::Repository(format!(
-                "running application version is invalid: {error}"
-            ))
+            ApplicationUpgradeError::Repository(UpgradeFault::RunningVersion(error))
         })?;
         if expected_version <= running_version {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedVersion must be strictly newer than the running version".to_string(),
+                UpgradeRefusal::NotNewer,
             ));
         }
 
         if !self.inner.assessment.eligible {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "this installation does not upgrade itself: {}",
-                self.inner.assessment.reason.as_str()
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::NotSelfUpgrading(self.inner.assessment.reason),
+            ));
         }
         if !eligible_installation_kind(self.inner.assessment.kind) {
             return Err(ApplicationUpgradeError::Validation(
-                "application upgrade installation is not eligible".to_string(),
+                UpgradeRefusal::NotEligible,
             ));
         }
 
@@ -414,20 +476,19 @@ impl ApplicationUpgradeService {
             .filter(|run| !run.status.is_terminal())
             .map(|run| (run.run_id.clone(), run.phase.clone()));
         if let Some((run_id, phase)) = carried_over {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "an application upgrade is already running (run {run_id}, phase {phase})"
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::RunCarriedOver {
+                    run_id,
+                    phase: phase.known().copied(),
+                },
+            ));
         }
 
         // Held for the whole run. A refusal here is the single-flight answer:
         // nothing is queued behind an upgrade.
         let guard = Arc::clone(&self.inner.admission)
             .try_lock_owned()
-            .map_err(|_| {
-                ApplicationUpgradeError::Validation(
-                    "an application upgrade is already running".to_string(),
-                )
-            })?;
+            .map_err(|_| ApplicationUpgradeError::Validation(UpgradeRefusal::AlreadyRunning))?;
 
         let request = UpgradeJobRequest {
             expected_tag: request.expected_tag,
@@ -456,7 +517,7 @@ impl ApplicationUpgradeService {
         if let Err(error) = self.execute(&run, &request).await {
             self.cleanup_staging();
             self.cleanup_bundle_staging(&request);
-            self.fail_run(&run, error.to_string());
+            self.fail_run(&run, error.into());
         }
     }
 
@@ -497,7 +558,7 @@ impl ApplicationUpgradeService {
             },
         )
         .await
-        .map_err(|failure| ApplicationUpgradeError::Repository(failure.to_string()))?
+        .map_err(|failure| ApplicationUpgradeError::Repository(UpgradeFault::Fetch(failure)))?
     }
 
     async fn run_pipeline_with_dependencies(
@@ -509,17 +570,17 @@ impl ApplicationUpgradeService {
     ) -> ApplicationUpgradeResult<()> {
         if manifest.tag != request.expected_tag {
             return Err(ApplicationUpgradeError::Validation(
-                "upgrade manifest tag does not match expectedTag".to_string(),
+                UpgradeRefusal::ManifestTag,
             ));
         }
         if manifest.version != request.expected_version {
             return Err(ApplicationUpgradeError::Validation(
-                "upgrade manifest version does not match expectedVersion".to_string(),
+                UpgradeRefusal::ManifestVersion,
             ));
         }
         let artifact = select_artifact(manifest, request.installation_kind)?.clone();
 
-        self.advance(run, phases::DOWNLOADING, 0, artifact.size);
+        self.advance(run, ApplicationUpgradePhase::Downloading, 0, artifact.size);
         // A bundle is promoted by renaming it inside its own parent directory,
         // so its replacement has to be staged on the same filesystem. Every
         // other installation kind stages under the profile directory.
@@ -549,15 +610,30 @@ impl ApplicationUpgradeService {
         )
         .await?;
 
-        self.advance(run, phases::VERIFYING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Verifying,
+            artifact.size,
+            artifact.size,
+        );
         verify_artifact_hash(&download_path, &artifact)?;
         validate_archive_members(&download_path, &artifact)?;
 
-        self.advance(run, phases::STAGING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Staging,
+            artifact.size,
+            artifact.size,
+        );
         let extracted_dir = staging_dir.join("extracted");
         extract_archive(&download_path, &artifact, &extracted_dir)?;
 
-        self.advance(run, phases::APPLYING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Applying,
+            artifact.size,
+            artifact.size,
+        );
         #[cfg(windows)]
         {
             return self
@@ -584,9 +660,9 @@ impl ApplicationUpgradeService {
                 executable_path: paths.executable_path.clone(),
                 backup_path: paths.backup_path.clone(),
                 backup_paths: vec![paths.backup_path.clone()],
-                phase: phases::RESTARTING.to_string(),
+                phase: Tolerant::Known(ApplicationUpgradePhase::Restarting),
                 helper_error: None,
-                written_at: Some(Utc::now()),
+                written_at: Some(Timestamp::now()),
                 macos_bundle_upgrade: false,
                 staging_dir: None,
             };
@@ -620,7 +696,12 @@ impl ApplicationUpgradeService {
                 return Err(error);
             }
 
-            self.advance(run, phases::RESTARTING, artifact.size, artifact.size);
+            self.advance(
+                run,
+                ApplicationUpgradePhase::Restarting,
+                artifact.size,
+                artifact.size,
+            );
             let restart = match self.restart_controller().await {
                 Ok(restart) => restart,
                 Err(error) => {
@@ -665,9 +746,9 @@ impl ApplicationUpgradeService {
             executable_path: paths.bundle_path.clone(),
             backup_path: paths.backup_path.clone(),
             backup_paths: vec![paths.backup_path.clone()],
-            phase: phases::RESTARTING.to_string(),
+            phase: Tolerant::Known(ApplicationUpgradePhase::Restarting),
             helper_error: None,
-            written_at: Some(Utc::now()),
+            written_at: Some(Timestamp::now()),
             macos_bundle_upgrade: true,
             staging_dir: Some(paths.staging_dir.clone()),
         };
@@ -699,7 +780,12 @@ impl ApplicationUpgradeService {
             return Err(error);
         }
 
-        self.advance(run, phases::RESTARTING, artifact.size, artifact.size);
+        self.advance(
+            run,
+            ApplicationUpgradePhase::Restarting,
+            artifact.size,
+            artifact.size,
+        );
         let restart = match self.restart_controller().await {
             Ok(restart) => restart,
             Err(error) => {
@@ -730,16 +816,11 @@ impl ApplicationUpgradeService {
             .executable_path
             .clone()
             .or_else(|| std::env::current_exe().ok())
-            .ok_or_else(|| {
-                ApplicationUpgradeError::Repository(
-                    "failed to resolve the running executable path".to_string(),
-                )
-            })?;
-        let install_dir = executable_path.parent().map(PathBuf::from).ok_or_else(|| {
-            ApplicationUpgradeError::Validation(
-                "running executable has no parent directory".to_string(),
-            )
-        })?;
+            .ok_or_else(|| ApplicationUpgradeError::Repository(UpgradeFault::NoExecutablePath))?;
+        let install_dir = executable_path
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| ApplicationUpgradeError::Validation(UpgradeRefusal::NoInstallFolder))?;
         let direct_relaunch_args = std::env::args_os()
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -761,17 +842,16 @@ impl ApplicationUpgradeService {
             direct_relaunch_args: &direct_relaunch_args,
             direct_relaunch_cwd: &direct_relaunch_cwd,
             current_version: WEAVER_VERSION,
-            written_at: Utc::now(),
+            written_at: Timestamp::now(),
         })?;
         if let Some(existing_backup) = handoff.journal.backup_paths.iter().find(|path| {
             Disk::local()
                 .exists_blocking(&Location::local(*path))
                 .unwrap_or(false)
         }) {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "refusing to overwrite existing application backup '{}'",
-                existing_backup.display()
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::BackupExists(existing_backup.to_path_buf()),
+            ));
         }
         write_journal(&handoff.plan.journal_path, &handoff.journal)?;
         self.advance(run, handoff.progress_phase, artifact.size, artifact.size);
@@ -797,12 +877,12 @@ impl ApplicationUpgradeService {
     fn advance(
         &self,
         run: &ApplicationUpgradeRun,
-        phase: &str,
+        phase: ApplicationUpgradePhase,
         downloaded_bytes: u64,
         total_bytes: u64,
     ) {
         let mut next = run.clone();
-        next.phase = phase.to_string();
+        next.phase = Tolerant::Known(phase);
         next.downloaded_bytes = downloaded_bytes;
         next.total_bytes = total_bytes;
         self.publish(next);
@@ -819,13 +899,13 @@ impl ApplicationUpgradeService {
         total_bytes: u64,
     ) {
         let mut next = run.clone();
-        next.phase = phases::DOWNLOADING.to_string();
+        next.phase = Tolerant::Known(ApplicationUpgradePhase::Downloading);
         next.downloaded_bytes = downloaded_bytes;
         next.total_bytes = total_bytes;
         self.inner.state.send_replace(Some(next));
     }
 
-    fn fail_run(&self, run: &ApplicationUpgradeRun, error: String) {
+    fn fail_run(&self, run: &ApplicationUpgradeRun, failure: RunFailure) {
         // Fail from the latest published state of this run, not the snapshot
         // the caller started with: that one still says `checking`, and the
         // failure has to name the phase and byte counts it actually reached.
@@ -838,7 +918,8 @@ impl ApplicationUpgradeService {
             .cloned()
             .unwrap_or_else(|| run.clone());
         next.status = ApplicationUpgradeRunStatus::Failed;
-        next.error = Some(error);
+        next.error = Some(failure.message);
+        next.failure = Some(failure.cause.into());
         next.completed_at_epoch_ms = Some(epoch_ms_now());
         self.publish(next);
     }
@@ -864,11 +945,12 @@ impl ApplicationUpgradeService {
     }
 
     async fn restart_controller(&self) -> ApplicationUpgradeResult<RestartController> {
-        self.inner.restart.read().await.clone().ok_or_else(|| {
-            ApplicationUpgradeError::Repository(
-                "application upgrade restart controller is not configured".to_string(),
-            )
-        })
+        self.inner
+            .restart
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| ApplicationUpgradeError::Repository(UpgradeFault::NoRestartController))
     }
 
     #[cfg(not(windows))]
@@ -943,12 +1025,12 @@ impl ApplicationUpgradeService {
         };
         warn!(
             run_id = %run.run_id,
-            phase = %run.phase,
+            phase = run.phase.as_str(),
             "application upgrade was interrupted by a restart before it was applied"
         );
         self.fail_run(
             &run,
-            "the upgrade was interrupted by a restart before it was applied".to_string(),
+            RunFailure::other("the upgrade was interrupted by a restart before it was applied"),
         );
         self.cleanup_staging();
     }
@@ -966,8 +1048,10 @@ impl ApplicationUpgradeService {
             && awaiting.contains(&journal.run_id)
             && let Some(written_at) = journal.written_at
         {
-            let remaining = (written_at + REBOOT_WAIT_LIMIT - Utc::now())
-                .to_std()
+            let waited = Timestamp::now().duration_since(written_at);
+            let remaining = REBOOT_WAIT_LIMIT
+                .saturating_sub(waited)
+                .try_into()
                 .unwrap_or_default();
             self.schedule_reboot_wait_expiry(journal, remaining);
         }
@@ -987,10 +1071,10 @@ impl ApplicationUpgradeService {
             let still_waiting = service.inner.state.borrow().as_ref().is_some_and(|run| {
                 run.run_id == journal.run_id
                     && !run.status.is_terminal()
-                    && run.phase == phases::REBOOT_REQUIRED
+                    && run.phase.known() == Some(&ApplicationUpgradePhase::RebootRequired)
             });
             if still_waiting {
-                service.fail_abandoned_reboot_wait(&journal, REBOOT_WAIT_EXPIRED_ERROR);
+                service.fail_abandoned_reboot_wait(&journal, AbandonedReboot::WaitExpired);
             }
         })
     }
@@ -999,17 +1083,17 @@ impl ApplicationUpgradeService {
     // Windows hosts supply this from `GetTickCount64`; tests inject a fixed value.
     pub fn finalize_journal_with_boot_time(
         &self,
-        boot_time: Option<SystemTime>,
+        boot_time: Option<Timestamp>,
     ) -> ApplicationUpgradeResult<Vec<String>> {
-        self.finalize_journal_at(boot_time, Utc::now())
+        self.finalize_journal_at(boot_time, Timestamp::now())
     }
 
     // [`Self::finalize_journal_with_boot_time`] with an injectable clock, so
     // the reboot wait's time bound can be tested without waiting it out.
     fn finalize_journal_at(
         &self,
-        boot_time: Option<SystemTime>,
-        now: DateTime<Utc>,
+        boot_time: Option<Timestamp>,
+        now: Timestamp,
     ) -> ApplicationUpgradeResult<Vec<String>> {
         let journal_path = self.journal_path();
         let Some(journal) = load_journal(&journal_path)? else {
@@ -1019,15 +1103,12 @@ impl ApplicationUpgradeService {
         };
         self.fail_interrupted_run(Some(&journal.run_id));
         if journal.schema != JOURNAL_SCHEMA {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "unsupported application upgrade journal schema '{}'",
-                journal.schema
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::JournalSchema(journal.schema),
+            ));
         }
         let current_executable = std::env::current_exe().map_err(|error| {
-            ApplicationUpgradeError::Repository(format!(
-                "failed to resolve running executable: {error}"
-            ))
+            ApplicationUpgradeError::Repository(UpgradeFault::Executable(error))
         })?;
         let expected_version_booted = WEAVER_VERSION == journal.expected_version;
         // A replaced application bundle journals the bundle itself, because the
@@ -1045,10 +1126,11 @@ impl ApplicationUpgradeService {
         let expected_executable_booted =
             canonical_path(&booted_path) == canonical_path(&journal.executable_path);
 
-        if journal.phase == phases::REBOOT_REQUIRED {
+        let phase = journal.phase.known().copied();
+        if phase == Some(ApplicationUpgradePhase::RebootRequired) {
             let outcome = reboot_required_outcome(
                 journal.written_at,
-                boot_time.map(DateTime::<Utc>::from),
+                boot_time,
                 expected_version_booted,
                 expected_executable_booted,
             );
@@ -1056,8 +1138,8 @@ impl ApplicationUpgradeService {
                 self.complete_journal_run(&journal, &journal_path)?;
                 return Ok(Vec::new());
             }
-            if let Some(error) = abandoned_reboot_wait(outcome, journal.written_at, now) {
-                self.fail_abandoned_reboot_wait(&journal, error);
+            if let Some(why) = abandoned_reboot_wait(outcome, journal.written_at, now) {
+                self.fail_abandoned_reboot_wait(&journal, why);
                 return Ok(Vec::new());
             }
             // The run stays running until the operator reboots, and the
@@ -1068,18 +1150,17 @@ impl ApplicationUpgradeService {
         }
 
         if let Some(error) = journal.helper_error.clone() {
-            self.finish_journal_run(&journal, ApplicationUpgradeRunStatus::Failed, Some(error));
+            self.finish_journal_run(&journal, Some(RunFailure::other(error)));
             remove_file_if_exists(&journal_path)?;
             remove_dir_if_exists(&self.staging_dir())?;
             remove_dir_if_exists(&self.helper_dir())?;
             return Ok(Vec::new());
         }
 
-        if journal.phase != phases::RESTARTING {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "unsupported application upgrade journal phase '{}'",
-                journal.phase
-            )));
+        if phase != Some(ApplicationUpgradePhase::Restarting) {
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::JournalPhase(journal.phase),
+            ));
         }
 
         if expected_version_booted && expected_executable_booted {
@@ -1089,8 +1170,10 @@ impl ApplicationUpgradeService {
 
         self.finish_journal_run(
             &journal,
-            ApplicationUpgradeRunStatus::Failed,
-            Some(UNEXPECTED_BOOT_ERROR.to_string()),
+            Some(RunFailure {
+                cause: ApplicationUpgradeFailure::UnexpectedBoot,
+                message: UNEXPECTED_BOOT_ERROR.to_string(),
+            }),
         );
         Ok(Vec::new())
     }
@@ -1105,7 +1188,8 @@ impl ApplicationUpgradeService {
     fn complete_run_failed_by_the_wrong_boot(&self) {
         let Some(mut run) = self.inner.state.borrow().clone().filter(|run| {
             run.status == ApplicationUpgradeRunStatus::Failed
-                && run.error.as_deref() == Some(UNEXPECTED_BOOT_ERROR)
+                && run.failure.as_ref().and_then(StoredWord::known)
+                    == Some(ApplicationUpgradeFailure::UnexpectedBoot)
         }) else {
             return;
         };
@@ -1126,6 +1210,7 @@ impl ApplicationUpgradeService {
         );
         run.status = ApplicationUpgradeRunStatus::Completed;
         run.error = None;
+        run.failure = None;
         run.completed_at_epoch_ms = Some(epoch_ms_now());
         self.publish(run);
     }
@@ -1137,7 +1222,11 @@ impl ApplicationUpgradeService {
     // named still completes the run, and whatever the installer left behind
     // stays for the operator to look at. A journal left over from an older
     // run than the one now published is not allowed to replace it.
-    fn fail_abandoned_reboot_wait(&self, journal: &ApplicationUpgradeJournal, error: &str) {
+    fn fail_abandoned_reboot_wait(
+        &self,
+        journal: &ApplicationUpgradeJournal,
+        why: AbandonedReboot,
+    ) {
         let superseded = self
             .inner
             .state
@@ -1153,11 +1242,12 @@ impl ApplicationUpgradeService {
             running_version = WEAVER_VERSION,
             "application upgrade can no longer be finished by the Windows restart it was waiting for"
         );
-        let error = match self.installer_log_path(&journal.run_id) {
-            Some(log_path) => format!("{error} Installer log: {log_path}"),
-            None => error.to_string(),
+        let message = match self.installer_log_path(&journal.run_id) {
+            Some(log_path) => format!("{} Installer log: {log_path}", why.message()),
+            None => why.message().to_string(),
         };
-        self.finish_journal_run(journal, ApplicationUpgradeRunStatus::Failed, Some(error));
+        let cause = why.cause();
+        self.finish_journal_run(journal, Some(RunFailure { cause, message }));
     }
 
     // The verbose log the Windows installer wrote for `run_id`, if it wrote
@@ -1178,7 +1268,7 @@ impl ApplicationUpgradeService {
         journal: &ApplicationUpgradeJournal,
         journal_path: &Path,
     ) -> ApplicationUpgradeResult<()> {
-        self.finish_journal_run(journal, ApplicationUpgradeRunStatus::Completed, None);
+        self.finish_journal_run(journal, None);
         // A replaced application bundle's backup is a directory beside the
         // installed bundle rather than a file under the profile directory, so it
         // goes through the guarded helper that refuses any name the upgrade does
@@ -1203,16 +1293,16 @@ impl ApplicationUpgradeService {
         Ok(())
     }
 
-    // Write the journal's outcome onto the persisted run.
+    // Write the journal's outcome onto the persisted run: what it failed of,
+    // or none when it is complete.
     //
     // A run that already reached a terminal status was finalized by the
     // pipeline itself; re-finalizing would rewrite its outcome.
-    fn finish_journal_run(
-        &self,
-        journal: &ApplicationUpgradeJournal,
-        status: ApplicationUpgradeRunStatus,
-        error: Option<String>,
-    ) {
+    fn finish_journal_run(&self, journal: &ApplicationUpgradeJournal, failure: Option<RunFailure>) {
+        let status = match failure {
+            Some(_) => ApplicationUpgradeRunStatus::Failed,
+            None => ApplicationUpgradeRunStatus::Completed,
+        };
         let mut run = self
             .inner
             .state
@@ -1228,9 +1318,11 @@ impl ApplicationUpgradeService {
         // restart that finally came installed it.
         let booted_after_all = status == ApplicationUpgradeRunStatus::Completed
             && run.status == ApplicationUpgradeRunStatus::Failed
-            && run.error.as_deref().is_some_and(|error| {
-                error == UNEXPECTED_BOOT_ERROR || is_abandoned_reboot_wait_error(error)
-            });
+            && run
+                .failure
+                .as_ref()
+                .and_then(StoredWord::known)
+                .is_some_and(a_later_boot_can_complete);
         if run.status.is_terminal() && !booted_after_all {
             tracing::info!(
                 run_id = %run.run_id,
@@ -1241,7 +1333,9 @@ impl ApplicationUpgradeService {
         }
         run.status = status;
         run.phase = journal.phase.clone();
+        let (error, cause) = failure.map(|why| (why.message, why.cause)).unzip();
         run.error = error;
+        run.failure = cause.map(StoredWord::from);
         run.completed_at_epoch_ms = Some(epoch_ms_now());
         run.installer_log_path = self
             .installer_log_path(&journal.run_id)
@@ -1343,7 +1437,7 @@ async fn fetch_upgrade_manifest(
 ) -> ApplicationUpgradeResult<FetchedUpgradeManifest> {
     application_updater::pipeline::fetch_upgrade_manifest(&WEAVER_PRODUCT, client, release_tag)
         .await
-        .map_err(map_updater_error)
+        .map_err(map_fetch_error)
 }
 
 fn select_artifact(
@@ -1369,7 +1463,7 @@ async fn download_artifact(
         progress,
     )
     .await
-    .map_err(map_updater_error)
+    .map_err(map_fetch_error)
 }
 
 fn verify_artifact_hash(path: &Path, artifact: &UpgradeArtifact) -> ApplicationUpgradeResult<()> {
@@ -1530,21 +1624,16 @@ fn copy_and_spawn_windows_upgrade_helper(
 // written time cannot be judged by either rule and keeps waiting.
 fn abandoned_reboot_wait(
     outcome: RebootRequiredOutcome,
-    written_at: Option<DateTime<Utc>>,
-    now: DateTime<Utc>,
-) -> Option<&'static str> {
+    written_at: Option<Timestamp>,
+    now: Timestamp,
+) -> Option<AbandonedReboot> {
     match outcome {
         RebootRequiredOutcome::Complete => None,
-        RebootRequiredOutcome::NotInstalled => Some(REBOOT_DID_NOT_INSTALL_ERROR),
+        RebootRequiredOutcome::NotInstalled => Some(AbandonedReboot::DidNotInstall),
         RebootRequiredOutcome::AwaitReboot => written_at
-            .filter(|written_at| now.signed_duration_since(*written_at) >= REBOOT_WAIT_LIMIT)
-            .map(|_| REBOOT_WAIT_EXPIRED_ERROR),
+            .filter(|written_at| now.duration_since(*written_at) >= REBOOT_WAIT_LIMIT)
+            .map(|_| AbandonedReboot::WaitExpired),
     }
-}
-
-// Whether a run's error is one [`abandoned_reboot_wait`] produced.
-fn is_abandoned_reboot_wait_error(error: &str) -> bool {
-    error.starts_with(REBOOT_DID_NOT_INSTALL_ERROR) || error.starts_with(REBOOT_WAIT_EXPIRED_ERROR)
 }
 
 fn recreate_staging_dir(path: &Path) -> ApplicationUpgradeResult<()> {
@@ -1558,16 +1647,15 @@ fn staging_space_requirement(artifact: &UpgradeArtifact) -> u64 {
 // The free-space admission check, over Weaver's own disk probe.
 fn ensure_available_space(path: &Path, required_bytes: u64) -> ApplicationUpgradeResult<()> {
     let at = weaver_server_disk::store::Location::local(path);
-    let space = crate::operations::StorageCapacity::read_nearest_now(&at).map_err(|error| {
-        ApplicationUpgradeError::Repository(format!(
-            "failed to inspect upgrade filesystem space: {error}"
-        ))
-    })?;
+    let space = crate::operations::StorageCapacity::read_nearest_now(&at)
+        .map_err(|error| ApplicationUpgradeError::Repository(UpgradeFault::Space(error)))?;
     if space.available_bytes < required_bytes {
-        return Err(ApplicationUpgradeError::Validation(format!(
-            "insufficient free space for application upgrade: need {required_bytes} bytes, have {} bytes",
-            space.available_bytes
-        )));
+        return Err(ApplicationUpgradeError::Validation(
+            UpgradeRefusal::NoSpace {
+                needed: required_bytes,
+                available: space.available_bytes,
+            },
+        ));
     }
     Ok(())
 }
@@ -1583,8 +1671,8 @@ fn load_journal(path: &Path) -> ApplicationUpgradeResult<Option<ApplicationUpgra
 // Persist a terminal status observed by the temporary upgrade helper.
 pub fn application_upgrade_helper_update_journal(
     path: &Path,
-    phase: &str,
-    helper_error: Option<String>,
+    phase: ApplicationUpgradePhase,
+    helper_error: Option<&HelperFault>,
 ) -> ApplicationUpgradeResult<()> {
     application_updater::journal::application_upgrade_helper_update_journal(
         path,
@@ -2013,7 +2101,10 @@ mod tests {
             .expect("read journal")
             .expect("the promotion wrote a journal");
         assert_eq!(journal.schema, JOURNAL_SCHEMA);
-        assert_eq!(journal.phase, phases::RESTARTING);
+        assert_eq!(
+            journal.phase,
+            Tolerant::Known(ApplicationUpgradePhase::Restarting)
+        );
         assert_eq!(journal.expected_version, TEST_VERSION);
         assert_eq!(journal.executable_path, executable_path);
         assert_eq!(journal.backup_paths, vec![backup_path]);
@@ -2296,7 +2387,7 @@ mod tests {
         expected_version: &str,
         executable_path: PathBuf,
         backup_path: PathBuf,
-        phase: &str,
+        phase: ApplicationUpgradePhase,
     ) -> ApplicationUpgradeJournal {
         ApplicationUpgradeJournal {
             schema: JOURNAL_SCHEMA.to_string(),
@@ -2306,9 +2397,9 @@ mod tests {
             executable_path,
             backup_path: backup_path.clone(),
             backup_paths: vec![backup_path],
-            phase: phase.to_string(),
+            phase: Tolerant::Known(phase),
             helper_error: None,
-            written_at: Some(Utc::now()),
+            written_at: Some(Timestamp::now()),
             macos_bundle_upgrade: false,
             staging_dir: None,
         }
@@ -2330,7 +2421,7 @@ mod tests {
             WEAVER_VERSION,
             executable,
             backup_path.clone(),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
@@ -2367,7 +2458,7 @@ mod tests {
             "99.99.99",
             temp.path().join("some-other-weaver"),
             backup_path.clone(),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
@@ -2396,7 +2487,7 @@ mod tests {
             "99.99.99",
             std::env::current_exe().expect("current executable"),
             backup_path.clone(),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         write_journal(&service.journal_path(), &wrong_boot).expect("write journal");
         assert!(service.finalize_journal().expect("finalize").is_empty());
@@ -2426,16 +2517,17 @@ mod tests {
     // completes it; an older build and any other failure leave it alone.
     #[tokio::test]
     async fn a_run_failed_by_the_wrong_boot_completes_without_its_journal() {
-        let failed = |target: &str, error: &str| ApplicationUpgradeRun {
+        let failed = |target: &str, failure: ApplicationUpgradeFailure| ApplicationUpgradeRun {
             run_id: "journal-gone".to_string(),
             status: ApplicationUpgradeRunStatus::Failed,
-            phase: phases::RESTARTING.to_string(),
+            phase: Tolerant::Known(ApplicationUpgradePhase::Restarting),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: target.to_string(),
             target_tag: release_tag_for_version(target),
             from_version: "0.0.1".to_string(),
-            error: Some(error.to_string()),
+            error: Some("it failed".to_string()),
+            failure: Some(failure.into()),
             started_at_epoch_ms: 1,
             completed_at_epoch_ms: Some(2),
             installer_log_path: None,
@@ -2445,7 +2537,7 @@ mod tests {
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
 
         for target in [WEAVER_VERSION, "0.0.2"] {
-            service.publish(failed(target, UNEXPECTED_BOOT_ERROR));
+            service.publish(failed(target, ApplicationUpgradeFailure::UnexpectedBoot));
             assert!(service.finalize_journal().expect("finalize").is_empty());
             let run = service.snapshot().latest_run.expect("the run is published");
             assert_eq!(
@@ -2456,16 +2548,19 @@ mod tests {
             assert_eq!(run.error, None);
         }
 
-        service.publish(failed("9999.0.0", UNEXPECTED_BOOT_ERROR));
+        service.publish(failed(
+            "9999.0.0",
+            ApplicationUpgradeFailure::UnexpectedBoot,
+        ));
         assert!(service.finalize_journal().expect("finalize").is_empty());
         let run = service.snapshot().latest_run.expect("the run is published");
         assert_eq!(run.status, ApplicationUpgradeRunStatus::Failed);
 
-        service.publish(failed(WEAVER_VERSION, "the download was refused"));
+        service.publish(failed(WEAVER_VERSION, ApplicationUpgradeFailure::Other));
         assert!(service.finalize_journal().expect("finalize").is_empty());
         let run = service.snapshot().latest_run.expect("the run is published");
         assert_eq!(run.status, ApplicationUpgradeRunStatus::Failed);
-        assert_eq!(run.error.as_deref(), Some("the download was refused"));
+        assert_eq!(run.error.as_deref(), Some("it failed"));
     }
 
     // A run that failed for any other reason stays failed whatever boots.
@@ -2479,7 +2574,7 @@ mod tests {
             WEAVER_VERSION,
             std::env::current_exe().expect("current executable"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         let failed = ApplicationUpgradeJournal {
             helper_error: Some("the installer refused to run".to_string()),
@@ -2507,7 +2602,7 @@ mod tests {
             WEAVER_VERSION,
             std::env::current_exe().expect("current executable"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         journal.helper_error = Some("the installer refused to run".to_string());
         write_journal(&service.journal_path(), &journal).expect("write journal");
@@ -2531,7 +2626,7 @@ mod tests {
             "99.99.99",
             temp.path().join("some-other-weaver"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::REBOOT_REQUIRED,
+            ApplicationUpgradePhase::RebootRequired,
         );
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
@@ -2552,7 +2647,7 @@ mod tests {
     fn reboot_journal(
         temp: &Path,
         expected_version: &str,
-        written_at: DateTime<Utc>,
+        written_at: Timestamp,
     ) -> ApplicationUpgradeJournal {
         ApplicationUpgradeJournal {
             written_at: Some(written_at),
@@ -2561,24 +2656,24 @@ mod tests {
                 expected_version,
                 std::env::current_exe().expect("current executable"),
                 temp.join("weaver.pre-upgrade-old"),
-                phases::REBOOT_REQUIRED,
+                ApplicationUpgradePhase::RebootRequired,
             )
         }
     }
 
-    fn hours(hours: i64) -> chrono::TimeDelta {
-        chrono::TimeDelta::hours(hours)
+    fn hours(hours: i64) -> SignedDuration {
+        SignedDuration::from_hours(hours)
     }
 
     // The verdict on a reboot wait as the boot-time check reaches it: the
     // shared classification of this boot, then the time bound.
     fn judge(
-        written_at: Option<DateTime<Utc>>,
-        boot_time: Option<DateTime<Utc>>,
-        now: DateTime<Utc>,
+        written_at: Option<Timestamp>,
+        boot_time: Option<Timestamp>,
+        now: Timestamp,
         expected_version_booted: bool,
         expected_executable_booted: bool,
-    ) -> Option<&'static str> {
+    ) -> Option<AbandonedReboot> {
         abandoned_reboot_wait(
             reboot_required_outcome(
                 written_at,
@@ -2593,7 +2688,7 @@ mod tests {
 
     #[test]
     fn a_reboot_wait_is_abandoned_only_when_no_restart_can_finish_it() {
-        let written = Utc::now() - hours(48);
+        let written = Timestamp::now() - hours(48);
         let rebooted = Some(written + hours(1));
         let not_rebooted = Some(written - hours(1));
         let soon = written + hours(2);
@@ -2602,7 +2697,7 @@ mod tests {
         // pending replacement never took.
         assert_eq!(
             judge(Some(written), rebooted, soon, false, true),
-            Some(REBOOT_DID_NOT_INSTALL_ERROR)
+            Some(AbandonedReboot::DidNotInstall)
         );
         // No restart yet, or no boot time to judge by: wait on.
         assert_eq!(judge(Some(written), not_rebooted, soon, false, true), None);
@@ -2632,7 +2727,7 @@ mod tests {
                     expected_version_booted,
                     expected_executable_booted
                 ),
-                Some(REBOOT_WAIT_EXPIRED_ERROR),
+                Some(AbandonedReboot::WaitExpired),
                 "{boot_time:?} {expected_version_booted} {expected_executable_booted}"
             );
         }
@@ -2652,7 +2747,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
         let log_path = application_updater::msi_log_path_beside_journal(
@@ -2664,9 +2759,9 @@ mod tests {
         let log_path = log_path.display().to_string();
 
         // While the run waits, the republished run already points at the log.
-        let boot_before = SystemTime::from(written - hours(1));
+        let boot_before = written - hours(1);
         service
-            .finalize_journal_at(Some(boot_before), Utc::now())
+            .finalize_journal_at(Some(boot_before), Timestamp::now())
             .expect("finalize");
         let waiting = service.snapshot().active_run.expect("still waiting");
         assert_eq!(
@@ -2674,9 +2769,9 @@ mod tests {
             Some(log_path.as_str())
         );
 
-        let boot_after = SystemTime::from(written + hours(1));
+        let boot_after = written + hours(1);
         service
-            .finalize_journal_at(Some(boot_after), Utc::now())
+            .finalize_journal_at(Some(boot_after), Timestamp::now())
             .expect("finalize");
         let run = service.snapshot().latest_run.expect("published");
         assert_eq!(run.status, ApplicationUpgradeRunStatus::Failed);
@@ -2688,9 +2783,10 @@ mod tests {
             ))
         );
         assert!(
-            run.error
-                .as_deref()
-                .is_some_and(is_abandoned_reboot_wait_error),
+            run.failure
+                .as_ref()
+                .and_then(StoredWord::known)
+                .is_some_and(a_later_boot_can_complete),
             "a later boot of the expected build still recognizes the verdict"
         );
         assert!(
@@ -2727,15 +2823,15 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let backup_path = temp.path().join("weaver.pre-upgrade-old");
         fs::write(&backup_path, b"previous build").expect("write the backup");
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
-        let boot = SystemTime::from(written + hours(1));
+        let boot = written + hours(1);
         let awaiting = service
-            .finalize_journal_at(Some(boot), Utc::now())
+            .finalize_journal_at(Some(boot), Timestamp::now())
             .expect("finalize");
         assert!(
             awaiting.is_empty(),
@@ -2754,10 +2850,10 @@ mod tests {
         assert!(backup_path.exists(), "nothing the upgrade left is removed");
 
         // Every later boot of the same build leaves the verdict alone.
-        let later_boot = SystemTime::from(written + hours(2));
+        let later_boot = written + hours(2);
         assert!(
             service
-                .finalize_journal_at(Some(later_boot), Utc::now())
+                .finalize_journal_at(Some(later_boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2771,11 +2867,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now();
+        let written = Timestamp::now();
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).unwrap();
         service
-            .finalize_journal_at(Some(SystemTime::from(written - hours(1))), written)
+            .finalize_journal_at(Some(written - hours(1)), written)
             .unwrap();
         let expiry =
             service.schedule_reboot_wait_expiry(journal, std::time::Duration::from_secs(60));
@@ -2797,11 +2893,11 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - REBOOT_WAIT_LIMIT - hours(1);
+        let written = Timestamp::now() - REBOOT_WAIT_LIMIT - hours(1);
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
         // Booted before the write: no restart since the installer asked for one.
-        let boot = SystemTime::from(written - hours(1));
+        let boot = written - hours(1);
 
         let within_limit = written + REBOOT_WAIT_LIMIT - hours(1);
         assert_eq!(
@@ -2815,7 +2911,7 @@ mod tests {
 
         assert!(
             service
-                .finalize_journal_at(Some(boot), Utc::now())
+                .finalize_journal_at(Some(boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2834,12 +2930,12 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let stale = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &stale).expect("write journal");
-        let boot = SystemTime::from(written + hours(1));
+        let boot = written + hours(1);
         service
-            .finalize_journal_at(Some(boot), Utc::now())
+            .finalize_journal_at(Some(boot), Timestamp::now())
             .expect("finalize");
         assert_eq!(
             service.snapshot().latest_run.expect("published").status,
@@ -2853,7 +2949,7 @@ mod tests {
         write_journal(&service.journal_path(), &installed).expect("write journal");
         assert!(
             service
-                .finalize_journal_at(Some(boot), Utc::now())
+                .finalize_journal_at(Some(boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2870,7 +2966,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
-        let written = Utc::now() - hours(3);
+        let written = Timestamp::now() - hours(3);
         let journal = reboot_journal(temp.path(), "99.99.99", written);
         write_journal(&service.journal_path(), &journal).expect("write journal");
         let request = test_request(temp.path().join("weaver"));
@@ -2879,10 +2975,10 @@ mod tests {
         newer.error = Some("the download was refused".to_string());
         service.publish(newer.clone());
 
-        let boot = SystemTime::from(written + hours(1));
+        let boot = written + hours(1);
         assert!(
             service
-                .finalize_journal_at(Some(boot), Utc::now())
+                .finalize_journal_at(Some(boot), Timestamp::now())
                 .expect("finalize")
                 .is_empty()
         );
@@ -2901,7 +2997,7 @@ mod tests {
             WEAVER_VERSION,
             std::env::current_exe().expect("current executable"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         journal.schema = "someone.else.journal.v1".to_string();
         write_journal(&service.journal_path(), &journal).expect("write journal");
@@ -2913,6 +3009,52 @@ mod tests {
             error.to_string().contains("someone.else.journal.v1"),
             "{error} names the schema"
         );
+    }
+
+    // A journal this build cannot place a run by is refused by its phase and
+    // kept, whether the phase is one it knows or a later release's.
+    #[tokio::test]
+    async fn a_journal_of_an_unexpected_phase_is_refused_and_kept() {
+        for (phase, told) in [
+            (
+                Tolerant::Known(ApplicationUpgradePhase::Applying),
+                "unsupported application upgrade journal phase 'applying'",
+            ),
+            (
+                Tolerant::Unknown("sideways".to_string()),
+                "unsupported application upgrade journal phase 'sideways'",
+            ),
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let service =
+                service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None)
+                    .await;
+            let journal = ApplicationUpgradeJournal {
+                phase: phase.clone(),
+                ..journal_for(
+                    "odd-run",
+                    WEAVER_VERSION,
+                    std::env::current_exe().expect("current executable"),
+                    temp.path().join("weaver.pre-upgrade-old"),
+                    ApplicationUpgradePhase::Restarting,
+                )
+            };
+            write_journal(&service.journal_path(), &journal).expect("write journal");
+
+            let error = service
+                .finalize_journal()
+                .expect_err("the phase is refused");
+            assert!(
+                matches!(
+                    &error,
+                    ApplicationUpgradeError::Validation(UpgradeRefusal::JournalPhase(found))
+                        if *found == phase
+                ),
+                "{error}"
+            );
+            assert_eq!(error.to_string(), told);
+            assert!(service.journal_path().exists());
+        }
     }
 
     // No journal is the ordinary case, and it must be silent.
@@ -2935,7 +3077,7 @@ mod tests {
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
         let request = test_request(temp.path().join("weaver"));
         let mut run = ApplicationUpgradeRun::checking("interrupted-run".to_string(), &request);
-        run.phase = phases::DOWNLOADING.to_string();
+        run.phase = Tolerant::Known(ApplicationUpgradePhase::Downloading);
         service.publish(run);
         let staging = service.staging_dir();
         fs::create_dir_all(&staging).expect("staging dir");
@@ -2967,21 +3109,67 @@ mod tests {
         let service =
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
         let request = test_request(temp.path().join("weaver"));
-        let mut run = ApplicationUpgradeRun::checking("carried-over".to_string(), &request);
-        run.phase = phases::REBOOT_REQUIRED.to_string();
-        service.publish(run);
+        for (phase, told) in [
+            (
+                Tolerant::Known(ApplicationUpgradePhase::RebootRequired),
+                "reboot_required",
+            ),
+            (Tolerant::Unknown("sideways".to_string()), "unknown"),
+        ] {
+            let mut run = ApplicationUpgradeRun::checking("carried-over".to_string(), &request);
+            run.phase = phase;
+            service.publish(run);
 
-        let error = service
-            .start(ApplicationUpgradeStartRequest {
-                expected_tag: TEST_TAG.to_string(),
-                expected_version: TEST_VERSION.to_string(),
-            })
-            .await
-            .expect_err("a carried-over running run refuses a second start");
-        assert_eq!(
-            error.to_string(),
-            "an application upgrade is already running (run carried-over, phase reboot_required)"
-        );
+            let error = service
+                .start(ApplicationUpgradeStartRequest {
+                    expected_tag: TEST_TAG.to_string(),
+                    expected_version: TEST_VERSION.to_string(),
+                })
+                .await
+                .expect_err("a carried-over running run refuses a second start");
+            assert_eq!(
+                error.to_string(),
+                format!(
+                    "an application upgrade is already running (run carried-over, phase {told})"
+                )
+            );
+        }
+    }
+
+    // The persisted run holds a phase by its word, and one it does not know
+    // reads and writes back as it was.
+    #[test]
+    fn a_stored_run_keeps_the_word_of_its_phase() {
+        let request = test_request(PathBuf::from("weaver"));
+        for (phase, word) in [
+            (ApplicationUpgradePhase::Checking, "checking"),
+            (ApplicationUpgradePhase::Downloading, "downloading"),
+            (ApplicationUpgradePhase::Verifying, "verifying"),
+            (ApplicationUpgradePhase::Staging, "staging"),
+            (ApplicationUpgradePhase::Applying, "applying"),
+            (
+                ApplicationUpgradePhase::AwaitingElevation,
+                "awaiting_elevation",
+            ),
+            (ApplicationUpgradePhase::Restarting, "restarting"),
+            (ApplicationUpgradePhase::RebootRequired, "reboot_required"),
+        ]
+        .map(|(phase, word)| (Tolerant::Known(phase), word))
+        .into_iter()
+        .chain([(Tolerant::Unknown("sideways".to_string()), "sideways")])
+        {
+            let mut run = ApplicationUpgradeRun::checking("stored".to_string(), &request);
+            run.phase = phase;
+            let stored = weaver_json::to_string(&run).expect("write the run");
+            assert!(
+                stored.contains(&format!("\"phase\":\"{word}\"")),
+                "{stored}"
+            );
+            assert_eq!(
+                weaver_json::from_str::<ApplicationUpgradeRun>(&stored).expect("read the run"),
+                run
+            );
+        }
     }
 
     // The run survives a restart through the settings row, so the UI that
@@ -3050,13 +3238,16 @@ mod tests {
         let request = test_request(temp.path().join("weaver"));
         let started = ApplicationUpgradeRun::checking("late-failure".to_string(), &request);
         service.publish(started.clone());
-        service.advance(&started, phases::STAGING, 4096, 8192);
+        service.advance(&started, ApplicationUpgradePhase::Staging, 4096, 8192);
 
-        service.fail_run(&started, "staging failed".to_string());
+        service.fail_run(&started, RunFailure::other("staging failed"));
 
         let failed = service.snapshot().latest_run.expect("the run is published");
         assert_eq!(failed.status, ApplicationUpgradeRunStatus::Failed);
-        assert_eq!(failed.phase, phases::STAGING);
+        assert_eq!(
+            failed.phase,
+            Tolerant::Known(ApplicationUpgradePhase::Staging)
+        );
         assert_eq!(failed.downloaded_bytes, 4096);
         assert_eq!(failed.total_bytes, 8192);
         assert_eq!(failed.error.as_deref(), Some("staging failed"));

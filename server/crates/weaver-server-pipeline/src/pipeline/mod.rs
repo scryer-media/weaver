@@ -115,6 +115,7 @@ use par2_rs::checksum;
 use weaver_nntp::NntpClient;
 pub use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_base::runtime::job_debug_ring::StallReason;
 use weaver_server_base::runtime::system_profile::SystemProfile;
 
 use self::download::{DownloadLaneMode, DownloadLaneRuntimeState, LaneParkReason};
@@ -862,7 +863,7 @@ impl DownloadFailure {
             // content. Server health and parked retries bound repeated faults.
             NntpError::ServiceUnavailable
             | NntpError::Timeout
-            | NntpError::SoftTimeout(_)
+            | NntpError::SoftTimeout { .. }
             | NntpError::ConnectionClosed
             | NntpError::ServerDisconnectedMidBody
             | NntpError::TruncatedMultilineBody
@@ -2243,7 +2244,7 @@ pub struct Pipeline {
     // settings last read said.
     pub(super) lists_cross_seed_sources: bool,
     pub(super) applied_storage_classification: Option<(
-        weaver_server_base::runtime::system_profile::StorageClass,
+        weaver_server_base::runtime::system_profile::StorageKind,
         weaver_server_base::runtime::system_profile::FilesystemType,
     )>,
     // The memory tier's base size the backlog limits are sized on, kept to

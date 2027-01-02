@@ -25,6 +25,7 @@ use bytes::Bytes;
 use weaver_graph::{Algorithm, ByteRange, Digest, Evidenced};
 
 use crate::pipeline::graph::limits::Device;
+use weaver_server_disk::operations::disk::save_folder::SaveFolder;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 use weaver_server_disk::operations::disk::writer::{Barrier, Create, Opened, Submitter};
 use weaver_server_disk::pipeline::graph::sparse::{PlatformMarker, create_sized_known};
@@ -41,6 +42,15 @@ pub enum LeafError {
         // the job delivers, else the working directory's.
         device: Device,
     },
+}
+
+// What a leaf with a write failed or still out cannot answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+enum Unsettled {
+    #[error("a write of the file failed or is still out, so its length on disk is not its own")]
+    Length,
+    #[error("the writes of the file are not down for it to be read")]
+    Read,
 }
 
 impl LeafError {
@@ -292,7 +302,7 @@ fn owned(bytes: &[u8]) -> Bytes {
 
 // Open the file at `path` for a volume's writer, as a leaf opens its own,
 // with the length it was left at when that is known.
-fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     let began = std::time::Instant::now();
     if let Some(parent) = at.above() {
         Disk::local().create_dir_all_blocking(parent)?;
@@ -1010,9 +1020,7 @@ impl Leaf {
                 return Err(LeafError::Io {
                     device: self.device,
                     path: self.at.clone(),
-                    source: io::Error::other(
-                        "a write of the file failed or is still out, so its length on disk is not its own",
-                    ),
+                    source: io::Error::other(Unsettled::Length),
                 });
             }
         }
@@ -1100,9 +1108,7 @@ impl Leaf {
                 return Err(LeafError::Io {
                     device: self.device,
                     path: self.at.clone(),
-                    source: io::Error::other(
-                        "the writes of the file are not down for it to be read",
-                    ),
+                    source: io::Error::other(Unsettled::Read),
                 });
             }
         }

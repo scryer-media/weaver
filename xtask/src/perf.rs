@@ -5,7 +5,8 @@ pub(crate) mod compare;
 
 use crate::TaskContext;
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use jiff::ZonedDateTime;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -61,7 +62,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
     let out_dir = options.out_dir.clone().unwrap_or_else(|| {
         ctx.path(&format!(
             "tmp/par2-x86/{}-{}",
-            Local::now().format("%Y%m%d-%H%M%S"),
+            crate::stamp::for_file(&ZonedDateTime::now()),
             options.label
         ))
     });
@@ -96,7 +97,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
     let mut temp_dirs = Vec::<TempDir>::new();
 
     println!("Running Weaver verify on the original damaged fixture");
-    let weaver_verify = build_weaver_cmd(&options, "verify", &fixture_seed);
+    let weaver_verify = build_weaver_cmd(&options, Par2Work::Verify, &fixture_seed);
     run_expected(
         ctx,
         1,
@@ -143,7 +144,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
         &mut temp_dirs,
     )?;
     let weaver_repair_seed = weaver_repair_dir.join(&seed_basename);
-    let weaver_repair = build_weaver_cmd(&options, "repair", &weaver_repair_seed);
+    let weaver_repair = build_weaver_cmd(&options, Par2Work::Repair, &weaver_repair_seed);
     println!("Running Weaver repair on a fresh copy");
     run_expected(
         ctx,
@@ -158,7 +159,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
         &out_dir.join("weaver-repair.time"),
     )?;
 
-    let weaver_post_verify = build_weaver_cmd(&options, "verify", &weaver_repair_seed);
+    let weaver_post_verify = build_weaver_cmd(&options, Par2Work::Verify, &weaver_repair_seed);
     run_expected(
         ctx,
         0,
@@ -182,7 +183,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
             &mut temp_dirs,
         )?;
         let seed = workdir.join(&seed_basename);
-        let command = build_weaver_cmd(&options, "repair", &seed);
+        let command = build_weaver_cmd(&options, Par2Work::Repair, &seed);
         println!("Collecting Weaver repair perf stat counters");
         run_perf_stat_expected(
             ctx,
@@ -203,7 +204,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
             &mut temp_dirs,
         )?;
         let seed = workdir.join(&seed_basename);
-        let command = build_weaver_cmd(&options, "repair", &seed);
+        let command = build_weaver_cmd(&options, Par2Work::Repair, &seed);
         println!("Recording Weaver repair hot paths with perf");
         run_perf_record_expected(
             ctx,
@@ -231,7 +232,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
 
     if let Some(turbo_bin) = &options.turbo_bin {
         println!("Running turbo verify on the original damaged fixture");
-        let turbo_verify = build_turbo_cmd(&options, turbo_bin, "verify", &fixture_seed);
+        let turbo_verify = build_turbo_cmd(&options, turbo_bin, Par2Work::Verify, &fixture_seed);
         run_expected(
             ctx,
             1,
@@ -254,7 +255,8 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
             &mut temp_dirs,
         )?;
         let turbo_repair_seed = turbo_repair_dir.join(&seed_basename);
-        let turbo_repair = build_turbo_cmd(&options, turbo_bin, "repair", &turbo_repair_seed);
+        let turbo_repair =
+            build_turbo_cmd(&options, turbo_bin, Par2Work::Repair, &turbo_repair_seed);
         println!("Running turbo repair on a fresh copy");
         run_expected(
             ctx,
@@ -478,7 +480,7 @@ pub(crate) fn run_real_download(ctx: &TaskContext, args: Vec<String>) -> Result<
             );
         }
 
-        if matches!(terminal_status.as_str(), "COMPLETE" | "FAILED") {
+        if job_ended(&terminal_status) {
             break;
         }
 
@@ -606,11 +608,24 @@ struct PreparedCommand {
     argv: Vec<String>,
 }
 
-fn build_weaver_cmd(
-    options: &Par2X86Options,
-    subcommand: &str,
-    seed_path: &Path,
-) -> PreparedCommand {
+// What a PAR2 tool is asked to do with a set.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Par2Work {
+    Verify,
+    Repair,
+}
+
+impl Par2Work {
+    // The subcommand both tools name it by.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Verify => "verify",
+            Self::Repair => "repair",
+        }
+    }
+}
+
+fn build_weaver_cmd(options: &Par2X86Options, work: Par2Work, seed_path: &Path) -> PreparedCommand {
     let mut argv = vec![
         "env".to_string(),
         format!("RAYON_NUM_THREADS={}", options.threads),
@@ -619,8 +634,8 @@ fn build_weaver_cmd(
         argv.extend(["taskset".to_string(), "-c".to_string(), cpuset.clone()]);
     }
     argv.push(options.weaver_bin.display().to_string());
-    argv.extend(["par2".to_string(), subcommand.to_string()]);
-    if subcommand == "repair" {
+    argv.extend(["par2".to_string(), work.word().to_string()]);
+    if work == Par2Work::Repair {
         argv.extend([
             "--working-dir".to_string(),
             seed_path
@@ -637,7 +652,7 @@ fn build_weaver_cmd(
 fn build_turbo_cmd(
     options: &Par2X86Options,
     turbo_bin: &Path,
-    subcommand: &str,
+    work: Par2Work,
     seed_path: &Path,
 ) -> PreparedCommand {
     let mut argv = Vec::new();
@@ -645,8 +660,8 @@ fn build_turbo_cmd(
         argv.extend(["taskset".to_string(), "-c".to_string(), cpuset.clone()]);
     }
     argv.push(turbo_bin.display().to_string());
-    argv.push(subcommand.to_string());
-    if subcommand == "repair" {
+    argv.push(work.word().to_string());
+    if work == Par2Work::Repair {
         argv.push(format!("-t{}", options.threads));
     }
     argv.push(seed_path.display().to_string());
@@ -767,7 +782,10 @@ fn write_par2_metadata(
 ) -> Result<()> {
     let mut meta = String::new();
     meta.push_str(&format!("label={}\n", options.label));
-    meta.push_str(&format!("started_at={}\n", Local::now().to_rfc3339()));
+    meta.push_str(&format!(
+        "started_at={}\n",
+        crate::stamp::for_record(&ZonedDateTime::now())
+    ));
     meta.push_str(&format!("fixture_dir={}\n", options.fixture_dir.display()));
     meta.push_str(&format!("seed_par2={}\n", seed_par2.display()));
     meta.push_str(&format!("weaver_bin={}\n", options.weaver_bin.display()));
@@ -1018,7 +1036,7 @@ fn parse_real_download_args(args: Vec<String>, ctx: &TaskContext) -> Result<Real
     let out_dir = out_dir.unwrap_or_else(|| {
         ctx.path(&format!(
             "tmp/real-download-{}",
-            Local::now().format("%Y%m%d-%H%M%S")
+            crate::stamp::for_file(&ZonedDateTime::now())
         ))
     });
 
@@ -1150,6 +1168,21 @@ fn append_json_line(path: &Path, value: &Value) -> Result<()> {
     serde_json::to_writer(&mut file, value)?;
     file.write_all(b"\n")?;
     Ok(())
+}
+
+// Whether the API's word for a job's status is one a job ends on. A word this
+// tool does not know is a job still under way.
+fn job_ended(status: &str) -> bool {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "UPPERCASE")]
+    enum Ending {
+        Complete,
+        Failed,
+    }
+    matches!(
+        serde_json::from_value(json!(status)),
+        Ok(Ending::Complete | Ending::Failed)
+    )
 }
 
 fn summarize_real_download(job_id: i64, terminal_status: &str, samples: &[Value]) -> Result<Value> {

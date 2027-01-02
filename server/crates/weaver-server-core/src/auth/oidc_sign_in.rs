@@ -27,7 +27,8 @@ use weaver_server_oidc::{
 use super::oidc_reason::{SignInReason, oidc_code};
 use super::repository::AuthRepositoryQueries;
 use super::{
-    MAX_CA_PEM_BYTES, OidcProviderQueries, SignInMethod, StoredOidcProvider, hash_api_key,
+    MAX_CA_PEM_BYTES, OidcProviderQueries, SignInMethod, SignInProof, StoredOidcProvider,
+    hash_api_key,
 };
 
 // How long a started sign-in may take, in seconds.
@@ -94,9 +95,10 @@ pub struct TakenFlow {
 // Whom a completed sign-in let in. `mode` decides what it did.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Completed {
-    // The account the provider calls `subject` may sign in; the caller creates
-    // its session.
-    SignedIn { subject: String },
+    // The account may sign in; the caller creates its session, which opens
+    // only while the provider that vouched for it, and whom it may let in, are
+    // as saved.
+    SignedIn { proof: SignInProof },
     // The account is now the allowed one.
     Linked,
 }
@@ -478,7 +480,14 @@ impl OidcSignIn {
             FlowMode::SignIn => {
                 check_gate(&stored, &identity.subject, &identity.groups)?;
                 Ok(Completed::SignedIn {
-                    subject: identity.subject,
+                    proof: SignInProof::Oidc {
+                        issuer: stored.issuer,
+                        client_id: stored.client_id,
+                        subject: identity.subject,
+                        allowed_subject: stored.allowed_subject,
+                        required_group: stored.required_group,
+                        groups_claim: stored.groups_claim,
+                    },
                 })
             }
             FlowMode::Link { session } => {

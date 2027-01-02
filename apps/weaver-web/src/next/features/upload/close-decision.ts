@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { UploadNzbEntryStatus } from "./use-upload-nzb";
+
 /**
  * Whether the upload dialog should dismiss itself after a submit round.
  *
@@ -16,7 +18,9 @@
  * `"staged"` (e.g. a policy-blocked duplicate awaiting force-accept), keep the
  * dialog open so the user can act on it.
  */
-export function shouldCloseAfterSubmit(statuses: readonly string[]): boolean {
+export function shouldCloseAfterSubmit(
+  statuses: readonly UploadNzbEntryStatus[],
+): boolean {
   return (
     statuses.length > 0 && statuses.every((status) => status === "submitted")
   );

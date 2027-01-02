@@ -84,6 +84,14 @@ export const nextCs: LocaleDictionary = {
   "next.attention.consecutiveFailures.other": "{{count}} selhání za sebou",
   "next.attention.quotaReached": "Kvóta poskytovatele je vyčerpána",
   "next.attention.scheduleHold": "Stahování zadržuje plán",
+  "next.attention.hold.initial_replay":
+    "Stahování je pozastaveno, dokud se nepoužijí plány",
+  "next.attention.hold.state_unavailable":
+    "Stahování pozastaveno: plány se nepodařilo načíst",
+  "next.attention.hold.action_failed":
+    "Stahování pozastaveno: akce plánu selhala",
+  "next.attention.hold.evaluation_failed":
+    "Stahování pozastaveno: plány se nepodařilo vyhodnotit",
   "next.attention.waitingForWifi": "Čeká se na Wi-Fi",
   "next.attention.resumes": "pokračuje {{time}}",
   "next.provider.state.healthy": "v pořádku",
@@ -252,6 +260,7 @@ export const nextCs: LocaleDictionary = {
   "next.addNzb.dropZoneNzb":
     "Přetáhněte sem soubory NZB, nebo klikněte a vyberte",
   "next.addNzb.unsupportedFile": "Nepodporovaná přípona souboru.",
+  "next.addNzb.tooManyWaiting": "Na přidání už čeká příliš mnoho souborů.",
   "next.addNzb.status.queued": "ve frontě",
   "next.addNzb.status.staging": "připravuje se",
   "next.addNzb.status.staged": "připraveno",
@@ -458,6 +467,10 @@ export const nextCs: LocaleDictionary = {
   "next.download.reason.too_large": "Vyžaduje příliš mnoho paměti",
   "next.download.reason.over_machine":
     "Vyžaduje více paměti, než má tento počítač",
+  "next.download.reason.unfound": "Chybí svazek",
+  "next.download.reason.scattered": "Svazky v různých složkách",
+  "next.download.reason.packed": "Doručeno jako archiv",
+  "next.download.reason.too_many": "Obsahuje příliš mnoho souborů",
   "next.completed.outcome": "Výsledek",
   "next.completed.done": "Hotovo",
   "next.completed.freeOn": "{{size}} volno na {{volume}}",
@@ -1014,6 +1027,32 @@ export const nextCs: LocaleDictionary = {
   "next.watchFolder.problems": "Problémy",
   "next.watchFolder.scanning": "Prohledávání…",
   "next.watchFolder.scanNow": "Prohledat hned",
+  "next.watchFolder.reason.unknown_category": "Podsložka není kategorie",
+  "next.watchFolder.reason.marked": "Označeno dřívější kontrolou",
+  "next.watchFolder.reason.awaits_first_volume":
+    "Čeká se na první svazek archivu",
+  "next.watchFolder.reason.unsupported": "Nepodporovaný soubor",
+  "next.watchFolder.reason.not_utf8": "Název souboru není platné UTF-8",
+  "next.watchFolder.reason.not_stable": "Stále se zapisuje",
+  "next.watchFolder.reason.claim_failed": "Nepodařilo se vyhradit ke čtení",
+  "next.watchFolder.reason.intake_failed": "Čtení se neočekávaně zastavilo",
+  "next.watchFolder.reason.not_readable": "Nepodařilo se přečíst",
+  "next.watchFolder.reason.no_nzbs": "Neobsahuje žádné NZB",
+  "next.watchFolder.reason.too_many_nzbs": "Obsahuje příliš mnoho NZB",
+  "next.watchFolder.reason.too_large": "Překračuje limit velikosti",
+  "next.watchFolder.reason.damaged": "Poškozený archiv",
+  "next.watchFolder.reason.unsafe_path": "Nebezpečná cesta v archivu",
+  "next.watchFolder.reason.all_refused": "Všechna NZB byla odmítnuta",
+  "next.watchFolder.reason.entry_refused": "Nepřidáno do fronty",
+  "next.watchFolder.reason.all_put_off": "Zatím se nepodařilo nic přidat",
+  "next.watchFolder.reason.put_off_too_long": "Odkládáno příliš dlouho",
+  "next.watchFolder.reason.restore_failed":
+    "Nepodařilo se vrátit původní název",
+  "next.watchFolder.reason.mark_failed": "Nepodařilo se označit jako hotové",
+  "next.watchFolder.reason.folder_not_readable":
+    "Položku složky se nepodařilo přečíst",
+  "next.watchFolder.reason.claim_recovery_failed":
+    "Pozůstatek dřívějšího běhu se nepodařilo obnovit",
   "next.proxies.needsPrivateKey": "WireGuard potřebuje soukromý klíč.",
   "next.proxies.malformedPrivateKey":
     "Soukromý klíč nevypadá jako klíč WireGuard: 32 bajtů v base64, přesně jak je vypíše wg genkey.",
@@ -1281,7 +1320,13 @@ export const nextCs: LocaleDictionary = {
   "next.proxies.configBadEndpoint": "Endpoint není ve tvaru host:port.",
   "next.proxies.configBadNumber": "{{key}} není číslo.",
   "next.proxies.removeBody":
-    "Vše, co se směruje přes tuto proxy, přejde na svou další trasu, nebo na přímé připojení, pokud je povoleno.",
+    "Proxy a její uložené přihlašovací údaje se smažou. Pokud ji něco stále používá, vyberete, co má použít místo ní.",
+  "next.proxies.useInstead": "Použít místo ní",
+  "next.proxies.chooseInstead": "Vyberte proxy",
+  "next.proxies.takeOut": "Nic: jen ji odebrat",
+  "next.proxies.noOther": "Žádná jiná proxy",
+  "next.proxies.inUseByBoth":
+    "Stále ji používá: {{routes}}. Je také v poolu: {{pools}}.",
   "next.proxies.forgetKey": "Zapomenout klíč",
   "next.proxies.forgetBody":
     "Příští připojení bude důvěřovat jakémukoli klíči, který hostitel předloží. Udělejte to jen tehdy, když víte, že byl hostitel znovu sestaven.",
@@ -2234,6 +2279,11 @@ export const nextCs: LocaleDictionary = {
   "next.networking.state.unmeasured": "Neměřeno",
   "next.networking.state.disabled": "Vypnuto",
   "next.networking.state.unreached": "Nedosaženo",
+  "next.networking.state.opening": "Otevírá se",
+  "next.networking.state.holdoff": "Pozdrženo",
+  "next.networking.state.hold": "Pozastaveno",
+  "next.networking.state.leader": "Vedoucí",
+  "next.networking.state.healthy": "V pořádku",
   "next.networking.binding.system": "Směrování systému",
   "next.networking.binding.interface": "Síťové rozhraní",
   "next.networking.binding.sourceAddress": "Zdrojová adresa",
@@ -2514,9 +2564,10 @@ export const nextCs: LocaleDictionary = {
   "next.refusal.PROXY_REVISION_CHANGED":
     "Tato proxy byla změněna jinde. Otevřete ji znovu a zkuste to ještě jednou.",
   "next.refusal.PROXY_NOT_FOUND": "Tato proxy už neexistuje.",
-  "next.refusal.PROXY_IN_POOL":
-    "Tato proxy je v poolu. Nejprve ji z poolu odeberte.",
-  "next.refusal.PROXY_IN_USE": "Tuto proxy stále používá některá trasa.",
+  "next.refusal.PROXY_IN_POOL": "Stále je v poolu: {{pools}}.",
+  "next.refusal.PROXY_IN_USE": "Stále ji používá: {{routes}}.",
+  "next.refusal.PROXY_LAST_ON_ROUTE":
+    "Bez proxy by zůstalo: {{routes}}. Vyberte proxy, která ji nahradí, nebo nejprve změňte trasu.",
   "next.refusal.PROXY_HOST_KEY_NOT_SSH": "Klíč hostitele mají jen proxy SSH.",
   "next.refusal.SPEED_TEST_ALREADY_RUNNING":
     "Test rychlosti {{runId}} stále běží.",
@@ -2867,6 +2918,8 @@ export const nextCs: LocaleDictionary = {
     "Zastaveno: soubory sdílí s jiným torrentem",
   "next.torrents.stated.LISTED_FILES":
     "Zastaveno: jiný torrent má stejný soubor",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Zastaveno: složka se změnila, je třeba překontrolovat",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Čeká: zjišťuje se, kdo další má soubory",
   "next.torrents.routesEmpty": "Žádné trasy.",
@@ -3461,6 +3514,10 @@ export const nextCs: LocaleDictionary = {
     "{{name}} nemůže zapůjčit svá připojení: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Server opustil fond připojení.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "sledování stavu ho vyřadilo z provozu",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "má méně připojení ({{configured}}), než test plánuje ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Test rychlosti byl zastaven.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Test rychlosti se neočekávaně zastavil.",
@@ -3763,6 +3820,12 @@ export const nextCs: LocaleDictionary = {
     "Účet se musí nejprve znovu přihlásit.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tento poskytovatel potřebuje e-mail a heslo k účtu.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Zadejte e-mail účtu, nebo jeho uživatelské jméno, ne obojí.",
+  "next.refusal.VPN_CONFIGURATION_MISSING":
+    "Tento poskytovatel potřebuje konfiguraci WireGuard z účtu.",
+  "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
+    "Tento poskytovatel nepřijímá konfiguraci WireGuard. Weaver registruje vlastní klíče.",
   "next.refusal.VPN_PROVIDER_UNKNOWN": "Tento poskytovatel není podporován.",
   "next.refusal.VPN_SIGN_IN_NOT_SUPPORTED":
     "Tento poskytovatel nepoužívá přihlášení.",
@@ -3808,6 +3871,10 @@ export const nextCs: LocaleDictionary = {
     "Ověřovací token a způsob ověření patří k sobě.",
   "next.refusal.VPN_SERVER_NOT_FOUND":
     "Vybraný server už není v seznamu. Obnovte seznam a vyberte znovu.",
+  "next.refusal.VPN_RANDOM_UNAVAILABLE":
+    "Systém neposkytl náhodné bajty, takže nevznikl žádný klíč. Zkuste to znovu.",
+  "next.refusal.VPN_SERVER_LIST_UNVERIFIED":
+    "Seznam serverů nemá platný podpis poskytovatele, takže nebyl použit.",
   "next.refusal.VPN_SERVER_SELECTION_INVALID":
     "Vyberte 1 až {{max}} různých serverů.",
   "next.posting.refusal.POSTING_DISABLED":

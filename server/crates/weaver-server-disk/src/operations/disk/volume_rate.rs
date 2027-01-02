@@ -513,7 +513,7 @@ impl StorageCapacity {
                     buffer_soft_bytes,
                     buffer_limit_bytes,
                     label: volume.label.clone(),
-                    kind: self.kind_on_disk(volume.disk.as_ref()).as_str(),
+                    kind: self.kind_on_disk(volume.disk.as_ref()),
                     device: volume.device,
                     written_bytes: volume.written_bytes.load(Ordering::Relaxed),
                     write_nanos: volume.write_nanos.load(Ordering::Relaxed),
@@ -1359,7 +1359,7 @@ mod tests {
             vec![
                 VolumeSnapshot {
                     label: "/mnt/media".into(),
-                    kind: "network",
+                    kind: StorageKind::Network,
                     device: Some(other),
                     written_bytes: 0,
                     write_nanos: 0,
@@ -1379,7 +1379,7 @@ mod tests {
                 },
                 VolumeSnapshot {
                     label: "/mnt/pool".into(),
-                    kind: "ssd",
+                    kind: StorageKind::Solid,
                     device: Some(held),
                     written_bytes: 8_000_000,
                     write_nanos: 2_500_000_000,
@@ -1399,7 +1399,7 @@ mod tests {
                 },
                 VolumeSnapshot {
                     label: "/mnt/share".into(),
-                    kind: "unknown",
+                    kind: StorageKind::Unknown,
                     device: None,
                     written_bytes: 0,
                     write_nanos: 0,

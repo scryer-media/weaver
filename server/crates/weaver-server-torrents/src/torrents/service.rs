@@ -561,8 +561,8 @@ pub fn queued(settings: &TorrentSettings, rules: &live::Rules, torrent: &Live, n
         job_id: torrent.record.job_id,
         seeding,
         forced: torrent.record.forced,
-        // One whose files are missing runs nowhere, so takes no slot.
-        paused: !torrent.resumed() || torrent.files_missing,
+        // One held for its files runs nowhere, so takes no slot.
+        paused: !torrent.resumed() || torrent.files_held().is_some(),
         runs_through_schedule,
         // Marked only while slow torrents take no slot; a mark left from
         // before they did counts for nothing.
@@ -654,6 +654,9 @@ pub struct Signal {
     unsure: Mutex<(BTreeSet<JobId>, Option<JobId>)>,
     // How many files pieces made whole since the last settle.
     whole: Mutex<BTreeMap<JobId, usize>>,
+    // Where the save folders of torrents whose rows have none were found to
+    // lead: written at the next tick, all in one write.
+    folders: Mutex<BTreeMap<JobId, String>>,
     // A slot or a rank moved where no pass runs: the next settle runs one.
     pub pass_wanted: AtomicBool,
     wake: Notify,
@@ -679,6 +682,11 @@ impl Signal {
     // whole ledger, not a piece.
     fn due(&self, job_id: JobId) {
         self.marked(job_id, CHECKPOINT_PIECES);
+    }
+
+    // Where the torrent's save folder leads, which its row does not have yet.
+    pub fn folder_found(&self, job_id: JobId, leads: String) {
+        locked(&self.folders).insert(job_id, leads);
     }
 
     // Its checkpoint due at the settle, with nothing for it to look at: a
@@ -788,6 +796,7 @@ impl Signal {
         self.take_no_room(job_id);
         self.take_landed(job_id);
         self.sure(job_id);
+        locked(&self.folders).remove(&job_id);
     }
 
     #[cfg(any(test, feature = "test-support"))]
@@ -2013,7 +2022,16 @@ fn downloading(view: &TorrentView, now_ms: i64) -> Option<JobPhaseProgress> {
     let fetching = match view.state {
         TorrentState::Downloading => true,
         TorrentState::Stalled => view.completed_at_ms.is_none(),
-        _ => false,
+        TorrentState::Queued
+        | TorrentState::CheckingResumeData
+        | TorrentState::FetchingMetadata
+        | TorrentState::CheckingFiles
+        | TorrentState::Seeding
+        | TorrentState::Paused
+        | TorrentState::Stopped
+        | TorrentState::Moving
+        | TorrentState::NeedsCertificate
+        | TorrentState::FilesMissing => false,
     };
     fetching.then(|| JobPhaseProgress {
         phase: JobPhase::Downloading,

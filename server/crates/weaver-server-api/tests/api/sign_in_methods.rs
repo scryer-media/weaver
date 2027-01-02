@@ -7,8 +7,8 @@ use std::sync::Arc;
 
 use graphql_turbo::{Response, Variables};
 use serde_json::{Value, json};
-use weaver_server_api::auth::CallerIdentity;
-use weaver_server_api::auth::types::BrowserOrigin;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::auth::types::BrowserOrigin;
 use weaver_server_core::auth::repository::{AuthRepositoryQueries, BrowserSession};
 use weaver_server_core::auth::test_support::{
     CountingRandom, ManualClock, SoftwareAuthenticator, authenticator_code,
@@ -56,7 +56,7 @@ impl Api {
             .security
             .apply_stored_access_policy_revision(None, None, false);
         harness.db.set_auth_credentials("admin", "hash").unwrap();
-        open_session(&harness, FRESH, chrono::Utc::now().timestamp());
+        open_session(&harness, FRESH, jiff::Timestamp::now().as_second());
         let clock = ManualClock::at(NOW);
         Self {
             codes: OneTimeCodes::new(Arc::new(clock.clone()), Arc::new(CountingRandom::default())),

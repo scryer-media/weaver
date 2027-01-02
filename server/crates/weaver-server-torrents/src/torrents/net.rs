@@ -55,6 +55,31 @@ pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
 #[error("{0}")]
 pub(crate) struct NotDialed(pub(crate) Held<DialError>);
 
+/// What a leg's sockets were asked for that the leg does not do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum LegLacks {
+    #[error("this leg cannot listen")]
+    Listening,
+    #[error("the leg binds no socket of its own")]
+    OwnSocket,
+    #[error("tunnel datagram polling requires an owned sender")]
+    PolledSends,
+    #[error("this leg carries no UDP")]
+    Udp,
+}
+
+impl From<LegLacks> for io::Error {
+    fn from(lacks: LegLacks) -> Self {
+        Self::new(io::ErrorKind::Unsupported, lacks)
+    }
+}
+
+// The port mapper's client was not built: nothing holds it to the leg's
+// device.
+#[derive(Debug, thiserror::Error)]
+#[error("the gateway's client is not held to the leg's device: {0}")]
+struct GatewayUnheld(LegFault);
+
 #[cfg(test)]
 #[path = "net/i2p_tests.rs"]
 mod i2p_tests;
@@ -165,12 +190,7 @@ impl LegSockets {
             });
         }
         let Some(inbound) = Arc::clone(&self.dialer).inbound() else {
-            return Box::pin(async move {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "this leg cannot listen",
-                ))
-            });
+            return Box::pin(async move { Err(LegLacks::Listening.into()) });
         };
         let tunnels = self.tunnels();
         let sends = self.sends();
@@ -402,12 +422,7 @@ impl LegSockets {
             let requested = SocketAddr::new(ip, addr.port());
             let bound = self.dialer.bind_local_udp(requested);
             return Box::pin(async move {
-                let socket = bound.unwrap_or_else(|| {
-                    Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "the leg binds no socket of its own",
-                    ))
-                })?;
+                let socket = bound.unwrap_or_else(|| Err(LegLacks::OwnSocket.into()))?;
                 match made {
                     Datagrams::Utp(receive_buffer) => {
                         weaver_torrent::network::utp_datagrams(socket, requested, receive_buffer)
@@ -1336,10 +1351,7 @@ impl DatagramSocket for Carried {
         _buf: &[u8],
         _target: SocketAddr,
     ) -> std::task::Poll<io::Result<usize>> {
-        Poll::Ready(Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "tunnel datagram polling requires an owned sender",
-        )))
+        Poll::Ready(Err(LegLacks::PolledSends.into()))
     }
 
     fn poll_send_to_vectored(
@@ -1398,11 +1410,12 @@ impl Carried {
             loop {
                 let result = completion.borrow_and_update().clone();
                 if let Some(result) = result {
-                    return result.map_err(|error| io::Error::other(error.to_string()));
+                    return result.map_err(io::Error::other);
                 }
-                completion.changed().await.map_err(|_| {
-                    io::Error::other("the tunnel datagram shutdown coordinator stopped")
-                })?;
+                completion
+                    .changed()
+                    .await
+                    .map_err(|_| io::Error::other(CoordinatorStopped))?;
             }
         })
     }
@@ -1551,6 +1564,17 @@ impl DatagramSend for CarriedSender {
     }
 }
 
+// Why a session's name did not resolve, kept whole. Nothing it came from is
+// its source: what reads a failed announce's chain sees this alone.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+struct NotResolved(DialError);
+
+// The task that ends a tunnel's datagram worker went away before it did.
+#[derive(Debug, thiserror::Error)]
+#[error("the tunnel datagram shutdown coordinator stopped")]
+struct CoordinatorStopped;
+
 /// The names a session resolves on its leg: who resolves each is the leg's
 /// naming, as for every other dial on the leg. A name the leg hands to its
 /// proxy resolves at the exit, and no lookup is made here. The naming that
@@ -1564,7 +1588,7 @@ impl Resolver for LegNames {
         shared(async move {
             let resolved = self.0.resolve(host).await;
             Ok(
-                match resolved.map_err(|error| io::Error::other(error.to_string()))? {
+                match resolved.map_err(|error| io::Error::other(NotResolved(error)))? {
                     Resolution::Addresses(addresses) => Resolved::Addresses(
                         addresses
                             .into_iter()
@@ -1695,7 +1719,7 @@ impl NoDatagrams {
 }
 
 fn no_udp() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "this leg carries no UDP")
+    LegLacks::Udp.into()
 }
 
 impl DatagramSocket for NoDatagrams {
@@ -1749,7 +1773,7 @@ pub fn tracker_client(
             return Err(LegFault::NoBridge);
         }
         (LegKind::Ladder, bridge) => bridge,
-        _ => None,
+        (LegKind::System | LegKind::Interface(_) | LegKind::SourceAddress(_), _) => None,
     };
     let seeds = seeds.filter(|_| bridge.is_some());
     let base = {
@@ -1782,7 +1806,7 @@ fn plain_builder(kind: &LegKind) -> reqwest::ClientBuilder {
     let builder = crate::proxies::android_tls::configure(builder);
     match kind {
         LegKind::SourceAddress(address) => builder.local_address(*address),
-        _ => builder,
+        LegKind::System | LegKind::Interface(_) | LegKind::Ladder => builder,
     }
 }
 
@@ -1953,16 +1977,20 @@ where
             let builder = match (self.base)() {
                 Ok(builder) => builder,
                 Err(error) if matches!(self.kind, LegKind::Interface(_)) => {
-                    anyhow::bail!("the gateway's client is not held to the leg's device: {error}")
+                    return Err(GatewayUnheld(error).into());
                 }
                 Err(error) => {
                     tracing::debug!(%error, "the leg's builder failed; the gateway's client is built plain");
                     plain_builder(&self.kind)
                 }
             };
+            // A gateway is asked at the address it was found at and no other:
+            // what it answers names no host, so a redirect is its answer and
+            // is not followed.
             return shape.apply(
                 builder
                     .no_proxy()
+                    .redirect(reqwest::redirect::Policy::none())
                     .dns_resolver(Arc::new(NoLookups { _keep: None })),
             );
         }
@@ -2130,12 +2158,7 @@ fn gateway_socket<'a>(
 ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
     let bound = dialer.bind_local_udp(local);
     Box::pin(async move {
-        let socket = bound.unwrap_or_else(|| {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the leg binds no socket of its own",
-            ))
-        })?;
+        let socket = bound.unwrap_or_else(|| Err(LegLacks::OwnSocket.into()))?;
         weaver_torrent::network::leg_datagrams(socket)
     })
 }
@@ -2403,6 +2426,52 @@ mod tests {
         assert!(format!("{error:#}").contains("no such device"), "{error:#}");
         let system = LegClients::new(failing, None, LegKind::System, system_dialer());
         assert!(system.client(None, &ClientShape::GATEWAY).is_ok());
+    }
+
+    // A gateway that redirects its description or a SOAP call is not followed
+    // to another service: the redirect is the answer.
+    #[tokio::test]
+    async fn a_gateways_redirect_is_not_followed() {
+        use axum::http::{StatusCode, header};
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        async fn serve(app: axum::Router) -> (SocketAddr, tokio::task::JoinHandle<()>) {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            (addr, task)
+        }
+        let asked = Arc::new(AtomicUsize::new(0));
+        let counted = asked.clone();
+        let (other, other_task) = serve(axum::Router::new().fallback(move || {
+            let counted = counted.clone();
+            async move {
+                counted.fetch_add(1, Ordering::SeqCst);
+                "another service"
+            }
+        }))
+        .await;
+        let (gateway, gateway_task) = serve(axum::Router::new().fallback(
+            move |method: axum::http::Method| async move {
+                let status = if method == axum::http::Method::POST {
+                    StatusCode::TEMPORARY_REDIRECT
+                } else {
+                    StatusCode::FOUND
+                };
+                (status, [(header::LOCATION, format!("http://{other}/"))])
+            },
+        ))
+        .await;
+        let clients = tracker_client(&LegKind::System, system_dialer(), None, None).unwrap();
+        let client = clients.client(None, &ClientShape::GATEWAY).unwrap();
+        let url = format!("http://{gateway}/");
+        let described = client.get(&url).send().await.unwrap();
+        assert_eq!(described.status().as_u16(), 302);
+        let posted = client.post(&url).body("soap").send().await.unwrap();
+        assert_eq!(posted.status().as_u16(), 307);
+        assert_eq!(asked.load(Ordering::SeqCst), 0);
+        gateway_task.abort();
+        other_task.abort();
     }
 
     #[test]

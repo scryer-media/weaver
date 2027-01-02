@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use crate::local_zone::{self, local_zone};
 use crate::proxies::ProxiesNetworkPersistenceQueries;
 use crate::servers::persistence::ServersPersistenceQueries;
 use crate::servers::repository::ServersRepositoryQueries;
-use chrono::{Local, TimeZone};
+use jiff::SignedDuration;
 
-use weaver_server_net::bandwidth::QuotaWeekday;
+use weaver_server_net::bandwidth::Weekday;
 
 use super::*;
 
@@ -16,7 +17,7 @@ fn quota(period: ServerDownloadQuotaPeriod) -> ServerDownloadQuotaConfig {
         limit_bytes: 1_000,
         period,
         reset_time_minutes_local: 4 * 60,
-        weekly_reset_weekday: QuotaWeekday::Mon,
+        weekly_reset_weekday: Weekday::Mon,
         monthly_reset_day: 31,
     }
 }
@@ -117,7 +118,7 @@ fn a_reconfigure_reads_every_servers_usage_at_once() {
         usages
             .into_iter()
             .map(|usage| ServerDownloadUsage {
-                updated_at: chrono::DateTime::<Utc>::UNIX_EPOCH,
+                updated_at: Timestamp::UNIX_EPOCH,
                 ..usage
             })
             .collect::<Vec<_>>()
@@ -196,7 +197,7 @@ fn a_bad_usage_row_fails_only_its_own_holder() {
 fn one_time_quota_has_no_automatic_window() {
     assert!(
         quota_window(
-            Local::now(),
+            &local_zone::now(),
             (&quota(ServerDownloadQuotaPeriod::OneTime)).into()
         )
         .is_none()
@@ -205,12 +206,15 @@ fn one_time_quota_has_no_automatic_window() {
 
 #[test]
 fn recurring_quota_reuses_dst_safe_bandwidth_windows() {
-    let now = Local.with_ymd_and_hms(2026, 7, 9, 12, 0, 0).unwrap();
-    let daily = quota_window(now, (&quota(ServerDownloadQuotaPeriod::Daily)).into()).unwrap();
-    assert!(daily.start < now.with_timezone(&Utc));
-    assert!(daily.end > now.with_timezone(&Utc));
+    let now = jiff::civil::date(2026, 7, 9)
+        .at(12, 0, 0, 0)
+        .to_zoned_datetime(local_zone())
+        .unwrap();
+    let daily = quota_window(&now, (&quota(ServerDownloadQuotaPeriod::Daily)).into()).unwrap();
+    assert!(daily.start < now.timestamp());
+    assert!(daily.end > now.timestamp());
 
-    let monthly = quota_window(now, (&quota(ServerDownloadQuotaPeriod::Monthly)).into()).unwrap();
+    let monthly = quota_window(&now, (&quota(ServerDownloadQuotaPeriod::Monthly)).into()).unwrap();
     assert!(monthly.start < monthly.end);
 }
 
@@ -744,8 +748,8 @@ fn snapshots_are_cached_reads_and_leave_rollover_to_maintenance() {
     db.insert_server(&server).unwrap();
     let registry = ServerTransferPolicyRegistry::new(db.clone(), &[server]).unwrap();
     let expired = ServerQuotaWindow {
-        start: Utc::now() - chrono::Duration::days(2),
-        end: Utc::now() - chrono::Duration::days(1),
+        start: Timestamp::now() - SignedDuration::from_hours(48),
+        end: Timestamp::now() - SignedDuration::from_hours(24),
     };
     registry.servers.policies().get_mut(&12).unwrap().window = Some(expired);
 

@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use jiff::civil::{self, Time};
 use serde::{Deserialize, Serialize};
 
-// Day of week for schedule entries. Reuses the same serialization as
-// [`super::QuotaWeekday`] but is a separate type to avoid coupling.
+// A day of the week a schedule runs on, or a weekly quota starts anew on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Weekday {
@@ -28,19 +28,6 @@ impl Weekday {
             Self::Fri => Self::Thu,
             Self::Sat => Self::Fri,
             Self::Sun => Self::Sat,
-        }
-    }
-
-    // Convert from `chrono::Weekday`.
-    pub fn from_chrono(w: chrono::Weekday) -> Self {
-        match w {
-            chrono::Weekday::Mon => Self::Mon,
-            chrono::Weekday::Tue => Self::Tue,
-            chrono::Weekday::Wed => Self::Wed,
-            chrono::Weekday::Thu => Self::Thu,
-            chrono::Weekday::Fri => Self::Fri,
-            chrono::Weekday::Sat => Self::Sat,
-            chrono::Weekday::Sun => Self::Sun,
         }
     }
 
@@ -71,5 +58,38 @@ impl Weekday {
         Self::ALL
             .into_iter()
             .find(|day| day.as_str().eq_ignore_ascii_case(value.trim()))
+    }
+}
+
+/// A whole minute of the day, or none when there is no such one.
+pub fn time_of_day(hour: u8, minute: u8) -> Option<Time> {
+    Time::new(i8::try_from(hour).ok()?, i8::try_from(minute).ok()?, 0, 0).ok()
+}
+
+impl From<civil::Weekday> for Weekday {
+    fn from(day: civil::Weekday) -> Self {
+        match day {
+            civil::Weekday::Monday => Self::Mon,
+            civil::Weekday::Tuesday => Self::Tue,
+            civil::Weekday::Wednesday => Self::Wed,
+            civil::Weekday::Thursday => Self::Thu,
+            civil::Weekday::Friday => Self::Fri,
+            civil::Weekday::Saturday => Self::Sat,
+            civil::Weekday::Sunday => Self::Sun,
+        }
+    }
+}
+
+impl From<Weekday> for civil::Weekday {
+    fn from(day: Weekday) -> Self {
+        match day {
+            Weekday::Mon => Self::Monday,
+            Weekday::Tue => Self::Tuesday,
+            Weekday::Wed => Self::Wednesday,
+            Weekday::Thu => Self::Thursday,
+            Weekday::Fri => Self::Friday,
+            Weekday::Sat => Self::Saturday,
+            Weekday::Sun => Self::Sunday,
+        }
     }
 }

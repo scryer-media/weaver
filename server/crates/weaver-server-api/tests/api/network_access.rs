@@ -11,8 +11,9 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
 use axum::http::{HeaderMap, HeaderValue};
 use graphql_turbo::Request;
-use weaver_server_api::auth::types::NetworkRequestSecurityContext;
-use weaver_server_api::auth::{CallerIdentity, CallerScope};
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_api_types::auth::types::NetworkRequestSecurityContext;
+use weaver_server_core::auth::CallerScope;
 use weaver_server_core::security::{
     AUTHENTICATED_POLICY_REVISION, RuntimeSecurityConfig, SETTING_HTTP_BIND_ADDRESS,
     SETTING_SECURITY_POLICY_REVISION, SETTING_TRUSTED_NETWORKS, parse_ip_or_cidr,
@@ -337,7 +338,7 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
     let legacy = harness
         .schema
         .execute(
-            Request::new(r#"mutation { setAccessPolicy(mode: "no_login") }"#)
+            Request::new(r#"mutation { setAccessPolicy(mode: NO_LOGIN) }"#)
                 .data(CallerScope::Admin)
                 .data(CallerIdentity::Jwt([7; 32])),
         )
@@ -355,7 +356,7 @@ async fn authenticated_update_is_fresh_admin_only_and_commits_the_policy_togethe
 #[tokio::test]
 async fn a_linked_app_is_refused_in_every_access_mode_and_the_others_as_before() {
     const CREATE: &str = r#"mutation { createApiKey(name: "made", scope: READ) { rawKey } }"#;
-    const POLICY: &str = r#"mutation { setAccessPolicy(mode: "nonsense") }"#;
+    const POLICY: &str = r#"mutation { setAccessPolicy(mode: NO_LOGIN) }"#;
     let legacy = RuntimeSecurityConfig::default();
     assert!(!legacy.authenticated_access_mode());
     let authenticated = RuntimeSecurityConfig::default();

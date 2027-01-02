@@ -9,7 +9,7 @@ use weaver_server_composition::operations::recovery::credentials::StoredCredenti
 use weaver_server_core::Database;
 use weaver_server_core::auth::repository::{AuthRepositoryQueries, BrowserSession};
 use weaver_server_core::auth::{
-    OidcProviderQueries, SignInMethod, StoredOidcProvider, hash_api_key,
+    OidcProviderQueries, SignInMethod, SignInProof, StoredOidcProvider, hash_api_key,
 };
 use weaver_server_core::persistence::encryption::EncryptionKey;
 use weaver_server_oidc::Secret;
@@ -126,6 +126,76 @@ fn removing_the_provider_ends_only_the_sessions_it_signed_in() {
     assert_eq!(live(&db, &oidc), None);
     assert_eq!(live(&db, &password), Some(password));
     assert!(!db.delete_oidc_provider(1_400).unwrap());
+}
+
+// The word of a provider that is no longer the one saved, is off, or may let
+// in others than when it was asked opens no session: nothing would end it with
+// the others of that provider, or for the account no longer being allowed.
+#[test]
+fn a_session_opens_only_while_the_provider_that_vouched_for_it_is_saved() {
+    let db = Database::open_in_memory().unwrap();
+    let saved = provider();
+    let proof = SignInProof::Oidc {
+        issuer: saved.issuer.clone(),
+        client_id: saved.client_id.clone(),
+        subject: "sub-1".into(),
+        allowed_subject: saved.allowed_subject.clone(),
+        required_group: saved.required_group.clone(),
+        groups_claim: saved.groups_claim.clone(),
+    };
+    let opens = |label: &str| {
+        let session = session(label, proof.method());
+        let opened = db.create_proven_browser_session(&session, &proof).unwrap();
+        assert_eq!(live(&db, &session), opened.then_some(session));
+        opened
+    };
+    assert!(!opens("before"));
+    db.save_oidc_provider(&saved).unwrap();
+    assert!(opens("saved"));
+    for changed in [
+        StoredOidcProvider {
+            issuer: "https://other.example.test/".into(),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            client_id: "other".into(),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            enabled: false,
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            allowed_subject: Some("sub-2".into()),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            required_group: Some("weaver-admins".into()),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            required_group: None,
+            allowed_subject: Some("sub-2".into()),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            groups_claim: "roles".into(),
+            ..saved.clone()
+        },
+    ] {
+        db.save_oidc_provider(&changed).unwrap();
+        assert!(!opens("changed"));
+    }
+    // What says nothing of who may sign in changes nothing of it.
+    db.save_oidc_provider(&StoredOidcProvider {
+        display_name: "Away".into(),
+        ..saved.clone()
+    })
+    .unwrap();
+    assert!(opens("renamed"));
+    db.save_oidc_provider(&saved).unwrap();
+    db.delete_oidc_provider(1_400).unwrap();
+    assert!(!opens("removed"));
 }
 
 #[test]

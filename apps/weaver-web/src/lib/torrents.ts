@@ -6,6 +6,7 @@ import type {
   CrossSeedOrigin,
   CrossSeedSourceKind,
 } from "./cross-seeds.ts";
+import type { TorrentConsumerKind } from "./networking.ts";
 import type { Translate } from "@/lib/context/translate-context";
 import type { ResolvedBy } from "./test-via.ts";
 
@@ -19,10 +20,12 @@ export const UNPACK_CHOICES = [
   { value: "off", label: "next.common.off" },
 ] as const;
 
-export const unpackChoice = (unpack: boolean | null): string =>
+export type UnpackChoice = (typeof UNPACK_CHOICES)[number]["value"];
+
+export const unpackChoice = (unpack: boolean | null): UnpackChoice =>
   unpack === null ? "inherit" : unpack ? "on" : "off";
 
-export const unpackOf = (choice: string): boolean | null =>
+export const unpackOf = (choice: UnpackChoice): boolean | null =>
   choice === "on" ? true : choice === "off" ? false : null;
 
 /** How a torrent's files are laid out in the folder they go to. */
@@ -431,8 +434,10 @@ export interface TorrentData
   unpacking: TorrentUnpackingData | null;
   /** The key of the torrent route it runs on, as `TorrentRoute.key`. */
   routeKey: string | null;
-  /** The networking route it takes, by consumer key: `torrent:default`, `torrent:category:<id>` or `torrent:tracker:<id>`. */
-  routeConsumer: string;
+  /** What the networking route it takes belongs to. */
+  routeConsumerKind: TorrentConsumerKind;
+  /** The category or tracker rule that route belongs to; 0 for the default one. */
+  routeConsumerId: number;
   /** Whether its pieces are fetched in order. */
   sequential: boolean;
   /** Whether each file's first and last pieces are fetched first. */
@@ -624,6 +629,7 @@ export const TORRENT_STATED_REASONS = [
   "COPY_FAILED",
   "LINKED_FILES",
   "LISTED_FILES",
+  "FOLDER_CHANGED",
   "LISTERS_UNKNOWN",
 ] as const;
 

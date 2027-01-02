@@ -16,19 +16,20 @@ use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use serde::Deserialize;
-use weaver_server_api::auth::CallerIdentity;
+use weaver_server_api_core::auth::CallerIdentity;
+use weaver_server_core::auth::CachedLoginAuth;
 use weaver_server_core::auth::oidc_reason::SignInReason;
 use weaver_server_core::auth::oidc_sign_in::{
     Completed, FLOW_TTL_SECS, FlowMode, LogoutRefusal, OidcSignIn, Started,
 };
-use weaver_server_core::auth::{CachedLoginAuth, SignInMethod};
 use weaver_server_core::security::RuntimeSecurityConfig;
 
 use super::RequestAuthContext;
 use super::assets::BaseUrl;
 use super::auth::{
-    LoginRateLimiter, NewSession, browser_cookie_secure, canonical_browser_origin, extract_cookie,
-    hash_to_hex, login_client_id, open_browser_session, require_fresh_admin, same_origin_request,
+    LoginRateLimiter, NewSession, NotOpened, browser_cookie_secure, canonical_browser_origin,
+    extract_cookie, hash_to_hex, login_client_id, open_browser_session, require_fresh_admin,
+    same_origin_request,
 };
 
 const FLOW_COOKIE_NAME: &str = "weaver_oidc";
@@ -181,7 +182,7 @@ pub(super) async fn callback_handler(
         if secure { "; Secure" } else { "" }
     );
     match service.complete(&request_auth.db, &flow, &query).await {
-        Ok(Completed::SignedIn { subject }) => {
+        Ok(Completed::SignedIn { proof }) => {
             limiter.record_success(&account, &client);
             let opened = open_browser_session(
                 &request_auth.db,
@@ -192,15 +193,18 @@ pub(super) async fn callback_handler(
                     client_ip: security.resolve_client_ip(Some(peer), &headers),
                     secure,
                     remembered: false,
-                    sign_in: SignInMethod::Oidc { subject },
+                    proof,
                 },
             )
             .await;
             match opened {
-                Some(opened) => {
+                Ok(opened) => {
                     redirect(&in_app(&base_url, &flow.return_to), &[spent, opened.cookie])
                 }
-                None => refused(&base_url, false, SignInReason::Failed, &[spent]),
+                Err(NotOpened::Changed) => {
+                    refused(&base_url, false, SignInReason::ProviderChanged, &[spent])
+                }
+                Err(NotOpened::Failed) => refused(&base_url, false, SignInReason::Failed, &[spent]),
             }
         }
         Ok(Completed::Linked) => redirect(&in_app(&base_url, &flow.return_to), &[spent]),
@@ -402,7 +406,7 @@ fn named_origin(headers: &HeaderMap) -> Option<String> {
 
 fn canonical(address: &str) -> Option<String> {
     let url = reqwest::Url::parse(address).ok()?;
-    (matches!(url.scheme(), "http" | "https") && url.host_str().is_some())
+    (weaver_server_core::UrlScheme::of(url.scheme()).is_http() && url.host_str().is_some())
         .then(|| url.origin().ascii_serialization())
 }
 

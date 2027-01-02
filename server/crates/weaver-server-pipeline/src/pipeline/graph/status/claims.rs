@@ -937,7 +937,7 @@ fn why_code(why: Why) -> JobFailureCode {
         Why::TooLarge { .. } | Why::OverMachine { .. } => JobFailureCode::MemoryLimit,
         Why::Unrepairable => JobFailureCode::RepairFailed,
         Why::FirstBytesLost => JobFailureCode::MissingArticles,
-        Why::HoldsBreached => JobFailureCode::ExtractionLimit,
+        Why::HoldsBreached | Why::TooMany { .. } => JobFailureCode::ExtractionLimit,
         Why::Compressed
         | Why::TailUnreachable
         | Why::UnboundedEntry
@@ -981,7 +981,18 @@ fn withheld_because(name: &str, why: Why, given: bool) -> String {
                 human_bytes(memory)
             );
         }
-        _ => "was refused",
+        Why::TooMany { entries, limit } => {
+            return format!("contains {entries} entries, limit is {limit}");
+        }
+        Why::TailUnreachable
+        | Why::UnboundedEntry
+        | Why::NotAFile
+        | Why::FirstBytesLost
+        | Why::HoldsBreached
+        | Why::Unsupported
+        | Why::TooDeep
+        | Why::Scattered
+        | Why::Packed => "was refused",
     };
     said.to_owned()
 }

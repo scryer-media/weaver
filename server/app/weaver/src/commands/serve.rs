@@ -14,6 +14,7 @@ use weaver_server_core::settings::queries::SettingsQueries;
 use tokio::sync::{RwLock, broadcast};
 use tracing::{debug, error, info, warn};
 
+use crate::desktop_proof::ProofSecret;
 use crate::{heartbeat, http, restart, shutdown, usage, wiring};
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::runtime::shutdown_steps::{
@@ -24,6 +25,10 @@ use weaver_server_core::settings::{Config, SharedConfig};
 use weaver_server_core::{Database, Pipeline, SchedulerHandle};
 use weaver_server_disk::store::Location;
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "each argument is one thing the server is started with"
+)]
 pub(crate) async fn run(
     config: Config,
     db: Database,
@@ -32,6 +37,7 @@ pub(crate) async fn run(
     base_url: &str,
     log_ring_buffer: weaver_server_core::runtime::log_buffer::LogRingBuffer,
     seeded_probe_latencies: Vec<(u32, std::time::Duration)>,
+    desktop_secret: Option<ProofSecret>,
 ) -> Result<ServeStop, Box<dyn std::error::Error>> {
     let started_at = std::time::Instant::now();
     #[cfg(target_os = "android")]
@@ -110,8 +116,11 @@ pub(crate) async fn run(
             .as_deref(),
     );
     security.listen_for_other_devices();
-    if let Some(reason) = security.bind_fallback.as_deref() {
-        warn!(reason, "stored bind address could not be honored");
+    if let Some(reason) = &security.bind_fallback {
+        warn!(
+            reason = reason.to_string().as_str(),
+            "stored bind address could not be honored"
+        );
     }
     crate::bootstrap::bootstrap_login_if_needed(&db).await?;
     if security.authenticated_access_mode() {
@@ -127,7 +136,7 @@ pub(crate) async fn run(
             // eligibility before serving so later credential damage cannot
             // accidentally reopen first-run setup.
             db.delete_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)?;
-            db.mark_initial_setup_completed(chrono::Utc::now().timestamp())?;
+            db.mark_initial_setup_completed(jiff::Timestamp::now().as_second())?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
                 weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
@@ -546,10 +555,11 @@ pub(crate) async fn run(
                 %fallback_addr,
                 "configured bind address is not usable on this host; falling back to loopback"
             );
-            security.note_bind_fallback(format!(
-                "could not bind {desired_addr}: {error}; listening on {fallback_addr} instead — \
-                 fix or clear the address in Settings → Security"
-            ));
+            security.note_bind_fallback(weaver_server_core::security::BindFallback::Unusable {
+                desired: desired_addr,
+                error: std::sync::Arc::new(error),
+                fallback: fallback_addr,
+            });
             tokio::net::TcpListener::bind(fallback_addr)
                 .await
                 .map_err(|fallback_error| {
@@ -606,7 +616,8 @@ pub(crate) async fn run(
         }),
         Some(rss.clone()),
         shared_config.clone(),
-    )?;
+    )
+    .await?;
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account
@@ -809,6 +820,7 @@ pub(crate) async fn run(
         torrent_create: Some(torrent_create.clone()),
         torrent_availability,
         log_buffer: log_ring_buffer,
+        desktop_secret,
     };
     let mut server_task = tokio::spawn(http::run_server(server_runtime, listener));
     // Start-up housekeeping nothing serving a request waits on runs once the
@@ -1396,10 +1408,11 @@ impl ServeStop {
     // that skips Rust destructors. Teardown has completed before this point.
     pub(crate) fn finish(
         self,
+        desktop_secret: Option<&ProofSecret>,
         drain_logs: impl FnOnce(),
     ) -> Result<(), Box<dyn std::error::Error>> {
         match self {
-            Self::Restart => restart::restart_now(drain_logs).map_err(Into::into),
+            Self::Restart => restart::restart_now(desktop_secret, drain_logs).map_err(Into::into),
             Self::Signal | Self::ExitOnly => {
                 drain_logs();
                 Ok(())

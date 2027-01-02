@@ -12,7 +12,11 @@ use super::*;
 pub use weaver_tunnel::resolution::record::{
     HostResolution, LookupError, LookupFailure, ResolvedBy, TrustOutcome,
 };
-use weaver_tunnel::{fault, pipe::Purpose, resolution::record::Recording};
+use weaver_tunnel::{
+    fault::{self, OtherCause},
+    pipe::Purpose,
+    resolution::record::Recording,
+};
 
 use crate::speed_test::P2pReport;
 use crate::torrents::sessions::{leg_kind, leg_unavailable};
@@ -208,7 +212,7 @@ fn may_dial(
     names: &Route,
     profile: &crate::proxies::DnsProfile,
 ) -> Result<(), NetworkRefusal> {
-    let mut routes: Vec<Route> = config.policies.values().map(RoutingPolicy::route).collect();
+    let mut routes: Vec<Route> = config.saved_policies().map(RoutingPolicy::route).collect();
     routes.push(ridden.clone());
     validate_wireguard_paths(&routes, &config.profiles, &config.pools)?;
     crate::proxies::dns_persistence::validate_draft_route_dns(
@@ -228,7 +232,9 @@ fn carried(kind: ProxyKind, beneath: Option<ProxyKind>) -> bool {
         (_, None) => true,
         (ProxyKind::WireGuard, Some(ProxyKind::WireGuard)) => true,
         (ProxyKind::WireGuard | ProxyKind::Http3Connect, Some(_)) => false,
-        _ => true,
+        (ProxyKind::HttpConnect | ProxyKind::Socks5 | ProxyKind::Ssh | ProxyKind::I2p, Some(_)) => {
+            true
+        }
     }
 }
 
@@ -291,7 +297,7 @@ impl NetworkRuntime {
                     carriers = ?test.carriers,
                     proxy_id = ?test.proxy_id,
                     failing_proxy = ?test.failing_proxy,
-                    code = fault.code(),
+                    code = fault.code().as_str(),
                     error = %fault,
                     "test through a drafted route failed"
                 );
@@ -430,7 +436,7 @@ impl NetworkRuntime {
         for (leg, egress_id, carriers) in paths {
             let bottom = Self::bottom(&config, egress_id, ROUTE_TEST_WAIT)
                 .map_err(|_| NetworkRefusal::RouteEgressMissing)?;
-            let named = self.names_slot(&config, "test".into(), dns_profile, egress_id);
+            let named = self.names_slot(&config, NamesOwner::RouteTest, dns_profile, egress_id);
             // The leg a torrent route through this path would be, and how its
             // session would ride it.
             let torrent_leg = |rung: Option<Rung>| {
@@ -589,9 +595,7 @@ fn hop_fault(error: RouteError) -> ProxyFault {
         RouteError::Refused(NetworkRefusal::ProxyI2pBuiltinUnavailable) => {
             ProxyFault::I2pBuiltinUnavailable
         }
-        error => ProxyFault::Other {
-            detail: error.to_string(),
-        },
+        error => OtherCause::refused(error).into(),
     }
 }
 
@@ -761,7 +765,7 @@ impl NetworkRuntime {
         // The probe dials with the names a route on the draft would: a
         // proxy whose host is a name is looked up as that route's DNS
         // profile says, from names of the test's own.
-        let names = self.names_slot(&config, "dns-server-test".into(), dns_profile, egress_id);
+        let names = self.names_slot(&config, NamesOwner::DnsServerTest, dns_profile, egress_id);
         Ok(Ok(Arc::new(Revocable::named(stage, names))))
     }
 }
@@ -896,7 +900,14 @@ impl Probe {
         match self.subject.as_ref().map(|subject| subject.kind) {
             // QUIC rides UDP, which a network can drop without a word.
             Some(ProxyKind::Http3Connect) => ProxyFault::UdpTimedOut { seconds },
-            _ => ProxyFault::TimedOut { seconds },
+            Some(
+                ProxyKind::HttpConnect
+                | ProxyKind::Socks5
+                | ProxyKind::Ssh
+                | ProxyKind::WireGuard
+                | ProxyKind::I2p,
+            )
+            | None => ProxyFault::TimedOut { seconds },
         }
     }
 }
@@ -995,9 +1006,7 @@ fn last<'a>(
     };
     let (Some(top), Some(profile)) = (top, subject) else {
         let Some((host, port)) = target else {
-            return Err(ProxyFault::Other {
-                detail: NetworkRefusal::TestTargetRequired.to_string(),
-            });
+            return Err(OtherCause::refused(NetworkRefusal::TestTargetRequired).into());
         };
         return Ok(match top {
             Some(pool) => dial(pool, probe(host.clone(), *port), ProxyTestPass::Forwarded),

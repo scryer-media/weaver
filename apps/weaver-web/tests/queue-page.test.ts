@@ -5,6 +5,7 @@ import assert from "node:assert/strict";
 import test from "node:test";
 import { UNCATEGORISED } from "../src/next/data/categories.ts";
 import { UNTAGGED } from "../src/next/data/tags.ts";
+import { QUEUE_ITEM_STATES } from "../src/lib/status-tokens.ts";
 import {
   batchTarget,
   conflictCount,
@@ -12,7 +13,6 @@ import {
   diskPace,
   etaById,
   groupCounts,
-  QUEUE_ITEM_STATES,
   queuePageInput,
   queueSelection,
   tabCounts,

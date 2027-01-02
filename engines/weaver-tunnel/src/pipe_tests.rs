@@ -619,7 +619,7 @@ async fn a_chain_blames_the_hop_its_proxy_could_not_reach() {
             proxy: 8,
             fault: ProxyFault::DestinationUnreachable {
                 target: "192.0.2.2:8080".into(),
-                reply: "HTTP 502".into()
+                reply: crate::fault::Unopened::Proxy(Reply::Http(502))
             },
         })
     );
@@ -633,7 +633,7 @@ async fn a_chain_blames_the_hop_its_proxy_could_not_reach() {
             proxy: 7,
             fault: ProxyFault::DestinationUnreachable {
                 target: "192.0.2.9:119".into(),
-                reply: "HTTP 502".into()
+                reply: crate::fault::Unopened::Proxy(Reply::Http(502))
             },
         })
     );
@@ -4571,6 +4571,35 @@ fn a_hop_failing_for_its_egress_and_then_itself_tells_both() {
             Some(no_route()),
             Some(ProxyFault::ConnectionClosed),
             Some(no_route()),
+        ]
+    );
+}
+
+// A hop whose key goes unanswered after it failed for another cause tells
+// that turn, and the turn back, once each however often either is said.
+#[test]
+fn a_hop_whose_key_goes_unanswered_tells_that_turn() {
+    let turns = Arc::new(Turns::default());
+    let failure = HopFailure::watched(turns.clone());
+    let silent = || ProxyFault::WireGuardPeerSilent { seconds: 30 };
+    let no_handshake = || ProxyFault::WireGuardNoHandshake {
+        seconds: 30,
+        public_key: "KEY".into(),
+    };
+    failure.record(ProxyFault::NameNotResolved);
+    failure.record(ProxyFault::ConnectionRefused);
+    for _ in 0..50 {
+        failure.record(silent());
+        failure.record(no_handshake());
+    }
+    failure.record(ProxyFault::NameNotResolved);
+    failure.record(ProxyFault::ConnectionRefused);
+    assert_eq!(
+        turns.taken(),
+        vec![
+            Some(ProxyFault::NameNotResolved),
+            Some(silent()),
+            Some(ProxyFault::NameNotResolved),
         ]
     );
 }

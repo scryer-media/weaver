@@ -22,9 +22,12 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_composition::Database;
 use weaver_server_composition::tags::TagsQueries;
 use weaver_server_db::persistence::StateError;
+use weaver_server_disk::operations::disk::beneath::{
+    Access, BeneathError, name_under, open_file_in, resolved_folder,
+};
 use weaver_server_disk::operations::disk::{StorageCapacity, StorageKind};
 use weaver_server_disk::runtime::file_cache;
-use weaver_server_disk::store::Location;
+use weaver_server_disk::store::{DiskFolder, EntryKind, Location};
 use weaver_server_posting::{PostingClock, UploadActivity, UploadChange};
 use weaver_server_posting_store::{
     MadeTorrent, NewUploadJob, PostingStore, Settle, StatusMove, StoreError, TextsUnreadable,
@@ -1206,7 +1209,7 @@ fn seal_made(inner: &Inner, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     if sealed::kept_key(key).is_err() && !carries_urls() {
         return Ok(bytes.to_vec());
     }
-    sealed::seal_metainfo(key, bytes).map_err(|error| std::io::Error::other(error.to_string()))
+    sealed::seal_metainfo(key, bytes).map_err(std::io::Error::other)
 }
 
 // The .torrent `made` records, read, checked against its length and hash,
@@ -1492,10 +1495,62 @@ async fn run_job(inner: &Arc<Inner>, id: u64) -> bool {
     true
 }
 
-// The read-ahead a hash asks of the system for the files it reads.
-struct DiskHints;
+// The folder a source is read from, held open from before it is listed, and
+// the read-ahead a hash asks of the system. A job's source is saved with its
+// links resolved: a link in its path was put there since, and is refused.
+pub(crate) struct HeldSource {
+    // The source's own folder, or the one its single file is in.
+    root: Location,
+    dir: DiskFolder,
+    single_file: bool,
+}
 
-impl create::ReadHints for DiskHints {
+impl HeldSource {
+    pub(crate) fn open(source: &Path) -> Result<Self, CreateError> {
+        let unread = |error: std::io::Error| CreateError::Io {
+            path: source.to_path_buf(),
+            source: error,
+        };
+        let whole = Location::local(source);
+        let (Some(above), Some(name)) = (whole.parent(), source.file_name()) else {
+            return Err(CreateError::NotAFile(source.to_path_buf()));
+        };
+        let parent = resolved_folder(&above).map_err(|refused| match refused {
+            BeneathError::Outside { .. } | BeneathError::NotUnder { .. } => {
+                CreateError::SourceChanged
+            }
+            BeneathError::Io(error) => unread(error),
+        })?;
+        match parent.kind_of(name).map_err(|error| unread(error.into()))? {
+            EntryKind::Folder => Ok(Self {
+                dir: parent.folder(name).map_err(|error| unread(error.into()))?,
+                root: whole,
+                single_file: false,
+            }),
+            EntryKind::File => Ok(Self {
+                root: above,
+                dir: parent,
+                single_file: true,
+            }),
+            EntryKind::Link => Err(CreateError::SourceChanged),
+            EntryKind::Other => Err(CreateError::NotAFile(source.to_path_buf())),
+        }
+    }
+}
+
+impl create::ReadHints for HeldSource {
+    // Under the folder held, whatever its path leads to since: a link inside
+    // it is followed as far as it stays inside, as the listing does.
+    fn open(&self, path: &Path) -> std::io::Result<std::fs::File> {
+        let at = Location::local(path);
+        let name = name_under(&self.root, &at)?;
+        let file = match self.single_file {
+            true => self.dir.open(&name)?,
+            false => open_file_in(&self.dir, &self.root, &name, Access::Read)?,
+        };
+        Ok(file.into_local()?)
+    }
+
     fn sequential(&self, file: &std::fs::File) {
         file_cache::advise_sequential(file);
     }
@@ -1529,6 +1584,7 @@ pub(crate) fn make(
     now: u64,
 ) -> Result<Made, CreateError> {
     let source = Path::new(&options.source_path);
+    let held = HeldSource::open(source)?;
     let listing = create::list_source(source, options.ignore_dotfiles)?;
     if kept.is_some_and(|kept| kept != snapshot::of(&listing)) {
         return Err(CreateError::SourceChanged);
@@ -1558,7 +1614,7 @@ pub(crate) fn make(
             read_turns,
             progress: &live.progress,
             stop: &live.stop,
-            hints: &DiskHints,
+            hints: &held,
         },
     )?;
     let meta = TorrentMeta {
@@ -1627,10 +1683,11 @@ fn write_end(
         .ok_or(TorrentCreateError::JobNotFound(id))?;
     match live.reason() {
         StopReason::Shutdown => return Ok(None),
-        StopReason::Pause | StopReason::Off => {
-            let to = match live.reason() {
-                StopReason::Pause => UploadStatus::Paused,
-                _ => UploadStatus::Queued,
+        reason @ (StopReason::Pause | StopReason::Off) => {
+            let to = if reason == StopReason::Pause {
+                UploadStatus::Paused
+            } else {
+                UploadStatus::Queued
             };
             inner
                 .store

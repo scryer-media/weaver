@@ -32,6 +32,24 @@ pub(in crate::pipeline) struct SegmentWriteError {
     refused: Option<u64>,
 }
 
+// Why a held part was not spooled, or not read back from its spool.
+#[derive(Debug, thiserror::Error)]
+enum HeldPartFault {
+    #[error("the job has left the pipeline")]
+    JobGone,
+    #[error("UU spool task failed: {0}")]
+    WriteTask(tokio::task::JoinError),
+    #[error("UU spool read task failed: {0}")]
+    ReadTask(tokio::task::JoinError),
+    #[error("failed to reserve {bytes} bytes for UU spool read: {error}")]
+    NoMemory {
+        bytes: usize,
+        error: std::collections::TryReserveError,
+    },
+    #[error("UU spool file contains more bytes than recorded")]
+    LongerThanRecorded,
+}
+
 impl SegmentWriteError {
     pub(in crate::pipeline) fn new(file_id: NzbFileId, source: io::Error) -> Self {
         Self {
@@ -293,7 +311,7 @@ impl Pipeline {
     pub(crate) fn handle_decode_failure(
         &mut self,
         segment_id: SegmentId,
-        error: &str,
+        error: &dyn fmt::Display,
         servers: PoolServers,
     ) {
         if self.try_handle_adoption_sample_failed(segment_id) {
@@ -306,7 +324,7 @@ impl Pipeline {
         if !self.job_takes_results(job_id) {
             debug!(
                 segment = %segment_id,
-                error,
+                %error,
                 "decode failed for inactive job — not retrying"
             );
             return;
@@ -328,7 +346,7 @@ impl Pipeline {
                 key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeFailed),
                 job_id = job_id.0,
                 segment = %segment_id,
-                error,
+                %error,
                 "decode failed; fetching the part's next message-id"
             );
             return;
@@ -357,7 +375,7 @@ impl Pipeline {
                     key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeGivenUp),
                     job_id = job_id.0,
                     segment = %segment_id,
-                    error,
+                    %error,
                     decode_failures = retry_count,
                     exclude_servers = ?exclude,
                     "decode failed on every server — giving the article up for repair"
@@ -368,7 +386,7 @@ impl Pipeline {
                     key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeGivenUp),
                     job_id = job_id.0,
                     segment = %segment_id,
-                    error,
+                    %error,
                     retries = MAX_SEGMENT_RETRIES,
                     "decode failed permanently after max retries"
                 );
@@ -414,7 +432,7 @@ impl Pipeline {
                     key = self.article_warning_log_throttle => (job_id, download::ArticleWarning::DecodeFailed),
                     job_id = job_id.0,
                     segment = %segment_id,
-                    error,
+                    %error,
                     decode_retry = retry_count,
                     source_server_idx,
                     exclude_servers = ?exclude,
@@ -947,7 +965,7 @@ impl Pipeline {
                 }
                 self.handle_decode_failure(
                     segment_id,
-                    "damaged yEnc article; another server is asked before its bytes stand",
+                    &"damaged yEnc article; another server is asked before its bytes stand",
                     source.servers,
                 );
                 return;
@@ -1124,7 +1142,7 @@ impl Pipeline {
             .get(&file_id.job_id)
             .map(|state| crate::pipeline::held::held_spool_dir(&state.working_dir))
             .ok_or_else(|| {
-                SegmentWriteError::new(file_id, io::Error::other("the job has left the pipeline"))
+                SegmentWriteError::new(file_id, io::Error::other(HeldPartFault::JobGone))
             })?;
         let entry = tokio::task::spawn_blocking(move || {
             crate::pipeline::held::prepare_held_spool_dir(&spool_dir)?;
@@ -1159,10 +1177,7 @@ impl Pipeline {
         })
         .await
         .map_err(|error| {
-            SegmentWriteError::new(
-                file_id,
-                io::Error::other(format!("UU spool task failed: {error}")),
-            )
+            SegmentWriteError::new(file_id, io::Error::other(HeldPartFault::WriteTask(error)))
         })?
         .map_err(|error| SegmentWriteError::new(file_id, error).of_bytes(decoded_bytes))?;
         Ok(entry)
@@ -1433,7 +1448,7 @@ impl Pipeline {
         self.metrics.decode_errors.fetch_add(1, Ordering::Relaxed);
         self.handle_decode_failure(
             segment_id,
-            "uuencode reorder park displaced this segment repeatedly",
+            &"uuencode reorder park displaced this segment repeatedly",
             PoolServers::none(),
         );
     }
@@ -1678,7 +1693,7 @@ impl Pipeline {
         self.metrics.decode_errors.fetch_add(1, Ordering::Relaxed);
         self.handle_decode_failure(
             segment_id,
-            "article declared no usable start and its predecessor never arrived",
+            &"article declared no usable start and its predecessor never arrived",
             PoolServers::none(),
         );
     }
@@ -1785,9 +1800,10 @@ impl Pipeline {
                         let file = disk.open_blocking(&path, OpenMode::Read)?;
                         let mut bytes = Vec::new();
                         bytes.try_reserve_exact(decoded_bytes).map_err(|error| {
-                            io::Error::other(format!(
-                                "failed to reserve {decoded_bytes} bytes for UU spool read: {error}"
-                            ))
+                            io::Error::other(HeldPartFault::NoMemory {
+                                bytes: decoded_bytes,
+                                error,
+                            })
                         })?;
                         bytes.resize(decoded_bytes, 0);
                         file.read_exact_at(0, &mut bytes)?;
@@ -1795,7 +1811,7 @@ impl Pipeline {
                         if file.read_at(decoded_bytes as u64, &mut extra)? != 0 {
                             return Err(io::Error::new(
                                 io::ErrorKind::InvalidData,
-                                "UU spool file contains more bytes than recorded",
+                                HeldPartFault::LongerThanRecorded,
                             ));
                         }
                         Ok(bytes.into())
@@ -1814,7 +1830,7 @@ impl Pipeline {
                     .map_err(|error| {
                         SegmentWriteError::new(
                             file_id,
-                            io::Error::other(format!("UU spool read task failed: {error}")),
+                            io::Error::other(HeldPartFault::ReadTask(error)),
                         )
                     })?
                     .map_err(|error| SegmentWriteError::new(file_id, error))

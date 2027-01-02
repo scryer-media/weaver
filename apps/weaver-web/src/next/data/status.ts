@@ -4,12 +4,16 @@
 import { useCallback } from "react";
 import { useTranslate, type Translate } from "@/lib/context/translate-context";
 import { jobFailureText } from "@/lib/smb-shares";
-import { statusI18nKey } from "@/lib/status-tokens";
+import { statusI18nKey, type JobStatus } from "@/lib/status-tokens";
 import type { JobData } from "@/lib/job-types";
 import type { DiskVolume } from "@/lib/context/live-data-context";
 import { diskDetail } from "./disk-detail";
 import { latestPhase } from "./phase-bars";
-import { diskWaitDetail, waitReasonDetail } from "./wait-reason";
+import {
+  diskWaitDetail,
+  downloadWaitDetail,
+  stageWaitDetail,
+} from "./wait-reason";
 
 /**
  * Status vocabulary shared by every screen.
@@ -45,9 +49,9 @@ export const DOWNLOAD_GROUP_NOTE: Record<DownloadGroup, string | null> = {
   attention: "next.group.note.attention",
 };
 
-export function useStatusLabel(): (status: string) => string {
+export function useStatusLabel(): (status: JobStatus) => string {
   const t = useTranslate();
-  return useCallback((status: string) => t(statusI18nKey(status)), [t]);
+  return useCallback((status: JobStatus) => t(statusI18nKey(status)), [t]);
 }
 
 /**
@@ -68,18 +72,19 @@ export function statusDetail(
   if (failure) {
     return failure;
   }
-  if (job.downloadWaitReason) {
+  const wait = downloadWaitDetail(t, job);
+  if (wait) {
     return (
       diskWaitDetail(
         t,
-        job.downloadWaitReason,
+        job.downloadWait,
         job.diskNeedBytes,
         job.diskFreeBytes,
-      ) ?? waitReasonDetail(t, job.downloadWaitReason)
+      ) ?? wait
     );
   }
   if (job.status === "SENDING" && job.waitReason) {
-    return waitReasonDetail(t, job.waitReason);
+    return stageWaitDetail(t, job.waitReason);
   }
   const disk = diskDetail(t, job, diskVolumes);
   if (disk) {
@@ -95,4 +100,4 @@ export function statusDetail(
 }
 
 export { diskDetail, diskShort } from "./disk-detail";
-export { eventTone } from "./event-tone";
+export { eventTone, type EventKind } from "./event-tone";

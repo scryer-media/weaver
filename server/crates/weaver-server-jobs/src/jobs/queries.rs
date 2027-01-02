@@ -5,6 +5,8 @@ use super::assembly::{DetectedArchiveIdentity, DetectedArchiveKind, FileCoverage
 use super::job_failure::StoredFailureCause;
 use super::model::{DownloadState, PostState, RunState, StoredState, StoredStatus};
 use super::record::{ActiveFileIdentity, FileIdentitySource, RecoveredJob};
+use super::root_phase::RootPhase;
+use super::stored_word::StoredWord;
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId};
@@ -39,7 +41,7 @@ fn md5_from_bytes(bytes: Vec<u8>) -> Result<[u8; 16], StateError> {
 pub fn save_active_job_root_phase(
     db: &Database,
     job_id: JobId,
-    phase: &'static str,
+    phase: RootPhase,
 ) -> Result<(), StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking(async move {
@@ -47,7 +49,7 @@ pub fn save_active_job_root_phase(
             datastore.write_exec(),
             "UPDATE active_jobs SET root_phase = {} WHERE job_id = {}",
             &[
-                SqlArg::Text(phase.to_string()),
+                SqlArg::Text(phase.as_str().to_string()),
                 SqlArg::I64(job_id.0 as i64),
             ],
         )
@@ -59,7 +61,7 @@ pub fn save_active_job_root_phase(
 pub fn load_active_job_root_phase(
     db: &Database,
     job_id: JobId,
-) -> Result<Option<String>, StateError> {
+) -> Result<Option<StoredWord<RootPhase>>, StateError> {
     let datastore = db.datastore();
     db.run_sql_blocking_read(async move {
         let row = SqlRuntime::fetch_optional(
@@ -71,7 +73,8 @@ pub fn load_active_job_root_phase(
         Ok(row
             .map(|row| row.opt_text("root_phase"))
             .transpose()?
-            .flatten())
+            .flatten()
+            .map(StoredWord::read))
     })
 }
 
@@ -312,12 +315,12 @@ pub trait JobsQueries {
         &self,
         job_id: JobId,
     ) -> Result<HashMap<u32, [u8; 16]>, StateError>;
-    fn save_active_job_root_phase(
+    fn save_active_job_root_phase(&self, job_id: JobId, phase: RootPhase)
+    -> Result<(), StateError>;
+    fn load_active_job_root_phase(
         &self,
         job_id: JobId,
-        phase: &'static str,
-    ) -> Result<(), StateError>;
-    fn load_active_job_root_phase(&self, job_id: JobId) -> Result<Option<String>, StateError>;
+    ) -> Result<Option<StoredWord<RootPhase>>, StateError>;
     fn load_active_jobs(&self) -> Result<HashMap<JobId, RecoveredJob>, StateError>;
     fn load_active_job_rows(&self) -> Result<HashMap<JobId, RecoveredJob>, StateError>;
     fn load_active_job(&self, job_id: JobId) -> Result<Option<RecoveredJob>, StateError>;
@@ -357,12 +360,15 @@ impl JobsQueries for SqlDatabase {
     fn save_active_job_root_phase(
         &self,
         job_id: JobId,
-        phase: &'static str,
+        phase: RootPhase,
     ) -> Result<(), StateError> {
         self::save_active_job_root_phase(self, job_id, phase)
     }
 
-    fn load_active_job_root_phase(&self, job_id: JobId) -> Result<Option<String>, StateError> {
+    fn load_active_job_root_phase(
+        &self,
+        job_id: JobId,
+    ) -> Result<Option<StoredWord<RootPhase>>, StateError> {
         self::load_active_job_root_phase(self, job_id)
     }
 

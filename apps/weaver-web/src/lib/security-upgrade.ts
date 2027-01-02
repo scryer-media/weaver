@@ -3,6 +3,7 @@
 
 import { useState } from "react";
 import { useMutation } from "urql";
+import type { RestartRefusal } from "@/lib/restart-refusal";
 import {
   SET_ACCESS_POLICY_MUTATION,
   SET_HTTP_BIND_ADDRESS_MUTATION,
@@ -27,8 +28,8 @@ export interface SecurityUpgradeState {
   bindEffective: string;
   /** Whether this deployment can restart Weaver from the browser. */
   restartSupported: boolean;
-  /** The server's refusal when it cannot, for the manual instruction. */
-  restartUnsupportedReason: string | null;
+  /** Why it cannot, for the manual instruction. */
+  restartRefusal: RestartRefusal | null;
   /** `native`, `docker`, or `container` — who decides network exposure. */
   deployment: Deployment | null;
 }
@@ -63,10 +64,10 @@ export function useSecurityUpgradeForm(
   const [, setBindAddress] = useMutation(SET_HTTP_BIND_ADDRESS_MUTATION);
 
   const disabledReason = (candidate: AccessMode): string | null => {
-    if (state.strictSecurity && candidate !== "login_required") {
+    if (state.strictSecurity && candidate !== "LOGIN_REQUIRED") {
       return "WEAVER_STRICT_SECURITY is set in this deployment's environment, which refuses trusting access modes.";
     }
-    if (candidate === "no_login" && state.loginEnabled) {
+    if (candidate === "NO_LOGIN" && state.loginEnabled) {
       return "Your login stays. To remove it, disable login in Settings → Security first.";
     }
     return null;
@@ -124,7 +125,7 @@ export function useSecurityUpgradeForm(
     setSubmitting(true);
     // The upgrader's status quo: every browser signs in, exactly as before.
     // Storing it is what stops this wizard coming back.
-    if (!(await applyPolicy("login_required"))) {
+    if (!(await applyPolicy("LOGIN_REQUIRED"))) {
       setSubmitting(false);
       return;
     }

@@ -368,14 +368,14 @@ test("new schedule actions stay disabled and appear on their own tracks", async 
   await page.goto("/settings/schedules");
   // Each action, by its value, and the track its rules land on.
   const cases = [
-    ["pause_all", "DOWNLOADS"],
-    ["pause_post_processing", "POST_PROCESSING"],
-    ["resume_post_processing", "POST_PROCESSING"],
-    ["set_server_active", "SERVER"],
-    ["set_quota_metering", "QUOTA"],
-    ["pause_rss", "RSS"],
-    ["resume_rss", "RSS"],
-    ["prune_history", "ONE_SHOT"],
+    ["PAUSE_ALL", "DOWNLOADS"],
+    ["PAUSE_POST_PROCESSING", "POST_PROCESSING"],
+    ["RESUME_POST_PROCESSING", "POST_PROCESSING"],
+    ["SET_SERVER_ACTIVE", "SERVER"],
+    ["SET_QUOTA_METERING", "QUOTA"],
+    ["PAUSE_RSS", "RSS"],
+    ["RESUME_RSS", "RSS"],
+    ["PRUNE_HISTORY", "ONE_SHOT"],
   ];
   for (const [action, track] of cases) {
     const label = `e2e-disabled-${action}`;
@@ -384,13 +384,13 @@ test("new schedule actions stay disabled and appear on their own tracks", async 
     await form.getByTestId(field("label")).fill(label);
     await form.getByTestId(field("enabled")).click();
     await choose(page, form, field("actionType"), action);
-    if (action === "set_server_active") {
+    if (action === "SET_SERVER_ACTIVE") {
       await form.getByTestId(field("serverId")).click();
       await byTestIdPrefix(page.getByTestId(testIds.menu(field("serverId"))), testIds.option(field("serverId"), ""))
         .filter({ has: page.getByText(fixtureServer, { exact: true }) })
         .click();
     }
-    if (action === "prune_history") await form.getByTestId(field("pruneCompleted")).check();
+    if (action === "PRUNE_HISTORY") await form.getByTestId(field("pruneCompleted")).check();
     await form.getByTestId(testIds.editorSave).click();
     await expect(form).toBeHidden();
     let row = scheduleRow(page, track, label);
