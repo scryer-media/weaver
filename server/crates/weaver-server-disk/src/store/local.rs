@@ -470,11 +470,7 @@ impl Backend for LocalBackend {
 
     #[cfg(not(any(unix, windows)))]
     fn symlink(&self, _target: &Path, _at: &Location, _to: LinkTo) -> Result<()> {
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "symlink placement is unsupported on this platform",
-        )
-        .into())
+        Err(io::Error::new(io::ErrorKind::Unsupported, error::StoreFault::NoSymlink).into())
     }
 
     fn read_link(&self, at: &Location) -> Result<PathBuf> {
@@ -688,7 +684,7 @@ fn rename_no_replace(from: &Path, to: &Path) -> Result<()> {
 fn rename_no_replace(_from: &Path, _to: &Path) -> Result<()> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "atomic exclusive file moves are unsupported on this platform",
+        error::StoreFault::NoExclusiveMove,
     )
     .into())
 }
@@ -832,7 +828,7 @@ impl Handle for File {
 
     #[cfg(not(any(unix, windows)))]
     fn identity(&self) -> Result<FileId> {
-        Err(io::Error::new(io::ErrorKind::Unsupported, "file identity unavailable").into())
+        Err(io::Error::new(io::ErrorKind::Unsupported, error::StoreFault::NoIdentity).into())
     }
 
     #[cfg(unix)]
@@ -1019,16 +1015,18 @@ impl Handle for File {
         use std::os::fd::AsRawFd;
 
         // SAFETY: as above; `f_fstypename` is a NUL-terminated array.
-        let name = unsafe {
+        let filesystem = unsafe {
             let mut stat: libc::statfs = std::mem::zeroed();
             if libc::fstatfs(self.as_raw_fd(), &mut stat) != 0 {
                 return None;
             }
-            std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr())
-                .to_string_lossy()
-                .into_owned()
+            crate::runtime::system_profile::FilesystemType::named(
+                &std::ffi::CStr::from_ptr(stat.f_fstypename.as_ptr()).to_string_lossy(),
+            )
         };
-        Some(crate::operations::disk::holes::apple_makes_holes(&name))
+        Some(crate::operations::disk::holes::apple_makes_holes(
+            &filesystem,
+        ))
     }
 
     #[cfg(not(any(
@@ -1164,7 +1162,12 @@ type Off = libc::off_t;
 
 #[cfg(any(target_os = "linux", target_os = "android", target_os = "macos"))]
 fn off(len: u64) -> io::Result<Off> {
-    Off::try_from(len).map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "window too large"))
+    Off::try_from(len).map_err(|_| {
+        io::Error::new(
+            io::ErrorKind::InvalidInput,
+            error::StoreFault::WindowTooLarge,
+        )
+    })
 }
 
 // The advice call with offsets of 64 bits, as above: a file past 2 GiB must
@@ -1178,10 +1181,12 @@ use libc::posix_fadvise64 as posix_fadvise;
 fn cache_hint(file: &File, hint: CacheHint, offset: u64, len: u64) -> Result<HintAnswer> {
     use std::os::fd::AsRawFd;
 
-    let offset = Off::try_from(offset)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache advice offset overflow"))?;
-    let len = Off::try_from(len)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "cache advice length overflow"))?;
+    let offset = Off::try_from(offset).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, error::StoreFault::AdviceOffset)
+    })?;
+    let len = Off::try_from(len).map_err(|_| {
+        io::Error::new(io::ErrorKind::InvalidInput, error::StoreFault::AdviceLength)
+    })?;
     let advice = match hint {
         CacheHint::Sequential => libc::POSIX_FADV_SEQUENTIAL,
         CacheHint::WillNeed => libc::POSIX_FADV_WILLNEED,

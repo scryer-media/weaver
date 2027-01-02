@@ -31,6 +31,7 @@
 use std::path::{Path, PathBuf};
 
 use super::disk_id::MacDisk;
+use weaver_server_base::runtime::system_profile::FilesystemType;
 
 // A share whose free space answer is not the folder's own disk's.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,8 +62,8 @@ pub(crate) struct MountRecord {
     pub(crate) id: u64,
     // Where it is mounted.
     pub(crate) point: PathBuf,
-    // The type the table gives its filesystem, such as `ext4`.
-    pub(crate) kind: String,
+    // The filesystem the table names.
+    pub(crate) kind: FilesystemType,
     // The share whose free space answer is another disk's, when it is one.
     pub(crate) share: Option<HostShare>,
     // The Mac disk behind a Docker Desktop share; `None` for any other
@@ -199,7 +200,7 @@ fn mount_in(mounts: &str, path: &Path) -> Option<MountRecord> {
     Some(MountRecord {
         id,
         point: PathBuf::from(point),
-        kind: kind.to_owned(),
+        kind: FilesystemType::named(kind),
         share: (kind == DOCKER_DESKTOP_VIRTIOFS).then_some(HostShare::DockerDesktop),
         mac: mac_disk(kind, &unescaped(root), &unescaped(source)),
     })
@@ -475,7 +476,7 @@ mod tests {
                 mount.map(|(id, mac)| MountRecord {
                     id,
                     point: PathBuf::from("/"),
-                    kind: "ext4".to_owned(),
+                    kind: FilesystemType::Ext4,
                     share: None,
                     mac,
                 })
