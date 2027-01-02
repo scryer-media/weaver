@@ -383,11 +383,7 @@ impl LocalServiceDiscovery {
     /// was: on its old socket, or joined to nothing. Must be called within a
     /// Tokio runtime.
     pub fn join(&self) -> anyhow::Result<()> {
-        let join = self
-            .inner
-            .join
-            .as_ref()
-            .context("this local service discovery cannot join")?;
+        let join = self.inner.join.as_ref().context(LsdFault::CannotJoin)?;
         let socket = join()?;
         *self.inner.socket.write() = Some(Arc::from(socket));
         self.inner.joined.notify_waiters();
@@ -762,7 +758,7 @@ fn try_parse_bt_search<'a: 'h, 'h>(
         .method
         .is_some_and(|method| method.eq_ignore_ascii_case("BT-SEARCH"))
     {
-        anyhow::bail!("expecting BT-SEARCH");
+        anyhow::bail!(LsdFault::NotSearch);
     }
     let mut port = None;
     let mut hashes = Vec::new();
@@ -770,7 +766,7 @@ fn try_parse_bt_search<'a: 'h, 'h>(
 
     for header in req.headers.iter() {
         if header.name.eq_ignore_ascii_case("port") {
-            port = Some(atoi::atoi::<u16>(header.value).context("port is not a number")?)
+            port = Some(atoi::atoi::<u16>(header.value).context(LsdFault::PortNotANumber)?)
         } else if header.name.eq_ignore_ascii_case("infohash") {
             let hash = (header.value.len() == 40)
                 .then(|| from_utf8(header.value).ok()?.parse::<Id20>().ok())
@@ -791,9 +787,24 @@ fn try_parse_bt_search<'a: 'h, 'h>(
             our_cookie,
             port,
         }),
-        Some(port) => anyhow::bail!("invalid port {port}"),
-        None => anyhow::bail!("no port"),
+        Some(port) => anyhow::bail!(LsdFault::Port { port }),
+        None => anyhow::bail!(LsdFault::NoPort),
     }
+}
+
+/// Why local service discovery did not join, or an announce is not one.
+#[derive(Debug, thiserror::Error)]
+enum LsdFault {
+    #[error("this local service discovery cannot join")]
+    CannotJoin,
+    #[error("expecting BT-SEARCH")]
+    NotSearch,
+    #[error("port is not a number")]
+    PortNotANumber,
+    #[error("no port")]
+    NoPort,
+    #[error("invalid port {port}")]
+    Port { port: u16 },
 }
 
 #[cfg(test)]

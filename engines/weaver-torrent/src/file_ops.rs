@@ -62,7 +62,7 @@ impl Verdict {
 /// The error a torrent stops on when its hashes disagree (libtorrent
 /// `errors::torrent_inconsistent_hashes`).
 pub(crate) fn inconsistent_hashes(piece: ValidPieceIndex) -> anyhow::Error {
-    anyhow::anyhow!("piece {piece}: v1 and v2 hashes do not describe the same data")
+    anyhow::anyhow!(PieceFault::Inconsistent { piece })
 }
 
 /// A piece's hashes as its bytes stream in: SHA-1 over the whole piece for
@@ -278,7 +278,7 @@ impl<'o, 'a> PieceReader<'o, 'a> {
             }
             let share = into
                 .get_mut(span.from..span.from + span.len)
-                .context("broken torrent metadata")?;
+                .context(PieceFault::BrokenMetadata)?;
             if let Err(err) = self.ops.read_span(&span, share, self.ends[span.file]) {
                 debug!(
                     file = span.file,
@@ -301,7 +301,7 @@ impl<'o, 'a> PieceReader<'o, 'a> {
             self.ends[span.file] = span.at + span.len as u64;
             filled += span.len;
         }
-        anyhow::ensure!(filled == into.len(), "broken torrent metadata");
+        anyhow::ensure!(filled == into.len(), PieceFault::BrokenMetadata);
         Ok(true)
     }
 }
@@ -1259,7 +1259,7 @@ impl<'a> FileOps<'a> {
         for span in self.piece_spans(piece, from, into.len()) {
             let share = into
                 .get_mut(span.from..span.from + span.len)
-                .context("broken torrent metadata")?;
+                .context(PieceFault::BrokenMetadata)?;
             // A slice that goes on in the file the one before it ended in
             // starts where that one ended.
             let after = if from > 0 && filled == 0 { span.at } else { 0 };
@@ -1271,7 +1271,7 @@ impl<'a> FileOps<'a> {
             })?;
             filled += span.len;
         }
-        anyhow::ensure!(filled == into.len(), "broken torrent metadata");
+        anyhow::ensure!(filled == into.len(), PieceFault::BrokenMetadata);
         Ok(())
     }
 
@@ -1410,7 +1410,7 @@ impl<'a> FileOps<'a> {
     ) -> anyhow::Result<()> {
         self.on_disk();
         if result_buf.len() < chunk_info.size as usize {
-            anyhow::bail!("read_chunk(): not enough capacity in the provided buffer")
+            anyhow::bail!(PieceFault::ShortBuffer)
         }
         let (first, mut absolute_offset) =
             self.file_at(self.torrent.lengths().chunk_absolute_offset(chunk_info));
@@ -1586,7 +1586,7 @@ impl<'a> FileOps<'a> {
                 .bytes
                 .get(from..from + chunk.size as usize)
                 .filter(|block| block.len() == bufs[i].len())
-                .context("read_chunks(): the block is not in its piece")
+                .context(PieceFault::BlockPastPiece)
                 .map_err(|e| (i, e))?;
             bufs[i].copy_from_slice(block);
             if held.serve(chunk.chunk_index) {
@@ -1604,7 +1604,7 @@ impl<'a> FileOps<'a> {
         for span in self.piece_spans(piece, 0, into.len()) {
             let share = into
                 .get_mut(span.from..span.from + span.len)
-                .context("broken torrent metadata")?;
+                .context(PieceFault::BrokenMetadata)?;
             if span.info.attrs.padding {
                 share.fill(0);
             } else {
@@ -1619,7 +1619,7 @@ impl<'a> FileOps<'a> {
             }
             filled += span.len;
         }
-        anyhow::ensure!(filled == into.len(), "broken torrent metadata");
+        anyhow::ensure!(filled == into.len(), PieceFault::BrokenMetadata);
         Ok(())
     }
 
@@ -1705,6 +1705,19 @@ impl<'a> FileOps<'a> {
 
         Ok(true)
     }
+}
+
+/// Why a piece was not read, or its hashes do not hold.
+#[derive(Debug, thiserror::Error)]
+enum PieceFault {
+    #[error("broken torrent metadata")]
+    BrokenMetadata,
+    #[error("read_chunk(): not enough capacity in the provided buffer")]
+    ShortBuffer,
+    #[error("read_chunks(): the block is not in its piece")]
+    BlockPastPiece,
+    #[error("piece {piece}: v1 and v2 hashes do not describe the same data")]
+    Inconsistent { piece: ValidPieceIndex },
 }
 
 #[cfg(test)]

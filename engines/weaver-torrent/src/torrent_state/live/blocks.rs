@@ -61,13 +61,11 @@ impl PeerHandler {
             &self.state.lengths,
             index,
             begin,
-            len.try_into().context("bug")?,
+            len.try_into().context(BlockFault::TooLong)?,
         ) {
             Some(i) => i,
             None => {
-                anyhow::bail!(
-                    "peer sent us an invalid piece: index={index} begin={begin} len={len}"
-                );
+                anyhow::bail!(BlockFault::Invalid { index, begin, len });
             }
         };
 
@@ -115,7 +113,7 @@ impl PeerHandler {
                 }
             }
         })
-        .context("peer not found")?;
+        .context(BlockFault::NoPeer)?;
 
         Ok(chunk_info)
     }
@@ -593,9 +591,9 @@ fn land_blocks_or_hold(
         let pieces = match g.get_pieces_mut() {
             Ok(pieces) => pieces,
             Err(e) => {
-                let e = anyhow::Error::from(e);
+                let e = Arc::new(anyhow::Error::from(e));
                 for slot in landed.iter_mut() {
-                    *slot = Err(anyhow::anyhow!("{e:#}"));
+                    *slot = Err(BlockFault::Pieces(Arc::clone(&e)).into());
                 }
                 return;
             }
@@ -692,9 +690,9 @@ fn write_and_mark(
     let pieces = match g.get_pieces_mut() {
         Ok(pieces) => pieces,
         Err(e) => {
-            let e = anyhow::Error::from(e);
+            let e = Arc::new(anyhow::Error::from(e));
             for i in last {
-                landed[i] = Err(anyhow::anyhow!("{e:#}"));
+                landed[i] = Err(BlockFault::Pieces(Arc::clone(&e)).into());
             }
             return;
         }
@@ -724,10 +722,10 @@ fn write_and_mark(
                 Ok(None)
             }
             Some(ChunkMarkingResult::NotCompleted) => Ok(None),
-            None => Err(anyhow::anyhow!(
-                "bogus data received: {:?}, cannot map this to a chunk, dropping peer",
-                piece
-            )),
+            None => Err(BlockFault::NoChunk {
+                piece: format!("{piece:?}"),
+            }
+            .into()),
         };
     }
     admitted.chunks.clear();
@@ -1105,4 +1103,20 @@ pub(super) fn piece_stored(
     state.transmit_haves(chunk_info.piece_index);
     state.update_interest_of_holders(chunk_info.piece_index);
     Ok(())
+}
+
+/// Why a block a peer sent was not taken.
+#[derive(Debug, thiserror::Error)]
+enum BlockFault {
+    #[error("bug")]
+    TooLong,
+    #[error("peer not found")]
+    NoPeer,
+    #[error("peer sent us an invalid piece: index={index} begin={begin} len={len}")]
+    Invalid { index: u32, begin: u32, len: usize },
+    #[error("{0:#}")]
+    /// The torrent's pieces are gone: the one cause, for each block.
+    Pieces(Arc<anyhow::Error>),
+    #[error("bogus data received: {piece}, cannot map this to a chunk, dropping peer")]
+    NoChunk { piece: String },
 }

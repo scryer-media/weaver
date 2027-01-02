@@ -435,11 +435,11 @@ pub(crate) fn empty_bitfield(total_pieces: u32) -> BF {
 pub(crate) fn ingest_bitfield(payload: &[u8], total_pieces: u32) -> anyhow::Result<BF> {
     let mut bitfield = empty_bitfield(total_pieces);
     if payload.len() != bitfield.as_raw_slice().len() {
-        anyhow::bail!(
-            "bitfield of {} bytes, expected {} for {total_pieces} pieces",
-            payload.len(),
-            bitfield.as_raw_slice().len(),
-        );
+        anyhow::bail!(BitfieldLength {
+            got: payload.len(),
+            want: bitfield.as_raw_slice().len(),
+            total_pieces,
+        });
     }
     bitfield.as_raw_mut_slice().copy_from_slice(payload);
     bitfield[total_pieces as usize..].fill(false);
@@ -3097,6 +3097,15 @@ impl BlockTime {
         // A mean of zero is a rate past any bound: the cast saturates.
         (self.samples > 0).then(|| (window.as_secs_f64() / self.mean_secs) as usize)
     }
+}
+
+/// A peer's bitfield is not one of the torrent's pieces.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("bitfield of {got} bytes, expected {want} for {total_pieces} pieces")]
+struct BitfieldLength {
+    got: usize,
+    want: usize,
+    total_pieces: u32,
 }
 
 #[cfg(test)]

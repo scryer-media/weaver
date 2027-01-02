@@ -267,7 +267,10 @@ impl DiskJob for HashJob {
                     id = state.shared.id,
                     "FATAL: error checking a piece written: {e:#}"
                 );
-                chunk_failed(&self.tx, self.addr, &self.chunk, anyhow::anyhow!("{e:#}"));
+                let why = NoVerdict {
+                    said: format!("{e:#}"),
+                };
+                chunk_failed(&self.tx, self.addr, &self.chunk, why.into());
                 let _ = state.on_fatal_error(e);
             }
         }
@@ -359,4 +362,12 @@ impl Drop for StoredPiece {
     fn drop(&mut self) {
         self.back(Stored::Dropped);
     }
+}
+
+/// A piece's check gave no verdict. The cause itself stops the torrent; its
+/// words end the connection that brought the piece's last block.
+#[derive(Debug, thiserror::Error)]
+#[error("{said}")]
+struct NoVerdict {
+    said: String,
 }

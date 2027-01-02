@@ -100,7 +100,7 @@ impl TorrentStorage for FilesystemStorage {
         self.read_at(file_id, offset, buf.len());
         self.opened_files
             .get(file_id)
-            .context("no such file")?
+            .context(FsFault::NoFile)?
             .lock_read()?
             .pread_exact(offset, buf)
     }
@@ -117,7 +117,7 @@ impl TorrentStorage for FilesystemStorage {
         let file = self
             .opened_files
             .get(file_id)
-            .context("no such file")?
+            .context(FsFault::NoFile)?
             .lock_read()?;
         Ok(super::opened_file::pread_exact_vectored(
             &file, offset, bufs,
@@ -126,7 +126,7 @@ impl TorrentStorage for FilesystemStorage {
 
     fn pwrite_all(&self, file_id: usize, offset: u64, buf: &[u8]) -> anyhow::Result<()> {
         self.written_at(file_id, offset, buf.len());
-        let of = self.opened_files.get(file_id).context("no such file")?;
+        let of = self.opened_files.get(file_id).context(FsFault::NoFile)?;
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all(offset, buf);
         #[cfg(not(windows))]
@@ -140,7 +140,7 @@ impl TorrentStorage for FilesystemStorage {
         bufs: [IoSlice<'_>; 2],
     ) -> anyhow::Result<usize> {
         self.written_at(file_id, offset, bufs[0].len() + bufs[1].len());
-        let of = self.opened_files.get(file_id).context("no such file")?;
+        let of = self.opened_files.get(file_id).context(FsFault::NoFile)?;
         #[cfg(windows)]
         return of.try_mark_sparse()?.pwrite_all_vectored(offset, bufs);
         #[cfg(not(windows))]
@@ -152,7 +152,7 @@ impl TorrentStorage for FilesystemStorage {
     }
 
     fn ensure_file_length(&self, file_id: usize, len: u64) -> anyhow::Result<()> {
-        let f = &self.opened_files.get(file_id).context("no such file")?;
+        let f = &self.opened_files.get(file_id).context(FsFault::NoFile)?;
         #[cfg(windows)]
         f.try_mark_sparse()?;
         Ok(f.lock_read()?.set_len(len)?)
@@ -173,7 +173,7 @@ impl TorrentStorage for FilesystemStorage {
 
     // A file with none open, a padding file, has no stamp.
     fn stamp(&self, file_id: usize) -> anyhow::Result<Option<FileStamp>> {
-        let of = self.opened_files.get(file_id).context("no such file")?;
+        let of = self.opened_files.get(file_id).context(FsFault::NoFile)?;
         let Ok(f) = of.lock_read() else {
             return Ok(None);
         };
@@ -187,7 +187,7 @@ impl TorrentStorage for FilesystemStorage {
     fn remove_directory_if_empty(&self, path: &Path) -> anyhow::Result<()> {
         let path = self.output_folder.join(path);
         if !path.is_dir() {
-            anyhow::bail!("cannot remove dir: {path:?} is not a directory")
+            anyhow::bail!(FsFault::NotADirectory { path })
         }
         if std::fs::read_dir(&path)?.count() == 0 {
             std::fs::remove_dir(&path).with_context(|| format!("error removing {path:?}"))
@@ -212,7 +212,7 @@ impl TorrentStorage for FilesystemStorage {
                 files.push(OpenedFile::new_dummy());
                 continue;
             };
-            std::fs::create_dir_all(full_path.parent().context("bug: no parent")?)?;
+            std::fs::create_dir_all(full_path.parent().context(FsFault::NoParent)?)?;
             let f = if shared.options.allow_overwrite {
                 OpenOptions::new()
                     .create(true)
@@ -242,6 +242,17 @@ impl TorrentStorage for FilesystemStorage {
         self.ends = self.fresh_ends();
         Ok(())
     }
+}
+
+/// Why the torrent's files were not read, written or removed.
+#[derive(Debug, thiserror::Error)]
+enum FsFault {
+    #[error("no such file")]
+    NoFile,
+    #[error("bug: no parent")]
+    NoParent,
+    #[error("cannot remove dir: {path:?} is not a directory")]
+    NotADirectory { path: PathBuf },
 }
 
 #[cfg(test)]

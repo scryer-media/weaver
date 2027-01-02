@@ -19,15 +19,15 @@ fn http_url(mut url: Url, secure: bool) -> anyhow::Result<Url> {
         | UrlScheme::File
         | UrlScheme::Magnet
         | UrlScheme::Udp
-        | UrlScheme::Other => anyhow::bail!("tracker upgrade scheme refused"),
+        | UrlScheme::Other => anyhow::bail!(UpgradeRefusal::Scheme),
     };
     url.set_scheme(scheme.as_str())
-        .map_err(|_| anyhow::anyhow!("invalid tracker scheme"))?;
+        .map_err(|_| anyhow::anyhow!(UpgradeRefusal::BadScheme))?;
     anyhow::ensure!(
         url.fragment().is_none()
             && !protocol::on_i2p(&url)
             && !url.query().is_some_and(http::has_tracker_query),
-        "invalid WebSocket tracker URL"
+        UpgradeRefusal::Url
     );
     Ok(url)
 }
@@ -47,7 +47,7 @@ impl Route {
         for _ in 0..=http::MAX_REDIRECTS {
             anyhow::ensure!(
                 self.allow_idna || !url.host_str().is_some_and(is_idna),
-                "tracker hostname refused"
+                UpgradeRefusal::Host
             );
             let (client, _) = http::reach(
                 self.clients.as_ref(),
@@ -76,7 +76,7 @@ impl Route {
                 let location = response
                     .headers()
                     .get("location")
-                    .context("missing tracker redirect")?
+                    .context(UpgradeRefusal::NoLocation)?
                     .to_str()?;
                 let mut target = http_url(
                     url.join(location)?,
@@ -130,8 +130,25 @@ impl Route {
                 client,
             ));
         }
-        anyhow::bail!("too many tracker redirects")
+        anyhow::bail!(UpgradeRefusal::TooManyRedirects)
     }
+}
+
+/// Why a WebSocket tracker's upgrade is not asked for, or not followed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum UpgradeRefusal {
+    #[error("tracker upgrade scheme refused")]
+    Scheme,
+    #[error("invalid tracker scheme")]
+    BadScheme,
+    #[error("invalid WebSocket tracker URL")]
+    Url,
+    #[error("tracker hostname refused")]
+    Host,
+    #[error("missing tracker redirect")]
+    NoLocation,
+    #[error("too many tracker redirects")]
+    TooManyRedirects,
 }
 
 #[cfg(test)]

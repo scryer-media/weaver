@@ -285,10 +285,7 @@ impl AnnounceShape {
         let host = || -> anyhow::Result<HeaderValue> {
             let mut host = match named {
                 Some(named) => named.to_owned(),
-                None => url
-                    .host_str()
-                    .context("the tracker URL has no host")?
-                    .to_owned(),
+                None => url.host_str().context(NoHost)?.to_owned(),
             };
             if let Some(port) = url.port() {
                 write!(host, ":{port}").unwrap();
@@ -320,10 +317,7 @@ impl AnnounceShape {
 }
 
 fn host_header(url: &url::Url) -> anyhow::Result<HeaderValue> {
-    let mut host = url
-        .host_str()
-        .context("the tracker URL has no host")?
-        .to_owned();
+    let mut host = url.host_str().context(NoHost)?.to_owned();
     if let Some(port) = url.port() {
         write!(host, ":{port}")?;
     }
@@ -343,3 +337,8 @@ fn number(s: &mut String, name: &str, n: impl std::fmt::Display) {
     arg(s, name);
     write!(s, "{n}").unwrap();
 }
+
+/// A tracker's URL names no host.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the tracker URL has no host")]
+pub(super) struct NoHost;

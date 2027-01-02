@@ -10,12 +10,14 @@ use std::{
     time::Duration,
 };
 
+use crate::core::hash_id::Id20;
 use crate::core::peer_id::rtc_peer_id;
 use crate::meter::Meter;
 use crate::rtc::{OfferedBy, Reservation, ReservedFor, TorrentPlace};
 use crate::tracker::Unreachable;
 use crate::{
     listen::PeerAcceptor,
+    mse::{Encryption, EncryptionPolicy},
     peer_handle::{Candidate, PeerHandle, TrackerPeerId},
     read_buf::ReadBuf,
     session_stats::incoming::{EncryptionEnd, IncomingEnd},
@@ -28,6 +30,7 @@ use tracing::{Instrument, debug, debug_span, trace, warn};
 
 use super::{
     ACCEPT_BACKOFF, CheckedIncomingConnection, FetchingMagnet, IncomingForFetch, Session, Target,
+    TorrentId,
 };
 
 impl Session {
@@ -226,13 +229,13 @@ impl Session {
             } else {
                 refused(IncomingEnd::Family);
             }
-            bail!("incoming connection refused: peer is {why}");
+            bail!(IncomingRefusal::Unreachable { why });
         }
         // No peer on a privileged port is kept, whichever way it connects
         // (libtorrent `torrent::privileged_port_updated` disconnects one).
         if self.refuses_port(addr.port()) {
             refused(IncomingEnd::PrivilegedPort);
-            bail!("incoming connection refused: peer is on a privileged port");
+            bail!(IncomingRefusal::PrivilegedPort);
         }
         Ok(())
     }
@@ -270,7 +273,7 @@ impl Session {
             (kind == ConnectionKind::Rtc) == rtc.is_some()
                 && matches!(peer, PeerHandle::Rtc(_)) == rtc.is_some()
                 && !(tls && rtc.is_some()),
-            "wrong transport for data channel"
+            IncomingRefusal::WrongTransport
         );
         let handshake_timeout = self.peer_opts.handshake_timeout_over(kind);
         let refused = |end: IncomingEnd| self.stats.incoming.ended(kind, end);
@@ -301,18 +304,18 @@ impl Session {
                     let Some(live) = t.live().filter(|live| owner.ptr_eq(&Arc::downgrade(live)))
                     else {
                         refused(IncomingEnd::NotLive);
-                        bail!("data channel's torrent stopped or restarted during setup");
+                        bail!(IncomingRefusal::RestartedInSetup);
                     };
                     if !live.accepts_rtc() {
                         refused(IncomingEnd::NotAllowed);
-                        bail!("torrent no longer accepts data channels");
+                        bail!(IncomingRefusal::NoDataChannels);
                     }
                     if peer
                         .addr()
                         .is_some_and(|addr| !live.rtc_permits(Candidate::Ip(addr)))
                     {
                         refused(IncomingEnd::Banned);
-                        bail!("data channel's peer is banned");
+                        bail!(IncomingRefusal::Banned);
                     }
                     reserved = Some((live, place));
                     let hashes = t.info_hashes();
@@ -332,7 +335,7 @@ impl Session {
                 }
                 _ => {
                     refused(IncomingEnd::NotAllowed);
-                    bail!("torrent does not accept data channels");
+                    bail!(IncomingRefusal::DataChannelRefused);
                 }
             });
             (
@@ -348,9 +351,7 @@ impl Session {
                 let incoming = crate::ssl::Incoming::start(reader, writer)
                     .await
                     .context("not a TLS connection")?;
-                let sni = incoming
-                    .server_name()
-                    .context("the TLS connection names no torrent")?;
+                let sni = incoming.server_name().context(IncomingRefusal::NamesNone)?;
                 let (id, config) = crate::ssl::SslTorrent::hash_named(&sni)
                     .and_then(|hash| {
                         let db = self.db.read();
@@ -358,9 +359,10 @@ impl Session {
                         let ssl = t.shared().ssl.as_ref()?;
                         ssl.answers_to(&sni).then(|| (id, ssl.server_config()))
                     })
-                    .with_context(|| format!("no SSL torrent is named {sni}"))?;
-                let config =
-                    config.with_context(|| format!("torrent {id} has no identity to present"))?;
+                    .with_context(|| IncomingRefusal::UnknownName {
+                        sni: sni.to_string(),
+                    })?;
+                let config = config.context(IncomingRefusal::NoIdentity { id })?;
                 let (r, w) = incoming.accept(config).await.context("TLS handshake")?;
                 anyhow::Ok((r, w, id))
             })
@@ -437,7 +439,7 @@ impl Session {
                 biased;
                 () = ended => {
                     refused(IncomingEnd::NotLive);
-                    bail!("data channel ended during handshake");
+                    bail!(IncomingRefusal::EndedInHandshake);
                 }
                 result = greeting => result,
             }
@@ -451,7 +453,7 @@ impl Session {
             .db
             .read()
             .target_of(h.info_hash)
-            .context("didn't find a matching torrent")
+            .context(IncomingRefusal::UnknownTorrent)
             .inspect_err(|_| refused(IncomingEnd::UnknownTorrent))?;
         let checked = |reader, writer, handshake, read_buf| CheckedIncomingConnection {
             opened_by_peer,
@@ -478,7 +480,7 @@ impl Session {
                         .is_some_and(|original| !Arc::ptr_eq(original, &magnet))
                 {
                     refused(IncomingEnd::NotLive);
-                    bail!("data channel's torrent ended during handshake");
+                    bail!(IncomingRefusal::TorrentEndedInHandshake);
                 }
                 // The encryption handshake must have named this magnet's
                 // add by a hash its claim holds now: the ones the link
@@ -493,26 +495,24 @@ impl Session {
                     self.stats
                         .incoming
                         .encryption(kind, EncryptionEnd::TorrentMismatch);
-                    bail!(
-                        "the encryption handshake named {skey:?} and the BitTorrent handshake greets another magnet"
-                    );
+                    bail!(IncomingRefusal::NamedAnotherMagnet { skey });
                 }
                 if h.peer_id == magnet.peer_id
                     || (kind == ConnectionKind::Rtc && h.peer_id == rtc_peer_id(magnet.peer_id))
                 {
                     refused(IncomingEnd::Ourselves);
-                    bail!("seems like we are connecting to ourselves, ignoring");
+                    bail!(IncomingRefusal::Ourselves);
                 }
                 if named.is_some() {
                     refused(IncomingEnd::Tls);
-                    bail!("a TLS connection greets a magnet whose metadata is being fetched");
+                    bail!(IncomingRefusal::TlsForMagnet);
                 }
                 let policy = magnet
                     .peer_opts
                     .encryption_under(self.connector.encryption());
                 if !kind.capabilities().encrypted && !policy.allows(encryption) {
                     refused(IncomingEnd::NotAllowed);
-                    bail!("the magnet keeps no {encryption:?} connection under {policy:?}");
+                    bail!(IncomingRefusal::MagnetEncryption { encryption, policy });
                 }
                 return Ok((
                     CheckedFor::Fetch(magnet),
@@ -556,26 +556,24 @@ impl Session {
             self.stats
                 .incoming
                 .encryption(kind, EncryptionEnd::TorrentMismatch);
-            bail!(
-                "the encryption handshake named {skey:?} and the BitTorrent handshake greets torrent {id}"
-            );
+            bail!(IncomingRefusal::NamedAnotherTorrent { skey, id });
         }
         let local = torrent.shared().peer_id;
         if h.peer_id == local || (kind == ConnectionKind::Rtc && h.peer_id == rtc_peer_id(local)) {
             refused(IncomingEnd::Ourselves);
-            bail!("seems like we are connecting to ourselves, ignoring");
+            bail!(IncomingRefusal::Ourselves);
         }
         // An SSL torrent takes a connection only through TLS under its own
         // CA, and a TLS connection only greets the torrent it named.
         match named {
             Some(named) if named != id => {
                 refused(IncomingEnd::Tls);
-                bail!("the TLS connection named torrent {named} and greets torrent {id}")
+                bail!(IncomingRefusal::TlsNamedAnother { named, id })
             }
             Some(_) => {}
             None if torrent.is_ssl() => {
                 refused(IncomingEnd::NotAllowed);
-                bail!("torrent {id} is an SSL torrent and takes no plain connection")
+                bail!(IncomingRefusal::PlainToSsl { id })
             }
             None => {
                 let policy = torrent
@@ -585,7 +583,11 @@ impl Session {
                     .encryption_under(self.connector.encryption());
                 if !kind.capabilities().encrypted && !policy.allows(encryption) {
                     refused(IncomingEnd::NotAllowed);
-                    bail!("torrent {id} keeps no {encryption:?} connection under {policy:?}");
+                    bail!(IncomingRefusal::TorrentEncryption {
+                        id,
+                        encryption,
+                        policy
+                    });
                 }
             }
         }
@@ -603,7 +605,7 @@ impl Session {
                     },
                     Some(_) => {
                         refused(IncomingEnd::NotLive);
-                        bail!("data channel's torrent restarted during handshake");
+                        bail!(IncomingRefusal::RestartedInHandshake);
                     }
                     None => None,
                 };
@@ -611,7 +613,7 @@ impl Session {
             }
             None => {
                 refused(IncomingEnd::NotLive);
-                bail!("torrent {id} is not live, ignoring connection");
+                bail!(IncomingRefusal::NotLive { id });
             }
         }
     }
@@ -680,7 +682,7 @@ impl Session {
                             let peer = link.peer;
                             let home = link.home.take();
                             trace!("accepted connection from {peer}");
-                            let session = session.upgrade().context("session is dead")?;
+                            let session = session.upgrade().ok_or(crate::Error::SessionDestroyed)?;
                             // Dropping the halves closes a connection past the
                             // session's cap and its slack.
                             let slot = if kind == ConnectionKind::Rtc {
@@ -845,4 +847,66 @@ pub(super) enum CheckedFor {
     ),
     /// A magnet whose metadata is being fetched.
     Fetch(Arc<FetchingMagnet>),
+}
+
+/// Why a connection a peer opened was not taken.
+#[derive(Debug, thiserror::Error)]
+enum IncomingRefusal {
+    #[error("incoming connection refused: peer is on a privileged port")]
+    PrivilegedPort,
+    #[error("wrong transport for data channel")]
+    WrongTransport,
+    #[error("data channel's torrent stopped or restarted during setup")]
+    RestartedInSetup,
+    #[error("torrent no longer accepts data channels")]
+    NoDataChannels,
+    #[error("data channel's peer is banned")]
+    Banned,
+    #[error("torrent does not accept data channels")]
+    DataChannelRefused,
+    #[error("the TLS connection names no torrent")]
+    NamesNone,
+    #[error("data channel ended during handshake")]
+    EndedInHandshake,
+    #[error("didn't find a matching torrent")]
+    UnknownTorrent,
+    #[error("data channel's torrent ended during handshake")]
+    TorrentEndedInHandshake,
+    #[error("seems like we are connecting to ourselves, ignoring")]
+    Ourselves,
+    #[error("a TLS connection greets a magnet whose metadata is being fetched")]
+    TlsForMagnet,
+    #[error("data channel's torrent restarted during handshake")]
+    RestartedInHandshake,
+    #[error("incoming connection refused: peer is {why}")]
+    Unreachable { why: Unreachable },
+    #[error("no SSL torrent is named {sni}")]
+    UnknownName { sni: String },
+    #[error("torrent {id} has no identity to present")]
+    NoIdentity { id: TorrentId },
+    #[error(
+        "the encryption handshake named {skey:?} and the BitTorrent handshake greets another magnet"
+    )]
+    NamedAnotherMagnet { skey: Id20 },
+    #[error("the magnet keeps no {encryption:?} connection under {policy:?}")]
+    MagnetEncryption {
+        encryption: Encryption,
+        policy: EncryptionPolicy,
+    },
+    #[error(
+        "the encryption handshake named {skey:?} and the BitTorrent handshake greets torrent {id}"
+    )]
+    NamedAnotherTorrent { skey: Id20, id: TorrentId },
+    #[error("the TLS connection named torrent {named} and greets torrent {id}")]
+    TlsNamedAnother { named: TorrentId, id: TorrentId },
+    #[error("torrent {id} is an SSL torrent and takes no plain connection")]
+    PlainToSsl { id: TorrentId },
+    #[error("torrent {id} keeps no {encryption:?} connection under {policy:?}")]
+    TorrentEncryption {
+        id: TorrentId,
+        encryption: Encryption,
+        policy: EncryptionPolicy,
+    },
+    #[error("torrent {id} is not live, ignoring connection")]
+    NotLive { id: TorrentId },
 }

@@ -529,7 +529,7 @@ pub(super) fn has_tracker_query(query: &str) -> bool {
 /// pass. Only a tracker the operator named reaches it: one that came with
 /// the torrent is never asked at loopback (see [`NamedBy::may_ask`]). With
 /// local trackers on, any path is asked.
-fn ssrf_refusal(url: &url::Url, addrs: &[IpAddr]) -> Option<&'static str> {
+fn ssrf_refusal(url: &url::Url, addrs: &[IpAddr]) -> Option<HttpRefusal> {
     if crate::core::net::local_trackers() {
         return None;
     }
@@ -538,8 +538,7 @@ fn ssrf_refusal(url: &url::Url, addrs: &[IpAddr]) -> Option<&'static str> {
         .path()
         .strip_prefix("/announce")
         .is_some_and(|rest| !rest.contains(['/', '\\', '%']));
-    (loopback && !announce_path)
-        .then_some("a loopback tracker asked at a path other than /announce")
+    (loopback && !announce_path).then_some(HttpRefusal::LoopbackPath)
 }
 
 /// `url`'s host as a client is told it, and its addresses: the address it
@@ -557,7 +556,7 @@ pub(crate) async fn addresses(
         Some(url::Host::Ipv4(ip)) => return Ok((ip.to_string(), vec![IpAddr::V4(ip)])),
         Some(url::Host::Ipv6(ip)) => return Ok((ip.to_string(), vec![IpAddr::V6(ip)])),
         Some(url::Host::Domain(name)) => name,
-        None => anyhow::bail!("the tracker URL has no host"),
+        None => anyhow::bail!(super::shape::NoHost),
     };
     if is_i2p_name(name) {
         return Ok((name.to_owned(), Vec::new()));
@@ -569,7 +568,7 @@ pub(crate) async fn addresses(
         Resolved::Addresses(found) => found,
         Resolved::AtExit => return Ok((name.to_owned(), Vec::new())),
     };
-    anyhow::ensure!(!found.is_empty(), "the tracker's name has no address");
+    anyhow::ensure!(!found.is_empty(), HttpRefusal::NoAddress);
     Ok((name.to_owned(), found.iter().map(SocketAddr::ip).collect()))
 }
 
@@ -604,11 +603,11 @@ pub(super) async fn reach(
         && !found.is_empty()
     {
         found.retain(|ip| Family::of(*ip) == family);
-        anyhow::ensure!(!found.is_empty(), "the tracker has no {family:?} address");
+        anyhow::ensure!(!found.is_empty(), HttpRefusal::NoFamily { family });
     }
     let addrs = only_reachable(found, |ip| *ip, reachable, named_by)?;
     if let Some(why) = ssrf_refusal(url, &addrs) {
-        anyhow::bail!("SSRF mitigation: {why}");
+        anyhow::bail!(why);
     }
     let target = HttpTarget {
         host: &host,
@@ -689,7 +688,7 @@ pub(crate) async fn get(
     let mut url = tracker.clone();
     let mut host = host.map(str::to_owned);
     if tracker.query().is_some_and(has_tracker_query) {
-        anyhow::bail!("SSRF mitigation: the tracker URL's query names an announce argument")
+        anyhow::bail!(HttpRefusal::QueryNamesArgument)
     }
     shape.place_query(&mut url, tracker.query(), query);
     let mut redirects = 0;
@@ -705,7 +704,7 @@ pub(crate) async fn get(
         // `http_tracker_connection::on_filter_hostname`, which
         // `http_connection::get` runs on the first URL and each redirect).
         if !allow_idna && url.host_str().is_some_and(is_idna) {
-            anyhow::bail!("blocked by IDNA: the tracker's host has an internationalized name");
+            anyhow::bail!(HttpRefusal::Idna);
         }
         let headers_set = shape.headers(&url, host.as_deref(), user_agent)?;
         let (client, addrs, response, connecting, opened, progress) = if on_i2p(&url) {
@@ -774,11 +773,11 @@ pub(crate) async fn get(
             .headers()
             .get(reqwest::header::LOCATION)
             .and_then(|l| l.to_str().ok())
-            .context("the tracker redirected without a location")?;
+            .context(HttpRefusal::NoLocation)?;
         (url, host) = crate::core::net::redirect_url(&url, host.as_deref(), location)
             .context("the tracker redirected to no URL")?;
         if on_i2p(&url) != on_i2p(tracker) {
-            anyhow::bail!("the tracker redirected on or off I2P");
+            anyhow::bail!(HttpRefusal::AcrossI2p);
         }
         // A hop whose name was resolved where the session's network exits
         // was answered at an address nothing here knows: the operator's
@@ -1053,6 +1052,25 @@ async fn read_body<E: From<TooLong>>(
         }
         body.extend_from_slice(&chunk);
     }
+}
+
+/// Why a tracker is not asked over HTTP, or its answer not taken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum HttpRefusal {
+    #[error("SSRF mitigation: the tracker URL's query names an announce argument")]
+    QueryNamesArgument,
+    #[error("blocked by IDNA: the tracker's host has an internationalized name")]
+    Idna,
+    #[error("the tracker redirected without a location")]
+    NoLocation,
+    #[error("the tracker redirected on or off I2P")]
+    AcrossI2p,
+    #[error("the tracker's name has no address")]
+    NoAddress,
+    #[error("the tracker has no {family:?} address")]
+    NoFamily { family: Family },
+    #[error("SSRF mitigation: a loopback tracker asked at a path other than /announce")]
+    LoopbackPath,
 }
 
 #[cfg(test)]

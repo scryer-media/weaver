@@ -3112,7 +3112,9 @@ async fn udp_tracker_to_socket_addrs(
         {
             Resolved::Addresses(found) => found,
             Resolved::AtExit => {
-                anyhow::bail!("{name} is resolved where the leg exits, and UDP needs its address")
+                anyhow::bail!(UrlFault::NamedAtExit {
+                    name: name.to_owned()
+                })
             }
         },
         url::Host::Ipv4(addr) => vec![(addr, port).into()],
@@ -3131,7 +3133,9 @@ async fn udp_tracker_to_socket_addrs(
         (Some(v4), Some(v6)) => UdpTrackerResolveResult::Two(v4, v6),
         (Some(v4), None) => UdpTrackerResolveResult::One(v4.into()),
         (None, Some(v6)) => UdpTrackerResolveResult::One(v6.into()),
-        _ => anyhow::bail!("zero addresses returned looking up {host}"),
+        _ => anyhow::bail!(UrlFault::NoAddress {
+            host: host.to_owned()
+        }),
     };
     trace!(?res, "resolved");
     Ok(res)
@@ -3151,7 +3155,12 @@ fn announced_port(listen_port: Option<u16>) -> u16 {
 fn numwant(event: Option<TrackerRequestEvent>) -> u32 {
     match event {
         Some(TrackerRequestEvent::Stopped) => 0,
-        _ => 200,
+        Some(
+            TrackerRequestEvent::Started
+            | TrackerRequestEvent::Completed
+            | TrackerRequestEvent::Paused,
+        )
+        | None => 200,
     }
 }
 
@@ -3188,7 +3197,7 @@ fn merged(
             Ok(announced)
         }
         (None, Some(error)) => Err(error),
-        (None, None) => anyhow::bail!("the tracker was not announced to"),
+        (None, None) => anyhow::bail!(UrlFault::NotAsked),
     }
 }
 
@@ -4433,8 +4442,8 @@ impl UdpTracker {
             return merged(answers);
         }
         let (host, port) = (
-            url.host().context("missing host")?,
-            url.port().context("missing port")?,
+            url.host().context(UrlFault::NoHost)?,
+            url.port().context(UrlFault::NoPort)?,
         );
         let addrs = udp_tracker_to_socket_addrs(
             host.clone(),
@@ -4481,7 +4490,7 @@ impl UdpTracker {
         use tracker_comms_udp::*;
 
         let url = &ask.tracker.url;
-        let host = url.host_str().context("missing host")?;
+        let host = url.host_str().context(UrlFault::NoHost)?;
         let port = url.port().unwrap_or(udp::DEFAULT_TRACKER_PORT);
         let (identity, stats) = (ask.identity, ask.stats);
         let request = AnnounceFields {
@@ -4656,3 +4665,18 @@ mod upkeep_tests;
 
 #[cfg(test)]
 mod handover_tests;
+
+/// Why a tracker's URL gave no one to ask.
+#[derive(Debug, thiserror::Error)]
+enum UrlFault {
+    #[error("missing host")]
+    NoHost,
+    #[error("missing port")]
+    NoPort,
+    #[error("the tracker was not announced to")]
+    NotAsked,
+    #[error("{name} is resolved where the leg exits, and UDP needs its address")]
+    NamedAtExit { name: String },
+    #[error("zero addresses returned looking up {host}")]
+    NoAddress { host: url::Host<String> },
+}

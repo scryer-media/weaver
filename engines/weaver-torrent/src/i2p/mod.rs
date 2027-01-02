@@ -288,10 +288,7 @@ impl Generational {
 }
 
 fn gone() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::ConnectionAborted,
-        "the I2P destination the link was made under is gone",
-    )
+    io::Error::new(io::ErrorKind::ConnectionAborted, DestinationGone)
 }
 
 impl AsyncRead for Generational {
@@ -326,3 +323,8 @@ impl AsyncReadVectored for Generational {
 
 #[cfg(test)]
 mod tests;
+
+/// The I2P destination a link was made under ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the I2P destination the link was made under is gone")]
+struct DestinationGone;

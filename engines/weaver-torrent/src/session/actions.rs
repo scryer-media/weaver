@@ -18,7 +18,7 @@ use crate::{
 use anyhow::Context;
 use tracing::{debug, error, info, warn};
 
-use super::Session;
+use super::{Session, TorrentId};
 
 impl Session {
     pub async fn delete(&self, id: TorrentIdOrHash, delete_files: bool) -> anyhow::Result<()> {
@@ -29,14 +29,14 @@ impl Session {
                 .read()
                 .by_hash(h)
                 .map(|(id, _)| id)
-                .context("no such torrent in db")?,
+                .context(NoTorrent::Hash)?,
         };
         // Every torrent is added with its metadata, and nothing takes it
         // away. Read before the torrent leaves the session, so an error
         // here would leave it in it whole.
         let metadata = self
             .get(TorrentIdOrHash::Id(id))
-            .with_context(|| format!("torrent with id {id} did not exist"))?
+            .context(NoTorrent::Id { id })?
             .metadata
             .load_full()
             .ok_or(crate::Error::BugNoMetadata)?;
@@ -44,7 +44,7 @@ impl Session {
             .db
             .write()
             .remove_torrent(id)
-            .with_context(|| format!("torrent with id {id} did not exist"))?;
+            .context(NoTorrent::Id { id })?;
 
         if let Err(e) = removed.pause() {
             debug!("error pausing torrent before deletion: {e:#}")
@@ -235,4 +235,13 @@ fn remove_files_and_dirs(infos: &FileInfos, files: &dyn TorrentStorage) {
             debug!("removed {dir:?}")
         }
     }
+}
+
+/// No torrent of the session is the one asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum NoTorrent {
+    #[error("no such torrent in db")]
+    Hash,
+    #[error("torrent with id {id} did not exist")]
+    Id { id: TorrentId },
 }

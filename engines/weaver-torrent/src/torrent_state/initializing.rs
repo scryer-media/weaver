@@ -121,21 +121,31 @@ impl Checkpoint {
     }
 }
 
+/// What a checkpoint's bitfield has a bit for each of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum Unit {
+    #[error("pieces")]
+    Pieces,
+    #[error("blocks")]
+    Blocks,
+}
+
 /// Bring a bitfield of `units` bits to whole bytes with the spare bits
 /// clear. It accepts exactly `units` bits, or the byte-rounded length with
 /// its spare bits clear, as a peer's BITFIELD message must be (BEP 3).
-fn normalize_bits(bits: BF, units: usize, what: &str) -> anyhow::Result<BF> {
+fn normalize_bits(bits: BF, units: usize, what: Unit) -> anyhow::Result<BF> {
     let bytes = units.div_ceil(8);
     let len = bits.len();
     if len != units && len != bytes * 8 {
-        anyhow::bail!(
-            "the checkpoint's {what} bitfield has {len} bits, but the torrent has {units} {what}: expected {units} bits, or {bytes} bytes with the spare bits clear"
-        );
+        anyhow::bail!(CheckFault::BitfieldLength {
+            what,
+            len,
+            units,
+            bytes,
+        });
     }
     if bits[units..].any() {
-        anyhow::bail!(
-            "the checkpoint's {what} bitfield marks {what} past the last one ({units} {what}): the spare bits must be clear"
-        );
+        anyhow::bail!(CheckFault::SpareBits { what, units });
     }
     let mut normalized = BF::from_boxed_slice(vec![0u8; bytes].into_boxed_slice());
     normalized[..units].copy_from_bitslice(&bits[..units]);
@@ -149,10 +159,14 @@ pub(crate) fn normalize_checkpoint(
     lengths: &Lengths,
 ) -> anyhow::Result<Checkpoint> {
     Ok(Checkpoint {
-        have: normalize_bits(checkpoint.have, lengths.total_pieces() as usize, "pieces")?,
+        have: normalize_bits(
+            checkpoint.have,
+            lengths.total_pieces() as usize,
+            Unit::Pieces,
+        )?,
         blocks: checkpoint
             .blocks
-            .map(|blocks| normalize_bits(blocks, lengths.total_chunks() as usize, "blocks"))
+            .map(|blocks| normalize_bits(blocks, lengths.total_chunks() as usize, Unit::Blocks))
             .transpose()?,
         files: checkpoint.files,
     })
@@ -554,7 +568,7 @@ impl TorrentStateInitializing {
                 };
                 let Some(turn) = turn else {
                     *self.paused_at.lock() = from;
-                    anyhow::bail!("initial check paused");
+                    anyhow::bail!(CheckFault::Paused);
                 };
                 Some(turn)
             }
@@ -604,7 +618,7 @@ impl TorrentStateInitializing {
             CheckOutcome::Paused(at) => {
                 let read = self.checked_bytes.load(Ordering::Relaxed);
                 *self.paused_at.lock() = Some((at, read));
-                anyhow::bail!("initial check paused");
+                anyhow::bail!(CheckFault::Paused);
             }
         };
         bitv_factory
@@ -621,7 +635,7 @@ impl TorrentStateInitializing {
             .shared
             .session
             .upgrade()
-            .context("session is dead")?
+            .ok_or(crate::Error::SessionDestroyed)?
             .bitv_factory
             .clone();
 
@@ -743,6 +757,26 @@ impl TorrentStateInitializing {
         };
         Ok(paused)
     }
+}
+
+/// Why the files were not checked, or a checkpoint not taken.
+#[derive(Debug, thiserror::Error)]
+enum CheckFault {
+    #[error("initial check paused")]
+    Paused,
+    #[error(
+        "the checkpoint's {what} bitfield has {len} bits, but the torrent has {units} {what}: expected {units} bits, or {bytes} bytes with the spare bits clear"
+    )]
+    BitfieldLength {
+        what: Unit,
+        len: usize,
+        units: usize,
+        bytes: usize,
+    },
+    #[error(
+        "the checkpoint's {what} bitfield marks {what} past the last one ({units} {what}): the spare bits must be clear"
+    )]
+    SpareBits { what: Unit, units: usize },
 }
 
 #[cfg(test)]

@@ -170,8 +170,7 @@ async fn retired_offers_release_indexes_and_charge_long_tracker_urls() {
 
 fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
     let mut bytes = [0; N];
-    aws_lc_rs::rand::fill(&mut bytes)
-        .map_err(|_| anyhow::anyhow!("offer randomness unavailable"))?;
+    aws_lc_rs::rand::fill(&mut bytes).map_err(|_| NoRandomness)?;
     Ok(bytes)
 }
 
@@ -351,3 +350,8 @@ impl Signalling {
                 .early(packet, from, reply, &self.budget, now.into_std())
     }
 }
+
+/// The host gave no random bytes for an offer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("offer randomness unavailable")]
+struct NoRandomness;

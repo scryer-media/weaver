@@ -2226,7 +2226,7 @@ impl DhtState {
         if ip.is_ipv6() && !self.ipv6.runs() {
             return Err(Error::Send(std::io::Error::new(
                 std::io::ErrorKind::NetworkUnreachable,
-                "the IPv6 node does not run",
+                NodeFault::NoIpv6Node,
             )));
         }
         self.worker_sender
@@ -2791,13 +2791,13 @@ impl DhtWorker {
             .rsplit_once(':')
             .and_then(|(host, port)| Some((host, port.parse::<u16>().ok()?)))
             .ok_or_else(|| {
-                std::io::Error::new(std::io::ErrorKind::InvalidInput, "invalid socket address")
+                std::io::Error::new(std::io::ErrorKind::InvalidInput, NodeFault::BadAddress)
             })?;
         match crate::core::net::look_up(&*self.resolver, host, port).await? {
             Resolved::Addresses(found) => Ok(found),
             Resolved::AtExit => Err(std::io::Error::new(
                 std::io::ErrorKind::Unsupported,
-                "the name is resolved where the leg exits, and a node needs its address",
+                NodeFault::NamedAtExit,
             )),
         }
     }
@@ -2904,7 +2904,7 @@ impl DhtWorker {
                             addr,
                             Error::Send(std::io::Error::new(
                                 std::io::ErrorKind::NetworkUnreachable,
-                                "the IPv6 node does not run",
+                                NodeFault::NoIpv6Node,
                             )),
                         );
                     }
@@ -3455,3 +3455,14 @@ mod bootstrap_tests;
 mod tests;
 #[cfg(test)]
 mod walk_tests;
+
+/// Why a DHT node asked nothing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum NodeFault {
+    #[error("the IPv6 node does not run")]
+    NoIpv6Node,
+    #[error("invalid socket address")]
+    BadAddress,
+    #[error("the name is resolved where the leg exits, and a node needs its address")]
+    NamedAtExit,
+}

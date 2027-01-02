@@ -2394,9 +2394,12 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
                 // `on_allowed_fast` disconnect a peer that did not set the
                 // fast bit.
                 if message.is_fast_only() && !supports_fast {
-                    return Err(Error::Anyhow(anyhow::anyhow!(
-                        "fast extension message from a peer without it: {message:?}"
-                    )));
+                    return Err(Error::Anyhow(
+                        FastUnasked {
+                            message: format!("{message:?}"),
+                        }
+                        .into(),
+                    ));
                 }
 
                 // The writer and the requester run once this task has run its
@@ -2531,6 +2534,13 @@ impl<H: PeerConnectionHandler> PeerConnection<H> {
             },
         })))
     }
+}
+
+/// A peer that did not set the fast bit sent a fast extension message.
+#[derive(Debug, thiserror::Error)]
+#[error("fast extension message from a peer without it: {message}")]
+struct FastUnasked {
+    message: String,
 }
 
 #[cfg(test)]
