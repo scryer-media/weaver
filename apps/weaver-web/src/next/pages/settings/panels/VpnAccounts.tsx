@@ -62,7 +62,11 @@ import { onTv } from "../../../components/tv-frame";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";
-import type { FieldSpec, SettingsBlock } from "../framework";
+import {
+  choiceControl,
+  type FieldSpec,
+  type SettingsBlock,
+} from "../framework";
 
 /** The settings block id of the Provider accounts section. */
 export const PROVIDER_ACCOUNTS_BLOCK = "providerAccounts";
@@ -357,7 +361,7 @@ export function LinkAccountDialog({
   );
   const [label, setLabel] = useState("");
   const [config, setConfig] = useState("");
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [totpAsked, setTotpAsked] = useState(false);
@@ -439,7 +443,7 @@ export function LinkAccountDialog({
       setError(configProblems[0] ?? t("next.vpn.configRequired"));
       return;
     }
-    if (signsIn && (!email.trim() || !password)) {
+    if (signsIn && (!username.trim() || !password)) {
       setError(
         t(
           byUsername
@@ -451,7 +455,7 @@ export function LinkAccountDialog({
     }
     const signIn = signsIn
       ? {
-          email: email.trim(),
+          username: username.trim(),
           password,
           totp: totp.trim() || null,
           verificationToken: verification?.token || null,
@@ -502,12 +506,12 @@ export function LinkAccountDialog({
       ? {
           id: "vpnProvider",
           label: t("next.vpn.provider"),
-          control: {
+          control: choiceControl({
             kind: "select",
             value: providerId,
             options: [
               ...(providerId === ""
-                ? [{ value: "", label: t("next.vpn.chooseProvider") }]
+                ? [{ value: "" as const, label: t("next.vpn.chooseProvider") }]
                 : []),
               ...providers.map((entry) => ({
                 value: entry.id,
@@ -515,12 +519,12 @@ export function LinkAccountDialog({
               })),
             ],
             onChange: (next) => {
-              setProviderId(next as VpnProvider["id"]);
+              setProviderId(next);
               setTotpAsked(false);
               setVerification(null);
               setError(null);
             },
-          },
+          }),
         }
       : {
           id: "vpnAccount",
@@ -606,8 +610,8 @@ export function LinkAccountDialog({
             kind: "text",
             mono: false,
             secret: true,
-            value: email,
-            onChange: setEmail,
+            value: username,
+            onChange: setUsername,
           },
         },
         {

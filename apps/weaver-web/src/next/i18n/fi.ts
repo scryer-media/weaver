@@ -3529,6 +3529,10 @@ export const nextFi: LocaleDictionary = {
     "{{name}} ei voi lainata yhteyksiään: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Palvelin poistui yhteyspoolista.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "kunnonvalvonta on ottanut sen pois käytöstä",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "sillä on vähemmän yhteyksiä ({{configured}}) kuin testi suunnittelee ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Nopeustesti pysäytettiin.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Nopeustesti pysähtyi odottamatta.",
@@ -3834,6 +3838,8 @@ export const nextFi: LocaleDictionary = {
     "Tilin on ensin kirjauduttava uudelleen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin sähköpostiosoitteen ja salasanan.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Anna tilin sähköpostiosoite tai käyttäjänimi, ei molempia.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin WireGuard-määrityksen.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

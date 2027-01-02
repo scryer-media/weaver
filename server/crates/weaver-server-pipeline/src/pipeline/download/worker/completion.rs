@@ -104,7 +104,15 @@ impl Pipeline {
         match failure.kind {
             DownloadFailureKind::EstablishedTransport => {}
             DownloadFailureKind::Unanswered => return None,
-            _ => {
+            DownloadFailureKind::ArticleNotFound
+            | DownloadFailureKind::CapacityUnavailable
+            | DownloadFailureKind::ServerQuota
+            | DownloadFailureKind::LaneUnavailable
+            | DownloadFailureKind::RouteCapacity
+            | DownloadFailureKind::Unrequested
+            | DownloadFailureKind::ConnectionEstablishment
+            | DownloadFailureKind::Auth
+            | DownloadFailureKind::ContentOrProtocol => {
                 self.transport_failure_streaks.remove(&segment_id);
                 return None;
             }
@@ -350,7 +358,7 @@ impl Pipeline {
                 .window_start
                 .map(|start| start.as_millisecond() as f64),
             window_ends_at_epoch_ms: snapshot.window_end.map(|end| end.as_millisecond() as f64),
-            timezone_name: snapshot.timezone,
+            timezone: snapshot.timezone,
         })
     }
 
@@ -1196,7 +1204,7 @@ impl Pipeline {
                 debug!(segment = %result.segment_id, error = %error, "streamed yEnc decode failed");
                 self.handle_decode_failure(
                     result.segment_id,
-                    &error.to_string(),
+                    &error,
                     PoolServers::stamped(
                         result.runtime_generation,
                         source_server_idx,
@@ -1236,7 +1244,7 @@ impl Pipeline {
                         error = %failure.fault,
                         "NNTP BODY fetch failed"
                     );
-                    self.dump_job_debug_ring(job_id, "NNTP BODY fetch failed");
+                    self.dump_job_debug_ring(job_id, StallReason::BodyFetchFailed);
                 }
                 if failure.kind == DownloadFailureKind::ServerQuota {
                     let mut retry_after = failure.retry_after;
@@ -1450,10 +1458,7 @@ impl Pipeline {
                                 error = %failure.fault,
                                 "downloads waiting: the news server's network route is full; the work retries as the route frees"
                             );
-                            self.dump_job_debug_ring(
-                                job_id,
-                                "downloads waiting: the news server's network route is full",
-                            );
+                            self.dump_job_debug_ring(job_id, StallReason::RouteFull);
                         }
                     } else if eligible {
                         if let Some(suppressed_since_last) = self
@@ -1471,10 +1476,7 @@ impl Pipeline {
                                 error = %failure.fault,
                                 "downloads waiting: local BODY lane capacity is saturated; a server is eligible and the work retries as lanes free"
                             );
-                            self.dump_job_debug_ring(
-                                job_id,
-                                "downloads waiting: local BODY lane capacity is saturated",
-                            );
+                            self.dump_job_debug_ring(job_id, StallReason::LanesSaturated);
                         }
                     } else if let Some(suppressed_since_last) = self
                         .no_eligible_server_warn_throttle
@@ -1491,10 +1493,7 @@ impl Pipeline {
                             error = %failure.fault,
                             "downloads waiting: no eligible news server (cooling down, disabled, or outside retention); check server health and credentials"
                         );
-                        self.dump_job_debug_ring(
-                            job_id,
-                            "downloads waiting: no eligible news server",
-                        );
+                        self.dump_job_debug_ring(job_id, StallReason::NoServer);
                     }
                     self.metrics
                         .download_failures_capacity_unavailable
@@ -1602,7 +1601,16 @@ impl Pipeline {
                         excluded_servers,
                         article_not_found_server_idx,
                     ),
-                    _ => excluded_servers,
+                    DownloadFailureKind::CapacityUnavailable
+                    | DownloadFailureKind::ServerQuota
+                    | DownloadFailureKind::LaneUnavailable
+                    | DownloadFailureKind::RouteCapacity
+                    | DownloadFailureKind::Unrequested
+                    | DownloadFailureKind::ConnectionEstablishment
+                    | DownloadFailureKind::EstablishedTransport
+                    | DownloadFailureKind::Unanswered
+                    | DownloadFailureKind::Auth
+                    | DownloadFailureKind::ContentOrProtocol => excluded_servers,
                 };
                 // A 430 from a server the article already excluded taught
                 // the retry nothing: the next attempt re-enters selection

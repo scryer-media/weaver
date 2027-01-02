@@ -3580,6 +3580,10 @@ export const nextRu: LocaleDictionary = {
     "{{name}} не может одолжить свои соединения: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер покинул пул соединений.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "контроль состояния вывел его из работы",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "у него меньше соединений ({{configured}}), чем планирует тест ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест скорости остановлен.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест скорости неожиданно остановился.",
@@ -3886,6 +3890,8 @@ export const nextRu: LocaleDictionary = {
     "Сначала нужно снова войти в учётную запись.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Этому провайдеру нужны адрес эл. почты и пароль учётной записи.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Укажите адрес эл. почты или имя пользователя учётной записи, но не оба сразу.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Этому провайдеру нужна конфигурация WireGuard из учётной записи.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

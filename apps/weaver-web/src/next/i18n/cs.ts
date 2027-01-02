@@ -3514,6 +3514,10 @@ export const nextCs: LocaleDictionary = {
     "{{name}} nemůže zapůjčit svá připojení: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Server opustil fond připojení.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "sledování stavu ho vyřadilo z provozu",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "má méně připojení ({{configured}}), než test plánuje ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Test rychlosti byl zastaven.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Test rychlosti se neočekávaně zastavil.",
@@ -3816,6 +3820,8 @@ export const nextCs: LocaleDictionary = {
     "Účet se musí nejprve znovu přihlásit.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tento poskytovatel potřebuje e-mail a heslo k účtu.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Zadejte e-mail účtu, nebo jeho uživatelské jméno, ne obojí.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Tento poskytovatel potřebuje konfiguraci WireGuard z účtu.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

@@ -332,12 +332,21 @@ impl At {
             .get(file)
             .and_then(Option::as_deref)
             .ok_or_else(|| {
-                io::Error::new(
-                    io::ErrorKind::InvalidInput,
-                    format!("the torrent has no file {file} on disk"),
-                )
+                io::Error::new(io::ErrorKind::InvalidInput, FileFault::NotOnDisk { file })
             })
     }
+}
+
+/// A file of the torrent that has no usable place on disk, and why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum FileFault {
+    #[error("the torrent has no file {file} on disk")]
+    NotOnDisk { file: usize },
+    #[error("the torrent's file {name:?} would land outside its directory")]
+    Outside { name: String },
+    /// The name an operator gave it, as it is stored.
+    #[error("the name kept for the torrent's file {file} does not read: {fault}")]
+    KeptName { file: usize, fault: NameFault },
 }
 
 pub struct Files {
@@ -366,7 +375,9 @@ pub(super) fn relative(name: &str) -> io::Result<PathBuf> {
     if !inside {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            format!("the torrent's file {name:?} would land outside its directory"),
+            FileFault::Outside {
+                name: name.to_owned(),
+            },
         ));
     }
     Ok(path)
@@ -447,10 +458,10 @@ fn names_of(layout: &PieceLayout, renamed: &Renamed) -> io::Result<(Names, Names
             .ok()
             .and_then(|index| renamed.get(&index))
         {
-            Some(given) => valid_name(given).map_err(|error| {
+            Some(given) => valid_name(given).map_err(|fault| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
-                    format!("the name kept for the torrent's file {index} does not read: {error}"),
+                    FileFault::KeptName { file: index, fault },
                 )
             })?,
             None => path.clone(),

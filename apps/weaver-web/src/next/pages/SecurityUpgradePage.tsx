@@ -45,7 +45,7 @@ export default function SecurityUpgradePage({
         />
         <RestartActions
           supported={state.restartSupported}
-          unsupportedReason={state.restartUnsupportedReason}
+          refusal={state.restartRefusal}
           onContinue={onDone}
         />
       </SetupFrame>

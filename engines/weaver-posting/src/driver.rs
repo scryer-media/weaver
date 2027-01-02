@@ -40,6 +40,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use thiserror::Error;
+use weaver_nntp::NntpError;
 use weaver_nntp::post_article::{MAX_LINE_LENGTH, MIN_LINE_LENGTH, PostArticleError};
 use weaver_nntp::transfer::StableServerId;
 use weaver_nzb::{
@@ -383,23 +384,40 @@ pub struct PostedJob {
     pub nzb: Vec<u8>,
 }
 
+// What one failed try, or one refusal by a server, came back with.
+#[derive(Debug, Clone, Error)]
+pub enum TryFault {
+    // The server's own line, its text as `reply_text` keeps it: one error
+    // stands for several codes.
+    #[error("{}", reply_line(*.code, .text))]
+    Reply { code: u16, text: String },
+    // A line that did not read as a reply. The error may quote all of it, so
+    // it is shown as `reply_text` keeps a text.
+    #[error("{}", reply_text(&.0.to_string()))]
+    Unreadable(Arc<NntpError>),
+    #[error("the reply to the post was lost")]
+    ReplyLost,
+    #[error("{0}")]
+    Nntp(Arc<NntpError>),
+}
+
 // Why an article was given up.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum PartFailure {
     // The server refused it (441) every time it was tried.
-    Rejected(String),
+    Rejected(TryFault),
     // Checks never found it.
     Missing,
     // Its connection failed under it every time it was sent.
-    Resends(String),
+    Resends(TryFault),
     // A send was lost (its connection after some of the body, or its reply
     // with no check finding it) `SendLimits::lost_sends_per_id` times under each of its
     // Message-IDs, the last of `SendLimits::lost_send_reposts` new ones included.
-    ConnectionDrops(String),
+    ConnectionDrops(TryFault),
     // As `ConnectionDrops`, but the server answered the last send with an
     // error rather than losing it: its reply, code and text, or what was
     // wrong with an answer that could not be read.
-    ServerErrors(String),
+    ServerErrors(TryFault),
 }
 
 // Why the part failed, for the operator.
@@ -672,10 +690,10 @@ pub enum PostJobError {
     Buffer(OverBudget),
     // Every server the job may post to refused it: the job is held, its
     // state kept, until the servers change or it is resumed.
-    #[error("every server refused the job ({refusal}): {message}")]
+    #[error("every server refused the job ({refusal}): {why}")]
     ServersRefused {
         refusal: ServerRefusal,
-        message: String,
+        why: TryFault,
         // Where the last refusal came, and what the server said, when it
         // answered.
         at: Option<Box<FailedTry>>,

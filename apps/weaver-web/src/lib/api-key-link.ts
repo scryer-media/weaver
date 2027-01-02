@@ -21,15 +21,15 @@ const GENERATE_PARAMS = ["apiKeyGenerate", "createApiKey"] as const;
 const NAME_PARAMS = ["apiKeyName", "name"] as const;
 const SCOPE_PARAMS = ["apiKeyScope", "scope"] as const;
 
-export type ApiKeyLinkScope = "READ" | "CONTROL" | "ADMIN";
+export type ApiKeyScope = "READ" | "CONTROL" | "ADMIN";
 
 export interface ApiKeyLink {
   name: string;
-  scope: ApiKeyLinkScope;
+  scope: ApiKeyScope;
 }
 
 /** The scope a link asked for; `integration` is Scryer's word for control. */
-function linkScope(value: string | null): ApiKeyLinkScope | null {
+function linkScope(value: string | null): ApiKeyScope | null {
   switch (value?.trim().toLowerCase()) {
     case "control":
     case "integration":

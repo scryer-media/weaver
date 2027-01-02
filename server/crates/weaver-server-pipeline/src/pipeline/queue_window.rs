@@ -31,7 +31,25 @@ pub(crate) fn waits_its_turn(status: &JobStatus, paused_resume_status: Option<&J
     match status {
         JobStatus::Queued => true,
         JobStatus::Paused => paused_resume_status.is_none_or(|resume| *resume == JobStatus::Queued),
-        _ => false,
+        JobStatus::AwaitingQueueScripts
+        | JobStatus::Downloading
+        | JobStatus::Checking
+        | JobStatus::Verifying
+        | JobStatus::QueuedRepair
+        | JobStatus::Repairing
+        | JobStatus::QueuedExtract
+        | JobStatus::Extracting
+        | JobStatus::Moving
+        | JobStatus::QueuedPostProcessing
+        | JobStatus::PostProcessing
+        | JobStatus::Sending
+        | JobStatus::Complete
+        | JobStatus::Partial
+        | JobStatus::Failed { .. }
+        | JobStatus::FetchingMetadata
+        | JobStatus::CheckingFiles
+        | JobStatus::Seeding
+        | JobStatus::Stalled => false,
     }
 }
 

@@ -523,7 +523,16 @@ fn unreached(target: &Target, error: &DialError) -> bool {
             DialError::Destination(_) | DialError::Refused(_) => true,
             // A proxy answered that it could not reach an address it was handed.
             DialError::Hop { source, .. } => crate::transport::is_destination_unreachable(source),
-            _ => false,
+            DialError::Skipped(_)
+            | DialError::AtCapacity(_)
+            | DialError::SessionBudget
+            | DialError::Bind(_)
+            | DialError::Egress(_)
+            | DialError::I2p(_)
+            | DialError::I2pNameOffI2p { .. }
+            | DialError::NotAnI2pName { .. }
+            | DialError::Timeout { .. }
+            | DialError::Fatal(_) => false,
         }
 }
 
@@ -1115,7 +1124,17 @@ fn ran_out(error: &DialError) -> bool {
     match error {
         DialError::Timeout { .. } => true,
         DialError::Hop { source, .. } => fault::is_http3_dial_deadline(source),
-        _ => false,
+        DialError::Skipped(_)
+        | DialError::AtCapacity(_)
+        | DialError::SessionBudget
+        | DialError::Bind(_)
+        | DialError::Egress(_)
+        | DialError::Destination(_)
+        | DialError::Refused(_)
+        | DialError::I2p(_)
+        | DialError::I2pNameOffI2p { .. }
+        | DialError::NotAnI2pName { .. }
+        | DialError::Fatal(_) => false,
     }
 }
 
@@ -1205,7 +1224,7 @@ impl HopFailure {
                 before.is_egress_own() != fault.is_egress_own()
                     || before.key_unanswered() != fault.key_unanswered()
             }
-            _ => true,
+            HopState::Untried | HopState::Working(_) => true,
         };
         if turned && let Some(watcher) = &self.watcher {
             watcher.failing(&fault);
@@ -1225,7 +1244,7 @@ impl HopFailure {
         let mut state = self.state.lock().expect("hop failure");
         let heard = match *state {
             HopState::Working(heard) => heard,
-            _ => {
+            HopState::Untried | HopState::Failing(_) => {
                 if let Some(watcher) = &self.watcher {
                     watcher.working();
                 }
@@ -1247,7 +1266,7 @@ impl HopFailure {
                 proxy,
                 fault: fault.clone(),
             }),
-            _ => None,
+            HopState::Untried | HopState::Working(_) => None,
         }
     }
 }
@@ -1801,7 +1820,16 @@ impl Dialer for TransportHop {
                         self.failure.blame(source, self.timeout)
                     }
                     // Any other failure belongs to the stage beneath.
-                    _ => {}
+                    DialError::Hop { .. }
+                    | DialError::Skipped(_)
+                    | DialError::AtCapacity(_)
+                    | DialError::SessionBudget
+                    | DialError::Bind(_)
+                    | DialError::I2p(_)
+                    | DialError::I2pNameOffI2p { .. }
+                    | DialError::NotAnI2pName { .. }
+                    | DialError::Timeout { .. }
+                    | DialError::Fatal(_) => {}
                 })?;
             // Reserve part of the remaining budget for every other address.
             let remaining = self.timeout.saturating_sub(started.elapsed());

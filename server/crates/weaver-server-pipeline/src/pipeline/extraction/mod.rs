@@ -5,6 +5,7 @@ pub(crate) mod error;
 pub(crate) use weaver_server_disk::pipeline::extraction::safety;
 
 pub use error::ExtractionError;
+pub(crate) use safety::unwanted_extension_reason;
 pub use safety::{
     ExtractionFailure, ExtractionLimits, ExtractionRejectionReason, ProcessMemoryBudget,
 };

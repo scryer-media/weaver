@@ -14,6 +14,7 @@ import {
   UPDATE_EGRESS,
 } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
+import { reasonText } from "@/lib/network-reason";
 import type { Bandwidth, BandwidthSplitState, Egress } from "@/lib/networking";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { RecordEditor } from "../../components/RecordEditor";
@@ -22,6 +23,7 @@ import { Combobox } from "../../components/Combobox";
 import { SecondaryButton } from "../../components/controls";
 import { Cell } from "../../components/rows";
 import {
+  choiceControl,
   SettingsBlocks,
   useDraft,
   usePanelState,
@@ -68,7 +70,7 @@ const NEW_EGRESS: Egress = {
   downloadBps: null,
   uploadBps: null,
   health: "UNKNOWN",
-  reason: null,
+  reasons: [],
 };
 
 /** How often the rates the split holds each side to are read again. */
@@ -342,6 +344,7 @@ export const EgressPage = memo(function EgressPage({
           egress.interfaceName ??
           egress.sourceAddress ??
           bindingLabel(t, "SYSTEM");
+        const reason = reasonText(t, egress.reasons);
         return {
           id: String(egress.id),
           touch: {
@@ -364,9 +367,7 @@ export const EgressPage = memo(function EgressPage({
               ...(metered(egress)
                 ? [<QuotaCell key="quota" t={t} egress={egress} />]
                 : []),
-              ...(egress.health === "DOWN" && egress.reason
-                ? [egress.reason]
-                : []),
+              ...(egress.health === "DOWN" && reason ? [reason] : []),
             ],
           },
           searchText: [
@@ -397,7 +398,7 @@ export const EgressPage = memo(function EgressPage({
             </div>,
             <span
               key="health"
-              title={egress.reason ?? undefined}
+              title={reason ?? undefined}
               className="flex min-w-0 flex-col gap-[3px]"
             >
               <StatusMark
@@ -549,15 +550,14 @@ export function EgressEditor({
       label: t("next.networking.egress.binding"),
       control: system
         ? { kind: "static", value: bindingLabel(t, "SYSTEM") }
-        : {
+        : choiceControl({
             kind: "select",
             value: editing.bindingKind,
             options: kinds
               .filter((kind) => kind !== "SYSTEM")
               .map((kind) => ({ value: kind, label: bindingLabel(t, kind) })),
-            onChange: (kind) =>
-              patch({ bindingKind: kind as Egress["bindingKind"] }),
-          },
+            onChange: (kind) => patch({ bindingKind: kind }),
+          }),
     },
     ...(editing.bindingKind === "INTERFACE"
       ? [

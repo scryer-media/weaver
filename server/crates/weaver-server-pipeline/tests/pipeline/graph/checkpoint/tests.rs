@@ -22,6 +22,8 @@ use super::{
     member_rows_built, node_rows, part_rows, root_row, snapshot,
 };
 use crate::jobs::graph_checkpoint::{Delta, GraphCheckpoint, PartRow, Row};
+use crate::jobs::graph_words::StoredWhy;
+use crate::jobs::stored_word::StoredWord;
 use crate::pipeline::graph::envelope::durable::KeptRecord;
 use crate::pipeline::graph::job::{GraphJob, RootFile};
 use crate::pipeline::graph::root::ArticleRoot;
@@ -1087,7 +1089,7 @@ fn rows_without_a_root_are_refused() {
 #[test]
 fn a_row_no_build_could_have_written_is_refused() {
     let mut checkpoint = rows(&full());
-    checkpoint.nodes[1].kind = "stream_lzip".to_owned();
+    checkpoint.nodes[1].kind = StoredWord::Unknown("stream_lzip".to_owned());
     assert!(matches!(
         snapshot(&checkpoint),
         Err(CheckpointError::Row { node: 1, .. })
@@ -1649,7 +1651,7 @@ fn dirty_coverage_counts_new_ranges_without_recounting_splits_or_provenance() {
                 member: 3,
                 start,
                 end,
-                provenance: "fresh".into(),
+                provenance: Provenance::Fresh.into(),
                 verified: false,
             })
             .collect()
@@ -1664,7 +1666,7 @@ fn dirty_coverage_counts_new_ranges_without_recounting_splits_or_provenance() {
     ] {
         let mut after = rows(&ranges);
         for row in &mut after {
-            row.provenance = "repaired".into();
+            row.provenance = Provenance::Repaired.into();
             row.verified = true;
         }
         assert_eq!(
@@ -2042,23 +2044,27 @@ fn every_reason_a_row_keeps_reads_back_with_its_sizes() {
     ]);
     for why in reasons {
         assert_eq!(
-            super::why_named(&super::why_text(why)),
-            Some(why),
+            StoredWhy::read(StoredWhy::from(why).text()),
+            StoredWhy::Known(why),
             "{why:?}"
         );
     }
     assert_eq!(
-        super::why_text(too_large(Some(2 << 30), None)),
+        StoredWhy::from(too_large(Some(2 << 30), None)).text(),
         "too_large:2147483648:-"
     );
     assert_eq!(
-        super::why_text(Why::OverMachine {
+        StoredWhy::from(Why::OverMachine {
             needed: 1 << 41,
             memory: 8 << 30,
-        }),
+        })
+        .text(),
         "over_machine:2199023255552:8589934592"
     );
-    assert_eq!(super::why_text(Why::Unfound { volume: 2 }), "unfound:2");
+    assert_eq!(
+        StoredWhy::from(Why::Unfound { volume: 2 }).text(),
+        "unfound:2"
+    );
     for text in [
         "unfound",
         "unfound:-",
@@ -2071,6 +2077,9 @@ fn every_reason_a_row_keeps_reads_back_with_its_sizes() {
         "too_large:x:-",
         "nothing",
     ] {
-        assert_eq!(super::why_named(text), None, "{text}");
+        let read = StoredWhy::read(text.to_owned());
+        assert_eq!(read, StoredWhy::Unknown(text.to_owned()));
+        assert_eq!(read.known(), None, "{text}");
+        assert_eq!(read.text(), text);
     }
 }

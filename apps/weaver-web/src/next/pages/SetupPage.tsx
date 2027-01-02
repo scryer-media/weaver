@@ -11,6 +11,7 @@ import {
 } from "react";
 import { BrandLockup, BrandMark } from "@/lib/brand";
 import { PASSWORD_MANAGER_IGNORE } from "@/lib/password-manager";
+import { restartInstead, type RestartRefusal } from "@/lib/restart-refusal";
 import {
   SETUP_CODE_DISPLAY_LENGTH,
   SETUP_CODE_PLACEHOLDER,
@@ -61,7 +62,7 @@ export default function SetupPage({
         />
         <RestartActions
           supported={form.restart.supported}
-          unsupportedReason={form.restart.unsupportedReason}
+          refusal={form.restart.refusal}
         />
       </SetupFrame>
     );
@@ -419,11 +420,11 @@ export function Choice({
 /// Restart where that is safe; otherwise the manual instruction and a way on.
 export function RestartActions({
   supported,
-  unsupportedReason,
+  refusal,
   onContinue = () => window.location.reload(),
 }: {
   supported: boolean;
-  unsupportedReason: string | null;
+  refusal: RestartRefusal | null;
   onContinue?: () => void;
 }) {
   const { phase, error, restart } = useRestartAction();
@@ -431,9 +432,9 @@ export function RestartActions({
   if (!supported) {
     return (
       <div className="flex flex-col gap-3">
-        {unsupportedReason ? (
+        {refusal ? (
           <p className="text-[12.5px] leading-[1.5] text-wv-muted">
-            {unsupportedReason}
+            {restartInstead(refusal)}
           </p>
         ) : null}
         <PrimaryButton onClick={onContinue} className="w-full justify-center">

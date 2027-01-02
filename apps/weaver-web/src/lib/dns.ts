@@ -731,6 +731,20 @@ const WIRE_PROBE: Record<DnsWire, DnsProbeKind> = {
   HTTPS: "https",
 };
 
+/** The label key of what a probe asks. */
+export const dnsProbeKey = (probe: DnsProbeKind): string => {
+  switch (probe) {
+    case "plain":
+      return dnsWireKey("PLAIN");
+    case "tls":
+      return dnsWireKey("TLS");
+    case "https":
+      return dnsWireKey("HTTPS");
+    case "dnssec":
+      return "next.dns.test.dnssec";
+  }
+};
+
 /** The probe that answers for a row's own wire. */
 export const ownWireProbe = (wire: DnsWire): DnsProbeKind => WIRE_PROBE[wire];
 

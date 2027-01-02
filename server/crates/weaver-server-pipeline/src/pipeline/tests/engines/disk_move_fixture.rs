@@ -101,7 +101,7 @@ pub fn hold_restored_move(pipeline: &mut Pipeline, path: &Path) {
         JOB,
         Stage::Restored,
         &Location::local(path),
-        "no room",
+        &"no room",
         None,
     );
 }

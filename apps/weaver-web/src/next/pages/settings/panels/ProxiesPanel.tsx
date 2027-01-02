@@ -27,7 +27,6 @@ import {
   I2P_SAM_PORT,
   proxyLabel,
   proxyLabels,
-  type I2pMode,
   type I2pTunnels,
   type ProxyKind,
   type ProxyProfile,
@@ -83,6 +82,7 @@ import { Cell } from "../../../components/rows";
 import { onTv } from "../../../components/tv-frame";
 import { WV } from "../../../data/palette";
 import {
+  choiceControl,
   SettingsBlocks,
   type FieldControl,
   type FieldSpec,
@@ -107,7 +107,7 @@ import {
  * has no password.
  */
 
-const KINDS: { value: string; label: string }[] = (
+const KINDS: { value: ProxyKind; label: string }[] = (
   [
     "WIRE_GUARD",
     "SOCKS5",
@@ -864,16 +864,16 @@ export function ProxyEditor({
       // The daemon keeps a profile's type for life; another type is another profile.
       control: editing
         ? { kind: "static", value: proxyLabels[form.kind] }
-        : {
+        : choiceControl({
             kind: "select",
             value: form.kind,
             options: KINDS,
             onChange: (next) =>
               patch({
-                kind: next as ProxyKind,
-                port: DEFAULT_PORTS[next as ProxyKind],
+                kind: next,
+                port: DEFAULT_PORTS[next],
               }),
-          },
+          }),
     },
     ...(origin
       ? [
@@ -892,11 +892,8 @@ export function ProxyEditor({
           {
             id: "i2pMode",
             label: t("next.proxies.i2pMode"),
-            control: {
-              kind:
-                builtIn && !supported
-                  ? ("segmented" as const)
-                  : ("select" as const),
+            control: choiceControl({
+              kind: builtIn && !supported ? "segmented" : "select",
               value: form.i2pMode,
               options: i2pModeChoices(form.i2pMode, supported).map(
                 (option) => ({
@@ -907,14 +904,14 @@ export function ProxyEditor({
                       : t("next.proxies.i2pModeBuiltIn"),
                 }),
               ),
-              onChange: (next: string) =>
+              onChange: (next) =>
                 patch({
-                  i2pMode: next as I2pMode,
+                  i2pMode: next,
                   ...(next === "EXTERNAL" && !form.port
                     ? { port: I2P_SAM_PORT }
                     : {}),
                 }),
-            },
+            }),
           },
         ]
       : []),
@@ -1191,15 +1188,15 @@ export function ProxyEditor({
         )}
         options={[
           ...(files
-            ? [{ value: "upload", label: t("next.proxies.wgUpload") }]
+            ? [{ value: "upload" as const, label: t("next.proxies.wgUpload") }]
             : []),
-          { value: "paste", label: t("next.proxies.wgPaste") },
-          { value: "manual", label: t("next.proxies.wgManual") },
+          { value: "paste" as const, label: t("next.proxies.wgPaste") },
+          { value: "manual" as const, label: t("next.proxies.wgManual") },
           ...(fromAccountOffered
-            ? [{ value: "account", label: t("next.vpn.fromAccount") }]
+            ? [{ value: "account" as const, label: t("next.vpn.fromAccount") }]
             : []),
         ]}
-        onChange={(next) => setStart(next as WireguardStart)}
+        onChange={setStart}
       />
       {editingId === "new" &&
       onShowAccounts &&

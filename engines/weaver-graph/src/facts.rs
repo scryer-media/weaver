@@ -100,7 +100,7 @@ pub trait Durable: Serialize + DeserializeOwned {
         Ok(())
     }
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         None
     }
 }
@@ -109,6 +109,96 @@ pub trait Durable: Serialize + DeserializeOwned {
 // which makes them new.
 pub trait Restore {
     fn restore(&self, facts: &Facts) -> Result<Box<dyn Object>, RestoreError>;
+}
+
+// What makes a decoded state one no object could have been in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Impossible {
+    #[error("a volume named that is not bound")]
+    UnboundVolume,
+    #[error("a map no 7z header gives")]
+    SevenZipMap,
+    #[error("members no map gives")]
+    ZipMembers,
+    #[error("an overlong text")]
+    LongText,
+    #[error("a recovery set recorded twice")]
+    SetTwice,
+    #[error("a refused object that kept its sets")]
+    RefusedWithSets,
+    #[error("a packet in no volume")]
+    PacketOutside,
+    #[error("a walk no tar gives")]
+    TarWalk,
+    #[error("a front longer than a stream keeps")]
+    LongFront,
+    #[error("more volumes than one job carries")]
+    TooManyVolumes,
+    #[error("a member bound to a path no set describes")]
+    UndescribedPath,
+    #[error("a member identified that could not be")]
+    Identified,
+    #[error("a volume recorded twice")]
+    VolumeTwice,
+    #[error("kept header bytes that overlap")]
+    KeptOverlap,
+    #[error("a member piece out of order or in no volume")]
+    PieceMisplaced,
+    #[error("a member whose data ends past any position")]
+    DataPastEnd,
+    #[error("kept headers that no longer read as recorded")]
+    HeadersDiffer,
+}
+
+// What makes a node's record one no tree could have written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum RecordFault {
+    #[error("the record has no root")]
+    NoRoot,
+    #[error("a node id is not below the next id")]
+    NodePastNext,
+    #[error("appears twice")]
+    Twice,
+    #[error("its facts restore another kind")]
+    OtherKind,
+    #[error("an object without a parent, or a parent without one")]
+    ObjectAndParent,
+    #[error("a live node has refused its volumes")]
+    LiveRefused,
+    #[error("a member appears twice")]
+    MemberTwice,
+    #[error("an undecided member has an owner")]
+    UndecidedOwned,
+    #[error("a further posting has an owner of its own")]
+    CopyOwned,
+    #[error("a further posting of a member it does not have")]
+    CopyOfNone,
+    #[error("a coverage run is empty or inverted")]
+    RunEmpty,
+    #[error("coverage of a member it does not have")]
+    RunOfNone,
+    #[error("coverage runs overlap")]
+    RunsOverlap,
+    #[error("only the root has no parent, and it has no volumes")]
+    Parentless,
+    #[error("the root has a parent")]
+    RootParent,
+    #[error("comes before its parent")]
+    BeforeParent,
+    #[error("its volumes are none or repeat")]
+    Volumes,
+    #[error("a volume is a member its parent does not have")]
+    VolumeOfNone,
+    #[error("a window has more than its one volume")]
+    WindowVolumes,
+    #[error("a member's owner does not bind it")]
+    OwnerUnbound,
+    #[error("a member is both given up and buried")]
+    GivenUpAndBuried,
+    #[error("a member was given up by a node not in the record")]
+    GivenUpByNone,
+    #[error("a lifted member came from no namespace below")]
+    LiftFromNone,
 }
 
 // Why a restore was refused. The owner refuses the whole restore with the
@@ -124,7 +214,7 @@ pub enum RestoreError {
     #[error("{kind} facts do not decode: {fault}")]
     Decode { kind: Kind, fault: PartsFault },
     #[error("{kind} facts describe an impossible state: {reason}")]
-    Impossible { kind: Kind, reason: &'static str },
+    Impossible { kind: Kind, reason: Impossible },
     #[error("tree record node {}: {reason}", node.0)]
-    Tree { node: NodeId, reason: &'static str },
+    Tree { node: NodeId, reason: RecordFault },
 }

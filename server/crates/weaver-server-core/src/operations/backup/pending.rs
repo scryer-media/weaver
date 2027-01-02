@@ -1005,14 +1005,13 @@ fn read(path: &Path) -> store::Result<Vec<u8>> {
     Disk::local().read_blocking(&Location::local(path))
 }
 
+#[derive(Debug, thiserror::Error)]
+#[error("stream did not contain valid UTF-8")]
+struct NotUtf8;
+
 fn read_text(path: &Path) -> store::Result<String> {
-    String::from_utf8(read(path)?).map_err(|_| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "stream did not contain valid UTF-8",
-        )
-        .into()
-    })
+    String::from_utf8(read(path)?)
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidData, NotUtf8).into())
 }
 
 fn create_folder(path: &Path) -> store::Result<()> {

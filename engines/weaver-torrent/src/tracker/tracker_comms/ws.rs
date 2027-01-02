@@ -37,8 +37,7 @@ fn backoff(fails: u8) -> Duration {
 
 fn random<const N: usize>() -> anyhow::Result<[u8; N]> {
     let mut out = [0; N];
-    aws_lc_rs::rand::fill(&mut out)
-        .map_err(|_| anyhow::anyhow!("signalling randomness unavailable"))?;
+    aws_lc_rs::rand::fill(&mut out).map_err(|_| anyhow::anyhow!(AnnounceEnd::NoRandomness))?;
     Ok(out)
 }
 /// Membership of one torrent on one route, across shared tracker sockets.
@@ -207,7 +206,7 @@ impl WsProtocol {
         let event = ask
             .events
             .over(Leg::Unbound)
-            .context("tracker was never started")?;
+            .context(AnnounceEnd::NeverStarted)?;
         let peer = rtc_peer_id(ask.identity.peer_id);
         if event != Some(TrackerRequestEvent::Stopped) {
             if !ask.owner.list.lock().announcing {
@@ -228,7 +227,9 @@ impl WsProtocol {
                 endpoint.ready()?;
                 0
             }
-            _ => endpoint.ready()?.min(10),
+            Some(TrackerRequestEvent::Started | TrackerRequestEvent::Paused) | None => {
+                endpoint.ready()?.min(10)
+            }
         };
         let ctx = endpoint.trackers();
         let route = upgrade::Route {
@@ -257,13 +258,13 @@ impl WsProtocol {
                 return Err(reason.into());
             }
             let registered = active.permits(&key);
-            anyhow::ensure!(registered || stopping, "tracker removed");
+            anyhow::ensure!(registered || stopping, AnnounceEnd::Removed);
             if stopping {
                 // A registration ends with its socket: a stop goes only on
                 // the socket that still holds it, and never dials one.
                 active
                     .live(ask.info_hash, &ask.tracker.url)
-                    .context("WebSocket tracker registration ended with its socket")?
+                    .context(AnnounceEnd::SocketEnded)?
             } else {
                 let socket = ctx.pool().socket(
                     key,
@@ -312,7 +313,10 @@ impl TrackerProtocol for WsProtocol {
             CloseReason::Timeout => TrackerResult::Timeout,
             CloseReason::Unreadable => TrackerResult::BadReply,
             CloseReason::Upgrade | CloseReason::Http(_) => TrackerResult::Refused,
-            _ => TrackerResult::Error,
+            CloseReason::Closed
+            | CloseReason::Reach
+            | CloseReason::Connect
+            | CloseReason::Budget => TrackerResult::Error,
         })
     }
     fn supports_paused(&self) -> bool {
@@ -429,4 +433,25 @@ struct OutgoingAnswer {
     offer_id: Id20,
     description: weaver_webrtc::sdp::Description,
     _space: Grant,
+}
+
+/// Why an announce did not go out over a WebSocket tracker.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(super) enum AnnounceEnd {
+    #[error("signalling randomness unavailable")]
+    NoRandomness,
+    #[error("tracker was never started")]
+    NeverStarted,
+    #[error("tracker removed")]
+    Removed,
+    #[error("WebSocket tracker registration ended with its socket")]
+    SocketEnded,
+    #[error("torrent ended")]
+    TorrentEnded,
+    #[error("endpoint unavailable")]
+    NoEndpoint,
+    #[error("registration ended")]
+    RegistrationEnded,
+    #[error("announce too large")]
+    TooLarge,
 }

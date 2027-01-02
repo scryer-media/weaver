@@ -194,7 +194,9 @@ pub fn drive(job: &mut dyn RootJob, slots: &mut RepairSlots, asker: AskerId, lim
     }
     match job.phase() {
         RootPhase::Extracting => Step::Wait,
-        _ => after_recovery(job),
+        RootPhase::Downloading | RootPhase::Verifying | RootPhase::Repairing | RootPhase::Done => {
+            after_recovery(job)
+        }
     }
 }
 

@@ -93,6 +93,98 @@ fn give_up_resent_probe(
     true
 }
 
+// Why a timer was armed or turned off, for the trace.
+#[derive(Clone, Copy, Debug)]
+enum TimerReason {
+    AckSent,
+    TailSent,
+    DataSent,
+    ReplyOwed,
+    BackedOff,
+    RtoNothingToSend,
+    TailProbeDue,
+    WindowBelowSegment,
+    AckNothingToSend,
+    DelayedAck,
+    BufferAtFirstSize,
+    Idle,
+    NothingToSend,
+    DataToSend,
+    MtuProbe,
+    AckReceived,
+    AllAcknowledged,
+    TxEmpty,
+    NewDataAcknowledged,
+    RemoteHeard,
+    FinConfirmedHandshake,
+    NothingOwed,
+    RemoteAdvanced,
+    NoTail,
+    TimerFirst,
+    TailOutstanding,
+    PastSynAck,
+    SynAckResent,
+    StreamAbandoned,
+    Initial,
+}
+
+impl TimerReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::AckSent => "ACK sent",
+            Self::TailSent => "new tail sent",
+            Self::DataSent => "data sent",
+            Self::ReplyOwed => "expecting reply on ST_DATA",
+            Self::BackedOff => "backed off",
+            Self::RtoNothingToSend => "RTO expired, but nothing to send",
+            Self::TailProbeDue => "tail probe due",
+            Self::WindowBelowSegment => "cwnd < mss && sent > 0",
+            Self::AckNothingToSend => "delayed ACK expired but nothing to send",
+            Self::DelayedAck => "delayed ACK",
+            Self::BufferAtFirstSize => "the send buffer is at its first size",
+            Self::Idle => "idle",
+            Self::NothingToSend => "nothing to send",
+            Self::DataToSend => "data to send",
+            Self::MtuProbe => "MTU probe is not real RTO",
+            Self::AckReceived => "ACK received",
+            Self::AllAcknowledged => "all data acknowledged",
+            Self::TxEmpty => "TX is empty",
+            Self::NewDataAcknowledged => "new data acknowledged",
+            Self::RemoteHeard => "remote heard",
+            Self::FinConfirmedHandshake => "handshake confirmed by FIN",
+            Self::NothingOwed => "the remote owes nothing",
+            Self::RemoteAdvanced => "remote advanced",
+            Self::NoTail => "no tail to probe",
+            Self::TimerFirst => "the timer comes first",
+            Self::TailOutstanding => "tail outstanding",
+            Self::PastSynAck => "past SYN-ACK",
+            Self::SynAckResent => "retransmitted SYN-ACK",
+            Self::StreamAbandoned => "both reader and writer are dead",
+            Self::Initial => "initial",
+        }
+    }
+}
+
+// What an ACK was put off for, for the trace.
+#[derive(Clone, Copy, Debug)]
+enum DeferReason {
+    PayloadRefused,
+    Duplicate,
+    Data,
+    Fin,
+}
+
+impl DeferReason {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::PayloadRefused => "inbox payload refused",
+            Self::Duplicate => "duplicate ST_DATA",
+            Self::Data => "ST_DATA received",
+            Self::Fin => "ST_FIN received",
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VirtualSocketState {
     SynReceived,
@@ -121,8 +213,13 @@ impl VirtualSocketState {
     fn is_closed(&self, wait_for_last_ack: bool) -> bool {
         match self {
             VirtualSocketState::Closed => true,
-            VirtualSocketState::LastAck { .. } if !wait_for_last_ack => true,
-            _ => false,
+            VirtualSocketState::LastAck { .. } => !wait_for_last_ack,
+            VirtualSocketState::SynReceived
+            | VirtualSocketState::SynAckSent { .. }
+            | VirtualSocketState::Established
+            | VirtualSocketState::CloseWait { .. }
+            | VirtualSocketState::FinWait1 { .. }
+            | VirtualSocketState::FinWait2 => false,
         }
     }
 
@@ -154,7 +251,10 @@ impl VirtualSocketState {
                     remote_fin,
                 }
             }
-            _ => return false,
+            VirtualSocketState::FinWait1 { .. }
+            | VirtualSocketState::FinWait2
+            | VirtualSocketState::LastAck { .. }
+            | VirtualSocketState::Closed => return false,
         };
         true
     }
@@ -429,7 +529,7 @@ macro_rules! on_packet_sent {
         $self.last_sent_window = $header.wnd_size;
         $self.ack_deferred = false;
         $self.ack_due = false;
-        $self.timers.ack_delay_timer.turn_off("ACK sent");
+        $self.timers.ack_delay_timer.turn_off(TimerReason::AckSent);
     }};
 }
 
@@ -598,7 +698,7 @@ macro_rules! send_data {
             if $self.last_sent_seq_nr.is_after($self.highest_sent_seq_nr) {
                 $self.highest_sent_seq_nr = $self.last_sent_seq_nr;
                 // A new tail: its probe waits from now.
-                $self.timers.tail_probe.turn_off("new tail sent");
+                $self.timers.tail_probe.turn_off(TimerReason::TailSent);
             }
 
             // Data sent: start the timer if it is not running.
@@ -607,7 +707,7 @@ macro_rules! send_data {
                 $self.this_poll.now,
                 $self.rtte.retransmission_timeout(),
                 false,
-                "data sent",
+                TimerReason::DataSent,
             );
             if $self.send_gate.take_data_queued() {
                 let timer = $self
@@ -627,7 +727,7 @@ macro_rules! send_data {
                 $self.this_poll.now,
                 $self.socket_opts.remote_inactivity_timeout,
                 false,
-                "expecting reply on ST_DATA",
+                TimerReason::ReplyOwed,
             );
             Ok(true)
         };
@@ -849,7 +949,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         self.this_poll.now,
                         self.rtte.retransmission_timeout(),
                         true,
-                        "backed off",
+                        TimerReason::BackedOff,
                     );
 
                     // Rewind back last sent seq_nr so that normal sending resumes.
@@ -893,7 +993,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                                 self.this_poll.now,
                                 self.rtte.retransmission_timeout(),
                                 true,
-                                "backed off",
+                                TimerReason::BackedOff,
                             );
                         }
                     }
@@ -901,7 +1001,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         trace!("retransmit timer expired, but nothing to send");
                         self.timers
                             .retransmit
-                            .turn_off("RTO expired, but nothing to send");
+                            .turn_off(TimerReason::RtoNothingToSend);
                     }
                 }
             }
@@ -967,7 +1067,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     trace!(%header.seq_nr, payload_size = seg.payload_size(), "tail probe: sent ST_DATA");
                 }
             }
-            self.timers.tail_probe.turn_off("tail probe due");
+            self.timers.tail_probe.turn_off(TimerReason::TailProbeDue);
         }
 
         let mut in_recovery = false;
@@ -1114,7 +1214,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                             self.this_poll.now,
                             calc_pipe_expiry(self.rtte.roundtrip_time()),
                             true,
-                            "cwnd < mss && sent > 0",
+                            TimerReason::WindowBelowSegment,
                         );
                     }
                     _ => {}
@@ -1401,12 +1501,15 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             } else {
                 self.timers
                     .ack_delay_timer
-                    .turn_off("delayed ACK expired but nothing to send");
+                    .turn_off(TimerReason::AckNothingToSend);
             }
         } else if self.ack_deferred {
-            self.timers
-                .ack_delay_timer
-                .arm(self.this_poll.now, ACK_DELAY, false, "delayed ACK");
+            self.timers.ack_delay_timer.arm(
+                self.this_poll.now,
+                ACK_DELAY,
+                false,
+                TimerReason::DelayedAck,
+            );
         }
         Ok(false)
     }
@@ -1625,7 +1728,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 self.this_poll.now,
                 self.rtte.retransmission_timeout(),
                 false,
-                "data sent",
+                TimerReason::DataSent,
             );
             self.last_sent_seq_nr = seq_nr;
             if seq_nr.is_after(self.highest_sent_seq_nr) {
@@ -1645,14 +1748,14 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         let initial = opts.vsock_tx_bufsize_bytes_initial;
         let timer = &mut self.timers.idle_send_buffer;
         if held <= initial.get() {
-            timer.turn_off("the send buffer is at its first size");
+            timer.turn_off(TimerReason::BufferAtFirstSize);
         } else if timer.expired(self.this_poll.now) {
-            timer.turn_off("idle");
+            timer.turn_off(TimerReason::Idle);
             self.user_tx.shrink_empty(initial);
         } else if timer.poll_at().is_none() {
             let timeouts = idle_timeouts(opts.vsock_tx_bufsize_bytes_max.get(), initial.get() / 2);
             let delay = self.rtte.retransmission_timeout() * timeouts;
-            timer.arm(self.this_poll.now, delay, false, "nothing to send");
+            timer.arm(self.this_poll.now, delay, false, TimerReason::NothingToSend);
         }
     }
 
@@ -1673,7 +1776,9 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 self.return_idle_send_buffer(held);
                 return Ok(());
             }
-            self.timers.idle_send_buffer.turn_off("data to send");
+            self.timers
+                .idle_send_buffer
+                .turn_off(TimerReason::DataToSend);
 
             // Grow the send buffer if it's approaching limits.
             // The 0.9 value found empirically.
@@ -1734,7 +1839,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 }
                 // In case the retransmit timer expired, this is not "real" expiry, but expiry due to us sending
                 // too large segment. So ignore the retransmit timer, pretend it didn't fire.
-                self.timers.retransmit.turn_off("MTU probe is not real RTO");
+                self.timers.retransmit.turn_off(TimerReason::MtuProbe);
                 self.rto_retransmissions = 0;
 
                 // The probe goes again whole, under its own sequence
@@ -1922,7 +2027,41 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         if error.is_some_and(|error| match error {
             Error::StResetReceived | Error::FinUnacknowledged => false,
             Error::RemoteInactiveForTooLong => !closing,
-            _ => true,
+            Error::ErrorSendingSyn(_)
+            | Error::SynCutShort
+            | Error::ConnectionIdsExhausted
+            | Error::TaskCancelled
+            | Error::Recv(_)
+            | Error::Send(_)
+            | Error::BugTooSmallBuffer { .. }
+            | Error::BugInBufferComputations { .. }
+            | Error::BugTruncateFront { .. }
+            | Error::BugAssemblerMissingSlot(_)
+            | Error::BugCantEnqueue
+            | Error::BugRecvInClosed
+            | Error::BugUnexpectedPacketInSynReceived
+            | Error::BugUnreachable
+            | Error::BugInvalidMessageExpectedStDataOrFin
+            | Error::BugOffsetBeyondBufferBounds
+            | Error::BugRequestedLengthExceedsBufferBounds
+            | Error::ZeroPayloadStData
+            | Error::SerializeTooSmallBuffer
+            | Error::ValidateLinkMtuExceedsU16
+            | Error::ValidateMtuTooLow { .. }
+            | Error::MaxRetransmissionsReached
+            | Error::MaxSynAckRetransmissionsReached
+            | Error::TimedOut
+            | Error::ConnectTimedOut
+            | Error::ConnectRefused
+            | Error::DispatcherDead
+            | Error::SocketClosed
+            | Error::SocketDied
+            | Error::WriteAfterShutdown
+            | Error::WriterDropped
+            | Error::BugEmptyPayload
+            | Error::ShutdownWithoutRuntime
+            | Error::ShutdownOwnerGone
+            | Error::Register(_) => true,
         }) {
             let mut reset = self.outgoing_header();
             reset.set_type(Type::Reset);
@@ -2012,7 +2151,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             }
             // The flight moved: a tail probe waits from now, and a probe
             // acknowledged ends its flight's.
-            self.timers.tail_probe.turn_off("ACK received");
+            self.timers.tail_probe.turn_off(TimerReason::AckReceived);
             if self
                 .tail_probe_seq_nr
                 .is_some_and(|probe| probe.is_before(snd_una))
@@ -2023,10 +2162,14 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             // Reset retransmit timer.
             if self.user_tx_segments.is_empty() && self.state.our_fin_if_unacked().is_none() {
                 // If all outstanding data ACKed, turn off the timer.
-                self.timers.retransmit.turn_off("all data acknowledged");
+                self.timers
+                    .retransmit
+                    .turn_off(TimerReason::AllAcknowledged);
                 self.idle_since = Some(self.this_poll.now);
 
-                self.timers.remote_inactivity_timer.turn_off("TX is empty");
+                self.timers
+                    .remote_inactivity_timer
+                    .turn_off(TimerReason::TxEmpty);
             } else {
                 // When an ACK is received that acknowledges new data, restart the
                 // retransmission timer.
@@ -2034,7 +2177,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     self.this_poll.now,
                     self.rtte.retransmission_timeout(),
                     true,
-                    "new data acknowledged",
+                    TimerReason::NewDataAcknowledged,
                 );
 
                 self.restart_remote_inactivity_timer();
@@ -2076,7 +2219,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 self.this_poll.now,
                 self.rtte.retransmission_timeout(),
                 true,
-                "remote heard",
+                TimerReason::RemoteHeard,
             );
         }
 
@@ -2248,7 +2391,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 trace!("state: syn-ack-sent -> close-wait");
                 self.timers
                     .syn_ack_resend
-                    .turn_off("handshake confirmed by FIN");
+                    .turn_off(TimerReason::FinConfirmedHandshake);
                 self.restart_remote_inactivity_timer();
                 self.state = CloseWait {
                     remote_fin: hdr.seq_nr,
@@ -2439,7 +2582,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             self.socket.stats.data_packets_received.increment(1);
         }
         if payload_dropped {
-            self.defer_ack("inbox payload refused");
+            self.defer_ack(DeferReason::PayloadRefused);
             return Ok(result);
         }
 
@@ -2455,7 +2598,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                         %self.last_consumed_remote_seq_nr,
                         "ignoring message, we already processed it. There might be packet loss, resending ACK."
                     );
-                    self.defer_ack("duplicate ST_DATA");
+                    self.defer_ack(DeferReason::Duplicate);
                     self.socket.stats.redundant_packets.increment(1);
                     self.socket
                         .stats
@@ -2513,7 +2656,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     out_of_order = !self.user_rx.assembler_empty() || !assembler_was_empty,
                     "deferring ACK"
                 );
-                self.defer_ack("ST_DATA received");
+                self.defer_ack(DeferReason::Data);
             }
             State => {}
             Reset => return Err(Error::StResetReceived),
@@ -2529,7 +2672,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 }
 
                 // libtorrent v2.0.15 utp_stream.cpp:2892.
-                self.defer_ack("ST_FIN received");
+                self.defer_ack(DeferReason::Fin);
 
                 if !previously_seen_remote_fin && offset >= 0 {
                     self.last_consumed_remote_seq_nr = hdr.seq_nr;
@@ -2569,8 +2712,8 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         false
     }
 
-    fn defer_ack(&mut self, reason: &'static str) {
-        trace!(reason, "deferring ACK");
+    fn defer_ack(&mut self, reason: DeferReason) {
+        trace!(reason = reason.as_str(), "deferring ACK");
         self.ack_deferred = true;
     }
 
@@ -2581,7 +2724,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
         if self.user_tx_segments.is_empty() && !self.state.is_local_fin_or_later() {
             self.timers
                 .remote_inactivity_timer
-                .turn_off("the remote owes nothing");
+                .turn_off(TimerReason::NothingOwed);
         } else {
             self.restart_remote_inactivity_timer();
         }
@@ -2592,7 +2735,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             self.this_poll.now,
             self.socket_opts.remote_inactivity_timeout,
             true,
-            "remote advanced",
+            TimerReason::RemoteAdvanced,
         );
     }
 
@@ -2678,7 +2821,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
     fn update_tail_probe_timer(&mut self) {
         let departed = self.departing.awaiting.is_empty() || self.new_data_waits();
         if !self.rtte.has_sample() || !departed || !self.tail_probe_due_once_sent() {
-            self.timers.tail_probe.turn_off("no tail to probe");
+            self.timers.tail_probe.turn_off(TimerReason::NoTail);
             return;
         }
         if self.timers.tail_probe.poll_at().is_some() {
@@ -2697,12 +2840,15 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             .poll_at()
             .is_some_and(|rto| rto <= self.this_poll.now + wait)
         {
-            self.timers.tail_probe.turn_off("the timer comes first");
+            self.timers.tail_probe.turn_off(TimerReason::TimerFirst);
             return;
         }
-        self.timers
-            .tail_probe
-            .arm(self.this_poll.now, wait, false, "tail outstanding");
+        self.timers.tail_probe.arm(
+            self.this_poll.now,
+            wait,
+            false,
+            TimerReason::TailOutstanding,
+        );
     }
 
     fn next_timer_to_poll(&mut self) -> Option<Instant> {
@@ -2747,8 +2893,13 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                 // Timer hasn't expired yet.
                 return Ok(());
             }
-            _ => {
-                self.timers.syn_ack_resend.turn_off("past SYN-ACK");
+            VirtualSocketState::Established
+            | VirtualSocketState::CloseWait { .. }
+            | VirtualSocketState::FinWait1 { .. }
+            | VirtualSocketState::FinWait2
+            | VirtualSocketState::LastAck { .. }
+            | VirtualSocketState::Closed => {
+                self.timers.syn_ack_resend.turn_off(TimerReason::PastSynAck);
                 return Ok(());
             }
         };
@@ -2769,9 +2920,12 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
             } else {
                 SYNACK_RESEND_INTERNAL
             };
-            self.timers
-                .syn_ack_resend
-                .arm(self.this_poll.now, wait, true, "retransmitted SYN-ACK");
+            self.timers.syn_ack_resend.arm(
+                self.this_poll.now,
+                wait,
+                true,
+                TimerReason::SynAckResent,
+            );
         }
         Ok(())
     }
@@ -2947,7 +3101,7 @@ impl<T: Transport, Env: UtpEnvironment> VirtualSocket<T, Env> {
                     self.this_poll.now,
                     SHUTDOWN_FINAL_CHANCE_DELAY,
                     false,
-                    "both reader and writer are dead",
+                    TimerReason::StreamAbandoned,
                 );
             }
 
@@ -3214,7 +3368,7 @@ impl<T: Transport, E: UtpEnvironment> UtpStreamStarter<T, E> {
                             now,
                             socket.opts().remote_inactivity_timeout,
                             true,
-                            "initial",
+                            TimerReason::Initial,
                         );
                     }
                     timer
@@ -3378,9 +3532,13 @@ impl<const NAME: u8> Timer<NAME> {
         }
     }
 
-    fn turn_off(&mut self, reason: &'static str) {
+    fn turn_off(&mut self, reason: TimerReason) {
         if !matches!(self, Timer::Idle) {
-            trace!(reason, "turning off {} timer", self.name())
+            trace!(
+                reason = reason.as_str(),
+                "turning off {} timer",
+                self.name()
+            )
         }
         *self = Timer::Idle
     }
@@ -3392,17 +3550,27 @@ impl<const NAME: u8> Timer<NAME> {
         }
     }
 
-    fn arm(&mut self, now: Instant, delay: Duration, restart: bool, reason: &'static str) {
+    fn arm(&mut self, now: Instant, delay: Duration, restart: bool, reason: TimerReason) {
         *self = match *self {
             Timer::Idle => {
-                trace!(?delay, reason, "arming {} timer", self.name());
+                trace!(
+                    ?delay,
+                    reason = reason.as_str(),
+                    "arming {} timer",
+                    self.name()
+                );
                 Timer::Armed {
                     expires_at: now + delay,
                     expiry_reported: false,
                 }
             }
             Timer::Armed { .. } if restart => {
-                trace!(?delay, reason, "arming {} timer", self.name());
+                trace!(
+                    ?delay,
+                    reason = reason.as_str(),
+                    "arming {} timer",
+                    self.name()
+                );
                 Timer::Armed {
                     expires_at: now + delay,
                     expiry_reported: false,
@@ -3415,7 +3583,7 @@ impl<const NAME: u8> Timer<NAME> {
                 let new_expires = now + delay;
                 if new_expires < expires_at {
                     trace!(
-                        reason,
+                        reason = reason.as_str(),
                         "rearming {} timer, expires in {:?}",
                         self.name(),
                         new_expires - now

@@ -3482,6 +3482,10 @@ export const nextSv: LocaleDictionary = {
     "{{name}} kan inte låna ut sina anslutningar: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Servern lämnade anslutningspoolen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "tillståndsövervakningen har tagit den ur drift",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "den har färre anslutningar ({{configured}}) än testet planerar ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Hastighetstestet stoppades.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hastighetstestet stoppades oväntat.",
@@ -3787,6 +3791,8 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "Kontot måste logga in igen först.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Den här leverantören behöver kontots e-postadress och lösenord.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Ange kontots e-postadress eller användarnamn, inte båda.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Den här leverantören behöver en WireGuard-konfiguration från kontot.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

@@ -9,15 +9,33 @@ use crate::resolve::servers::certificate_fingerprint;
 use crate::settings::types::WeekdayGql;
 use base64::Engine;
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
+use serde::{Deserialize, Serialize};
 use weaver_server_api_core::observability::spawn_blocking_db;
 use weaver_server_core::Database;
-use weaver_server_core::date_text::offset_text;
-use weaver_server_core::local_zone;
+use weaver_server_core::local_zone::{self, WindowZone};
 use weaver_server_core::proxies::{Consumer, ProxiesPersistenceQueries};
 use weaver_server_core::servers::{
     DownloadLimitsFault, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
     transfer_policy::ServerDownloadQuotaSnapshot,
 };
+
+/// The zone a local window is reckoned in.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, SimpleObject)]
+pub struct LocalTimeZone {
+    /// Its IANA name, where it has one.
+    pub name: Option<String>,
+    /// How far it is ahead of UTC now.
+    pub offset_seconds: i32,
+}
+
+impl From<&WindowZone> for LocalTimeZone {
+    fn from(value: &WindowZone) -> Self {
+        Self {
+            name: value.iana_name().map(str::to_owned),
+            offset_seconds: value.offset_seconds(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Enum)]
 pub enum ServerDownloadQuotaPeriodGql {
@@ -65,7 +83,10 @@ pub struct ServerDownloadQuota {
     pub blocked: bool,
     pub window_starts_at_epoch_ms: Option<f64>,
     pub window_ends_at_epoch_ms: Option<f64>,
+    #[graphql(deprecation = "Use timezone.")]
     pub timezone_name: String,
+    /// The zone the window is reckoned in.
+    pub timezone: LocalTimeZone,
 }
 
 impl ServerDownloadQuota {
@@ -73,8 +94,9 @@ impl ServerDownloadQuota {
         config: &ServerDownloadQuotaConfig,
         snapshot: Option<&ServerDownloadQuotaSnapshot>,
     ) -> Self {
-        let fallback_timezone =
-            std::env::var("TZ").unwrap_or_else(|_| offset_text(local_zone::now().offset()));
+        let timezone = snapshot
+            .map(|value| value.timezone.clone())
+            .unwrap_or_else(|| WindowZone::from_env(&local_zone::now()));
         Self {
             enabled: config.enabled,
             limit_bytes: config.limit_bytes,
@@ -99,9 +121,8 @@ impl ServerDownloadQuota {
             window_ends_at_epoch_ms: snapshot
                 .and_then(|value| value.window_end)
                 .map(|value| value.as_millisecond() as f64),
-            timezone_name: snapshot
-                .map(|value| value.timezone.clone())
-                .unwrap_or(fallback_timezone),
+            timezone_name: timezone.label(),
+            timezone: LocalTimeZone::from(&timezone),
         }
     }
 }
@@ -117,7 +138,10 @@ pub struct DownloadQuotaUsage {
     pub blocked: bool,
     pub window_starts_at_epoch_ms: Option<f64>,
     pub window_ends_at_epoch_ms: Option<f64>,
+    #[graphql(deprecation = "Use timezone.")]
     pub timezone_name: String,
+    /// The zone the window is reckoned in.
+    pub timezone: LocalTimeZone,
 }
 
 impl From<&ServerDownloadQuotaSnapshot> for DownloadQuotaUsage {
@@ -132,7 +156,8 @@ impl From<&ServerDownloadQuotaSnapshot> for DownloadQuotaUsage {
                 .window_start
                 .map(|value| value.as_millisecond() as f64),
             window_ends_at_epoch_ms: value.window_end.map(|value| value.as_millisecond() as f64),
-            timezone_name: value.timezone.clone(),
+            timezone_name: value.timezone.label(),
+            timezone: LocalTimeZone::from(&value.timezone),
         }
     }
 }

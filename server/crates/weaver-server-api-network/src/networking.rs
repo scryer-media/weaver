@@ -12,6 +12,7 @@ use weaver_server_api_shared::bandwidth::save_bandwidth;
 use weaver_server_api_shared::routes::selected_policy;
 use weaver_server_api_types::proxies::{PathTestCode, ProxyKind};
 use weaver_server_api_types::resolve::network::egress_gql;
+use weaver_server_api_types::system::types::OperatingSystemGql;
 use weaver_server_core::categories::queries::CategoriesQueries;
 use weaver_server_core::proxies::ProxiesNetworkPersistenceQueries;
 use weaver_server_core::proxies::ProxiesPersistenceQueries;
@@ -259,7 +260,9 @@ pub struct DiscoveredNetworkInterface {
 }
 #[derive(SimpleObject)]
 pub struct PlatformNetworking {
+    #[graphql(deprecation = "Use operatingSystem.")]
     pub platform: String,
+    pub operating_system: OperatingSystemGql,
     pub egress_binding_kinds: Vec<EgressBindingKind>,
     pub source_address_hint: String,
     pub container: bool,
@@ -758,7 +761,7 @@ impl NetworkingQuery {
         if cfg!(target_os = "linux") {
             notes.push("Interface binding may require CAP_NET_RAW. Grant only that capability when interface binding is needed; NET_ADMIN is not required. Containers retain it only with WEAVER_RETAIN_NET_RAW=true.".into());
         }
-        Ok(PlatformNetworking {platform:std::env::consts::OS.into(),container,bridge_network_suspected,max_wireguard_instances:core::max_wireguard_instances(),notes,egress_binding_kinds:if cfg!(windows){vec![EgressBindingKind::System,EgressBindingKind::SourceAddress]}else{vec![EgressBindingKind::System,EgressBindingKind::Interface,EgressBindingKind::SourceAddress]},source_address_hint:if cfg!(windows){"A source-bound adapter needs a default gateway."}else if cfg!(target_os="linux"){"Linux routes by destination; bind the interface, or add a source policy rule."}else{"A source address does not select a route; use an interface binding or a scoped route."}.into()})
+        Ok(PlatformNetworking {platform:std::env::consts::OS.into(),operating_system:weaver_server_core::runtime::environment::current_operating_system().into(),container,bridge_network_suspected,max_wireguard_instances:core::max_wireguard_instances(),notes,egress_binding_kinds:if cfg!(windows){vec![EgressBindingKind::System,EgressBindingKind::SourceAddress]}else{vec![EgressBindingKind::System,EgressBindingKind::Interface,EgressBindingKind::SourceAddress]},source_address_hint:if cfg!(windows){"A source-bound adapter needs a default gateway."}else if cfg!(target_os="linux"){"Linux routes by destination; bind the interface, or add a source policy rule."}else{"A source address does not select a route; use an interface binding or a scoped route."}.into()})
     }
     #[graphql(guard = "AdminGuard")]
     async fn proxy_pools(&self, ctx: &Context<'_>) -> Result<Vec<ProxyPoolGql>> {

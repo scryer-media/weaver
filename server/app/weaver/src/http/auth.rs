@@ -1466,7 +1466,7 @@ pub(super) async fn setup_handler(
                     "Setup is no longer available. Sign in.",
                 );
             }
-            _ => {
+            Ok(Err(_)) | Err(_) => {
                 return failure(
                     StatusCode::SERVICE_UNAVAILABLE,
                     RefusalCode::SetupSaveFailed,
@@ -1498,6 +1498,8 @@ pub(super) async fn setup_handler(
                 "bindIgnoredBecauseEnvPinned": bind_pinned && body.bind_address.is_some(),
                 "accessPolicyIgnoredBecauseEnvPinned": security.trust_env_pinned,
                 "restartSupported": capability.supported,
+                "restartRefusal": capability.refused.map(|refused| refused.as_str()),
+                // Kept for a caller that reads the sentence.
                 "restartUnsupportedReason": capability.refused.map(|refused| refused.to_string()),
             })),
         )
@@ -1849,6 +1851,8 @@ pub(super) async fn setup_handler(
                 && body.bind_address.as_deref().is_some_and(|v| !v.trim().is_empty()),
             "accessPolicyIgnoredBecauseEnvPinned": trust_pinned_by_env,
             "restartSupported": restart_capability.supported,
+            "restartRefusal": restart_capability.refused.map(|refused| refused.as_str()),
+            // Kept for a caller that reads the sentence.
             "restartUnsupportedReason": restart_capability.refused.map(|refused| refused.to_string()),
         })),
     )

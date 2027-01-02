@@ -3522,6 +3522,10 @@ export const nextHu: LocaleDictionary = {
     "{{name}}: nem tudja kölcsönadni a kapcsolatait: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "A szerver kilépett a kapcsolatkészletből.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "az állapotfigyelő üzemen kívül helyezte",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "kevesebb kapcsolata van ({{configured}}), mint amennyit a teszt tervez ({{planned}})",
   "next.networking.speed.failure.STOPPED": "A sebességteszt leállt.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "A sebességteszt váratlanul leállt.",
@@ -3830,6 +3834,8 @@ export const nextHu: LocaleDictionary = {
     "Előbb újra be kell jelentkezni a fiókba.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ehhez a szolgáltatóhoz a fiók e-mail-címe és jelszava kell.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "A fiók e-mail-címét vagy felhasználónevét adja meg, ne mindkettőt.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Ennek a szolgáltatónak a fiókból származó WireGuard-konfigurációra van szüksége.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

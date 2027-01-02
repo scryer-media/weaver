@@ -16,7 +16,10 @@ use weaver_server_db::persistence::store_fault::JobStoreFault;
 
 use super::active_lock::lock_active_job_for_write_tx;
 use super::database::JobsDatabase;
+use super::graph_words::{NodeKind, NodeState, Provenance, StoredWhy};
 use super::ids::JobId;
+use super::stored_word::StoredWord;
+use weaver_graph::Kind;
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::error::LoadError;
 use weaver_server_db::persistence::sql_runtime::{
@@ -54,9 +57,9 @@ pub struct NodeRow {
     pub parent_member: Option<i64>,
     pub volumes: Option<Vec<u8>>,
     pub window: Option<(i64, i64)>,
-    pub kind: String,
-    pub state: String,
-    pub reason: Option<String>,
+    pub kind: StoredWord<NodeKind>,
+    pub state: StoredWord<NodeState>,
+    pub reason: Option<StoredWhy>,
     pub facts_version: i64,
     pub facts: Vec<u8>,
     pub winning_password: Option<i64>,
@@ -80,10 +83,10 @@ pub struct MemberRow {
     // The name the member's file sits at while it waits to move to its
     // output name; `None` once it sits there.
     pub on_disk: Option<String>,
-    pub refused: Option<String>,
+    pub refused: Option<StoredWhy>,
     pub copy_of: Option<i64>,
     // The kind whose reading of the member its own bytes refuted.
-    pub refuted_kind: Option<String>,
+    pub refuted_kind: Option<StoredWord<Kind>>,
     // The member was lifted here from the namespace below: which member it
     // was there, and the position its name ranks at.
     pub lifted: Option<Lifted>,
@@ -102,7 +105,7 @@ pub struct CoverageRow {
     pub member: i64,
     pub start: i64,
     pub end: i64,
-    pub provenance: String,
+    pub provenance: StoredWord<Provenance>,
     pub verified: bool,
 }
 
@@ -112,7 +115,7 @@ pub struct EnvelopeRow {
     pub volume: i64,
     pub start: i64,
     pub end: i64,
-    pub provenance: String,
+    pub provenance: StoredWord<Provenance>,
     pub closed: Option<i64>,
     pub settled: bool,
     // The file the envelope sits in, when not the one its node and volume
@@ -245,9 +248,9 @@ impl Row for NodeRow {
             SqlArg::OptBytes(self.volumes.clone()),
             window_start,
             window_end,
-            SqlArg::Text(self.kind.clone()),
-            SqlArg::Text(self.state.clone()),
-            SqlArg::OptText(self.reason.clone()),
+            SqlArg::Text(self.kind.as_str().to_owned()),
+            SqlArg::Text(self.state.as_str().to_owned()),
+            SqlArg::OptText(self.reason.as_ref().map(StoredWhy::text)),
             SqlArg::I64(self.facts_version),
             SqlArg::Bytes(self.facts.clone()),
             SqlArg::OptI64(self.winning_password),
@@ -297,9 +300,13 @@ impl Row for MemberRow {
             SqlArg::Bool(self.undecided),
             SqlArg::Bool(self.has_file),
             SqlArg::OptText(self.on_disk.clone()),
-            SqlArg::OptText(self.refused.clone()),
+            SqlArg::OptText(self.refused.as_ref().map(StoredWhy::text)),
             SqlArg::OptI64(self.copy_of),
-            SqlArg::OptText(self.refuted_kind.clone()),
+            SqlArg::OptText(
+                self.refuted_kind
+                    .as_ref()
+                    .map(|kind| kind.as_str().to_owned()),
+            ),
             SqlArg::OptI64(self.lifted.as_ref().map(|lift| lift.node)),
             SqlArg::OptI64(self.lifted.as_ref().map(|lift| lift.member)),
             SqlArg::OptText(self.lifted.as_ref().map(|lift| lift.position.clone())),
@@ -329,7 +336,7 @@ impl Row for CoverageRow {
             SqlArg::I64(self.member),
             SqlArg::I64(self.start),
             SqlArg::I64(self.end),
-            SqlArg::Text(self.provenance.clone()),
+            SqlArg::Text(self.provenance.as_str().to_owned()),
             SqlArg::Bool(self.verified),
         ]
     }
@@ -357,7 +364,7 @@ impl Row for EnvelopeRow {
             SqlArg::I64(self.volume),
             SqlArg::I64(self.start),
             SqlArg::I64(self.end),
-            SqlArg::Text(self.provenance.clone()),
+            SqlArg::Text(self.provenance.as_str().to_owned()),
             SqlArg::OptI64(self.closed),
             SqlArg::Bool(self.settled),
             SqlArg::OptText(self.file.clone()),
@@ -955,9 +962,9 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
                 parent_member: row.opt_i64("parent_member_id")?,
                 volumes: row.opt_bytes("volumes")?,
                 window: pair(row, "window_start", "window_end")?,
-                kind: row.text("kind")?,
-                state: row.text("state")?,
-                reason: row.opt_text("reason")?,
+                kind: StoredWord::read(row.text("kind")?),
+                state: StoredWord::read(row.text("state")?),
+                reason: row.opt_text("reason")?.map(StoredWhy::read),
                 facts_version: row.i64("facts_version")?,
                 facts: row.bytes("facts")?,
                 winning_password: row.opt_i64("winning_password")?,
@@ -983,9 +990,9 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
                 undecided: row.bool("undecided")?,
                 has_file: row.bool("has_file")?,
                 on_disk: row.opt_text("on_disk")?,
-                refused: row.opt_text("refused")?,
+                refused: row.opt_text("refused")?.map(StoredWhy::read),
                 copy_of: row.opt_i64("copy_of")?,
-                refuted_kind: row.opt_text("refuted_kind")?,
+                refuted_kind: row.opt_text("refuted_kind")?.map(StoredWord::read),
                 lifted: match (
                     row.opt_i64("lifted_node_id")?,
                     row.opt_i64("lifted_member_id")?,
@@ -1010,7 +1017,7 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
                 member: row.i64("member_id")?,
                 start: row.i64("range_start")?,
                 end: row.i64("range_end")?,
-                provenance: row.text("provenance")?,
+                provenance: StoredWord::read(row.text("provenance")?),
                 verified: row.bool("verified")?,
             })
         })
@@ -1024,7 +1031,7 @@ fn interpret(fetched: Fetched) -> Result<GraphCheckpoint, StateError> {
                 volume: row.i64("volume")?,
                 start: row.i64("range_start")?,
                 end: row.i64("range_end")?,
-                provenance: row.text("provenance")?,
+                provenance: StoredWord::read(row.text("provenance")?),
                 closed: row.opt_i64("closed")?,
                 settled: row.bool("settled")?,
                 file: row.opt_text("file")?,

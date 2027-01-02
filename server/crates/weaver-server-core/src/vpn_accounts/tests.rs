@@ -410,7 +410,7 @@ async fn linking_checks_the_tunnel_and_the_providers_sign_in() {
 async fn a_sign_in_asks_for_its_second_factor_then_links() {
     let f = fixture();
     let request = |totp: Option<&str>| SignInRequest {
-        email: "a@example.com".into(),
+        username: "a@example.com".into(),
         password: "right".into(),
         totp: totp.map(Into::into),
         verification: None,
@@ -522,7 +522,7 @@ async fn a_refresh_follows_moved_servers_and_keeps_vanished_ones() {
 async fn a_rejected_session_needs_signing_in_again() {
     let f = fixture();
     let request = SignInRequest {
-        email: "a@example.com".into(),
+        username: "a@example.com".into(),
         password: "right".into(),
         totp: Some("123456".into()),
         verification: None,
@@ -580,7 +580,7 @@ async fn a_rejected_session_needs_signing_in_again() {
 async fn a_refresh_on_the_old_session_does_not_undo_a_new_sign_in() {
     let f = fixture();
     let request = SignInRequest {
-        email: "a@example.com".into(),
+        username: "a@example.com".into(),
         password: "right".into(),
         totp: Some("123456".into()),
         verification: None,

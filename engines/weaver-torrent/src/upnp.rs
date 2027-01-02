@@ -197,7 +197,7 @@ async fn read_body(mut response: reqwest::Response) -> anyhow::Result<String> {
     let mut body = Vec::new();
     while let Some(chunk) = response.chunk().await? {
         if chunk.len() > MAX_RESPONSE_BODY - body.len() {
-            bail!("the body is longer than {MAX_RESPONSE_BODY} bytes");
+            bail!(UpnpFault::BodyTooLong);
         }
         body.extend_from_slice(&chunk);
     }
@@ -276,7 +276,7 @@ pub fn get_local_ip_relative_to(
             }
         }
     }
-    bail!("couldn't find a local ip address")
+    bail!(UpnpFault::NoLocalAddress)
 }
 
 /// The address a gateway at `gateway` forwards a mapped port to: `from`,
@@ -431,7 +431,7 @@ pub fn parse_upnp_discover_response(
     trace!(?resp, "parsed SSDP response");
     match resp.code {
         Some(200) => {}
-        other => anyhow::bail!("bad response code {other:?}, expected 200"),
+        other => anyhow::bail!(UpnpFault::Code { code: other }),
     }
     let mut location = None;
     for header in resp.headers {
@@ -440,18 +440,18 @@ pub fn parse_upnp_discover_response(
                 Some(std::str::from_utf8(header.value).context("bad utf-8 in location header")?)
         }
     }
-    let location = location.context("missing location header")?;
+    let location = location.context(UpnpFault::NoLocation)?;
     let location =
         Url::parse(location).with_context(|| format!("failed parsing location {location}"))?;
     // libtorrent `on_reply`: plain HTTP on a real port at a plausible host.
     if weaver_model::UrlScheme::of(location.scheme()) != weaver_model::UrlScheme::Http {
-        bail!("unsupported protocol in location {location}");
+        bail!(UpnpFault::NotHttp { location });
     }
     if location.port_or_known_default() == Some(0) {
-        bail!("location {location} has port 0");
+        bail!(UpnpFault::PortZero { location });
     }
     if invalid_upnp_host(&location) {
-        bail!("location {location} names an address no gateway uses");
+        bail!(UpnpFault::BadHost { location });
     }
     Ok(UpnpDiscoverResponse {
         location,
@@ -754,7 +754,7 @@ impl UpnpPortForwarder {
         clients: std::sync::Arc<dyn HttpClients>,
     ) -> anyhow::Result<Self> {
         if mappings.is_empty() {
-            bail!("empty ports")
+            bail!(UpnpFault::NoPorts)
         }
         // The gateway is on the local network: never reach it through a proxy.
         let client = clients
@@ -871,7 +871,9 @@ impl UpnpPortForwarder {
             .await
             .context("failed to fetch the device description")?;
         if response.status() != StatusCode::OK {
-            bail!("device description answered {}", response.status());
+            bail!(UpnpFault::Description {
+                status: response.status()
+            });
         }
         let text = read_body(response)
             .await
@@ -879,9 +881,7 @@ impl UpnpPortForwarder {
         trace!(location = %found.location, text, "device description");
         let desc: RootDesc =
             quick_xml::de::from_str(&text).context("failed to parse the device description")?;
-        let service = desc
-            .port_mapping_service()
-            .context("no port mapping service in the device description")?;
+        let service = desc.port_mapping_service().context(UpnpFault::NoService)?;
         let base = match desc.url_base.as_deref() {
             Some(base) => Url::parse(base).context("bad URLBase")?,
             None => found.location.clone(),
@@ -890,10 +890,10 @@ impl UpnpPortForwarder {
         // The description is untrusted, like the SSDP reply: its control URL
         // must stay on the host that served it.
         if control_url.host() != found.location.host() {
-            bail!(
-                "control URL {control_url} is not on the device at {}",
-                found.location
-            );
+            bail!(UpnpFault::ControlElsewhere {
+                control: control_url,
+                device: found.location.clone(),
+            });
         }
         let nics = NetworkInterface::show().context("error listing network interfaces")?;
         let from = self.search_from.as_ref().ok().copied();
@@ -1198,6 +1198,33 @@ impl PortMapper for UpnpPortForwarder {
     ) -> futures::future::BoxFuture<'static, anyhow::Result<()>> {
         UpnpPortForwarder::run(*self, cancel, events).boxed()
     }
+}
+
+/// Why a gateway was not found, or what it answered not taken.
+#[derive(Debug, thiserror::Error)]
+enum UpnpFault {
+    #[error("the body is longer than {MAX_RESPONSE_BODY} bytes")]
+    BodyTooLong,
+    #[error("couldn't find a local ip address")]
+    NoLocalAddress,
+    #[error("missing location header")]
+    NoLocation,
+    #[error("empty ports")]
+    NoPorts,
+    #[error("no port mapping service in the device description")]
+    NoService,
+    #[error("bad response code {code:?}, expected 200")]
+    Code { code: Option<u16> },
+    #[error("unsupported protocol in location {location}")]
+    NotHttp { location: Url },
+    #[error("location {location} has port 0")]
+    PortZero { location: Url },
+    #[error("location {location} names an address no gateway uses")]
+    BadHost { location: Url },
+    #[error("device description answered {status}")]
+    Description { status: StatusCode },
+    #[error("control URL {control} is not on the device at {device}")]
+    ControlElsewhere { control: Url, device: Url },
 }
 
 #[cfg(test)]

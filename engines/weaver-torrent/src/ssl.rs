@@ -309,7 +309,7 @@ impl SslTorrent {
     /// under the system roots.
     pub fn client_tls(&self) -> anyhow::Result<crate::ClientTls> {
         let tls = self.tls.load();
-        let tls = tls.as_ref().context("the SSL torrent has no identity")?;
+        let tls = tls.as_ref().context(NoIdentity)?;
         Ok(tls.announces.clone())
     }
 }

@@ -3524,6 +3524,10 @@ export const nextJa: LocaleDictionary = {
     "{{name}} は接続を貸し出せません: {{reason}}。",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "サーバーが接続プールから外れました。",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "稼働状態の監視で使用停止になっています",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "接続数 ({{configured}}) がテストの予定数 ({{planned}}) より少なくなっています",
   "next.networking.speed.failure.STOPPED": "速度テストは停止されました。",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "速度テストが予期せず停止しました。",
@@ -3832,6 +3836,8 @@ export const nextJa: LocaleDictionary = {
     "このアカウントは先に再度サインインする必要があります。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "このプロバイダーにはアカウントのメールアドレスとパスワードが必要です。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "アカウントのメールアドレスかユーザー名のどちらか一方だけを指定してください。",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "このプロバイダーにはアカウントの WireGuard 設定が必要です。",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

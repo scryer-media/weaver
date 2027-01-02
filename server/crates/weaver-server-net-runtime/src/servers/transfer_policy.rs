@@ -14,7 +14,7 @@ use weaver_nntp::transfer::{
 };
 
 use crate::database::NetDb;
-use weaver_server_base::date_text::offset_text;
+use weaver_server_base::local_zone::WindowZone;
 use weaver_server_db::persistence::{PolicyOwner, ServerStoreFault, StateError};
 use weaver_server_net::bandwidth::limits::{Direction, QuotaState, RateLimits, effective_rate};
 use weaver_server_net::bandwidth::service::QuotaCalendar;
@@ -34,7 +34,7 @@ pub struct ServerDownloadQuotaSnapshot {
     pub blocked: bool,
     pub window_start: Option<Timestamp>,
     pub window_end: Option<Timestamp>,
-    pub timezone: String,
+    pub timezone: WindowZone,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -49,10 +49,6 @@ pub fn quota_window(now: &ZonedDateTime, calendar: QuotaCalendar) -> Option<Serv
         start: window.starts_at().timestamp(),
         end: window.ends_at().timestamp(),
     })
-}
-
-pub(crate) fn local_timezone_label(now: &ZonedDateTime) -> String {
-    std::env::var("TZ").unwrap_or_else(|_| offset_text(now.offset()))
 }
 
 // A holder's quota as the registry runs it.
@@ -169,7 +165,7 @@ pub struct EgressQuotaUsage {
     pub upload: DirectionUsage,
     pub window_start: Option<Timestamp>,
     pub window_end: Option<Timestamp>,
-    pub timezone: String,
+    pub timezone: WindowZone,
 }
 
 // The policies and live controls for one kind of holder.
@@ -755,7 +751,7 @@ impl ServerTransferPolicyRegistry {
             },
             window_start: policy.window.map(|value| value.start),
             window_end: policy.window.map(|value| value.end),
-            timezone: local_timezone_label(&weaver_server_base::e2e_clock::zoned_now()),
+            timezone: WindowZone::from_env(&weaver_server_base::e2e_clock::zoned_now()),
         })
     }
 
@@ -1142,6 +1138,6 @@ fn snapshot_for_policy(
         blocked: quota_blocked(snapshot, policy),
         window_start: policy.window.map(|value| value.start),
         window_end: policy.window.map(|value| value.end),
-        timezone: local_timezone_label(now),
+        timezone: WindowZone::from_env(now),
     }
 }

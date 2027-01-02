@@ -125,3 +125,165 @@ fn two_dial_failures_that_say_the_same_are_the_same_cause() {
     assert_eq!(refused("nobody listens"), refused("nobody listens"));
     assert_ne!(refused("nobody listens"), refused("gone"));
 }
+
+// The edge sends each cause as its own code with the ids it names, and the
+// messages together say what the cause says.
+#[test]
+fn each_cause_is_sent_as_its_code_and_what_it_names() {
+    use crate::proxies::LegReasonCode as Code;
+    let hop = FailingHop {
+        proxy: 6,
+        fault: ProxyFault::ConnectionClosed,
+    };
+    let lost = |skip| LegDown::MemberLost(skip);
+    let gone = |warning| LegDown::EgressMissing {
+        egress_id: 7,
+        warning,
+    };
+    let failing = |hop| LegDown::MemberFailing {
+        proxy: 5,
+        failed: 3,
+        hop,
+    };
+    // The code, then the egress, proxy and pool it names.
+    let cases = [
+        (LegDown::EgressDisabled, Code::EgressDisabled, [None; 3]),
+        (LegDown::InterfaceMissing, Code::InterfaceMissing, [None; 3]),
+        (LegDown::InterfaceDown, Code::InterfaceDown, [None; 3]),
+        (LegDown::NoUsableAddress, Code::NoUsableAddress, [None; 3]),
+        (
+            LegDown::SourceAddressGone,
+            Code::SourceAddressGone,
+            [None; 3],
+        ),
+        (LegDown::EgressUnknown, Code::EgressUnknown, [None; 3]),
+        (LegDown::QuotaReached, Code::QuotaReached, [None; 3]),
+        (gone(None), Code::EgressMissing, [Some(7), None, None]),
+        (
+            gone(Some(LegWarning::RestoredEgressMissing(7).into())),
+            Code::RestoredEgressMissing,
+            [Some(7), None, None],
+        ),
+        (
+            LegDown::ProxyMissing(5),
+            Code::ProxyMissing,
+            [None, Some(5), None],
+        ),
+        (
+            LegDown::ProxyDisabled(5),
+            Code::ProxyDisabled,
+            [None, Some(5), None],
+        ),
+        (
+            LegDown::PoolMissing(9),
+            Code::PoolMissing,
+            [None, None, Some(9)],
+        ),
+        (
+            LegDown::PoolDisabled(9),
+            Code::PoolDisabled,
+            [None, None, Some(9)],
+        ),
+        (
+            LegDown::PoolEmpty(9),
+            Code::PoolEmpty,
+            [None, None, Some(9)],
+        ),
+        (
+            LegDown::dial(&DialError::Hop {
+                proxy: 4,
+                source: weaver_tunnel::HopFault::TrustUnavailable.engine(),
+            }),
+            Code::DialFailed,
+            [None, Some(4), None],
+        ),
+        (
+            LegDown::blocked(&weaver_tunnel::HopFault::TrustUnavailable.engine()),
+            Code::MemberBlocked,
+            [None; 3],
+        ),
+        (
+            lost(Skip::PoolGone { pool: 9 }),
+            Code::PoolGone,
+            [None, None, Some(9)],
+        ),
+        (
+            lost(Skip::NotAMember { proxy: 5, pool: 9 }),
+            Code::MemberRemoved,
+            [None, Some(5), Some(9)],
+        ),
+        (
+            lost(Skip::MemberReplaced { proxy: 5, pool: 9 }),
+            Code::MemberReplaced,
+            [None, Some(5), Some(9)],
+        ),
+        (lost(Skip::PoolStopped), Code::MemberLost, [None; 3]),
+        (failing(None), Code::MemberFailing, [None, Some(5), None]),
+        (
+            failing(Some(hop)),
+            Code::MemberFailing,
+            [None, Some(5), None],
+        ),
+        (
+            LegDown::ProxyFailing(ProxyFault::ConnectionClosed),
+            Code::ProxyFailing,
+            [None; 3],
+        ),
+        (
+            LegDown::PoolFailing {
+                member: "wg-6".into(),
+                fault: ProxyFault::ConnectionClosed,
+            },
+            Code::PoolFailing,
+            [None; 3],
+        ),
+        (LegDown::TakenDown, Code::TakenDown, [None; 3]),
+        (
+            LegDown::EgressTakenDown(4),
+            Code::EgressTakenDown,
+            [Some(4), None, None],
+        ),
+        (LegDown::RungsTakenDown, Code::RungsTakenDown, [None; 3]),
+    ];
+    for (cause, code, ids) in cases {
+        let reasons = cause.reasons();
+        let [reason] = reasons.as_slice() else {
+            panic!("{cause}: one reason");
+        };
+        assert_eq!(reason.code, code);
+        assert_eq!([reason.egress, reason.proxy, reason.pool], ids, "{cause}");
+        assert_eq!(reason.message, cause.to_string());
+    }
+
+    let reason = failing(Some(FailingHop {
+        proxy: 6,
+        fault: ProxyFault::ConnectionClosed,
+    }))
+    .reasons()
+    .remove(0);
+    assert_eq!(reason.attempts, Some(3));
+    let fault = reason.fault.expect("the hop that fails");
+    assert_eq!(
+        (fault.proxy, fault.fault),
+        (Some(6), ProxyFault::ConnectionClosed)
+    );
+}
+
+// A dial that ran out of time keeps no note of how long it waited, so none is
+// sent; a proxy's own fault says it.
+#[test]
+fn only_a_known_wait_is_sent_as_seconds() {
+    let dial = LegDown::dial(&DialError::Timeout {
+        stage: weaver_tunnel::pipe::TimedOut::RouteLeg,
+    });
+    let fault = dial.reasons().remove(0).fault.expect("a fault");
+    assert_eq!(fault.fault.code(), crate::proxies::ProxyFaultCode::TimedOut);
+    assert!(fault.params().is_empty());
+
+    let proxy = LegDown::ProxyFailing(ProxyFault::TimedOut { seconds: 12 });
+    let fault = proxy.reasons().remove(0).fault.expect("a fault");
+    assert_eq!(
+        weaver_json::Value::Object(fault.params()),
+        weaver_json::json!({ "seconds": 12 })
+    );
+}

@@ -165,13 +165,16 @@ impl Actor {
         if req.wanted == 0 {
             return wire::encode(req, &[]);
         }
-        let owner = req.owner.upgrade().context("torrent ended")?;
+        let owner = req
+            .owner
+            .upgrade()
+            .context(super::AnnounceEnd::TorrentEnded)?;
         let endpoint = owner
             .status
             .0
             .protocols
             .rtc()
-            .context("endpoint unavailable")?;
+            .context(super::AnnounceEnd::NoEndpoint)?;
         // A queued announce has no reservation. Other setups can consume
         // the last slot during the upgrade or while we wait for a send turn.
         let wanted = req
@@ -186,7 +189,7 @@ impl Actor {
             let active = owner.status.0.signalling.active.lock();
             anyhow::ensure!(
                 list.announcing && active.permits(&self.socket.key),
-                "registration ended"
+                super::AnnounceEnd::RegistrationEnded
             );
             endpoint.offers(req.hash, &self.socket.key.url, wanted)?
         };
@@ -309,7 +312,8 @@ impl Actor {
                                     owner.identity.completion.sent();
                                 }
                             }
-                            _ => {}
+                            Some(TrackerRequestEvent::Stopped | TrackerRequestEvent::Paused)
+                            | None => {}
                         }
                     }
                     let _ = tx.send(reply);

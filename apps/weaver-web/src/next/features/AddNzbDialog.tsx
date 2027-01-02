@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobPriority } from "@/lib/job-types";
 import { useEffect, useRef, useState } from "react";
 import { useQuery } from "urql";
 import { CROSS_SEED_MATCH_QUERY } from "@/graphql/queries";
@@ -206,7 +207,7 @@ export function AddNzbDialog({
     }
   }, [initialLink, open, setText]);
 
-  const priorities = [
+  const priorities: { value: JobPriority; label: string }[] = [
     { value: "HIGH", label: t("upload.priorityHigh") },
     { value: "NORMAL", label: t("upload.priorityNormal") },
     { value: "LOW", label: t("upload.priorityLow") },
@@ -553,7 +554,7 @@ function PhoneAddBody({
   showLink: () => void;
   fileExtensions: readonly string[];
   categoryOptions: { value: string; label: string }[];
-  priorities: { value: string; label: string }[];
+  priorities: { value: JobPriority; label: string }[];
 }) {
   const t = useTranslate();
   const { addFiles, fileInputRef, setText } = upload;

@@ -285,7 +285,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
 ];
 const proxies: ProxyProfile[] = [
@@ -346,7 +346,7 @@ const leg = (
   open,
   opening: 0,
   state: "UP",
-  reason: null,
+  reasons: [],
   pinnedAddress: null,
   sourceAddress: "192.0.2.21:45123",
   bytesPerSecond,
@@ -388,7 +388,7 @@ const networking = {
   proxyPools: [],
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM"],
     sourceAddressHint: null,
     container: false,
@@ -588,7 +588,7 @@ const nextData: NextData = {
     remainingBytes: 0,
     windowStartsAtEpochMs: null,
     windowEndsAtEpochMs: null,
-    timezoneName: "",
+    timezone: { name: null, offsetSeconds: 0 },
     scheduledSpeedLimit: null,
     speedLimitInForce: null,
     speedLimitBySchedule: false,

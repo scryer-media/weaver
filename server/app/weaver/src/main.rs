@@ -329,13 +329,18 @@ async fn async_main() {
         .with(job_debug_layer::layer())
         .with(slow_statement_layer::layer())
         .init();
-    weaver_server_core::runtime::log_filter::install(
+    use weaver_server_core::runtime::log_filter::{self, ApplyFault};
+    log_filter::install(
         startup_directives,
         Box::new(move |directives| {
-            let filter = EnvFilter::try_new(directives).map_err(|error| error.to_string())?;
+            let filter = EnvFilter::try_new(directives).map_err(|error| ApplyFault::Malformed {
+                said: error.to_string(),
+            })?;
             env_filter_handle
                 .reload(filter)
-                .map_err(|error| error.to_string())
+                .map_err(|error| ApplyFault::NotReloaded {
+                    said: error.to_string(),
+                })
         }),
     );
     install_panic_hook();

@@ -49,7 +49,7 @@ pub use driver::{
     DEFAULT_CHECKPOINT_WINDOW, DEFAULT_LINE_LENGTH, DeliveredFile, FailedTry, FileCheckpoint,
     MAX_REPLY_TEXT_CHARS, MAX_SAVE_FAILURES, PartException, PartFailure, PostCheckpoint,
     PostFailureReason, PostFile, PostJob, PostJobError, PostLimits, PostProgress, PostResume,
-    PostStage, PostedJob, READ_CHUNK_BYTES, SaveFault, ServerRefusal, WholeFileHashes,
+    PostStage, PostedJob, READ_CHUNK_BYTES, SaveFault, ServerRefusal, TryFault, WholeFileHashes,
     article_reservation_bytes, post_files, post_files_resumable, reply_text,
 };
 pub use files::{
@@ -64,7 +64,8 @@ pub use identity::{ArticleIdentity, FileRef, IdentityPlan, JobSeed, Obfuscation}
 pub use job::{
     ArchiveProgress, JobContext, JobError, JobPlan, JobReport, JobRun, JobSettings, MAX_BUSY_RETRY,
     MAX_CHECK_DELAY, MAX_DOMAIN_BYTES, MAX_JOB_NAME_BYTES, MAX_TRIES, PlannedArchive, Recovery,
-    ResumeSink, RunOptions, SettingsError, check_job_name, plan_job, run_job, validate_settings,
+    ResumeSink, RunOptions, SettingPart, SettingsError, check_job_name, plan_job, run_job,
+    validate_settings,
 };
 pub use lanes::{NoLane, PoolLanes, PostingLanes, StopReply};
 pub use names::{
@@ -76,15 +77,16 @@ pub use par2_sizing::{
     Par2Shape, Par2SizingError, TARGET_INPUT_BLOCKS, par2_shape, recovery_blocks,
 };
 pub use par3_sizing::{
-    Par3Shape, Par3SizingError, par3_file_sizes, par3_input_blocks, par3_metadata_bound,
-    par3_peak_bytes, par3_shape, par3_shape_for,
+    GeometryRefusal, Par3Shape, Par3SizingError, par3_file_sizes, par3_input_blocks,
+    par3_metadata_bound, par3_peak_bytes, par3_shape, par3_shape_for,
 };
 pub use recovery::{
     PAR3_WORK_DIR, RecoveryError, StagedFile, par2_names, par3_memory_bytes, par3_names,
 };
 pub use resume::{
     CHECKPOINT_FORMAT_VERSION, CHECKPOINT_FORMATS_READ, MAX_RESUME_BYTES, PLAN_FORMAT_VERSION,
-    PLAN_FORMATS_READ, RecoveryFile, ResumeError, decode_plan, encode_plan, plan_renames,
+    PLAN_FORMATS_READ, RecoveryFile, ResumeError, SavedKind, ValueFault, decode_plan, encode_plan,
+    plan_renames,
 };
 pub use walk::{
     FileTime, LeftOut, MAX_JOB_FILES, MAX_LISTED_LEFT_OUT, NameError, WalkError, Walked,

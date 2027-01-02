@@ -64,7 +64,8 @@ pub(crate) use provider_words;
 // typed for this one attempt: none is stored or logged.
 #[derive(Clone, Default)]
 pub struct SignInRequest {
-    pub email: String,
+    // The account's name at the provider: an email or a username.
+    pub username: String,
     pub password: String,
     pub totp: Option<String>,
     pub verification: Option<VerificationAnswer>,

@@ -686,7 +686,7 @@ pub fn hold_claim(
         job,
         Stage::Claim(Default::default()),
         &Location::local(path),
-        "no room",
+        &"no room",
         Wants {
             needs,
             left: None,

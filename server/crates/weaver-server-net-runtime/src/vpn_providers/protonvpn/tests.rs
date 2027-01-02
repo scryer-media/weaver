@@ -180,7 +180,7 @@ fn mock_proton(script: Script) -> MockHttp {
 
 fn request(password: &str) -> SignInRequest {
     SignInRequest {
-        email: "someone@example.com".into(),
+        username: "someone@example.com".into(),
         password: password.into(),
         totp: None,
         verification: None,

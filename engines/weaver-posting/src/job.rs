@@ -183,22 +183,51 @@ pub const MAX_DOMAIN_BYTES: usize = 255;
 // The longest job name.
 pub const MAX_JOB_NAME_BYTES: usize = 200;
 
+// The setting a refusal is about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SettingPart {
+    #[error("an article size")]
+    ArticleBytes,
+    #[error("a line length")]
+    LineLength,
+    #[error("a recovery percentage")]
+    RecoveryPercent,
+    #[error("a lane count")]
+    Lanes,
+    #[error("a newsgroup")]
+    Newsgroup,
+    #[error("a From value")]
+    From,
+    #[error("a Message-ID domain")]
+    Domain,
+    #[error("a check delay")]
+    CheckDelay,
+    #[error("a recheck delay")]
+    RecheckDelay,
+    #[error("a busy retry")]
+    BusyRetry,
+    #[error("a resend count")]
+    Resends,
+    #[error("a check try count")]
+    CheckTries,
+}
+
 impl SettingsError {
     // What was refused, for a caller that names it without the value.
-    pub fn what(&self) -> &'static str {
+    pub fn part(&self) -> SettingPart {
         match self {
-            Self::ArticleBytes(_) => "an article size",
-            Self::LineLength(_) => "a line length",
-            Self::RecoveryPercent(_) => "a recovery percentage",
-            Self::NoLanes => "a lane count",
-            Self::NoGroups | Self::Group(_) | Self::GroupsTooLong => "a newsgroup",
-            Self::From => "a From value",
-            Self::Domain => "a Message-ID domain",
-            Self::CheckDelay(_) => "a check delay",
-            Self::RecheckDelay(_) => "a recheck delay",
-            Self::BusyRetry(_) => "a busy retry",
-            Self::Resends(_) => "a resend count",
-            Self::CheckTries(_) => "a check try count",
+            Self::ArticleBytes(_) => SettingPart::ArticleBytes,
+            Self::LineLength(_) => SettingPart::LineLength,
+            Self::RecoveryPercent(_) => SettingPart::RecoveryPercent,
+            Self::NoLanes => SettingPart::Lanes,
+            Self::NoGroups | Self::Group(_) | Self::GroupsTooLong => SettingPart::Newsgroup,
+            Self::From => SettingPart::From,
+            Self::Domain => SettingPart::Domain,
+            Self::CheckDelay(_) => SettingPart::CheckDelay,
+            Self::RecheckDelay(_) => SettingPart::RecheckDelay,
+            Self::BusyRetry(_) => SettingPart::BusyRetry,
+            Self::Resends(_) => SettingPart::Resends,
+            Self::CheckTries(_) => SettingPart::CheckTries,
         }
     }
 }

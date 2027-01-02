@@ -46,7 +46,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 
-use anyhow::{Context, bail};
+use anyhow::Context;
 use bytes::Bytes;
 use tokio::sync::Notify;
 use weaver_graph::holds::{Reserve, ResidentWake};
@@ -60,6 +60,55 @@ use weaver_torrent::{ManagedTorrentShared, TorrentMetadata};
 use super::intake::Holds;
 use super::layout::{PieceLayout, layout_of};
 use super::writes::{Done, Paid, VolumeRoom};
+
+/// What the session asked of the storage that it cannot do.
+#[derive(Debug, Clone, thiserror::Error)]
+pub enum StorageFault {
+    #[error("piece {piece} is written block by block where only whole pieces are stored")]
+    WholePiecesOnly { piece: u32 },
+    #[error("no file {file} in the torrent")]
+    NoFile { file: usize },
+    #[error("{len} bytes at {offset} run past the end of file {file}")]
+    PastEnd {
+        len: usize,
+        offset: u64,
+        file: usize,
+    },
+    #[error("a write of file {file} crosses a piece boundary")]
+    CrossesPieces { file: usize },
+    #[error("piece {piece} is written while the session holds no room for it")]
+    NoRoomHeld { piece: u32 },
+    #[error("piece {piece} is written after it completed")]
+    Completed { piece: u32 },
+    #[error("piece {piece} completed with nothing written")]
+    NothingWritten { piece: u32 },
+    #[error("the torrent is not the one its store was made for")]
+    OtherTorrent,
+    #[error("piece {piece} left memory as it was read")]
+    LeftMemory { piece: u32 },
+    #[error("the writes of piece {piece} were given up before it was written")]
+    PieceGivenUp { piece: u32 },
+    #[error("the writes of piece {piece} were given up before a block of it was written")]
+    BlockGivenUp { piece: u32 },
+    /// The blocks a piece given back held were not written.
+    #[error("piece {piece} lost blocks it held: {cause}")]
+    LostBlocks { piece: u32, cause: LostCause },
+    #[cfg(any(test, feature = "test-support"))]
+    #[error("refused by its test")]
+    Test,
+}
+
+/// The error that lost a piece's blocks, told again at each look at it.
+#[derive(Debug, Clone)]
+pub struct LostCause(Arc<anyhow::Error>);
+
+impl std::fmt::Display for LostCause {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(formatter, "{:#}", self.0)
+    }
+}
+
+impl std::error::Error for LostCause {}
 
 // Where verified pieces go and the files are read from.
 pub trait Pieces: Send + Sync {
@@ -97,7 +146,7 @@ pub trait Pieces: Send + Sync {
         _at: u64,
         _bytes: &[u8],
     ) -> anyhow::Result<()> {
-        bail!("piece {piece} is written block by block where only whole pieces are stored")
+        Err(StorageFault::WholePiecesOnly { piece }.into())
     }
     // A piece written block by block verified, every block of it on disk:
     // it is had once this returns. `room` is what it held while it
@@ -173,15 +222,15 @@ enum Flight {
 // A write of blocks a piece given back held that failed: the kind of its
 // error, when the disk named one, and the error. The piece is not on disk
 // whole, whatever else of it arrives.
-type Lost = Option<(Option<std::io::ErrorKind>, String)>;
+type Lost = Option<(Option<std::io::ErrorKind>, LostCause)>;
 
-fn lost(error: &anyhow::Error) -> Lost {
+fn lost(error: anyhow::Error) -> Lost {
     let kind = error.chain().find_map(|cause| {
         cause
             .downcast_ref::<std::io::Error>()
             .map(std::io::Error::kind)
     });
-    Some((kind, format!("{error:#}")))
+    Some((kind, LostCause(Arc::new(error))))
 }
 
 // A piece being written: its blocks land here, and it is hashed here once
@@ -578,7 +627,7 @@ impl Inner {
                         piece = index,
                         "a block of a piece given back was not written: {error:#}"
                     );
-                    *written = lost(&error);
+                    *written = lost(error);
                     break 'spans;
                 }
             }
@@ -721,13 +770,18 @@ impl PieceStorage {
         let file = layout
             .files()
             .nth(file_id)
-            .with_context(|| format!("no file {file_id} in the torrent"))?;
+            .ok_or(StorageFault::NoFile { file: file_id })?;
         if offset + len as u64 > file.length {
-            bail!("{len} bytes at {offset} run past the end of file {file_id}");
+            return Err(StorageFault::PastEnd {
+                len,
+                offset,
+                file: file_id,
+            }
+            .into());
         }
         let start = layout
             .torrent_offset(file_id, offset)
-            .with_context(|| format!("no file {file_id} in the torrent"))?;
+            .ok_or(StorageFault::NoFile { file: file_id })?;
         let piece = start / layout.piece_length();
         let last = (start + len as u64).saturating_sub(1) / layout.piece_length();
         Ok((start, (piece == last).then_some(piece as u32)))
@@ -749,7 +803,7 @@ impl PieceStorage {
         }
         let (start, piece) = self.place(file_id, offset, buf.len())?;
         let Some(piece) = piece else {
-            bail!("a write of file {file_id} crosses a piece boundary");
+            return Err(StorageFault::CrossesPieces { file: file_id }.into());
         };
         let range = self.inner.layout.piece_range(piece);
         let at = (start - range.start) as usize;
@@ -759,7 +813,9 @@ impl PieceStorage {
             let landing = match self.flight_read().get(&piece) {
                 Some(Flight::Writing(writing, _)) => Ok(Arc::clone(writing)),
                 Some(Flight::Blocks(one)) => Err(Arc::clone(one)),
-                _ => bail!("piece {piece} is written while the session holds no room for it"),
+                Some(Flight::Verified(_)) | None => {
+                    return Err(StorageFault::NoRoomHeld { piece }.into());
+                }
             };
             let held = match landing {
                 Ok(writing) => writing,
@@ -780,7 +836,7 @@ impl PieceStorage {
                 continue;
             }
             let Some(to) = bytes.get_mut(at..at + buf.len()) else {
-                bail!("piece {piece} is written after it completed");
+                return Err(StorageFault::Completed { piece }.into());
             };
             to.copy_from_slice(buf);
             held.land(at as u32..(at + buf.len()) as u32);
@@ -838,7 +894,7 @@ impl PieceStorage {
     fn seal(&self, index: u32) -> anyhow::Result<()> {
         let room = match self.flight().remove(&index) {
             Some(entry) => entry.held(),
-            None => bail!("piece {index} completed with nothing written"),
+            None => return Err(StorageFault::NothingWritten { piece: index }.into()),
         };
         let room = HeldRoom::new(room, Arc::clone(&self.inner) as _);
         Arc::clone(&self.inner.pieces).sealed(index, room)
@@ -885,7 +941,7 @@ impl TorrentStorage for PieceStorage {
     fn init(&mut self, _: &ManagedTorrentShared, metadata: &TorrentMetadata) -> anyhow::Result<()> {
         let theirs = layout_of(&metadata.info)?;
         if theirs != *self.inner.layout {
-            bail!("the torrent is not the one its store was made for");
+            return Err(StorageFault::OtherTorrent.into());
         }
         Ok(())
     }
@@ -901,7 +957,7 @@ impl TorrentStorage for PieceStorage {
         {
             let at = (start - self.inner.layout.piece_range(piece).start) as usize;
             if !held.read(at, buf) {
-                bail!("piece {piece} left memory as it was read");
+                return Err(StorageFault::LeftMemory { piece }.into());
             }
             return Ok(());
         }
@@ -1036,9 +1092,13 @@ impl TorrentStorage for PieceStorage {
         let lost = one.lock().unwrap_or_else(PoisonError::into_inner).clone();
         match lost {
             None => Ok(()),
-            Some((Some(kind), error)) => Err(anyhow::Error::from(std::io::Error::new(kind, error))
+            Some((Some(kind), cause)) => Err(anyhow::Error::from(std::io::Error::new(kind, cause))
                 .context(format!("piece {} lost blocks it held", piece.get()))),
-            Some((None, error)) => bail!("piece {} lost blocks it held: {error}", piece.get()),
+            Some((None, cause)) => Err(StorageFault::LostBlocks {
+                piece: piece.get(),
+                cause,
+            }
+            .into()),
         }
     }
 
@@ -1190,7 +1250,7 @@ impl TorrentStorage for PieceStorage {
         let (held, released) = {
             let mut flight = self.flight();
             let Some(entry) = flight.get_mut(&index) else {
-                bail!("piece {index} completed with nothing written");
+                return Err(StorageFault::NothingWritten { piece: index }.into());
             };
             let released = entry.held();
             let held = match std::mem::replace(entry, Flight::Verified(Bytes::new())) {
@@ -1244,9 +1304,7 @@ impl TorrentStorage for PieceStorage {
             })
         };
         let Some((held, paid, released)) = taken else {
-            stored.stored(Err(anyhow::anyhow!(
-                "piece {index} completed with nothing written"
-            )));
+            stored.stored(Err(StorageFault::NothingWritten { piece: index }.into()));
             return;
         };
         self.inner.release(released);
@@ -1321,7 +1379,7 @@ impl TorrentStorage for PieceStorage {
     fn on_check_everything(&self) -> anyhow::Result<()> {
         #[cfg(any(test, feature = "test-support"))]
         if CHECK_EVERYTHING_FAILS.swap(false, std::sync::atomic::Ordering::AcqRel) {
-            bail!("refused by its test");
+            return Err(StorageFault::Test.into());
         }
         self.inner.pieces.checking()?;
         Ok(())

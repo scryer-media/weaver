@@ -126,7 +126,7 @@ impl Pipeline {
     fn root_dir(&self, root: StorageRoot) -> Location {
         match root {
             StorageRoot::Complete => self.complete_dir.clone(),
-            _ => self.intermediate_dir.clone(),
+            StorageRoot::Intermediate | StorageRoot::Data => self.intermediate_dir.clone(),
         }
     }
 
@@ -536,7 +536,7 @@ impl Pipeline {
                     );
                     self.full_disk_moves.push((job_id, stage));
                 }
-                _ => {
+                Some(Stage::Graph) | None => {
                     info!(
                         job_id = job_id.0,
                         "the job held for a full disk runs on from its last checkpoint"
@@ -563,7 +563,7 @@ impl Pipeline {
         job_id: JobId,
         stage: Stage,
         path: &Location,
-        message: &str,
+        refused: &dyn std::fmt::Display,
         wants: impl Into<Wants>,
     ) {
         if !self.jobs.contains_key(&job_id) || self.full_disk.contains_key(&job_id) {
@@ -574,7 +574,7 @@ impl Pipeline {
         warn!(
             job_id = job_id.0,
             path = %path,
-            error = message,
+            error = %refused,
             "the final move found the disk full; the job waits for room"
         );
         let disk = self

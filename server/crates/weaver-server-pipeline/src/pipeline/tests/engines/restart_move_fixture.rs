@@ -520,7 +520,7 @@ pub async fn restart_with_recorded_envelope(
     restart_with_recorded_envelope_of(temp, pipeline, scenario, inspect, |rows| {
         rows.nodes
             .iter()
-            .find(|node| node.kind == "rar_engine")
+            .find(|node| node.kind.as_str() == "rar_engine")
             .expect("the complete compressed-member header bound an engine")
             .node
     })
@@ -538,13 +538,16 @@ pub async fn restart_with_recorded_store_envelope(
 ) -> Pipeline {
     restart_with_recorded_envelope_of(temp, pipeline, scenario, inspect, |rows| {
         assert!(
-            !rows.nodes.iter().any(|node| node.kind == "rar_engine"),
+            !rows
+                .nodes
+                .iter()
+                .any(|node| node.kind.as_str() == "rar_engine"),
             "no engine is bound: {:?}",
             rows.nodes.iter().map(|node| &node.kind).collect::<Vec<_>>()
         );
         rows.nodes
             .iter()
-            .find(|node| node.kind == "rar_store")
+            .find(|node| node.kind.as_str() == "rar_store")
             .expect("the store kept the set")
             .node
     })

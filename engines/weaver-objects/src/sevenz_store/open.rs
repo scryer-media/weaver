@@ -26,13 +26,11 @@ use super::map::Map;
 use super::{FILE, Lock, SevenZipStore};
 use crate::crypt::{self, BLOCK, Cbc, Padding};
 use crate::grid::crc32;
-use crate::keys::{Derived, Tuple};
+use crate::keys::{Derived, KeyFormat, Tuple};
 
 // The largest file a password is proved against. Its cipher bytes are kept
 // until a candidate is proved, on top of whatever the owner holds.
 pub(super) const PROOF_CAP: u64 = 4 * 1024 * 1024;
-
-const FOLDER_TAG: &str = "7z-aes";
 
 #[derive(Clone, Copy, Debug, serde::Serialize, serde::Deserialize)]
 pub(super) struct Proof {
@@ -241,7 +239,7 @@ impl SevenZipStore {
         params: &'a [u8],
     ) -> Tuple<'a> {
         Tuple {
-            format: FOLDER_TAG,
+            format: KeyFormat::SevenZipAes,
             password: &self.candidates[index].secret,
             salt: properties.salt(),
             params,

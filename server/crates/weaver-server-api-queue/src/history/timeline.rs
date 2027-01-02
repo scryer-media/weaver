@@ -945,7 +945,24 @@ fn close_open_job_spans(
                     span.ended_at = ended_at.or(Some(now));
                     span.state = TimelineSpanState::Complete;
                 }
-                _ => {
+                JobStatusGql::AwaitingQueueScripts
+                | JobStatusGql::Queued
+                | JobStatusGql::Downloading
+                | JobStatusGql::Checking
+                | JobStatusGql::Verifying
+                | JobStatusGql::QueuedRepair
+                | JobStatusGql::Repairing
+                | JobStatusGql::QueuedExtract
+                | JobStatusGql::Extracting
+                | JobStatusGql::Moving
+                | JobStatusGql::Sending
+                | JobStatusGql::QueuedPostProcessing
+                | JobStatusGql::PostProcessing
+                | JobStatusGql::Paused
+                | JobStatusGql::FetchingMetadata
+                | JobStatusGql::CheckingFiles
+                | JobStatusGql::Seeding
+                | JobStatusGql::Stalled => {
                     span.state = TimelineSpanState::Running;
                 }
             }
@@ -1161,7 +1178,24 @@ fn build_extraction_groups(
                             span.ended_at = ended_at.or(Some(now));
                             span.state = TimelineSpanState::Complete;
                         }
-                        _ => {
+                        JobStatusGql::AwaitingQueueScripts
+                        | JobStatusGql::Queued
+                        | JobStatusGql::Downloading
+                        | JobStatusGql::Checking
+                        | JobStatusGql::Verifying
+                        | JobStatusGql::QueuedRepair
+                        | JobStatusGql::Repairing
+                        | JobStatusGql::QueuedExtract
+                        | JobStatusGql::Extracting
+                        | JobStatusGql::Moving
+                        | JobStatusGql::Sending
+                        | JobStatusGql::QueuedPostProcessing
+                        | JobStatusGql::PostProcessing
+                        | JobStatusGql::Paused
+                        | JobStatusGql::FetchingMetadata
+                        | JobStatusGql::CheckingFiles
+                        | JobStatusGql::Seeding
+                        | JobStatusGql::Stalled => {
                             span.state = TimelineSpanState::Running;
                         }
                     }

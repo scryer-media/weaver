@@ -30,7 +30,7 @@ const quota = {
   reservedBytes: 0,
   remainingBytes: 1000,
   blocked: false,
-  timezoneName: "UTC",
+  timezone: { name: "UTC", offsetSeconds: 0 },
 };
 const servers = [1, 2].map((id) => ({
   id,
@@ -232,7 +232,7 @@ const client = new Client({
                                               downloadBps: null,
                                               uploadBps: null,
                                               health: "UP",
-                                              reason: null,
+                                              reasons: [],
                                             },
                                           ],
                                           proxyProfiles: [],
@@ -241,7 +241,7 @@ const client = new Client({
                                           rssFeeds: [],
                                           discoverNetworkInterfaces: [],
                                           platformNetworking: {
-                                            platform: "fixture",
+                                            operatingSystem: "UNKNOWN",
                                             egressBindingKinds: ["SYSTEM"],
                                             sourceAddressHint: null,
                                             container: false,

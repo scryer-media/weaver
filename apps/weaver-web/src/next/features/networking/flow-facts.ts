@@ -28,6 +28,7 @@ import {
   type Rung,
   isTorrentConsumer,
 } from "@/lib/networking";
+import { reasonText } from "@/lib/network-reason";
 import { proxyFaultSentence } from "@/lib/proxy-fault";
 import { proxyLabel, type ProxyProfile } from "@/lib/proxies";
 import { refusalMessage } from "@/lib/refusal";
@@ -567,6 +568,7 @@ export function routeFooter(
 
 /** What a leg's endpoint says besides its name: the address it left from, its pin, and why it is down. */
 export function legEnds(t: Translate, leg: LegFlow): string {
+  const reason = reasonText(t, leg.reasons);
   return [
     ...(leg.sourceAddress
       ? [
@@ -578,7 +580,7 @@ export function legEnds(t: Translate, leg: LegFlow): string {
     ...(leg.pinnedAddress
       ? [`${t("next.networking.flow.detailPin")} ${leg.pinnedAddress}`]
       : []),
-    ...(leg.reason ? [leg.reason] : []),
+    ...(reason ? [reason] : []),
   ].join(" · ");
 }
 

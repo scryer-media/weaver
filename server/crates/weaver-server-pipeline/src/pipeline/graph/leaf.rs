@@ -44,6 +44,15 @@ pub enum LeafError {
     },
 }
 
+// What a leaf with a write failed or still out cannot answer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+enum Unsettled {
+    #[error("a write of the file failed or is still out, so its length on disk is not its own")]
+    Length,
+    #[error("the writes of the file are not down for it to be read")]
+    Read,
+}
+
 impl LeafError {
     pub(crate) fn on<E: Into<io::Error>>(
         at: &Location,
@@ -1011,9 +1020,7 @@ impl Leaf {
                 return Err(LeafError::Io {
                     device: self.device,
                     path: self.at.clone(),
-                    source: io::Error::other(
-                        "a write of the file failed or is still out, so its length on disk is not its own",
-                    ),
+                    source: io::Error::other(Unsettled::Length),
                 });
             }
         }
@@ -1101,9 +1108,7 @@ impl Leaf {
                 return Err(LeafError::Io {
                     device: self.device,
                     path: self.at.clone(),
-                    source: io::Error::other(
-                        "the writes of the file are not down for it to be read",
-                    ),
+                    source: io::Error::other(Unsettled::Read),
                 });
             }
         }

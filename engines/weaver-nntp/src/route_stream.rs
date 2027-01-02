@@ -150,7 +150,7 @@ impl BlockingSocket {
     pub(crate) fn tcp(&self) -> Option<&std::net::TcpStream> {
         match self {
             Self::Tcp(tcp) => Some(tcp),
-            _ => None,
+            Self::Tunnel { .. } => None,
         }
     }
     pub(crate) fn set_read_timeout(&self, timeout: Option<Duration>) -> io::Result<()> {
@@ -186,7 +186,7 @@ impl BlockingSocket {
         match self {
             Self::Tcp(tcp) => tcp.set_nonblocking(enabled),
             Self::Tunnel { .. } if !enabled => Ok(()),
-            _ => Err(io::Error::other("tunnel adapter requires blocking calls")),
+            Self::Tunnel { .. } => Err(crate::response_fault::StreamFault::TunnelBlocks.into_io()),
         }
     }
 

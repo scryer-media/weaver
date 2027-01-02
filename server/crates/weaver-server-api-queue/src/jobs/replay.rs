@@ -519,7 +519,10 @@ fn is_droppable(record: &PersistedQueueEvent) -> bool {
     match record.kind {
         QueueEventKind::ItemProgress | QueueEventKind::ItemAttention => true,
         QueueEventKind::ItemStateChanged => record.state != Some(QueueItemState::Failed),
-        _ => false,
+        QueueEventKind::ItemCreated
+        | QueueEventKind::ItemCompleted
+        | QueueEventKind::ItemRemoved
+        | QueueEventKind::GlobalStateChanged => false,
     }
 }
 

@@ -16,7 +16,7 @@ use crate::settings::model::{Client, Leaf, TrackerRule};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
 use crate::settings::service::SettingsServiceQueries;
-use crate::settings::tracker_file::RuleField;
+use crate::settings::tracker_file::{RuleField, value_text};
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_settings::categories::CategoryConfig;
 use weaver_server_settings::categories::persistence::CategoriesPersistenceQueries;
@@ -1317,19 +1317,25 @@ fn a_tracker_file_fills_and_locks_a_rules_encryption_and_transports() {
         None,
     );
     let preview = file.preview(None, String::new());
-    let shown: Vec<(&str, bool, Option<&str>)> = preview
+    let shown: Vec<(&str, bool, Option<String>)> = preview
         .changes
         .iter()
-        .map(|change| (change.field, change.locked, change.new.as_deref()))
+        .map(|change| {
+            (
+                change.setting.as_str(),
+                change.locked,
+                value_text(change.new),
+            )
+        })
         .collect();
     assert_eq!(
         shown,
         [
-            ("peer_tcp", false, Some("true")),
-            ("peer_utp", true, Some("false")),
-            ("encryption", true, Some("disabled")),
-            ("prefer_downloading", false, Some("tcp")),
-            ("prefer_seeding", true, Some("tcp")),
+            ("peer_tcp", false, Some("true".to_owned())),
+            ("peer_utp", true, Some("false".to_owned())),
+            ("encryption", true, Some("disabled".to_owned())),
+            ("prefer_downloading", false, Some("tcp".to_owned())),
+            ("prefer_seeding", true, Some("tcp".to_owned())),
         ]
     );
     let rule = db.apply_tracker_file(&file, 10).unwrap();

@@ -3466,6 +3466,10 @@ export const nextTr: LocaleDictionary = {
     "{{name}} bağlantılarını ödünç veremiyor: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Sunucu bağlantı havuzundan ayrıldı.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "durum izleyicisi onu hizmet dışı bıraktı",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "bağlantı sayısı ({{configured}}) testin planladığından ({{planned}}) az",
   "next.networking.speed.failure.STOPPED": "Hız testi durduruldu.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hız testi beklenmedik şekilde durdu.",
@@ -3774,6 +3778,8 @@ export const nextTr: LocaleDictionary = {
     "Önce hesabın yeniden oturum açması gerekir.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Bu sağlayıcı hesabın e-postasını ve parolasını gerektirir.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Hesabın e-postasını veya kullanıcı adını girin, ikisini birden değil.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Bu sağlayıcı, hesaptan bir WireGuard yapılandırması gerektirir.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

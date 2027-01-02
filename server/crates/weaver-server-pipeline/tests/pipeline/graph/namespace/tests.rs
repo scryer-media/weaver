@@ -9,7 +9,9 @@ use weaver_server_disk::store::Location;
 use weaver_graph::holds::{HoldBudgets, ScratchHold};
 
 use crate::pipeline::graph::checkpoint::HoldRecord;
-use weaver_graph::recovery::{MemberAccess, Recovery, RepairOutcome, SliceVerdict};
+use weaver_graph::recovery::{
+    MemberAccess, Recovery, RepairOperation, RepairOutcome, SliceVerdict,
+};
 use weaver_graph::{
     Delivery, Emit, Extent, Kind, Located, Object, ObjectId, Pull, RecoveryKind, Seek,
 };
@@ -665,7 +667,7 @@ impl Par {
                 }
             }
             let error = Injected(std::io::Error::other("injected storage cause"));
-            access.repair_error("execute recovery", "set-a", &error);
+            access.repair_error(RepairOperation::Execute, "set-a", &error);
         }
         let mut volume = Vec::new();
         let span = ByteRange::new(0, PAR2_SIGNATURE.len() as u64);
@@ -5718,7 +5720,7 @@ fn worker_diagnostics_are_published_only_for_current_acknowledgment() {
             let [diagnostic] = job.writer.diagnostics.as_slice() else {
                 panic!("one accepted diagnostic");
             };
-            assert_eq!(diagnostic.operation, "execute recovery");
+            assert_eq!(diagnostic.operation, RepairOperation::Execute);
             assert_eq!(diagnostic.context, "set-a");
             assert_eq!(diagnostic.error, "injected reconstruction failure");
             assert_eq!(diagnostic.causes, ["injected storage cause"]);

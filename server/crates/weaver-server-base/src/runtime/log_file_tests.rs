@@ -255,7 +255,7 @@ fn recovery_handles_sealed_and_already_published_segments_without_duplicates() {
 
 #[test]
 fn compression_and_publication_failures_preserve_source_and_cleanup_owned_temporary() {
-    for step in ["compression", "publication"] {
+    for step in [Step::Compression, Step::Publication] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("weaver.log");
         let sealed = segment(&path, 0);
@@ -289,7 +289,7 @@ fn retention_failure_retries_without_recompressing_or_losing_the_published_log()
             source: Some(sealed.clone()),
         };
         if id == 1 {
-            *work.faults.fail.lock().unwrap() = Some("retention");
+            *work.faults.fail.lock().unwrap() = Some(Step::Retention);
             assert!(process_job(&mut job, &work).is_err());
             assert!(job.source.is_none());
             assert_eq!(managed_files(&path, "gz").unwrap().len(), 2);
@@ -315,7 +315,7 @@ fn archive_collision_preserves_both_files() {
 
 #[test]
 fn rename_and_reopen_failures_preserve_event_contents() {
-    for step in ["rename", "reopen"] {
+    for step in [Step::Rename, Step::Reopen] {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("weaver.log");
         let (writer, guard) = open_log_file(&path, policy(1, 20)).unwrap();
@@ -508,7 +508,7 @@ fn unsupported_hard_links_do_not_stall_subsequent_rotation() {
     let (writer, guard) = open_log_file(&path, policy(1, 5)).unwrap();
     event(&writer, "a\n");
     for record in ["b\n", "c\n"] {
-        *writer.0.lock().unwrap().work.faults.fail.lock().unwrap() = Some("hard_link");
+        *writer.0.lock().unwrap().work.faults.fail.lock().unwrap() = Some(Step::HardLink);
         event(&writer, record);
         idle(&writer);
     }
@@ -577,7 +577,7 @@ fn denied(writer: &LogFileWriter) -> usize {
     let work = writer.0.lock().unwrap().work.clone();
     work.faults.denied.load(Ordering::SeqCst)
 }
-fn deny(writer: &LogFileWriter, step: Option<&'static str>) {
+fn deny(writer: &LogFileWriter, step: Option<Step>) {
     *writer.0.lock().unwrap().work.faults.deny.lock().unwrap() = step;
 }
 
@@ -644,7 +644,7 @@ fn unrecoverable_failure_parks_until_a_rollover_queues_another_segment() {
     let first = managed_files(&path, "gz").unwrap();
     assert_eq!(first.len(), 1);
 
-    deny(&writer, Some("compression"));
+    deny(&writer, Some(Step::Compression));
     event(&writer, "c\n");
     parked(&writer, 1);
     assert_eq!(denied(&writer), 1);
@@ -683,7 +683,7 @@ fn transient_failure_retries_on_the_backoff_timer_without_a_new_segment() {
     let (_, clock) = clock();
     let (writer, guard) = open_with_clock(&path, policy(1, 5), clock).unwrap();
     event(&writer, "a\n");
-    *writer.0.lock().unwrap().work.faults.fail.lock().unwrap() = Some("compression");
+    *writer.0.lock().unwrap().work.faults.fail.lock().unwrap() = Some(Step::Compression);
     event(&writer, "b\n");
     // No further rollover queues anything, so only the timer can retry.
     idle(&writer);

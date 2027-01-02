@@ -276,7 +276,7 @@ const egress = (id: number, name: string, enabled: boolean) => ({
   downloadBps: null,
   uploadBps: null,
   health: "UP",
-  reason: null,
+  reasons: [],
 });
 const egresses = [
   egress(4, "Backup", false),
@@ -426,7 +426,7 @@ const pools = {
   servers: [],
   rssFeeds: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM"],
     sourceAddressHint: null,
     container: false,

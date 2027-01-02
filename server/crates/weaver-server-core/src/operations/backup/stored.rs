@@ -56,6 +56,9 @@ pub struct BackupSettings {
     pub backup_path: String,
 }
 
+// What a backup holds for the version it was made from where none was recorded.
+pub(super) const UNKNOWN_VERSION: &str = "unknown";
+
 pub(super) fn new_backup_info(
     trigger: BackupTrigger,
     source_engine: SqlEngine,
@@ -238,7 +241,9 @@ pub(super) fn list_backups(
             {
                 Some("backup timed out")
             }
-            _ => None,
+            BackupArtifactStatus::Ready
+            | BackupArtifactStatus::Creating
+            | BackupArtifactStatus::Failed => None,
         };
         if let Some(error) = error {
             info.status = BackupArtifactStatus::Failed;
@@ -392,7 +397,7 @@ pub(super) fn retention_victims<'a>(
                 current_kept > 3
             } else if (previous.is_some()
                 && semver::Version::parse(&info.source_weaver_version).ok() == previous)
-                || (previous.is_none() && info.source_weaver_version == "unknown")
+                || (previous.is_none() && info.source_weaver_version == UNKNOWN_VERSION)
             {
                 previous_kept += 1;
                 previous_kept > 1

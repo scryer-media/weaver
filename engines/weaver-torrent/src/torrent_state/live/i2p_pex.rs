@@ -197,7 +197,7 @@ impl PeerHandler {
     ) -> anyhow::Result<()> {
         let in_rate = self.live_mut("i2p_pex", |live| live.pex_arrived(Instant::now()));
         if in_rate == Some(false) {
-            anyhow::bail!("I2P PEX messages too frequent");
+            anyhow::bail!(TooFrequent);
         }
         if !self.state.wants_outgoing_peers() {
             return Ok(());
@@ -215,3 +215,8 @@ impl PeerHandler {
         Ok(())
     }
 }
+
+/// A peer sends I2P PEX messages past the rate it is held to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("I2P PEX messages too frequent")]
+struct TooFrequent;

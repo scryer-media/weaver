@@ -2022,7 +2022,16 @@ fn downloading(view: &TorrentView, now_ms: i64) -> Option<JobPhaseProgress> {
     let fetching = match view.state {
         TorrentState::Downloading => true,
         TorrentState::Stalled => view.completed_at_ms.is_none(),
-        _ => false,
+        TorrentState::Queued
+        | TorrentState::CheckingResumeData
+        | TorrentState::FetchingMetadata
+        | TorrentState::CheckingFiles
+        | TorrentState::Seeding
+        | TorrentState::Paused
+        | TorrentState::Stopped
+        | TorrentState::Moving
+        | TorrentState::NeedsCertificate
+        | TorrentState::FilesMissing => false,
     };
     fetching.then(|| JobPhaseProgress {
         phase: JobPhase::Downloading,

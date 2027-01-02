@@ -3,7 +3,7 @@
 
 import { gql, useQuery } from "urql";
 import type { Translate } from "@/lib/context/translate-context";
-import type { FieldSpec } from "@/next/pages/settings/framework";
+import { choiceControl, type FieldSpec } from "@/next/pages/settings/framework";
 import { Segmented, TextField } from "./controls";
 import {
   isOneShot,
@@ -169,7 +169,7 @@ export function scheduleActionFields({
       {
         id: "quotaMeteringEnabled",
         label: t("next.schedules.quotaCounting"),
-        control: {
+        control: choiceControl({
           kind: "select",
           value: value.quotaMeteringEnabled ? "on" : "off",
           options: [
@@ -177,7 +177,7 @@ export function scheduleActionFields({
             { value: "off", label: t("next.schedules.quotaCountOff") },
           ],
           onChange: (next) => set({ quotaMeteringEnabled: next === "on" }),
-        },
+        }),
       },
       {
         id: "quotaEgressId",

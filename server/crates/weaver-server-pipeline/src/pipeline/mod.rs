@@ -115,6 +115,7 @@ use par2_rs::checksum;
 use weaver_nntp::NntpClient;
 pub use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::jobs::ids::{JobId, NzbFileId, SegmentId};
+use weaver_server_base::runtime::job_debug_ring::StallReason;
 use weaver_server_base::runtime::system_profile::SystemProfile;
 
 use self::download::{DownloadLaneMode, DownloadLaneRuntimeState, LaneParkReason};

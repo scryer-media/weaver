@@ -39,6 +39,8 @@ use clap::{Args, ValueEnum};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
+use crate::NativeTarget;
+
 #[derive(Args)]
 pub(crate) struct CrossLtoEnvArgs {
     /// Rust target triple being built.
@@ -85,13 +87,13 @@ pub(crate) fn plan(target: &str, profile: &str) -> Option<Plan> {
     if profile != "release" {
         return None;
     }
-    match target {
-        "aarch64-unknown-linux-musl" => Some(Plan::Linux("aarch64-linux-musl")),
-        "x86_64-unknown-linux-musl" => Some(Plan::Linux("x86_64-linux-musl")),
-        "aarch64-apple-darwin" | "x86_64-apple-darwin" => Some(Plan::Darwin),
+    match NativeTarget::parse(target)? {
+        NativeTarget::ArmLinux => Some(Plan::Linux("aarch64-linux-musl")),
+        NativeTarget::X86Linux => Some(Plan::Linux("x86_64-linux-musl")),
+        NativeTarget::ArmMac | NativeTarget::X86Mac => Some(Plan::Darwin),
         // x86-64 Windows keeps its fat Rust-only LTO and link.exe.
-        "aarch64-pc-windows-msvc" => Some(Plan::Windows),
-        _ => None,
+        NativeTarget::X86Windows => None,
+        NativeTarget::ArmWindows => Some(Plan::Windows),
     }
 }
 
@@ -243,7 +245,7 @@ impl Tools {
                 cc: "clang-cl",
                 others: &["llvm-lib"],
             },
-            _ => Tools {
+            Plan::Linux(_) | Plan::Darwin => Tools {
                 cc: "clang",
                 others: &["ld64.lld", "llvm-ar", "llvm-ranlib"],
             },
@@ -357,7 +359,7 @@ fn linux_thin_env(inputs: &CrossLtoInputs<'_>, multiarch: &str) -> Vec<(String, 
         // driver reports as unused when it links with lld.
         "-C link-arg=-Wno-unused-command-line-argument".to_string(),
     ];
-    if target.starts_with("aarch64-") {
+    if NativeTarget::parse(target) == Some(NativeTarget::ArmLinux) {
         // Code generation now happens inside lld, so the release build's
         // machine-outliner setting has to reach lld as well as rustc.
         rustflags.push("-C link-arg=-Wl,-mllvm,-enable-machine-outliner=never".to_string());
@@ -400,7 +402,7 @@ fn darwin_thin_env(inputs: &CrossLtoInputs<'_>) -> Vec<(String, EnvValue)> {
     // ThinLTO matches the macOS jobs' `thin` Rust LTO, which keeps the link
     // within the hosted runners' memory and time.
     let mut aws_lc_extra = "-flto=thin".to_string();
-    if inputs.target == "aarch64-apple-darwin" {
+    if NativeTarget::parse(inputs.target) == Some(NativeTarget::ArmMac) {
         // LLVM only inlines a function into a caller that has every target
         // feature it has. clang tunes Apple arm64 C for its newest core and
         // enables `ccidx`, neither of which rustc's apple-m1 functions carry,

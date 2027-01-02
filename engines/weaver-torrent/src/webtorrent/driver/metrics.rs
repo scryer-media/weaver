@@ -273,7 +273,7 @@ impl Metrics {
                             (_, Some(IceProgress::NoBinding)) => 1,
                             (_, Some(IceProgress::ErrorOnly)) => 2,
                             (_, Some(IceProgress::RequestOnly)) => 3,
-                            _ => 4,
+                            (_, Some(IceProgress::Valid | IceProgress::Nominated) | None) => 4,
                         };
                         self.ice_timeouts[heard].fetch_add(1, Relaxed);
                         1

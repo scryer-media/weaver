@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use super::{Binding, Lift, Mark, Node, NodeId, Nodes, Tree};
 use crate::deliver::Handed;
-use crate::facts::{Restore, RestoreError};
+use crate::facts::{RecordFault, Restore, RestoreError};
 use crate::member::{Coverage, Member, MemberId};
 use crate::names::Position;
 use crate::records::{CoverageRecord, LiftRecord, MemberRecord, NodeRecord, NodeState, TreeRecord};
@@ -165,10 +165,10 @@ impl Tree {
             reason,
         };
         if !tree.nodes.contains_key(&NodeId::ROOT) {
-            return Err(refuse("the record has no root"));
+            return Err(refuse(RecordFault::NoRoot));
         }
         if tree.nodes.keys().any(|node| node.0 >= record.next_node) {
-            return Err(refuse("a node id is not below the next id"));
+            return Err(refuse(RecordFault::NodePastNext));
         }
         tree.next_node = record.next_node;
         tree.rebuild_names();
@@ -186,7 +186,7 @@ impl Tree {
             reason,
         };
         if self.nodes.contains_key(&record.node) {
-            return Err(refuse("appears twice"));
+            return Err(refuse(RecordFault::Twice));
         }
         let binding = self.binding_of(record).map_err(refuse)?;
         let object = match (record.kind, &record.facts) {
@@ -194,14 +194,12 @@ impl Tree {
             (Some(kind), Some(facts)) if binding.is_some() => {
                 let object = restore.restore(facts)?;
                 if object.kind() != kind {
-                    return Err(refuse("its facts restore another kind"));
+                    return Err(refuse(RecordFault::OtherKind));
                 }
                 Some(object)
             }
             _ => {
-                return Err(refuse(
-                    "an object without a parent, or a parent without one",
-                ));
+                return Err(refuse(RecordFault::ObjectAndParent));
             }
         };
         // A window is listed beside its member's owner, in the order the
@@ -220,7 +218,7 @@ impl Tree {
         let mut node = Node::new(object, binding);
         node.retired = record.state == NodeState::Retired;
         if record.reason.is_some() && !node.retired {
-            return Err(refuse("a live node has refused its volumes"));
+            return Err(refuse(RecordFault::LiveRefused));
         }
         node.refused = record.reason;
         // A refused object hears it again, as it heard it when it was.
@@ -231,10 +229,10 @@ impl Tree {
         }
         for member in &record.members {
             if node.namespace.get(member.member).is_some() {
-                return Err(refuse("a member appears twice"));
+                return Err(refuse(RecordFault::MemberTwice));
             }
             if member.undecided && member.owner.is_some() {
-                return Err(refuse("an undecided member has an owner"));
+                return Err(refuse(RecordFault::UndecidedOwned));
             }
             node.namespace.restore(Member {
                 id: member.member,
@@ -262,24 +260,24 @@ impl Tree {
                 continue;
             };
             if member.undecided || member.owner.is_some() || member.bound_to.is_some() {
-                return Err(refuse("a further posting has an owner of its own"));
+                return Err(refuse(RecordFault::CopyOwned));
             }
             if !node.namespace.restore_copy(member.member, into) {
-                return Err(refuse("a further posting of a member it does not have"));
+                return Err(refuse(RecordFault::CopyOfNone));
             }
             node.refront(member.member);
         }
         for run in &record.coverage {
             if run.start >= run.end {
-                return Err(refuse("a coverage run is empty or inverted"));
+                return Err(refuse(RecordFault::RunEmpty));
             }
             let range = ByteRange::new(run.start, run.end);
             let member = node
                 .namespace
                 .get_mut(run.member)
-                .ok_or(refuse("coverage of a member it does not have"))?;
+                .ok_or(refuse(RecordFault::RunOfNone))?;
             if member.coverage.overlapping(range).next().is_some() {
-                return Err(refuse("coverage runs overlap"));
+                return Err(refuse(RecordFault::RunsOverlap));
             }
             member.coverage.write(range, run.provenance);
             // Clean bytes at its front are a front that came, for a record
@@ -293,34 +291,34 @@ impl Tree {
         Ok(())
     }
 
-    fn binding_of(&self, record: &NodeRecord) -> Result<Option<Binding>, &'static str> {
+    fn binding_of(&self, record: &NodeRecord) -> Result<Option<Binding>, RecordFault> {
         let Some(parent) = record.parent else {
             let root = record.node == NodeId::ROOT && record.volumes.is_empty();
             return match root && record.window.is_none() {
                 true => Ok(None),
-                false => Err("only the root has no parent, and it has no volumes"),
+                false => Err(RecordFault::Parentless),
             };
         };
         if record.node == NodeId::ROOT {
-            return Err("the root has a parent");
+            return Err(RecordFault::RootParent);
         }
         let namespace = &self
             .nodes
             .get(&parent)
-            .ok_or("comes before its parent")?
+            .ok_or(RecordFault::BeforeParent)?
             .namespace;
         let volumes: BTreeMap<_, _> = record.volumes.iter().copied().collect();
         if volumes.is_empty() || volumes.len() != record.volumes.len() {
-            return Err("its volumes are none or repeat");
+            return Err(RecordFault::Volumes);
         }
         if volumes
             .values()
             .any(|member| namespace.get(*member).is_none())
         {
-            return Err("a volume is a member its parent does not have");
+            return Err(RecordFault::VolumeOfNone);
         }
         if record.window.is_some() && volumes.keys().ne([VolumeIndex(0)].iter()) {
-            return Err("a window has more than its one volume");
+            return Err(RecordFault::WindowVolumes);
         }
         Ok(Some(Binding {
             parent,
@@ -354,18 +352,18 @@ impl Tree {
                             && binding.volumes.get(&volume) == Some(&member.member)
                     });
                 if !binds {
-                    return Err(refuse("a member's owner does not bind it"));
+                    return Err(refuse(RecordFault::OwnerUnbound));
                 }
                 if let Some(found) = self.nodes.get_mut(&record.node) {
                     found.own(member.member, (child, volume), kind);
                 }
             }
             if member.buried && member.given_up.is_some() {
-                return Err(refuse("a member is both given up and buried"));
+                return Err(refuse(RecordFault::GivenUpAndBuried));
             }
             if let Some((node, volume)) = member.given_up {
                 if !self.nodes.contains_key(&node) {
-                    return Err(refuse("a member was given up by a node not in the record"));
+                    return Err(refuse(RecordFault::GivenUpByNone));
                 }
                 self.nodes
                     .retire((record.node, member.member), Some((node, volume)));
@@ -381,7 +379,7 @@ impl Tree {
                     || lift.position.is_empty()
                     || member.copy_of.is_some()
                 {
-                    return Err(refuse("a lifted member came from no namespace below"));
+                    return Err(refuse(RecordFault::LiftFromNone));
                 }
                 self.restore_lift(
                     (record.node, member.member),

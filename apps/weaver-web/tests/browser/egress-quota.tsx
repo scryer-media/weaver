@@ -69,7 +69,7 @@ const egress = (id: number, name: string, rest: Partial<Egress>): Egress => ({
   downloadBps: null,
   uploadBps: null,
   health: "UP",
-  reason: null,
+  reasons: [],
   quota: caps({}),
   quotaUsage: {
     down: spent(0, null),
@@ -77,7 +77,7 @@ const egress = (id: number, name: string, rest: Partial<Egress>): Egress => ({
     state: "NORMAL",
     periodStartEpochMs: null,
     periodEndEpochMs: null,
-    timezoneName: "UTC",
+    timezone: { name: "UTC", offsetSeconds: 0 },
   },
   ...rest,
 });
@@ -92,7 +92,7 @@ const egresses: Egress[] = [
       state: "NORMAL",
       periodStartEpochMs: periodStart,
       periodEndEpochMs: periodEnd,
-      timezoneName: "UTC",
+      timezone: { name: "UTC", offsetSeconds: 0 },
     },
   }),
   egress(2, "LTE standby", {
@@ -104,10 +104,10 @@ const egresses: Egress[] = [
       state: "STOPPED",
       periodStartEpochMs: periodStart,
       periodEndEpochMs: periodEnd,
-      timezoneName: "UTC",
+      timezone: { name: "UTC", offsetSeconds: 0 },
     },
     health: "DOWN",
-    reason: "Quota reached",
+    reasons: [{ code: "QUOTA_REACHED", message: "Quota reached" }],
   }),
   egress(0, "System", { bindingKind: "SYSTEM", sourceAddress: null }),
 ];
@@ -117,7 +117,7 @@ const data: NetworkingData = {
   proxyPools: [],
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM", "INTERFACE", "SOURCE_ADDRESS"],
     sourceAddressHint: null,
     container: false,
@@ -256,7 +256,7 @@ const blockedBy = (windowEndsAtEpochMs: number | null): NextData => ({
     remainingBytes: 0,
     windowStartsAtEpochMs: windowStart,
     windowEndsAtEpochMs,
-    timezoneName: "UTC",
+    timezone: { name: "UTC", offsetSeconds: 0 },
     scheduledSpeedLimit: null,
     speedLimitInForce: null,
     speedLimitBySchedule: false,

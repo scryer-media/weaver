@@ -42,11 +42,17 @@ const TRACING_LINE_RE =
 const KV_RE = /(\w+)=("(?:[^"\\]|\\.)*"|\S+)/g;
 const LEVEL_RE = /\b(ERROR|WARN|WARNING|INFO|DEBUG|TRACE)\b/i;
 
+/** The level a log line names, or null for a word that is none. */
+function levelOf(word: string): LogLevel | null {
+  const name = word.toLowerCase();
+  if (name === "warning") return "warn";
+  return LOG_LEVELS.find((level) => level === name) ?? null;
+}
+
 function detectLevel(line: string): LogLevel {
   const match = LEVEL_RE.exec(line);
   if (!match) return "info";
-  const value = match[1]!.toLowerCase();
-  return (value === "warning" ? "warn" : value) as LogLevel;
+  return levelOf(match[1]!) ?? "info";
 }
 
 function timeOf(timestamp: string): string {
@@ -85,7 +91,7 @@ export function parseLogLine(id: number, raw: string): LogLine {
     id,
     source: raw,
     raw,
-    level: match[2]!.toLowerCase() as LogLevel,
+    level: levelOf(match[2]!) ?? "info",
     time: timeOf(match[1]!),
     target: match[3]!,
     message: body,
@@ -293,14 +299,11 @@ export function readLogLine(id: number, source: string): LogLine {
     }
   }
 
-  const lower = levelName.toLowerCase();
   return {
     id,
     source,
     raw: `${head}${target}:${message === "" ? "" : " " + message}`,
-    level: (LOG_LEVELS as readonly string[]).includes(lower)
-      ? (lower as LogLevel)
-      : detectLevel(levelName),
+    level: levelOf(levelName) ?? detectLevel(levelName),
     time: timeOf(stamp),
     target,
     message,

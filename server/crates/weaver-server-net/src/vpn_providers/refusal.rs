@@ -17,6 +17,8 @@ pub enum VpnProviderRefusal {
     // The account's session was rejected earlier; it signs in again first.
     AccountNeedsSignIn,
     CredentialsMissing,
+    // The sign-in gives both an email and a username.
+    SignInNameConflict,
     // The provider's proxies take their key from a WireGuard configuration.
     ConfigurationMissing,
     // The provider's servers are given a key Weaver makes.
@@ -87,6 +89,7 @@ impl VpnProviderRefusal {
             Self::AccountLabelLength => VpnProviderRefusalCode::AccountLabelLength,
             Self::AccountNeedsSignIn => VpnProviderRefusalCode::AccountNeedsSignIn,
             Self::CredentialsMissing => VpnProviderRefusalCode::SignInCredentialsMissing,
+            Self::SignInNameConflict => VpnProviderRefusalCode::SignInNameConflict,
             Self::ConfigurationMissing => VpnProviderRefusalCode::ConfigurationMissing,
             Self::ConfigurationNotTaken => VpnProviderRefusalCode::ConfigurationNotTaken,
             Self::ProviderUnknown => VpnProviderRefusalCode::ProviderUnknown,
@@ -145,7 +148,29 @@ impl VpnProviderRefusal {
             | Self::ConnectionRefused { host }
             | Self::ConnectionFailed { host }
             | Self::Redirected { host } => weaver_json::json!({ "host": host }),
-            _ => return weaver_json::Map::new(),
+            Self::AccountNotFound
+            | Self::AccountNeedsSignIn
+            | Self::CredentialsMissing
+            | Self::SignInNameConflict
+            | Self::ConfigurationMissing
+            | Self::ConfigurationNotTaken
+            | Self::ProviderUnknown
+            | Self::SignInNotSupported
+            | Self::FilterUnsupported
+            | Self::SignInRefused
+            | Self::TotpRefused
+            | Self::TotpCodeInvalid
+            | Self::Fido2Unsupported
+            | Self::VpnScopeMissing
+            | Self::ServerProofMismatch
+            | Self::PasswordVersionUnsupported
+            | Self::ClientOutdated
+            | Self::SessionRejected
+            | Self::BadResponse
+            | Self::VerificationInvalid
+            | Self::ServerNotFound
+            | Self::RandomUnavailable
+            | Self::ServerListUnverified => return weaver_json::Map::new(),
         };
         match value {
             weaver_json::Value::Object(map) => map,
@@ -176,6 +201,7 @@ impl std::fmt::Display for VpnProviderRefusal {
             Self::CredentialsMissing => {
                 "the account's email or username, and password, are required"
             }
+            Self::SignInNameConflict => "give the account's email or its username, not both",
             Self::ConfigurationMissing => {
                 "this VPN provider needs a WireGuard configuration from the account"
             }

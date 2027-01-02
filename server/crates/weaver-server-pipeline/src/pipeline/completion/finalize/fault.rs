@@ -79,7 +79,7 @@ pub enum DeliverySourceFault {
     Unsupported { root: DeliveryRoot, path: PathBuf },
     // The policy fails a job for a file of this name: its path in the
     // delivery, `/`-separated.
-    #[error("{}", crate::post_processing::model::unwanted_extension_reason(.0))]
+    #[error("{}", crate::pipeline::extraction::unwanted_extension_reason(.0))]
     UnwantedExtension(String),
     #[error("could not remove {root}/{}, which has an unwanted extension: {source}", path.display())]
     FileNotRemoved {

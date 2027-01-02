@@ -3593,6 +3593,10 @@ export const nextDe: LocaleDictionary = {
     "{{name}} kann seine Verbindungen nicht verleihen: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Der Server hat den Verbindungspool verlassen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "die Zustandsüberwachung hat ihn außer Betrieb genommen",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "er hat weniger Verbindungen ({{configured}}), als der Test plant ({{planned}})",
   "next.networking.speed.failure.STOPPED":
     "Der Geschwindigkeitstest wurde gestoppt.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
@@ -3905,6 +3909,8 @@ export const nextDe: LocaleDictionary = {
     "Das Konto muss sich zuerst erneut anmelden.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Dieser Anbieter benötigt E-Mail und Passwort des Kontos.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Gib die E-Mail oder den Benutzernamen des Kontos an, nicht beides.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Dieser Anbieter benötigt eine WireGuard-Konfiguration aus dem Konto.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

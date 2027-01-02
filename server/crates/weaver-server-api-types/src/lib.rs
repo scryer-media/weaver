@@ -4,6 +4,7 @@
 // Proving the engine types Send and Sync goes deeper than the default limit.
 #![recursion_limit = "256"]
 
+pub mod network_reason;
 pub mod networking;
 pub mod proxies;
 pub mod resolve;

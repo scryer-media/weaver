@@ -3553,6 +3553,10 @@ export const nextNl: LocaleDictionary = {
     "{{name}} kan zijn verbindingen niet uitlenen: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "De server heeft de verbindingspool verlaten.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "de statusbewaking heeft hem buiten gebruik gesteld",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "hij heeft minder verbindingen ({{configured}}) dan de test plant ({{planned}})",
   "next.networking.speed.failure.STOPPED": "De snelheidstest is gestopt.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "De snelheidstest is onverwacht gestopt.",
@@ -3862,6 +3866,8 @@ export const nextNl: LocaleDictionary = {
     "Het account moet zich eerst opnieuw aanmelden.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Deze provider heeft het e-mailadres en wachtwoord van het account nodig.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Geef het e-mailadres of de gebruikersnaam van het account op, niet beide.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Deze provider heeft een WireGuard-configuratie van het account nodig.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

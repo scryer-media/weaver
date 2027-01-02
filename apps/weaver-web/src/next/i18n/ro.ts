@@ -3620,6 +3620,10 @@ export const nextRo: LocaleDictionary = {
     "{{name}} nu își poate împrumuta conexiunile: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serverul a părăsit pool-ul de conexiuni.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "monitorizarea stării l-a scos din funcțiune",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "are mai puține conexiuni ({{configured}}) decât prevede testul ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Testul de viteză a fost oprit.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Testul de viteză s-a oprit neașteptat.",
@@ -3927,6 +3931,8 @@ export const nextRo: LocaleDictionary = {
     "Contul trebuie mai întâi să se autentifice din nou.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Acest furnizor are nevoie de e-mailul și parola contului.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indică e-mailul sau numele de utilizator al contului, nu ambele.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Acest furnizor are nevoie de o configurație WireGuard din cont.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

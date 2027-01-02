@@ -178,14 +178,25 @@ export function codedSentence(
   params: unknown,
   message: string,
 ): string {
-  const sentence = t(key, namedValues(params));
+  const sentence = t(key, leaseWorded(t, namedValues(params)));
   return sentence === key ? message : sentence;
 }
 
+/** Why the connection pool did not lend a server's connections to a speed test. */
+const LEASE_REASONS = ["OUT_OF_SERVICE", "TOO_FEW_CONNECTIONS"] as const;
+
+/** The values with a refused lease's reason in our own words, by its code. */
+function leaseWorded(t: Translate, values: NamedValues): NamedValues {
+  const code = LEASE_REASONS.find((known) => known === values?.reasonCode);
+  return code === undefined
+    ? values
+    : { ...values, reason: t(`next.networking.speed.lease.${code}`, values) };
+}
+
+type NamedValues = Record<string, string | number> | undefined;
+
 /** The numbers and words a refusal names, for a sentence that repeats them. */
-function namedValues(
-  params: unknown,
-): Record<string, string | number> | undefined {
+function namedValues(params: unknown): NamedValues {
   if (typeof params !== "object" || params === null) {
     return undefined;
   }

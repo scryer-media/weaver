@@ -16,8 +16,11 @@
 // smaller than its upper bound. Volumes hold 1, 2, 4, ... rows, the last
 // holding the remainder; a row is one recovery block per cohort.
 
+use std::sync::Arc;
+
 use par3_rs::creation::{CreationCodec, fft_geometry_for};
 use par3_rs::fft::FftGeometry;
+use par3_rs::runtime::EngineError;
 use thiserror::Error;
 
 use crate::geometry::{MAX_ARTICLE_BYTES, MIN_ARTICLE_BYTES, check_article_bytes};
@@ -107,8 +110,37 @@ pub enum Par3SizingError {
     #[error("a {block_bytes}-byte block does not fit the set's 2-byte field")]
     NotFieldAligned { block_bytes: u64 },
     // `par3-rs` refuses the geometry.
+    #[error(transparent)]
+    Geometry(#[from] GeometryRefusal),
+}
+
+// Why `par3-rs` has no geometry for the set.
+#[derive(Debug, Clone, Error)]
+pub enum GeometryRefusal {
     #[error("{0}")]
-    Geometry(String),
+    Engine(Arc<EngineError>),
+    #[error("an unexpected codec {0:?}")]
+    Codec(CreationCodec),
+}
+
+// A refusal by the engine is the same one only as itself: its error does not
+// compare.
+impl PartialEq for GeometryRefusal {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Engine(one), Self::Engine(two)) => Arc::ptr_eq(one, two),
+            (Self::Codec(one), Self::Codec(two)) => one == two,
+            (Self::Engine(_) | Self::Codec(_), _) => false,
+        }
+    }
+}
+
+impl Eq for GeometryRefusal {}
+
+impl From<EngineError> for GeometryRefusal {
+    fn from(error: EngineError) -> Self {
+        Self::Engine(Arc::new(error))
+    }
 }
 
 // A packet's header.
@@ -220,20 +252,18 @@ pub fn par3_shape_for(
     input_blocks: u64,
     wanted: u64,
 ) -> Result<Par3Shape, Par3SizingError> {
-    let (codec, recovery_blocks) = fft_geometry_for(input_blocks, 0, wanted)
-        .map_err(|error| Par3SizingError::Geometry(error.to_string()))?;
+    let (codec, recovery_blocks) =
+        fft_geometry_for(input_blocks, 0, wanted).map_err(GeometryRefusal::from)?;
     let CreationCodec::Fft {
         capacity_log2,
         interleave,
     } = codec
     else {
-        return Err(Par3SizingError::Geometry(format!(
-            "an unexpected codec {codec:?}"
-        )));
+        return Err(GeometryRefusal::Codec(codec).into());
     };
     let cohorts = interleave + 1;
     let geometry = FftGeometry::new(input_blocks.div_ceil(cohorts), capacity_log2)
-        .map_err(|error| Par3SizingError::Geometry(error.to_string()))?;
+        .map_err(GeometryRefusal::from)?;
     if geometry.field_bytes() == 2 && !geometry.is_trivial() && !block_bytes.is_multiple_of(2) {
         return Err(Par3SizingError::NotFieldAligned { block_bytes });
     }

@@ -1105,7 +1105,11 @@ pub fn previous_script_status(
                 NzbgetScriptStatus::Success
             }
         }
-        _ => NzbgetScriptStatus::Failure,
+        ScriptStatus::Warning
+        | ScriptStatus::Failed
+        | ScriptStatus::TimedOut
+        | ScriptStatus::Cancelled
+        | ScriptStatus::Interrupted => NzbgetScriptStatus::Failure,
     }
 }
 

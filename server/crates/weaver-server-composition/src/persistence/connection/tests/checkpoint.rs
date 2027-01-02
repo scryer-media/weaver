@@ -6,6 +6,7 @@ use crate::history::queries::HistoryQueries;
 use crate::jobs::feed_verdict::{FeedStop, FeedVerdict};
 use crate::jobs::graph_checkpoint::JobsGraphCheckpointInternalQueries;
 use crate::jobs::graph_checkpoint::{Delta, NodeRow};
+use crate::jobs::graph_words::{NodeKind, NodeState};
 use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::jobs::queries::JobsQueries;
 use crate::jobs::root_phase::RootPhase;
@@ -32,8 +33,8 @@ fn checkpoint() -> Delta {
                 parent_member: None,
                 volumes: None,
                 window: None,
-                kind: "root".into(),
-                state: "open".into(),
+                kind: NodeKind::Root.into(),
+                state: NodeState::Live.into(),
                 reason: None,
                 facts_version: 1,
                 facts: vec![0],

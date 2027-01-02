@@ -18,12 +18,12 @@ use weaver_graph::{MemberId, NodeId, Tree};
 
 use crate::RuntimeTuner;
 use crate::pipeline::completion::finalize::MAX_GRAPH_NESTING_DEPTH;
+use crate::pipeline::extraction::ExtractionFailure;
 pub(crate) use crate::pipeline::extraction::ExtractionLimits;
-use crate::pipeline::extraction::{ExtractionFailure, ExtractionRejectionReason};
 use crate::pipeline::graph::decoding::DecodeClock;
 use crate::pipeline::graph::job::RootFile;
 use crate::pipeline::graph::leaf::Leaf;
-use crate::post_processing::model::{PostProcessingSettings, unwanted_extension_reason};
+use crate::post_processing::model::PostProcessingSettings;
 use weaver_server_disk::operations::disk::{CapacityReader, DiskLedger};
 use weaver_server_disk::operations::spend::Spend;
 use weaver_server_torrent_store::torrents::fault::Shared;
@@ -508,13 +508,15 @@ impl Caps {
         if written <= self.limits.job_output_limit(0).0 {
             return Ok(());
         }
-        let (limit, reason) = self.limits.job_output_limit(self.declared(tree));
+        let (limit, bound) = self.limits.job_output_limit(self.declared(tree));
         if written <= limit {
             return Ok(());
         }
-        let detail =
-            format!("archive output would reach {written} bytes, effective job limit is {limit}");
-        Err(self.breach(reason, detail))
+        Err(self.breach(ExtractionFailure::Output {
+            bound,
+            written,
+            limit,
+        }))
     }
 
     // A member of `node` changed. What an object produced is extraction:
@@ -525,11 +527,9 @@ impl Caps {
             return Ok(());
         }
         if self.deadline_spent() > Duration::from_secs(self.limits.max_seconds) {
-            let detail = format!(
-                "extraction exceeded the {} second deadline",
-                self.limits.max_seconds
-            );
-            return Err(self.breach(ExtractionRejectionReason::Deadline, detail));
+            return Err(self.breach(ExtractionFailure::Deadline {
+                seconds: self.limits.max_seconds,
+            }));
         }
         Ok(())
     }
@@ -585,10 +585,9 @@ impl Caps {
         match policy.unacceptable_extension_match(name) {
             // The delivery leaves the file out; the job goes on.
             Some(_) if policy.removes(name) => Ok(()),
-            Some(_) => Err(self.breach(
-                ExtractionRejectionReason::ContentPolicy,
-                unwanted_extension_reason(name),
-            )),
+            Some(_) => Err(self.breach(ExtractionFailure::UnwantedExtension {
+                name: name.to_owned(),
+            })),
             None => Ok(()),
         }
     }
@@ -632,11 +631,10 @@ impl Caps {
             return Err(self.lists(self.entries));
         }
         if self.resident > self.limits.max_memory_bytes {
-            let detail = format!(
-                "members hold {} bytes resident, limit is {}",
-                self.resident, self.limits.max_memory_bytes
-            );
-            return Err(self.breach(ExtractionRejectionReason::Memory, detail));
+            return Err(self.breach(ExtractionFailure::Resident {
+                bytes: self.resident,
+                limit: self.limits.max_memory_bytes,
+            }));
         }
         Ok(())
     }
@@ -644,11 +642,10 @@ impl Caps {
     // The job was found to hold `entries`, more than it may: counted as its
     // members were announced, or listed by one archive before any was.
     pub(crate) fn lists(&mut self, entries: u64) -> ExtractionFailure {
-        let detail = format!(
-            "archive contains {entries} entries, limit is {}",
-            self.limits.max_entries
-        );
-        self.breach(ExtractionRejectionReason::Entries, detail)
+        self.breach(ExtractionFailure::Entries {
+            entries,
+            limit: self.limits.max_entries,
+        })
     }
 
     // The member's namespace as it stands now: its count of members and
@@ -775,11 +772,10 @@ impl Caps {
         // object is held to its level's limit alone.
         let reach = extent.max(end);
         if level == 0 && reach > self.limits.max_member_bytes {
-            let detail = format!(
-                "member output would reach {reach} bytes, limit is {}",
-                self.limits.max_member_bytes
-            );
-            return Err(self.breach(ExtractionRejectionReason::MemberBytes, detail));
+            return Err(self.breach(ExtractionFailure::Member {
+                reach,
+                limit: self.limits.max_member_bytes,
+            }));
         }
         let written = self.written[level]
             .saturating_add(moved)
@@ -1163,11 +1159,11 @@ impl Caps {
             .fold(0u64, u64::saturating_add)
     }
 
-    fn breach(&mut self, reason: ExtractionRejectionReason, detail: String) -> ExtractionFailure {
+    fn breach(&mut self, failure: ExtractionFailure) -> ExtractionFailure {
         self.refusal
             .get_or_insert_with(|| {
-                warn!(reason = reason.as_str(), detail = %detail, "graph job's extraction budget refused it");
-                ExtractionFailure::new(reason, detail)
+                warn!(reason = failure.reason().as_str(), detail = %failure.detail(), "graph job's extraction budget refused it");
+                failure
             })
             .clone()
     }

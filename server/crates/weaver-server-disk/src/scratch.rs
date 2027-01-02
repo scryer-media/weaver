@@ -131,7 +131,7 @@ pub fn sweep_spare(data_dir: &Path) {
 }
 
 // Why a window was not lent.
-#[derive(Clone, Debug, PartialEq, Eq, thiserror::Error)]
+#[derive(Clone, Debug, thiserror::Error)]
 #[error("decode window of {bytes} bytes refused: {why}")]
 pub(crate) struct Refused {
     pub(crate) bytes: u64,
@@ -147,7 +147,7 @@ impl Refused {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) enum Why {
     Empty,
     // More than any window may take.
@@ -166,10 +166,12 @@ impl fmt::Display for Why {
             Self::Nowhere(tried) => {
                 f.write_str("no folder could hold it")?;
                 for tried in tried {
-                    write!(f, "; {}: {}", tried.folder.display(), tried.step)?;
-                    if !tried.detail.is_empty() {
-                        write!(f, " ({})", tried.detail)?;
-                    }
+                    let Tried {
+                        folder,
+                        step,
+                        cause,
+                    } = tried;
+                    write!(f, "; {}: {step} ({cause})", folder.display())?;
                 }
                 Ok(())
             }
@@ -178,11 +180,20 @@ impl fmt::Display for Why {
 }
 
 // One folder that refused a window, and the step it refused at.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(crate) struct Tried {
     pub(crate) folder: PathBuf,
     pub(crate) step: Step,
-    pub(crate) detail: String,
+    pub(crate) cause: TriedCause,
+}
+
+// What stopped that step.
+#[derive(Clone, Debug, thiserror::Error)]
+pub(crate) enum TriedCause {
+    #[error("{free} bytes free, {reserve} must stay free")]
+    KeptFree { free: u64, reserve: u64 },
+    #[error("{0}")]
+    Disk(Arc<DiskError>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -437,10 +448,10 @@ impl Scratch {
         for (at, place) in self.places.iter().enumerate() {
             match self.place(at, place, owner, len) {
                 Ok(lease) => return Ok(lease),
-                Err((step, detail)) => tried.push(Tried {
+                Err((step, cause)) => tried.push(Tried {
                     folder: place.folder(),
                     step,
-                    detail,
+                    cause,
                 }),
             }
         }
@@ -453,7 +464,7 @@ impl Scratch {
         place: &Place,
         owner: u32,
         len: usize,
-    ) -> Result<Lease, (Step, String)> {
+    ) -> Result<Lease, (Step, TriedCause)> {
         let bytes = len as u64;
         let basis = self.admit(place, bytes)?;
         let path = place
@@ -479,7 +490,7 @@ impl Scratch {
                     self.quota.store(true, Ordering::Relaxed);
                 }
                 place.ledger.lock().credit_against(basis, bytes);
-                Err((step, error.to_string()))
+                Err((step, TriedCause::Disk(Arc::new(error))))
             }
         }
     }
@@ -490,7 +501,7 @@ impl Scratch {
     // the preallocation still fails on a disk that is really full. Says
     // the reading the charge was counted against, so taking it back takes
     // back only it (`CapacityDebits::credit_against`).
-    fn admit(&self, place: &Place, bytes: u64) -> Result<Option<Instant>, (Step, String)> {
+    fn admit(&self, place: &Place, bytes: u64) -> Result<Option<Instant>, (Step, TriedCause)> {
         let reserve = self.accountant.budgets().disk_reserve;
         let mut ledger = place.ledger.lock();
         let free = ledger
@@ -500,10 +511,7 @@ impl Scratch {
             && reserve != 0
             && reserve.checked_add(bytes).is_none_or(|need| need > free)
         {
-            return Err((
-                Step::NoSpace,
-                format!("{free} bytes free, {reserve} must stay free"),
-            ));
+            return Err((Step::NoSpace, TriedCause::KeptFree { free, reserve }));
         }
         ledger.debit(bytes);
         Ok(ledger.basis())

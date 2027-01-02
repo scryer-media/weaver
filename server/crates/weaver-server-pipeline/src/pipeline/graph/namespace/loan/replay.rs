@@ -12,6 +12,10 @@ use weaver_server_disk::operations::disk::volume::LoopSite;
 use super::super::{Segments, Write, WriteError};
 use super::*;
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("posted-input reconstruction worker panicked")]
+struct ReplayPanicked;
+
 pub struct Replay {
     pub(crate) node: NodeId,
     pub stop: Arc<TurnStop>,
@@ -111,7 +115,7 @@ impl Replay {
             self.access.repaired.failed = Some(LeafError::Io {
                 device: crate::pipeline::graph::limits::Device::Working,
                 path: self.access.repaired.output.location().clone(),
-                source: std::io::Error::other("posted-input reconstruction worker panicked"),
+                source: std::io::Error::other(ReplayPanicked),
             });
         }
         let stopped = self.stop.raised() || self.access.look();

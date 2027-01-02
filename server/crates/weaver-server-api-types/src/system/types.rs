@@ -14,6 +14,7 @@ use weaver_server_core::operations::{
     DirectoryBrowseListing as CoreDirectoryBrowseListing,
 };
 use weaver_server_core::persistence::sql_runtime::SqlEngine;
+use weaver_server_core::runtime::environment::OperatingSystem;
 use weaver_server_core::servers::latency_band::LatencyBand;
 
 #[derive(Debug, Clone, SimpleObject)]
@@ -1379,6 +1380,17 @@ pub enum OperatingSystemGql {
     Unknown,
 }
 
+impl From<OperatingSystem> for OperatingSystemGql {
+    fn from(value: OperatingSystem) -> Self {
+        match value {
+            OperatingSystem::Linux => Self::Linux,
+            OperatingSystem::Macos => Self::Macos,
+            OperatingSystem::Windows => Self::Windows,
+            OperatingSystem::Unknown => Self::Unknown,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Enum)]
 pub enum DatabaseEngineGql {
     Sqlite,
@@ -1615,6 +1627,34 @@ impl SystemInfo {
     }
 }
 
+/// Why Weaver does not restart itself.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+pub enum ServerRestartRefusal {
+    /// `WEAVER_UI_RESTART` turns it off.
+    DisabledByOperator,
+    /// It runs in a Docker container, whose runtime decides restarts.
+    DockerContainer,
+    /// It runs in a container, whose runtime decides restarts.
+    Container,
+    /// It cannot find its own program file.
+    NoExecutable,
+    /// It does not know how to on this operating system.
+    UnknownSystem,
+}
+
+impl From<weaver_server_core::runtime::restart::RestartRefused> for ServerRestartRefusal {
+    fn from(refused: weaver_server_core::runtime::restart::RestartRefused) -> Self {
+        use weaver_server_core::runtime::restart::RestartRefused;
+        match refused {
+            RestartRefused::DisabledByOperator => Self::DisabledByOperator,
+            RestartRefused::DockerContainer => Self::DockerContainer,
+            RestartRefused::Container => Self::Container,
+            RestartRefused::NoExecutable => Self::NoExecutable,
+            RestartRefused::UnknownSystem => Self::UnknownSystem,
+        }
+    }
+}
+
 /// Whether this deployment can restart Weaver from the browser.
 ///
 /// A container must not be exited from the UI — without a restart policy the
@@ -1623,7 +1663,10 @@ impl SystemInfo {
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct ServerRestartCapability {
     pub supported: bool,
+    /// Why not. Set only when unsupported.
+    pub refusal: Option<ServerRestartRefusal>,
     /// Set only when unsupported: what to do instead.
+    #[graphql(deprecation = "Use refusal.")]
     pub reason: Option<String>,
     /// The packaging that decided this answer. The security wizard reads it
     /// here rather than from `systemInfo`, whose resolver probes storage —
@@ -1788,7 +1831,10 @@ pub struct DownloadBlock {
     pub remaining_bytes: u64,
     pub window_starts_at_epoch_ms: Option<f64>,
     pub window_ends_at_epoch_ms: Option<f64>,
+    #[graphql(deprecation = "Use timezone.")]
     pub timezone_name: String,
+    /// The zone the window is reckoned in.
+    pub timezone: crate::servers::types::LocalTimeZone,
     pub scheduled_speed_limit: Option<u64>,
     /// Download limit the downloads run under now: the tighter of the
     /// configured one and the schedule's. Absent is unlimited; zero lets
@@ -1829,7 +1875,8 @@ impl From<&DownloadBlockState> for DownloadBlock {
             remaining_bytes: value.remaining_bytes,
             window_starts_at_epoch_ms: value.window_starts_at_epoch_ms,
             window_ends_at_epoch_ms: value.window_ends_at_epoch_ms,
-            timezone_name: value.timezone_name.clone(),
+            timezone_name: value.timezone.label(),
+            timezone: (&value.timezone).into(),
             scheduled_speed_limit: value.scheduled_speed_limit,
             speed_limit_in_force: value.speed_limit_in_force,
             speed_limit_by_schedule: value.speed_limit_by_schedule,
@@ -1948,5 +1995,23 @@ mod archive_demoted_tests {
             archive_demoted_message("notes.bin", "", GiveUpReason::HoldsBreached),
             "notes.bin: archive given up because its held bytes went over budget (holds_breached)"
         );
+    }
+}
+
+#[cfg(test)]
+mod operating_system_tests {
+    use super::OperatingSystemGql;
+    use weaver_server_core::runtime::environment::OperatingSystem;
+
+    #[test]
+    fn every_operating_system_has_its_own_value() {
+        for (system, value) in [
+            (OperatingSystem::Linux, OperatingSystemGql::Linux),
+            (OperatingSystem::Macos, OperatingSystemGql::Macos),
+            (OperatingSystem::Windows, OperatingSystemGql::Windows),
+            (OperatingSystem::Unknown, OperatingSystemGql::Unknown),
+        ] {
+            assert_eq!(OperatingSystemGql::from(system), value);
+        }
     }
 }

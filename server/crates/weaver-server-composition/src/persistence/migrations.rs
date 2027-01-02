@@ -125,6 +125,14 @@ struct LegacyRecoveredJob {
     metadata: Vec<(String, String)>,
 }
 
+// A migrated job still in the queue whose NZB could not be kept.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to backfill persisted NZB blob for migrated job {job}: {error}")]
+struct BackfillFault {
+    job: u64,
+    error: std::io::Error,
+}
+
 fn recover_legacy(entries: Vec<JournalEntry>) -> HashMap<JobId, LegacyRecoveredJob> {
     let mut jobs: HashMap<JobId, LegacyRecoveredJob> = HashMap::new();
     for entry in entries {
@@ -310,10 +318,10 @@ impl Database {
                 Err(error) => {
                     return Err(StateError::Io(std::io::Error::new(
                         error.kind(),
-                        format!(
-                            "failed to backfill persisted NZB blob for migrated job {}: {error}",
-                            job.job_id.0
-                        ),
+                        BackfillFault {
+                            job: job.job_id.0,
+                            error,
+                        },
                     )));
                 }
             };

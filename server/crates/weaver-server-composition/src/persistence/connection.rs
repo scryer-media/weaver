@@ -1283,7 +1283,7 @@ impl LaneNode {
                 // Sent and gone between the two reads, or dropped unsent.
                 match *self.done.borrow() {
                     LaneSignal::Freed => LaneSignal::Freed,
-                    _ => LaneSignal::LeftOut,
+                    LaneSignal::Waiting | LaneSignal::LeftOut => LaneSignal::LeftOut,
                 }
             }
             signal => signal,

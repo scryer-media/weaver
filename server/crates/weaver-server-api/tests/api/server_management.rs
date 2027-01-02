@@ -280,6 +280,7 @@ async fn server_download_limits_roundtrip_preserve_and_reset() {
                         windowStartsAtEpochMs
                         windowEndsAtEpochMs
                         timezoneName
+                        timezone { name offsetSeconds }
                     }
                 }
             }"#,
@@ -303,6 +304,7 @@ async fn server_download_limits_roundtrip_preserve_and_reset() {
             .as_str()
             .is_some_and(|value| !value.is_empty())
     );
+    assert!(quota["timezone"]["offsetSeconds"].is_i64());
 
     let resp = h
         .execute(&format!(

@@ -38,8 +38,8 @@ use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, watch};
 use tracing::{debug, warn};
 
 use super::error::{
-    ApplicationUpgradeError, ApplicationUpgradeFailure, ApplicationUpgradeResult, map_fetch_error,
-    map_updater_error, to_updater_error,
+    ApplicationUpgradeError, ApplicationUpgradeFailure, ApplicationUpgradeResult, UpgradeFault,
+    UpgradeRefusal, map_fetch_error, map_updater_error, to_updater_error,
 };
 use super::manifest::{UpgradeArtifact, UpgradeManifest};
 use super::phase::ApplicationUpgradePhase;
@@ -412,60 +412,56 @@ impl ApplicationUpgradeService {
     ) -> ApplicationUpgradeResult<ApplicationUpgradeRun> {
         if request.expected_tag.trim().is_empty() {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedTag must not be empty".to_string(),
+                UpgradeRefusal::TagEmpty,
             ));
         }
         if request.expected_version.trim().is_empty() {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedVersion must not be empty".to_string(),
+                UpgradeRefusal::VersionEmpty,
             ));
         }
 
         let update = self.inner.update_check.status();
         if !update.update_available {
             return Err(ApplicationUpgradeError::Validation(
-                "no application update is available".to_string(),
+                UpgradeRefusal::NothingAvailable,
             ));
         }
-        let latest_version = update.latest_version.clone().ok_or_else(|| {
-            ApplicationUpgradeError::Validation("no application update is available".to_string())
-        })?;
+        let latest_version = update
+            .latest_version
+            .clone()
+            .ok_or_else(|| ApplicationUpgradeError::Validation(UpgradeRefusal::NothingAvailable))?;
         if latest_version != request.expected_version {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedVersion does not match the available release".to_string(),
+                UpgradeRefusal::VersionMismatch,
             ));
         }
         if release_tag_for_version(&latest_version) != request.expected_tag {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedTag does not match the available release".to_string(),
+                UpgradeRefusal::TagMismatch,
             ));
         }
 
         let expected_version = Version::parse(&request.expected_version).map_err(|error| {
-            ApplicationUpgradeError::Validation(format!(
-                "expectedVersion must be valid semver: {error}"
-            ))
+            ApplicationUpgradeError::Validation(UpgradeRefusal::VersionNotSemver(error))
         })?;
         let running_version = Version::parse(WEAVER_VERSION).map_err(|error| {
-            ApplicationUpgradeError::Repository(format!(
-                "running application version is invalid: {error}"
-            ))
+            ApplicationUpgradeError::Repository(UpgradeFault::RunningVersion(error))
         })?;
         if expected_version <= running_version {
             return Err(ApplicationUpgradeError::Validation(
-                "expectedVersion must be strictly newer than the running version".to_string(),
+                UpgradeRefusal::NotNewer,
             ));
         }
 
         if !self.inner.assessment.eligible {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "this installation does not upgrade itself: {}",
-                self.inner.assessment.reason.as_str()
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::NotSelfUpgrading(self.inner.assessment.reason),
+            ));
         }
         if !eligible_installation_kind(self.inner.assessment.kind) {
             return Err(ApplicationUpgradeError::Validation(
-                "application upgrade installation is not eligible".to_string(),
+                UpgradeRefusal::NotEligible,
             ));
         }
 
@@ -480,22 +476,19 @@ impl ApplicationUpgradeService {
             .filter(|run| !run.status.is_terminal())
             .map(|run| (run.run_id.clone(), run.phase.clone()));
         if let Some((run_id, phase)) = carried_over {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "an application upgrade is already running (run {run_id}, phase {})",
-                // A phase this build does not know is told as just that.
-                phase.known().map_or("unknown", |phase| phase.as_str())
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::RunCarriedOver {
+                    run_id,
+                    phase: phase.known(),
+                },
+            ));
         }
 
         // Held for the whole run. A refusal here is the single-flight answer:
         // nothing is queued behind an upgrade.
         let guard = Arc::clone(&self.inner.admission)
             .try_lock_owned()
-            .map_err(|_| {
-                ApplicationUpgradeError::Validation(
-                    "an application upgrade is already running".to_string(),
-                )
-            })?;
+            .map_err(|_| ApplicationUpgradeError::Validation(UpgradeRefusal::AlreadyRunning))?;
 
         let request = UpgradeJobRequest {
             expected_tag: request.expected_tag,
@@ -565,7 +558,7 @@ impl ApplicationUpgradeService {
             },
         )
         .await
-        .map_err(|failure| ApplicationUpgradeError::Repository(failure.to_string()))?
+        .map_err(|failure| ApplicationUpgradeError::Repository(UpgradeFault::Fetch(failure)))?
     }
 
     async fn run_pipeline_with_dependencies(
@@ -577,12 +570,12 @@ impl ApplicationUpgradeService {
     ) -> ApplicationUpgradeResult<()> {
         if manifest.tag != request.expected_tag {
             return Err(ApplicationUpgradeError::Validation(
-                "upgrade manifest tag does not match expectedTag".to_string(),
+                UpgradeRefusal::ManifestTag,
             ));
         }
         if manifest.version != request.expected_version {
             return Err(ApplicationUpgradeError::Validation(
-                "upgrade manifest version does not match expectedVersion".to_string(),
+                UpgradeRefusal::ManifestVersion,
             ));
         }
         let artifact = select_artifact(manifest, request.installation_kind)?.clone();
@@ -823,16 +816,11 @@ impl ApplicationUpgradeService {
             .executable_path
             .clone()
             .or_else(|| std::env::current_exe().ok())
-            .ok_or_else(|| {
-                ApplicationUpgradeError::Repository(
-                    "failed to resolve the running executable path".to_string(),
-                )
-            })?;
-        let install_dir = executable_path.parent().map(PathBuf::from).ok_or_else(|| {
-            ApplicationUpgradeError::Validation(
-                "running executable has no parent directory".to_string(),
-            )
-        })?;
+            .ok_or_else(|| ApplicationUpgradeError::Repository(UpgradeFault::NoExecutablePath))?;
+        let install_dir = executable_path
+            .parent()
+            .map(PathBuf::from)
+            .ok_or_else(|| ApplicationUpgradeError::Validation(UpgradeRefusal::NoInstallFolder))?;
         let direct_relaunch_args = std::env::args_os()
             .skip(1)
             .map(|arg| arg.to_string_lossy().into_owned())
@@ -861,10 +849,9 @@ impl ApplicationUpgradeService {
                 .exists_blocking(&Location::local(*path))
                 .unwrap_or(false)
         }) {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "refusing to overwrite existing application backup '{}'",
-                existing_backup.display()
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::BackupExists(existing_backup.to_path_buf()),
+            ));
         }
         write_journal(&handoff.plan.journal_path, &handoff.journal)?;
         self.advance(
@@ -963,11 +950,12 @@ impl ApplicationUpgradeService {
     }
 
     async fn restart_controller(&self) -> ApplicationUpgradeResult<RestartController> {
-        self.inner.restart.read().await.clone().ok_or_else(|| {
-            ApplicationUpgradeError::Repository(
-                "application upgrade restart controller is not configured".to_string(),
-            )
-        })
+        self.inner
+            .restart
+            .read()
+            .await
+            .clone()
+            .ok_or_else(|| ApplicationUpgradeError::Repository(UpgradeFault::NoRestartController))
     }
 
     #[cfg(not(windows))]
@@ -1120,15 +1108,12 @@ impl ApplicationUpgradeService {
         };
         self.fail_interrupted_run(Some(&journal.run_id));
         if journal.schema != JOURNAL_SCHEMA {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "unsupported application upgrade journal schema '{}'",
-                journal.schema
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::JournalSchema(journal.schema),
+            ));
         }
         let current_executable = std::env::current_exe().map_err(|error| {
-            ApplicationUpgradeError::Repository(format!(
-                "failed to resolve running executable: {error}"
-            ))
+            ApplicationUpgradeError::Repository(UpgradeFault::Executable(error))
         })?;
         let expected_version_booted = WEAVER_VERSION == journal.expected_version;
         // A replaced application bundle journals the bundle itself, because the
@@ -1178,10 +1163,9 @@ impl ApplicationUpgradeService {
         }
 
         if phase != Some(ApplicationUpgradePhase::Restarting) {
-            return Err(ApplicationUpgradeError::Validation(format!(
-                "unsupported application upgrade journal phase '{}'",
-                journal.phase
-            )));
+            return Err(ApplicationUpgradeError::Validation(
+                UpgradeRefusal::JournalPhase(journal.phase),
+            ));
         }
 
         if expected_version_booted && expected_executable_booted {
@@ -1668,16 +1652,15 @@ fn staging_space_requirement(artifact: &UpgradeArtifact) -> u64 {
 // The free-space admission check, over Weaver's own disk probe.
 fn ensure_available_space(path: &Path, required_bytes: u64) -> ApplicationUpgradeResult<()> {
     let at = weaver_server_disk::store::Location::local(path);
-    let space = crate::operations::StorageCapacity::read_nearest_now(&at).map_err(|error| {
-        ApplicationUpgradeError::Repository(format!(
-            "failed to inspect upgrade filesystem space: {error}"
-        ))
-    })?;
+    let space = crate::operations::StorageCapacity::read_nearest_now(&at)
+        .map_err(|error| ApplicationUpgradeError::Repository(UpgradeFault::Space(error)))?;
     if space.available_bytes < required_bytes {
-        return Err(ApplicationUpgradeError::Validation(format!(
-            "insufficient free space for application upgrade: need {required_bytes} bytes, have {} bytes",
-            space.available_bytes
-        )));
+        return Err(ApplicationUpgradeError::Validation(
+            UpgradeRefusal::NoSpace {
+                needed: required_bytes,
+                available: space.available_bytes,
+            },
+        ));
     }
     Ok(())
 }

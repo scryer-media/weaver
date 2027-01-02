@@ -3212,6 +3212,7 @@ pub(super) fn hold_graph_checkpoint(
     tokio::sync::oneshot::Receiver<Result<(), Arc<crate::StateError>>>,
 ) {
     use crate::jobs::graph_checkpoint::{Delta, NodeRow};
+    use crate::jobs::graph_words::{NodeKind, NodeState};
     use crate::persistence::checkpoint_write::{CheckpointControl, CheckpointWrite};
     use crate::persistence::sql_runtime::SqlRuntime;
 
@@ -3243,8 +3244,8 @@ pub(super) fn hold_graph_checkpoint(
                     parent_member: None,
                     volumes: None,
                     window: None,
-                    kind: "root".into(),
-                    state: "open".into(),
+                    kind: NodeKind::Root.into(),
+                    state: NodeState::Live.into(),
                     reason: None,
                     facts_version: 1,
                     facts: vec![0],

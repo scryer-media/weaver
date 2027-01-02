@@ -3123,7 +3123,7 @@ fn an_unreadable_saved_state_reads_as_its_cause_says() {
         (StateUnreadable::Missing, "the job has no saved state"),
         (StateUnreadable::PlanFormat(9), "the saved plan is format 9"),
         (
-            StateUnreadable::Plan(ResumeError::Magic("plan")),
+            StateUnreadable::Plan(ResumeError::Magic(weaver_posting::SavedKind::Plan)),
             "the saved plan: the value is not a posting job's plan",
         ),
         (
@@ -3131,7 +3131,7 @@ fn an_unreadable_saved_state_reads_as_its_cause_says() {
             "the saved checkpoint is format 7",
         ),
         (
-            StateUnreadable::Checkpoint(ResumeError::Magic("checkpoint")),
+            StateUnreadable::Checkpoint(ResumeError::Magic(weaver_posting::SavedKind::Checkpoint)),
             "the saved checkpoint: the value is not a posting job's checkpoint",
         ),
         (
@@ -4290,7 +4290,7 @@ async fn a_refusing_server_is_set_aside_and_the_job_posts_on_the_other() {
 async fn a_failed_part_keeps_its_reason_and_last_try() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
     use weaver_posting::PostFailureReason;
-    use weaver_posting::{FailedTry, JobError, PartFailure, PostJobError, PostStage};
+    use weaver_posting::{FailedTry, JobError, PartFailure, PostJobError, PostStage, TryFault};
     use weaver_server_posting_store::{JobFailure, JobFailureReason, LastTry};
 
     let root = temp();
@@ -4325,7 +4325,10 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
         outcome: Err(Failure::Job(JobError::Post(PostJobError::PartFailed {
             name: "a.bin".to_owned(),
             part: 2,
-            why: PartFailure::Rejected("441 posting failed".to_owned()),
+            why: PartFailure::Rejected(TryFault::Reply {
+                code: 441,
+                text: "posting failed".to_owned(),
+            }),
             at: Some(Box::new(FailedTry {
                 server: Some("news.example.invalid".to_owned()),
                 message_id: Some("part2@example.invalid".to_owned()),
@@ -4376,8 +4379,9 @@ async fn a_failed_part_keeps_its_reason_and_last_try() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     use crate::runner::{Failure, RunEnd, RunFolders, finish};
+    use weaver_nntp::NntpError;
     use weaver_posting::PostFailureReason;
-    use weaver_posting::{FailedTry, JobError, PostJobError, PostStage, ServerRefusal};
+    use weaver_posting::{FailedTry, JobError, PostJobError, PostStage, ServerRefusal, TryFault};
     use weaver_server_posting_store::{JobFailure, JobFailureReason, LastTry};
 
     let root = temp();
@@ -4411,7 +4415,7 @@ async fn a_job_held_for_refusing_servers_keeps_the_last_refusal() {
     let end = RunEnd {
         outcome: Err(Failure::Job(JobError::Post(PostJobError::ServersRefused {
             refusal: ServerRefusal::Account,
-            message: "authentication failed (481)".to_owned(),
+            why: TryFault::Nntp(Arc::new(NntpError::AuthenticationFailed)),
             at: Some(Box::new(FailedTry {
                 server: Some("news.example.invalid".to_owned()),
                 message_id: None,

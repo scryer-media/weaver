@@ -3,10 +3,12 @@
 
 import { gql } from "urql";
 
+/** Why a leg or an egress reads as it does, as `reasonText` words it. */
+const REASON_FIELDS = `code message proxyId member fault { code params message } router { state blockedReason outboundOnly }`;
 const QUOTA_FIELDS = `quota { downloadBytes uploadSoftBytes uploadTrickleBps uploadHardBytes period resetTimeMinutesLocal weeklyResetWeekday monthlyResetDay }
-  quotaUsage { down { usedBytes remainingBytes state } up { usedBytes remainingBytes state } state periodStartEpochMs periodEndEpochMs timezoneName }`;
+  quotaUsage { down { usedBytes remainingBytes state } up { usedBytes remainingBytes state } state periodStartEpochMs periodEndEpochMs timezone { name offsetSeconds } }`;
 /** An egress as every page reads it: its limits, its quota settings, and how much of each cap is spent. */
-const EGRESS_FIELDS = `id name bindingKind interfaceName sourceAddress addresses enabled downloadBps uploadBps health reason
+const EGRESS_FIELDS = `id name bindingKind interfaceName sourceAddress addresses enabled downloadBps uploadBps health reasons { ${REASON_FIELDS} }
   ${QUOTA_FIELDS}`;
 
 /** Every egress's caps and how much of them the current period has spent. */
@@ -70,7 +72,7 @@ export const NETWORKING_QUERY = gql`
   query Networking {
     egressInterfaces { ${EGRESS_FIELDS} }
     discoverNetworkInterfaces { name index up addresses }
-    platformNetworking { platform egressBindingKinds sourceAddressHint container bridgeNetworkSuspected notes }
+    platformNetworking { operatingSystem egressBindingKinds sourceAddressHint container bridgeNetworkSuspected notes }
     proxyProfiles { id name kind enabled host port dnsServers }
     proxyPools { id name kind memberIds enabled }
     servers { id host connections active routing: route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } }
@@ -175,7 +177,7 @@ export const DRAFT_ROUTE_QUERY = gql`
     }
   }
 `;
-const FLOW_FIELDS = `sampledAt consumers { key id name kind cap route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } } proxies { id name kind enabled host port dnsServers } proxyPools { id name kind memberIds enabled } egresses { ${EGRESS_FIELDS} } legs { consumer consumerKind position egressId weight target open opening state reason pinnedAddress sourceAddress publicAddress bytesPerSecond selectedRung selectedProxyId rungStates failingHops { rung proxyId reason code params } path { kind directFallback rungs { kind proxyId poolId chainIds } } }
+const FLOW_FIELDS = `sampledAt consumers { key id name kind cap route { legs { egressId weight path { kind directFallback rungs { kind proxyId poolId chainIds } } } failover dnsProfileId } } proxies { id name kind enabled host port dnsServers } proxyPools { id name kind memberIds enabled } egresses { ${EGRESS_FIELDS} } legs { consumer consumerKind position egressId weight target open opening state reasons { ${REASON_FIELDS} } pinnedAddress sourceAddress publicAddress bytesPerSecond selectedRung selectedProxyId rungStates failingHops { rung proxyId reason code params } path { kind directFallback rungs { kind proxyId poolId chainIds } } }
   pools { poolId egressId pinnedMember members { id state open opening warmed blocked connectMs bytesPerSecond liveBytesPerSecond samples failures } }`;
 export const NETWORK_FLOW_QUERY = gql`query NetworkFlow { networkFlow { ${FLOW_FIELDS} } }`;
 export const NETWORK_FLOW_SUBSCRIPTION = gql`subscription NetworkFlowUpdates { networkFlow { ${FLOW_FIELDS} } }`;
@@ -318,7 +320,7 @@ const PATH_FIELDS =
 /** A speed test run as every speed test screen reads it: the route it took and what it measured. */
 const SPEED_TEST_RUN_FIELDS = `id consumer consumerKind consumerName kind status phase drainingArticles startedAt finishedAt failure { code message params }
   request { bandwidth { providerId server customUrl uploadMib } usenet { sabSize nzbUrl nzbFilename nzbRunId connections maxDurationSeconds } torrent { maxDurationSeconds } }
-  tested { legs { position egressId weight down downReason target path { ${PATH_FIELDS} } } failover
+  tested { legs { position egressId weight down downReasons { ${REASON_FIELDS} } target path { ${PATH_FIELDS} } } failover
     overrides { downLegs downRungs { leg rung } downProxies downEgresses } names { kind id name } }
   result { bytes elapsedMs averageBps peakBps
     legs { position bytes averageBps peakBps connections sourceAddresses }

@@ -17,7 +17,7 @@ use weaver_server_pipeline::{SchedulerHandle, SharedPipelineState};
 use weaver_server_posting::{
     PlanFault, PostingAction, PostingError, PostingSettingsFault, RandomnessError,
 };
-use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, UploadStatus};
+use weaver_server_posting_store::{MAX_JOB_TAGS, StoreError, TagsFault, UploadStatus};
 use weaver_server_rules::{Action, JobActions, Planned};
 use weaver_server_rules_store::{ActionResult, Candidate, JobId as RuleJobId, RuleId, ScriptRun};
 use weaver_server_settings::settings::model::CrossSeeding;
@@ -803,7 +803,7 @@ async fn every_refusal_has_a_result() {
     task.abort();
     let ended_early = task.await.unwrap_err();
     let no_randomness = RandomnessError::UNEXPECTED;
-    let store = || StoreError::Tags(said());
+    let store = || StoreError::Tags(TagsFault::TooMany(MAX_JOB_TAGS + 1));
     let state = || StateError::Io(io());
     for (error, result) in [
         (PostingError::JobNotFound(1), JobGone),

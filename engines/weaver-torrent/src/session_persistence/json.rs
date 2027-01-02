@@ -85,7 +85,7 @@ impl JsonSessionPersistenceStore {
                 .torrents
                 .get(&id)
                 .map(|v| *v.info_hash())
-                .context("not found"),
+                .context(StoreFault::NotFound),
             TorrentIdOrHash::Hash(h) => Ok(h),
         }
     }
@@ -138,7 +138,7 @@ impl JsonSessionPersistenceStore {
             .storage_factory
             .is_type_id(TypeId::of::<FilesystemStorageFactory>())
         {
-            bail!("storages other than FilesystemStorageFactory are not supported");
+            bail!(StoreFault::OtherStorage);
         }
 
         let st = SerializedTorrent {
@@ -225,7 +225,10 @@ impl BitVFactory for JsonSessionPersistenceStore {
     ) -> anyhow::Result<Box<dyn BitV>> {
         let h = self.to_hash(id).await?;
         let filename = self.bitv_filename(&h);
-        let tmp_filename = format!("{}.tmp", filename.to_str().context("bug")?);
+        let tmp_filename = format!(
+            "{}.tmp",
+            filename.to_str().context(StoreFault::PathNotText)?
+        );
         let mut dst = tokio::fs::OpenOptions::new()
             .write(true)
             .create(true)
@@ -281,7 +284,7 @@ impl SessionPersistenceStore for JsonSessionPersistenceStore {
                 }
             }
         } else {
-            bail!("error deleting: didn't find torrent id={id}")
+            bail!(StoreFault::NotDeleted { id })
         }
 
         Ok(())
@@ -295,7 +298,7 @@ impl SessionPersistenceStore for JsonSessionPersistenceStore {
             .torrents
             .get(&id)
             .cloned()
-            .context("no torrent found")?;
+            .context(StoreFault::NoTorrent)?;
         let mut buf = Vec::new();
         let torrent_bytes_filename = self.torrent_bytes_filename(&st.info_hash);
         let mut torrent_bytes_file = match tokio::fs::File::open(&torrent_bytes_filename).await {
@@ -340,4 +343,19 @@ impl SessionPersistenceStore for JsonSessionPersistenceStore {
     ) -> anyhow::Result<()> {
         self.update_db(id, torrent, false).await
     }
+}
+
+/// Why the saved session did not hold or take a torrent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum StoreFault {
+    #[error("not found")]
+    NotFound,
+    #[error("storages other than FilesystemStorageFactory are not supported")]
+    OtherStorage,
+    #[error("bug")]
+    PathNotText,
+    #[error("no torrent found")]
+    NoTorrent,
+    #[error("error deleting: didn't find torrent id={id}")]
+    NotDeleted { id: TorrentId },
 }

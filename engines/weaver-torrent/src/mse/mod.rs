@@ -164,24 +164,51 @@ const MAX_PAD: usize = 512;
 /// How a plaintext BitTorrent handshake starts.
 const PLAINTEXT_HANDSHAKE_PREFIX: &[u8; 20] = b"\x13BitTorrent protocol";
 
+/// The step of the encryption handshake an error ended.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum MseStage {
+    #[error("sending our public key")]
+    SendKey,
+    #[error("sending the crypto offer")]
+    SendOffer,
+    #[error("sending our crypto selection")]
+    SendSelection,
+    #[error("reading the peer's public key")]
+    ReadKey,
+    #[error("reading the peer's crypto selection")]
+    ReadSelection,
+    #[error("reading the peer's crypto offer")]
+    ReadOffer,
+    #[error("reading the first bytes")]
+    ReadFirst,
+    #[error("reading the torrent hash")]
+    ReadHash,
+    #[error("reading the initial payload")]
+    ReadPayload,
+    #[error("looking for the peer's verification constant")]
+    FindConstant,
+    #[error("looking for the peer's req1 hash")]
+    FindReq1,
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum MseError {
     #[error("peer closed the connection during the encryption handshake, {stage}")]
     Closed {
-        stage: &'static str,
+        stage: MseStage,
         #[source]
         source: Option<std::io::Error>,
     },
     #[error("I/O error during the encryption handshake, {stage}: {source:#}")]
     Io {
-        stage: &'static str,
+        stage: MseStage,
         #[source]
         source: std::io::Error,
     },
     #[error("peer sent an invalid Diffie-Hellman public key")]
     InvalidPublicKey,
     #[error("no synchronisation within the padding window, {stage}")]
-    NotSynchronised { stage: &'static str },
+    NotSynchronised { stage: MseStage },
     #[error("the encrypted handshake names no torrent of this session")]
     UnknownInfoHash,
     #[error("verification constant mismatch")]
@@ -222,7 +249,7 @@ impl MseError {
     }
 }
 
-fn io_error(stage: &'static str, e: std::io::Error) -> MseError {
+fn io_error(stage: MseStage, e: std::io::Error) -> MseError {
     use std::io::ErrorKind::*;
     match e.kind() {
         UnexpectedEof | ConnectionReset | ConnectionAborted | BrokenPipe => MseError::Closed {
@@ -297,7 +324,7 @@ struct Wire<'a> {
 }
 
 impl Wire<'_> {
-    async fn read_more(&mut self, stage: &'static str) -> Result<(), MseError> {
+    async fn read_more(&mut self, stage: MseStage) -> Result<(), MseError> {
         let mut tmp = [0u8; 1024];
         let n = self
             .r
@@ -314,7 +341,7 @@ impl Wire<'_> {
         Ok(())
     }
 
-    async fn fill(&mut self, len: usize, stage: &'static str) -> Result<(), MseError> {
+    async fn fill(&mut self, len: usize, stage: MseStage) -> Result<(), MseError> {
         while self.buf.len() < len {
             self.read_more(stage).await?;
         }
@@ -328,7 +355,7 @@ impl Wire<'_> {
         from: usize,
         pattern: &[u8],
         max_pad: usize,
-        stage: &'static str,
+        stage: MseStage,
     ) -> Result<usize, MseError> {
         let window_end = from + max_pad + pattern.len();
         loop {
@@ -353,7 +380,7 @@ impl Wire<'_> {
         pos: usize,
         len: usize,
         cipher: &mut Rc4,
-        stage: &'static str,
+        stage: MseStage,
     ) -> Result<&[u8], MseError> {
         self.fill(pos + len, stage).await?;
         cipher.apply(&mut self.buf[pos..pos + len]);
@@ -427,13 +454,13 @@ pub(crate) async fn initiate(
     writer
         .write_all(&msg)
         .await
-        .map_err(|e| io_error("sending our public key", e))?;
+        .map_err(|e| io_error(MseStage::SendKey, e))?;
 
     let mut wire = Wire {
         r: &mut reader,
         buf: Vec::new(),
     };
-    let stage = "reading the peer's public key";
+    let stage = MseStage::ReadKey;
     wire.fill(dh::KEY_LEN, stage).await?;
     let mut yb = [0u8; dh::KEY_LEN];
     yb.copy_from_slice(&wire.buf[..dh::KEY_LEN]);
@@ -455,21 +482,16 @@ pub(crate) async fn initiate(
     writer
         .write_all(&msg)
         .await
-        .map_err(|e| io_error("sending the crypto offer", e))?;
+        .map_err(|e| io_error(MseStage::SendOffer, e))?;
 
     let mut encrypted_vc = VC;
     dec.clone().apply(&mut encrypted_vc);
     let mut pos = wire
-        .sync(
-            dh::KEY_LEN,
-            &encrypted_vc,
-            MAX_PAD,
-            "looking for the peer's verification constant",
-        )
+        .sync(dh::KEY_LEN, &encrypted_vc, MAX_PAD, MseStage::FindConstant)
         .await?;
     dec.skip(VC.len());
 
-    let stage = "reading the peer's crypto selection";
+    let stage = MseStage::ReadSelection;
     let header = wire.decrypt(pos, 6, &mut dec, stage).await?;
     let selected = be_u32(&header[..4]);
     let pad_d = be_u16(&header[4..6]);
@@ -539,7 +561,7 @@ pub(crate) async fn respond(
         r: &mut reader,
         buf: Vec::new(),
     };
-    wire.fill(PLAINTEXT_HANDSHAKE_PREFIX.len(), "reading the first bytes")
+    wire.fill(PLAINTEXT_HANDSHAKE_PREFIX.len(), MseStage::ReadFirst)
         .await?;
     if wire.buf.starts_with(PLAINTEXT_HANDSHAKE_PREFIX) {
         if !allow_plaintext_handshake {
@@ -554,8 +576,7 @@ pub(crate) async fn respond(
         return Ok((established, None));
     }
 
-    wire.fill(dh::KEY_LEN, "reading the peer's public key")
-        .await?;
+    wire.fill(dh::KEY_LEN, MseStage::ReadKey).await?;
     let mut ya = [0u8; dh::KEY_LEN];
     ya.copy_from_slice(&wire.buf[..dh::KEY_LEN]);
 
@@ -565,19 +586,14 @@ pub(crate) async fn respond(
     writer
         .write_all(&msg)
         .await
-        .map_err(|e| io_error("sending our public key", e))?;
+        .map_err(|e| io_error(MseStage::SendKey, e))?;
     let s = dh::shared_secret(&x, &ya).ok_or(MseError::InvalidPublicKey)?;
 
     let req1 = hash(&[b"req1", &s]);
     let mut pos = wire
-        .sync(
-            dh::KEY_LEN,
-            &req1,
-            MAX_PAD,
-            "looking for the peer's req1 hash",
-        )
+        .sync(dh::KEY_LEN, &req1, MAX_PAD, MseStage::FindReq1)
         .await?;
-    wire.fill(pos + 20, "reading the torrent hash").await?;
+    wire.fill(pos + 20, MseStage::ReadHash).await?;
     // libtorrent `session_impl::find_encrypted_torrent`: unmask once and
     // look the torrent up by its obfuscated hash.
     let req3 = hash(&[b"req3", &s]);
@@ -591,7 +607,7 @@ pub(crate) async fn respond(
     let mut dec = Rc4::new_discard_1024(&keys.key_a);
     let mut enc = Rc4::new_discard_1024(&keys.key_b);
 
-    let stage = "reading the peer's crypto offer";
+    let stage = MseStage::ReadOffer;
     let header = wire.decrypt(pos, 14, &mut dec, stage).await?;
     if header[..8] != VC {
         return Err(MseError::BadVerificationConstant);
@@ -606,7 +622,7 @@ pub(crate) async fn respond(
     let ia_len = be_u16(&pad_c_and_len[pad_c..]);
     pos += pad_c + 2;
     let ia = wire
-        .decrypt(pos, ia_len, &mut dec, "reading the initial payload")
+        .decrypt(pos, ia_len, &mut dec, MseStage::ReadPayload)
         .await?
         .to_vec();
     pos += ia_len;
@@ -622,7 +638,7 @@ pub(crate) async fn respond(
     writer
         .write_all(&msg)
         .await
-        .map_err(|e| io_error("sending our crypto selection", e))?;
+        .map_err(|e| io_error(MseStage::SendSelection, e))?;
 
     let rest = wire.buf.split_off(pos);
     Ok((

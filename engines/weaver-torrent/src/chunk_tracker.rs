@@ -431,11 +431,10 @@ impl HaveNeededSelected {
 // allocation is all the work, however many chunks the torrent has.
 fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Result<Received> {
     if have_pieces.len() < lengths.total_pieces() as usize {
-        anyhow::bail!(
-            "bug: have_pieces.len() < lengths.total_pieces(); {} < {}",
-            have_pieces.len(),
-            lengths.total_pieces()
-        );
+        anyhow::bail!(TrackerFault::ShortHave {
+            have: have_pieces.len(),
+            total: lengths.total_pieces(),
+        });
     }
 
     let mut received = Received::none(lengths.chunk_bitfield_bytes());
@@ -445,7 +444,7 @@ fn compute_chunk_have_status(lengths: &Lengths, have_pieces: &BS) -> anyhow::Res
     {
         let range = lengths.chunk_range(piece);
         if !received.fill(range.clone()) {
-            anyhow::bail!("bug: the chunks {range:?} of piece {piece} are past the last");
+            anyhow::bail!(TrackerFault::ChunksPastEnd { range, piece });
         }
     }
     Ok(received)
@@ -465,11 +464,10 @@ fn compute_queued_pieces_unchecked(have_pieces: &BS, selected_pieces: &BS) -> BF
 
 fn compute_queued_pieces(have_pieces: &BS, selected_pieces: &BS) -> anyhow::Result<BF> {
     if have_pieces.len() != selected_pieces.len() {
-        anyhow::bail!(
-            "have_pieces.len() != selected_pieces.len(), {} != {}",
-            have_pieces.len(),
-            selected_pieces.len()
-        );
+        anyhow::bail!(TrackerFault::SelectionLength {
+            have: have_pieces.len(),
+            selected: selected_pieces.len(),
+        });
     }
 
     Ok(compute_queued_pieces_unchecked(
@@ -1255,6 +1253,20 @@ pub(crate) fn files_in_piece<'a>(
         .skip(first)
         .skip_while(move |(_, fi)| fi.piece_range.end <= piece)
         .take_while(move |(_, fi)| fi.piece_range.start <= piece)
+}
+
+/// Why a chunk tracker was not made from the pieces it was given.
+#[derive(Debug, thiserror::Error)]
+enum TrackerFault {
+    #[error("bug: have_pieces.len() < lengths.total_pieces(); {have} < {total}")]
+    ShortHave { have: usize, total: u32 },
+    #[error("bug: the chunks {range:?} of piece {piece} are past the last")]
+    ChunksPastEnd {
+        range: std::ops::Range<usize>,
+        piece: ValidPieceIndex,
+    },
+    #[error("have_pieces.len() != selected_pieces.len(), {have} != {selected}")]
+    SelectionLength { have: usize, selected: usize },
 }
 
 #[cfg(test)]

@@ -267,6 +267,7 @@ fn every_domains_codes_are_as_released() {
             "VPN_ACCOUNT_LABEL_LENGTH",
             "VPN_ACCOUNT_NEEDS_SIGN_IN",
             "VPN_SIGN_IN_CREDENTIALS_MISSING",
+            "VPN_SIGN_IN_NAME_CONFLICT",
             "VPN_CONFIGURATION_MISSING",
             "VPN_CONFIGURATION_NOT_TAKEN",
             "VPN_PROVIDER_UNKNOWN",

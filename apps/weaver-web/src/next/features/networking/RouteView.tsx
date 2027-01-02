@@ -105,7 +105,7 @@ export function RoutePlanView({
             : open > 0
               ? "ACTIVE"
               : "IDLE",
-        reason: null,
+        reasons: [],
         pinnedAddress: null,
         // The rungs, then going direct.
         rungStates: down[position]
@@ -121,7 +121,7 @@ export function RoutePlanView({
   };
   const drawn = egresses.map((egress) =>
     overrides.downEgresses.includes(egress.id)
-      ? { ...egress, health: "DOWN" as const, reason: null }
+      ? { ...egress, health: "DOWN" as const, reasons: [] }
       : egress,
   );
   if (touch && cards) {

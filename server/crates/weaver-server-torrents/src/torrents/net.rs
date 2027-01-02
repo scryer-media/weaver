@@ -55,6 +55,31 @@ pub use weaver_server_pipeline::torrents::net::{Exposure, LegKind, Shape};
 #[error("{0}")]
 pub(crate) struct NotDialed(pub(crate) Held<DialError>);
 
+/// What a leg's sockets were asked for that the leg does not do.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub(crate) enum LegLacks {
+    #[error("this leg cannot listen")]
+    Listening,
+    #[error("the leg binds no socket of its own")]
+    OwnSocket,
+    #[error("tunnel datagram polling requires an owned sender")]
+    PolledSends,
+    #[error("this leg carries no UDP")]
+    Udp,
+}
+
+impl From<LegLacks> for io::Error {
+    fn from(lacks: LegLacks) -> Self {
+        Self::new(io::ErrorKind::Unsupported, lacks)
+    }
+}
+
+// The port mapper's client was not built: nothing holds it to the leg's
+// device.
+#[derive(Debug, thiserror::Error)]
+#[error("the gateway's client is not held to the leg's device: {0}")]
+struct GatewayUnheld(LegFault);
+
 #[cfg(test)]
 #[path = "net/i2p_tests.rs"]
 mod i2p_tests;
@@ -165,12 +190,7 @@ impl LegSockets {
             });
         }
         let Some(inbound) = Arc::clone(&self.dialer).inbound() else {
-            return Box::pin(async move {
-                Err(io::Error::new(
-                    io::ErrorKind::Unsupported,
-                    "this leg cannot listen",
-                ))
-            });
+            return Box::pin(async move { Err(LegLacks::Listening.into()) });
         };
         let tunnels = self.tunnels();
         let sends = self.sends();
@@ -402,12 +422,7 @@ impl LegSockets {
             let requested = SocketAddr::new(ip, addr.port());
             let bound = self.dialer.bind_local_udp(requested);
             return Box::pin(async move {
-                let socket = bound.unwrap_or_else(|| {
-                    Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "the leg binds no socket of its own",
-                    ))
-                })?;
+                let socket = bound.unwrap_or_else(|| Err(LegLacks::OwnSocket.into()))?;
                 match made {
                     Datagrams::Utp(receive_buffer) => {
                         weaver_torrent::network::utp_datagrams(socket, requested, receive_buffer)
@@ -1336,10 +1351,7 @@ impl DatagramSocket for Carried {
         _buf: &[u8],
         _target: SocketAddr,
     ) -> std::task::Poll<io::Result<usize>> {
-        Poll::Ready(Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "tunnel datagram polling requires an owned sender",
-        )))
+        Poll::Ready(Err(LegLacks::PolledSends.into()))
     }
 
     fn poll_send_to_vectored(
@@ -1707,7 +1719,7 @@ impl NoDatagrams {
 }
 
 fn no_udp() -> io::Error {
-    io::Error::new(io::ErrorKind::Unsupported, "this leg carries no UDP")
+    LegLacks::Udp.into()
 }
 
 impl DatagramSocket for NoDatagrams {
@@ -1761,7 +1773,7 @@ pub fn tracker_client(
             return Err(LegFault::NoBridge);
         }
         (LegKind::Ladder, bridge) => bridge,
-        _ => None,
+        (LegKind::System | LegKind::Interface(_) | LegKind::SourceAddress(_), _) => None,
     };
     let seeds = seeds.filter(|_| bridge.is_some());
     let base = {
@@ -1794,7 +1806,7 @@ fn plain_builder(kind: &LegKind) -> reqwest::ClientBuilder {
     let builder = crate::proxies::android_tls::configure(builder);
     match kind {
         LegKind::SourceAddress(address) => builder.local_address(*address),
-        _ => builder,
+        LegKind::System | LegKind::Interface(_) | LegKind::Ladder => builder,
     }
 }
 
@@ -1965,7 +1977,7 @@ where
             let builder = match (self.base)() {
                 Ok(builder) => builder,
                 Err(error) if matches!(self.kind, LegKind::Interface(_)) => {
-                    anyhow::bail!("the gateway's client is not held to the leg's device: {error}")
+                    return Err(GatewayUnheld(error).into());
                 }
                 Err(error) => {
                     tracing::debug!(%error, "the leg's builder failed; the gateway's client is built plain");
@@ -2146,12 +2158,7 @@ fn gateway_socket<'a>(
 ) -> BoxFuture<'a, io::Result<Arc<dyn DatagramSocket>>> {
     let bound = dialer.bind_local_udp(local);
     Box::pin(async move {
-        let socket = bound.unwrap_or_else(|| {
-            Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "the leg binds no socket of its own",
-            ))
-        })?;
+        let socket = bound.unwrap_or_else(|| Err(LegLacks::OwnSocket.into()))?;
         weaver_torrent::network::leg_datagrams(socket)
     })
 }

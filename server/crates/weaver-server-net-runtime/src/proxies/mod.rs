@@ -59,6 +59,7 @@ pub use runtime::*;
 pub use socket_ledger::*;
 pub use weaver_server_net::proxies::weighted;
 pub use weaver_server_net::proxies::{
-    Held, LegDown, LegWarning, LegWarnings, RungState, TunnelOverBudget,
+    Held, LegDown, LegFault, LegReason, LegReasonCode, LegWarning, LegWarnings, NamesRefused,
+    RungState, TunnelOverBudget,
 };
 pub use weighted::*;

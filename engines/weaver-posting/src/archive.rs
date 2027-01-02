@@ -585,15 +585,19 @@ impl<'a> InputReader<'a> {
     }
 }
 
+// What the archive's writer is told of a failed input: `failure` holds why.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[error("an input of the archive could not be read")]
+struct InputFailed;
+
 impl Read for InputReader<'_> {
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
         if buf.is_empty() {
             return Ok(0);
         }
         self.read_some(buf).map_err(|error| {
-            let message = error.to_string();
             self.failure.get_or_insert(error);
-            std::io::Error::other(message)
+            std::io::Error::other(InputFailed)
         })
     }
 }

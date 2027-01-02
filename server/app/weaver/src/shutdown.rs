@@ -26,15 +26,34 @@ pub(crate) async fn wait_for_shutdown() {
     }
 }
 
-pub(crate) fn pipeline_exit_error(result: Result<(), tokio::task::JoinError>) -> std::io::Error {
+// How the pipeline task ended while nothing had told it to.
+#[derive(Debug)]
+pub(crate) enum PipelineExit {
+    Ended,
+    Task(tokio::task::JoinError),
+}
+
+impl std::fmt::Display for PipelineExit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("pipeline task exited unexpectedly")?;
+        match self {
+            Self::Ended => Ok(()),
+            Self::Task(error) => write!(f, ": {error}"),
+        }
+    }
+}
+
+impl std::error::Error for PipelineExit {}
+
+pub(crate) fn pipeline_exit_error(result: Result<(), tokio::task::JoinError>) -> PipelineExit {
     match result {
         Ok(()) => {
             error!("pipeline task exited unexpectedly");
-            std::io::Error::other("pipeline task exited unexpectedly")
+            PipelineExit::Ended
         }
         Err(join_error) => {
             error!(error = %join_error, "pipeline task exited unexpectedly");
-            std::io::Error::other(format!("pipeline task exited unexpectedly: {join_error}"))
+            PipelineExit::Task(join_error)
         }
     }
 }

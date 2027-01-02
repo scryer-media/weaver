@@ -50,6 +50,7 @@ import {
   TextArea,
 } from "../../../components/controls";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelStatus,
   type FieldSpec,
@@ -640,19 +641,15 @@ export function GeneralPanel() {
               id: "unwantedExtensionAction",
               label: t("next.general.unwantedExtensionAction"),
               keywords: "unwanted extension fail delete partial",
-              control: {
+              control: choiceControl({
                 kind: "select",
                 value: values.unwantedExtensionAction,
                 options: UNWANTED_EXTENSION_ACTIONS.map((action) => ({
                   value: action,
                   label: t(UNWANTED_EXTENSION_ACTION_LABEL[action]),
                 })),
-                onChange: (next: string) =>
-                  commit(
-                    "unwantedExtensionAction",
-                    next as UnwantedExtensionAction,
-                  ),
-              },
+                onChange: (next) => commit("unwantedExtensionAction", next),
+              }),
             },
           ],
         }
@@ -827,15 +824,15 @@ export function GeneralPanel() {
             id: key,
             label: t(label),
             keywords: "duplicate",
-            control: {
-              kind: "select" as const,
+            control: choiceControl({
+              kind: "select",
               value: values[key],
               options: DUPLICATE_ACTIONS.map((action) => ({
                 value: action,
                 label: t(DUPLICATE_ACTION_LABEL[action]),
               })),
-              onChange: (next: string) => commit(key, next as DuplicateAction),
-            },
+              onChange: (next) => commit(key, next),
+            }),
           })),
         }
       : null,

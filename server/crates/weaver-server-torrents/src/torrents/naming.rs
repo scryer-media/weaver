@@ -119,7 +119,10 @@ impl LegNaming {
                 ),
                 Some(scoped_seeds(leg, &dialer)),
             ),
-            _ => (None, None),
+            (LegKind::Ladder, _)
+            | (LegKind::System | LegKind::Interface(_) | LegKind::SourceAddress(_), _) => {
+                (None, None)
+            }
         };
         let naming = Arc::new(Naming {
             resolver: Arc::new(LegNames(dialer.clone())),

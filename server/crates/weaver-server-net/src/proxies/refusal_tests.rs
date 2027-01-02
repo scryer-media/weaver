@@ -492,9 +492,12 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "HTTP/3 proxy password requires a username",
         ),
         (
-            R::ProxyTunnel("the engine's own sentence".into()),
+            weaver_tunnel::TunnelError::Configuration(
+                weaver_tunnel::ConfigFault::SshKeyUnsupported { algorithm: None },
+            )
+            .into(),
             "PROXY_TUNNEL_CONFIGURATION",
-            "the engine's own sentence",
+            weaver_tunnel::ED25519_ONLY_PRIVATE_KEY_MESSAGE,
         ),
         (
             R::ProxyKindImmutable,
@@ -913,6 +916,7 @@ fn only_the_sentences_that_name_values_carry_them() {
                 serde_json::json!({
                     "serverId": 2,
                     "name": "Primary",
+                    "reasonCode": "OUT_OF_SERVICE",
                     "reason": "its health tracker has it out of service",
                 })
             ),

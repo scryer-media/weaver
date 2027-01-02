@@ -121,6 +121,7 @@ export function RoutesPage({
   const sortOptions = (["name", "type"] as const).flatMap((column) =>
     [false, true].map((descending) => ({
       value: `${column}:${descending ? "desc" : "asc"}`,
+      sort: { column, descending },
       label: `${t(
         column === "name"
           ? "next.networking.routes.consumer"
@@ -277,11 +278,10 @@ export function RoutesPage({
             options={sortOptions}
             selected={sortValue}
             onSelect={(value) => {
-              const [column, order] = value.split(":");
-              setSort({
-                column: column as SortColumn,
-                descending: order === "desc",
-              });
+              const picked = sortOptions.find(
+                (option) => option.value === value,
+              );
+              if (picked) setSort(picked.sort);
               setSortOpen(false);
             }}
           />

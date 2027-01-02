@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { picked as onPicked } from "../data/named";
 import { useShortPhone } from "@/lib/android-layout";
 import {
   memo,
@@ -49,6 +50,7 @@ import {
 import {
   formatJobReleaseName,
   type JobData,
+  type JobPriority,
   type JobProtocol,
 } from "@/lib/job-types";
 import { copyText } from "@/lib/clipboard";
@@ -909,7 +911,7 @@ export function DownloadsPage() {
     runBatch("paused", PAUSE_QUEUE_ITEMS_MUTATION, "pauseQueueItems");
   const resumePicked = () =>
     runBatch("resumed", RESUME_QUEUE_ITEMS_MUTATION, "resumeQueueItems");
-  const setPickedPriority = (priority: string) =>
+  const setPickedPriority = (priority: JobPriority) =>
     runBatch(
       "priority",
       SET_QUEUE_ITEMS_PRIORITY_MUTATION,
@@ -968,7 +970,7 @@ export function DownloadsPage() {
     closeConfirmCancel();
   };
 
-  const priorityOptions = [
+  const priorityOptions: { value: JobPriority; label: string }[] = [
     { value: "HIGH", label: t("upload.priorityHigh") },
     { value: "NORMAL", label: t("upload.priorityNormal") },
     { value: "LOW", label: t("upload.priorityLow") },
@@ -1009,7 +1011,10 @@ export function DownloadsPage() {
         label={t("next.downloads.setPriority")}
         disabled={bulkBusy}
         options={priorityOptions}
-        onSelect={(value) => void setPickedPriority(value)}
+        onSelect={onPicked(
+          priorityOptions,
+          (value) => void setPickedPriority(value),
+        )}
       >
         {t("table.priority")}
       </BulkMenu>

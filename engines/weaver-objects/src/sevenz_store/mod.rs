@@ -31,8 +31,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use sevenz_turbo::Password;
 use weaver_graph::{
     Budget, ByteRange, Claim, Coverage, Delivery, Durable, Emit, Engine, Extent, Extraction, Facts,
-    Give, Handed, Kind, Located, MemberId, Object, PartsFault, Placement, Posting, Pull, Seek,
-    Standing, Take, VolumeIndex, Weight, Why,
+    Give, Handed, Impossible, Kind, Located, MemberId, Object, PartsFault, Placement, Posting,
+    Pull, Seek, Standing, Take, VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
 
@@ -320,7 +320,7 @@ impl Durable for SevenZipStore {
 
     // The folders and members said are the map's, a cipher only where the
     // map has AES, and the proof is a file of the map.
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         let mapped =
             match &self.map {
                 None => self.folders.is_empty() && self.members.is_empty() && self.proof.is_none(),
@@ -338,7 +338,7 @@ impl Durable for SevenZipStore {
             .next
             .as_ref()
             .is_none_or(|next| self.map.is_some() && next.is_sound());
-        (!mapped || !next || !self.kept.sound()).then_some("a map no 7z header gives")
+        (!mapped || !next || !self.kept.sound()).then_some(Impossible::SevenZipMap)
     }
 }
 

@@ -582,7 +582,7 @@ impl DiskFile {
                 Ok(0) => {
                     return Err(io::Error::new(
                         io::ErrorKind::UnexpectedEof,
-                        "failed to fill whole buffer",
+                        error::StoreFault::EndsEarly,
                     )
                     .into());
                 }

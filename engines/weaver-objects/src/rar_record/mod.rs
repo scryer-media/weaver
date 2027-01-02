@@ -414,7 +414,7 @@ impl Recovery for RarRecord {
         out.push(match self.outcome() {
             Some(RepairOutcome::Clean | RepairOutcome::Repaired { .. }) => SliceVerdict::Intact,
             Some(RepairOutcome::Impossible { .. }) => SliceVerdict::Damaged,
-            _ => SliceVerdict::Unknown,
+            Some(RepairOutcome::Waiting | RepairOutcome::Unread) | None => SliceVerdict::Unknown,
         });
     }
 

@@ -3471,6 +3471,10 @@ export const nextDa: LocaleDictionary = {
     "{{name}} kan ikke udlåne sine forbindelser: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serveren forlod forbindelsespuljen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "tilstandsovervågningen har taget den ud af drift",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "den har færre forbindelser ({{configured}}), end testen planlægger ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Hastighedstesten blev stoppet.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hastighedstesten stoppede uventet.",
@@ -3775,6 +3779,8 @@ export const nextDa: LocaleDictionary = {
     "Kontoen skal først logge ind igen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne udbyder kræver kontoens e-mail og adgangskode.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Angiv kontoens e-mail eller brugernavn, ikke begge.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Denne udbyder kræver en WireGuard-konfiguration fra kontoen.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

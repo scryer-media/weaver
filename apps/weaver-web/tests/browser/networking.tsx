@@ -57,7 +57,7 @@ const usage = (usedBytes: number, stopped: boolean) => ({
   state: stopped ? ("STOPPED" as const) : ("NORMAL" as const),
   periodStartEpochMs: null,
   periodEndEpochMs: null,
-  timezoneName: "UTC",
+  timezone: { name: "UTC", offsetSeconds: 0 },
 });
 const egresses: Egress[] = [
   {
@@ -71,7 +71,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
   {
     id: 1,
@@ -85,7 +85,7 @@ const egresses: Egress[] = [
     quota: quota(536_870_912_000),
     quotaUsage: usage(128_849_018_880, false),
     health: "UP",
-    reason: null,
+    reasons: [],
   },
   {
     id: 2,
@@ -99,7 +99,7 @@ const egresses: Egress[] = [
     quota: quota(21_474_836_480),
     quotaUsage: usage(21_474_836_480, true),
     health: "DOWN",
-    reason: "Interface is down",
+    reasons: [{ code: "INTERFACE_DOWN", message: "Interface is down" }],
   },
   {
     id: 3,
@@ -111,7 +111,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
 ];
 const profile = (
@@ -224,7 +224,7 @@ const backupLeg = {
   open: 8,
   opening: 0,
   state: "UP",
-  reason: null,
+  reasons: [],
   pinnedAddress: null,
   sourceAddress: "127.0.0.1:45125",
   bytesPerSecond: 6_000_000,
@@ -252,7 +252,7 @@ const heldLeg = {
   open: 0,
   opening: 0,
   state: "IDLE",
-  reason: null,
+  reasons: [],
   pinnedAddress: null,
   sourceAddress: null,
   bytesPerSecond: 0,
@@ -288,7 +288,7 @@ const feedLeg = {
   open: 1,
   opening: 0,
   state: "UP",
-  reason: null,
+  reasons: [],
   pinnedAddress: null,
   sourceAddress: "127.0.0.1:45130",
   bytesPerSecond: 0,
@@ -326,7 +326,7 @@ const outboundLeg = {
   open: 0,
   opening: 0,
   state: "UP",
-  reason: null,
+  reasons: [],
   pinnedAddress: null,
   sourceAddress: null,
   bytesPerSecond: 0,
@@ -389,7 +389,10 @@ const flowFor = (route: NetworkRoute, down: boolean): Flow => ({
       open: position === 2 || down ? 0 : ([24, 12][position] ?? 0),
       opening: 0,
       state: position === 2 || down ? "DOWN" : "UP",
-      reason: position === 2 ? "Interface is down" : null,
+      reasons:
+        position === 2
+          ? [{ code: "INTERFACE_DOWN", message: "Interface is down" }]
+          : [],
       pinnedAddress: null,
       sourceAddress: position === 0 ? "192.0.2.10:45123" : "127.0.0.1:45124",
       bytesPerSecond: position === 0 ? 24_000_000 : 0,
@@ -454,7 +457,7 @@ const data: NetworkingData = {
   proxyPools: pools,
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM", "INTERFACE", "SOURCE_ADDRESS"],
     sourceAddressHint: null,
     container: false,

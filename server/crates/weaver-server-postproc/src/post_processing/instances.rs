@@ -242,7 +242,7 @@ enum Updated {
 }
 
 const MISSING_SECRET: ScriptInstanceError =
-    ScriptInstanceError::Invalid("a linked secret does not exist");
+    ScriptInstanceError::Invalid(InvalidInstance::MissingSecret);
 
 // A write that lost a race to a secret being deleted hits the foreign key
 // on the input row: that is a missing secret, not a storage failure.
@@ -374,7 +374,7 @@ fn plain_value(
             && filled_value(&text, known.values())
                 .is_ok_and(|filled| filled.len() <= MAX_INPUT_VALUE_BYTES);
     if !fits {
-        return Err(ScriptInstanceError::Invalid("input value is invalid"));
+        return Err(ScriptInstanceError::Invalid(InvalidInstance::InputValue));
     }
     Ok(StoredValue::Plain { text, secrets })
 }
@@ -402,7 +402,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
     // encryption key, as storing a named secret is.
     fn seal_input(&self, value: &str) -> Result<String, ScriptInstanceError> {
         let key = self.encryption_key().ok_or(ScriptInstanceError::Invalid(
-            "an encryption key is required to store a secret",
+            InvalidInstance::NoEncryptionKey,
         ))?;
         seal_value(key, value).map_err(|error| ScriptInstanceError::Storage(error.into()))
     }
@@ -416,15 +416,11 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
             name => name.to_string(),
         };
         if name.len() > MAX_INSTANCE_NAME_BYTES || name.chars().any(char::is_control) {
-            return Err(ScriptInstanceError::Invalid(
-                "instance name is too long or holds a control character",
-            ));
+            return Err(ScriptInstanceError::Invalid(InvalidInstance::Name));
         }
         let timeout_seconds = match draft.timeout_seconds {
             Some(seconds) if !(1..=MAX_TIMEOUT_SECONDS).contains(&seconds) => {
-                return Err(ScriptInstanceError::Invalid(
-                    "timeout must be between one second and seven days",
-                ));
+                return Err(ScriptInstanceError::Invalid(InvalidInstance::Timeout));
             }
             other => other.map(|seconds| seconds as i64),
         };
@@ -432,7 +428,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
         for category in &draft.categories {
             let category = category.trim();
             if category.is_empty() || category.chars().any(char::is_control) {
-                return Err(ScriptInstanceError::Invalid("category name is invalid"));
+                return Err(ScriptInstanceError::Invalid(InvalidInstance::CategoryName));
             }
             if !categories
                 .iter()
@@ -442,15 +438,17 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
             }
         }
         if categories.len() > MAX_CATEGORIES {
-            return Err(ScriptInstanceError::Invalid("too many categories"));
+            return Err(ScriptInstanceError::Invalid(
+                InvalidInstance::TooManyCategories,
+            ));
         }
         if !categories.is_empty() && !draft.trigger.category_scoped() {
             return Err(ScriptInstanceError::Invalid(
-                "only post-processing and queue instances can be narrowed to categories",
+                InvalidInstance::NotCategoryScoped,
             ));
         }
         if draft.inputs.len() > MAX_INPUTS {
-            return Err(ScriptInstanceError::Invalid("too many inputs"));
+            return Err(ScriptInstanceError::Invalid(InvalidInstance::TooManyInputs));
         }
         let known = {
             let plain = draft.inputs.iter().filter(|input| !input.sealed);
@@ -464,14 +462,14 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
         let mut inputs = Vec::with_capacity(draft.inputs.len());
         for input in draft.inputs {
             let name = OptionName::new(input.name.trim())
-                .map_err(|_| ScriptInstanceError::Invalid("input name is invalid"))?;
+                .map_err(|_| ScriptInstanceError::Invalid(InvalidInstance::InputName))?;
             if !seen.insert(input_name_key(name.as_str())) {
-                return Err(ScriptInstanceError::Invalid("input names must be unique"));
+                return Err(ScriptInstanceError::Invalid(InvalidInstance::RepeatedInput));
             }
             let stored = match (input.value, input.secret_id, input.sealed) {
                 (Some(value), None, sealed) => {
                     if value.len() > MAX_INPUT_VALUE_BYTES || value.contains('\0') {
-                        return Err(ScriptInstanceError::Invalid("input value is invalid"));
+                        return Err(ScriptInstanceError::Invalid(InvalidInstance::InputValue));
                     }
                     if sealed {
                         StoredValue::Sealed(self.seal_input(&value)?)
@@ -483,22 +481,18 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
                 (None, None, true) => StoredValue::KeepSealed,
                 (_, Some(_), true) => {
                     return Err(ScriptInstanceError::Invalid(
-                        "an input is a secret of its own or a link to a named secret, not both",
+                        InvalidInstance::OwnAndLinkedSecret,
                     ));
                 }
                 _ => {
-                    return Err(ScriptInstanceError::Invalid(
-                        "an input holds either a value or a secret",
-                    ));
+                    return Err(ScriptInstanceError::Invalid(InvalidInstance::ValueOrSecret));
                 }
             };
             inputs.push((name.as_str().to_string(), stored));
         }
         // A rule names the job to run it, so it has no time of its own.
         if draft.trigger == InstanceTrigger::Rule && !draft.schedule.is_empty() {
-            return Err(ScriptInstanceError::Invalid(
-                "a script job a rule runs has no schedule",
-            ));
+            return Err(ScriptInstanceError::Invalid(InvalidInstance::RuleSchedule));
         }
         // Only a schedule job has run times; switching a job to another
         // trigger lets go of them.
@@ -1074,14 +1068,10 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
                 .find(|instance| &instance.id == id)
                 .ok_or(ScriptInstanceError::NotFound)?;
             if instance.trigger != InstanceTrigger::Feed {
-                return Err(ScriptInstanceError::Invalid(
-                    "only a feed script job can be attached to a feed",
-                ));
+                return Err(ScriptInstanceError::Invalid(InvalidInstance::NotForFeeds));
             }
             if !seen.insert(id) {
-                return Err(ScriptInstanceError::Invalid(
-                    "a script job can be attached to a feed once",
-                ));
+                return Err(ScriptInstanceError::Invalid(InvalidInstance::AttachedTwice));
             }
         }
         let datastore = self.datastore();

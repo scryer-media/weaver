@@ -14,7 +14,6 @@ use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::task::{Context, Poll};
 
-use anyhow::bail;
 use tokio::io::{AsyncRead, ReadBuf};
 use tokio::sync::watch;
 use weaver_torrent::core::lengths::ValidPieceIndex;
@@ -36,6 +35,17 @@ use crate::torrents::net::NotDialed;
 const HANDSHAKE_LEN: u64 = 68;
 // The most peer errors kept for the report.
 const ERRORS_KEPT: usize = 8;
+
+// What the test's session asked of its pieces that it does not keep.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum HeldFault {
+    #[error("no file {0}")]
+    NoFile(usize),
+    #[error("piece {0} is not held")]
+    NotHeld(u32),
+    #[error("piece {0} is not wanted")]
+    NotWanted(u32),
+}
 
 // Why a peer the test dialled never answered the handshake.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -520,7 +530,7 @@ impl HeldPieces {
         mut each: impl FnMut(u32, usize, std::ops::Range<usize>) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let Some(start) = self.offsets.get(file) else {
-            bail!("no file {file}");
+            return Err(HeldFault::NoFile(file).into());
         };
         let mut at = start + offset;
         let mut done = 0usize;
@@ -553,7 +563,7 @@ impl TorrentStorage for HeldPieces {
             .unwrap_or_else(PoisonError::into_inner);
         self.spans(file_id, offset, buf.len(), |piece, within, range| {
             let Some(held) = pieces.get(&piece) else {
-                bail!("piece {piece} is not held");
+                return Err(HeldFault::NotHeld(piece).into());
             };
             buf[range.clone()].copy_from_slice(&held[within..within + range.len()]);
             Ok(())
@@ -568,7 +578,7 @@ impl TorrentStorage for HeldPieces {
             .unwrap_or_else(PoisonError::into_inner);
         self.spans(file_id, offset, buf.len(), |piece, within, range| {
             let Some(length) = self.lengths.get(&piece) else {
-                bail!("piece {piece} is not wanted");
+                return Err(HeldFault::NotWanted(piece).into());
             };
             let held = pieces
                 .entry(piece)

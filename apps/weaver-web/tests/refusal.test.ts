@@ -103,6 +103,38 @@ test("a sentence repeats the numbers a refusal names", () => {
   );
 });
 
+test("a server that cannot lend its connections says why by the reason's code", () => {
+  const refused = (params: Record<string, unknown>) =>
+    refusalMessage(
+      english,
+      failed({
+        message: "the daemon's own sentence",
+        extensions: {
+          code: "SPEED_TEST_LEASE_REFUSED",
+          params: {
+            serverId: 2,
+            name: "Primary",
+            reason: "as sent",
+            ...params,
+          },
+        },
+      }),
+    );
+  assert.equal(
+    refused({ reasonCode: "OUT_OF_SERVICE" }),
+    "Primary cannot lend its connections: its health tracker has it out of service.",
+  );
+  assert.equal(
+    refused({ reasonCode: "TOO_FEW_CONNECTIONS", configured: 4, planned: 20 }),
+    "Primary cannot lend its connections: it has 4 connections, fewer than the 20 the run planned.",
+  );
+  // A code this build has no words for shows the reason as it came.
+  assert.equal(
+    refused({ reasonCode: "NOT_KNOWN_HERE" }),
+    "Primary cannot lend its connections: as sent.",
+  );
+});
+
 test("a feed whose route a webhook uses names the webhook", () => {
   const refused = failed({
     message: "the feed's route is used by webhook Chat",

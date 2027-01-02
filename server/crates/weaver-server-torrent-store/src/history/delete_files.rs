@@ -107,6 +107,15 @@ impl std::fmt::Display for Named {
     }
 }
 
+// A job's working folder that did not go. Carried in the `io::Error` under
+// the kind the system gave.
+#[derive(Debug, thiserror::Error)]
+#[error("failed to remove historical intermediate directory '{dir}': {error}")]
+struct IntermediateNotRemoved {
+    dir: Location,
+    error: std::io::Error,
+}
+
 // An output folder that is the job's own and did not go. Carried in the
 // `io::Error` under the kind the system gave.
 #[derive(Debug, thiserror::Error)]
@@ -252,13 +261,7 @@ impl JobCleanupDirs {
                 Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Err(error) => {
                     return Err(weaver_server_jobs::jobs::error::SchedulerError::Io(
-                        std::io::Error::new(
-                            error.kind(),
-                            format!(
-                                "failed to remove historical intermediate directory '{}': {error}",
-                                dir
-                            ),
-                        ),
+                        std::io::Error::new(error.kind(), IntermediateNotRemoved { dir, error }),
                     ));
                 }
             }
@@ -1510,7 +1513,14 @@ pub async fn archive_history<D: DeleteFilesDatabase>(
         let listed = match (&output, recorded.as_ref()) {
             (OutputDirProof::Owned, Some(dir)) => Some(dir),
             (_, Some(dir)) if dirs.owned.contains(dir) => Some(dir),
-            _ => None,
+            (
+                OutputDirProof::Absent
+                | OutputDirProof::Unreachable
+                | OutputDirProof::NotManaged
+                | OutputDirProof::Failed(_),
+                Some(_),
+            )
+            | (_, None) => None,
         };
         match output {
             OutputDirProof::Unreachable => {
@@ -1865,7 +1875,8 @@ async fn remove_job_files<D: DeleteFilesDatabase>(
             }
         }
         (OutputDirProof::NotManaged, Some(dir)) => leave(dir, &mut not_managed),
-        _ => {}
+        (OutputDirProof::Absent | OutputDirProof::Unreachable | OutputDirProof::Failed(_), _)
+        | (OutputDirProof::Owned | OutputDirProof::NotManaged, None) => {}
     }
     let staged = present_staging_dirs(staging_roots, job_id).await;
     weaver_server_jobs::jobs::working_dir::remove_job_staging(staging_roots, job_id).await?;

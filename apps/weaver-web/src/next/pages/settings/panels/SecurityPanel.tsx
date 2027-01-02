@@ -25,7 +25,11 @@ import { authHeaders } from "@/graphql/client";
 import { useTranslate } from "@/lib/context/translate-context";
 import { noteLoginEnabled, useDeviceSession } from "@/lib/login-required";
 import { signInActions } from "@/lib/sign-in-actions";
-import { mintsOnArrival, takeApiKeyLink } from "@/lib/api-key-link";
+import {
+  type ApiKeyScope,
+  mintsOnArrival,
+  takeApiKeyLink,
+} from "@/lib/api-key-link";
 import { copyText } from "@/lib/clipboard";
 import type { AccessMode, PolicyMode } from "@/lib/setup-flow";
 import { Square } from "../../../components/chrome";
@@ -51,6 +55,7 @@ import {
   type CheckedOutcome,
 } from "../../../features/PasswordCheckDialog";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelState,
   type FieldSpec,
@@ -84,7 +89,7 @@ interface LoginStatus {
 interface BindAddressStatus {
   address: string;
   storedAddress: string | null;
-  source: string;
+  source: "ENVIRONMENT" | "SETTING" | "DEFAULT";
   editable: boolean;
   exposedWithoutLogin: boolean;
   restartRequired: boolean;
@@ -139,7 +144,7 @@ interface NetworkAccessInput {
 interface ApiKey {
   id: number;
   name: string;
-  scope: string;
+  scope: ApiKeyScope;
   createdAt: number;
   lastUsedAt: number | null;
 }
@@ -157,7 +162,7 @@ const ACCESS_MODES: { value: AccessMode; label: string }[] = [
   { value: "NO_LOGIN", label: "next.security.mode.noLogin" },
 ];
 
-const KEY_SCOPES: { value: string; label: string }[] = [
+const KEY_SCOPES: { value: ApiKeyScope; label: string }[] = [
   { value: "READ", label: "next.security.scope.read" },
   { value: "CONTROL", label: "next.security.scope.control" },
   { value: "ADMIN", label: "next.security.scope.admin" },
@@ -608,11 +613,14 @@ function SecurityPanelBody({
   const [signOutAllError, setSignOutAllError] = useState<string | null>(null);
 
   const [keyOpen, setKeyOpen] = useState(false);
-  const [keyForm, setKeyForm] = useState({ name: "", scope: "CONTROL" });
+  const [keyForm, setKeyForm] = useState<{
+    name: string;
+    scope: ApiKeyScope;
+  }>({ name: "", scope: "CONTROL" });
   const [keyError, setKeyError] = useState<string | null>(null);
   const [createdKey, setCreatedKey] = useState<{
     name: string;
-    scope: string;
+    scope: ApiKeyScope;
     rawKey: string;
   } | null>(null);
   const [copied, setCopied] = useState<"idle" | "copied" | "failed">("idle");
@@ -700,7 +708,7 @@ function SecurityPanelBody({
    */
   const mintKey = async (
     name: string,
-    scope: string,
+    scope: ApiKeyScope,
   ): Promise<CheckedOutcome | "failed"> => {
     const trimmed = name.trim();
     if (!trimmed) {
@@ -869,16 +877,16 @@ function SecurityPanelBody({
             kind: "static",
             value: policy.trustedNetworks.join(", ") || t("next.job.none"),
           }
-        : {
+        : choiceControl({
             kind: "select",
-            value: mode ?? "",
+            value: mode,
             options: ACCESS_MODES.map((option) => ({
               ...option,
               label: t(option.label),
             })),
             className: "min-w-0 sm:min-w-[320px]",
-            onChange: (next) => edit(() => setMode(next as AccessMode)),
-          },
+            onChange: (next) => edit(() => setMode(next)),
+          }),
     },
     ...(!policy?.envPinned && mode === "LOGIN_EXCEPT_LOCAL"
       ? [
@@ -1417,7 +1425,7 @@ function SecurityPanelBody({
               {
                 id: "scope",
                 label: t("next.security.scope"),
-                control: {
+                control: choiceControl({
                   kind: "select",
                   value: keyForm.scope,
                   options: KEY_SCOPES.map((option) => ({
@@ -1426,7 +1434,7 @@ function SecurityPanelBody({
                   })),
                   onChange: (next) =>
                     setKeyForm((current) => ({ ...current, scope: next })),
-                },
+                }),
               },
             ],
           },

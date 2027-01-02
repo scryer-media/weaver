@@ -20,6 +20,7 @@ pub use weaver_server_jobs::jobs::feed_verdict;
 pub use weaver_server_jobs::jobs::job_failure;
 pub mod control;
 pub mod graph_checkpoint;
+pub use weaver_server_jobs::jobs::graph_words;
 pub mod model;
 pub mod outline_persistence;
 pub mod persistence;

@@ -3227,6 +3227,9 @@ export const nextZh: LocaleDictionary = {
   "next.networking.speed.failure.LEASE_REFUSED":
     "{{name}} 无法借出连接：{{reason}}。",
   "next.networking.speed.failure.SERVER_LEFT_POOL": "服务器已离开连接池。",
+  "next.networking.speed.lease.OUT_OF_SERVICE": "健康监测已将其停用",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "其连接数（{{configured}}）少于测试计划的数量（{{planned}}）",
   "next.networking.speed.failure.STOPPED": "测速已停止。",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY": "测速意外停止。",
   "next.networking.speed.failure.NO_BYTES": "未收到任何字节。",
@@ -3509,6 +3512,7 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "该账户需要先重新登录。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "该服务商需要账户的邮箱和密码。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT": "请只填写账户的邮箱或用户名之一。",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "该服务商需要账户中的 WireGuard 配置。",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

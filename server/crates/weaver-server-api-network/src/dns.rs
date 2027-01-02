@@ -260,7 +260,7 @@ impl DnsServerInput {
         };
         let default_port = match self.wire {
             DnsWire::Tls => core::WireKind::Tls,
-            _ => core::WireKind::Plain,
+            DnsWire::Plain | DnsWire::Https => core::WireKind::Plain,
         }
         .default_port();
         Ok(core::ListedServer {

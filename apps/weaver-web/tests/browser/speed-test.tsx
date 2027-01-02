@@ -53,7 +53,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
   {
     id: 1,
@@ -65,7 +65,7 @@ const egresses: Egress[] = [
     downloadBps: null,
     uploadBps: null,
     health: "UP",
-    reason: null,
+    reasons: [],
   },
 ];
 const profile = (id: number, name: string, kind: ProxyKind): ProxyProfile => ({
@@ -163,7 +163,7 @@ const data: NetworkingData = {
   proxyPools: pools,
   discoverNetworkInterfaces: [],
   platformNetworking: {
-    platform: "fixture",
+    operatingSystem: "UNKNOWN",
     egressBindingKinds: ["SYSTEM", "SOURCE_ADDRESS"],
     sourceAddressHint: null,
     container: false,
@@ -234,7 +234,7 @@ const runs: SpeedTestRun[] = [
           egressId: 0,
           weight: 100,
           down: false,
-          downReason: null,
+          downReasons: [],
           path: { kind: "DIRECT", rungs: [], directFallback: false },
           target: 4,
         },
@@ -556,9 +556,9 @@ function graphql(name: string, variables: Record<string, unknown>) {
           egressId: leg.egressId,
           weight: leg.weight,
           down: overrides.downLegs.includes(position),
-          downReason: overrides.downLegs.includes(position)
-            ? "taken down for this test"
-            : null,
+          downReasons: overrides.downLegs.includes(position)
+            ? [{ code: "TAKEN_DOWN", message: "leg taken down" }]
+            : [],
           path: leg.path,
           target: overrides.downLegs.includes(position) ? 0 : 10,
         })),

@@ -14,6 +14,15 @@ import {
 import type { ProxyFaultCode } from "./proxy-fault.ts";
 export type ProxyKind =
   "HTTP_CONNECT" | "HTTP3_CONNECT" | "SOCKS5" | "SSH" | "WIRE_GUARD" | "I2P";
+/** Every kind of proxy, as a list offers them. */
+export const PROXY_KINDS: readonly ProxyKind[] = [
+  "HTTP_CONNECT",
+  "HTTP3_CONNECT",
+  "SOCKS5",
+  "SSH",
+  "WIRE_GUARD",
+  "I2P",
+];
 export const proxyLabels: Record<ProxyKind, string> = {
   HTTP_CONNECT: "HTTP CONNECT",
   HTTP3_CONNECT: "HTTP/3 CONNECT",

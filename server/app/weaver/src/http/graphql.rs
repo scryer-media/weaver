@@ -419,6 +419,18 @@ impl IntoResponse for GraphqlErrorResponse {
     }
 }
 
+// Ends the reading of a body that ran past its limit.
+#[derive(Debug)]
+struct BodyPastLimit;
+
+impl std::fmt::Display for BodyPastLimit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("request body too large")
+    }
+}
+
+impl std::error::Error for BodyPastLimit {}
+
 // The GraphQL request in `body`, read up to `limit` bytes. A declared length
 // over the limit is refused before any of the body is read; a body that
 // passes the limit as it arrives is cut off there.
@@ -457,7 +469,7 @@ async fn read_request(
             }
             async move {
                 if past {
-                    Err(std::io::Error::other("request body too large"))
+                    Err(std::io::Error::other(BodyPastLimit))
                 } else {
                     Ok(chunk)
                 }

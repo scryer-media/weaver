@@ -623,7 +623,7 @@ impl PeerHandler {
     /// One step under this peer's lock, as [`Self::return_requests`].
     pub(super) fn on_rejected(&self, request: Request) -> anyhow::Result<()> {
         let Some(chunk) = self.requested_chunk(&request) else {
-            anyhow::bail!("peer rejected {request:?}, which names no block of the torrent");
+            anyhow::bail!(RejectFault::NoBlock { request });
         };
         let rejected = self
             .live_mut("on_rejected", |live| {
@@ -659,7 +659,7 @@ impl PeerHandler {
                 Ok(())
             }
             RejectedRequest::NeverSent => {
-                anyhow::bail!("peer rejected {request:?}, which we never asked it for")
+                anyhow::bail!(RejectFault::NeverAsked { request })
             }
         }
     }
@@ -779,4 +779,13 @@ impl PeerHandler {
             notify.notify_waiters();
         }
     }
+}
+
+/// Why a peer's Reject ends its connection.
+#[derive(Debug, thiserror::Error)]
+enum RejectFault {
+    #[error("peer rejected {request:?}, which names no block of the torrent")]
+    NoBlock { request: Request },
+    #[error("peer rejected {request:?}, which we never asked it for")]
+    NeverAsked { request: Request },
 }

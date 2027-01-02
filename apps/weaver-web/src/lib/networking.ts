@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { NetworkReason } from "./network-reason.ts";
 import type { ProxyKind } from "./proxies";
 import type { ProxyFaultCode } from "./proxy-fault.ts";
 
@@ -36,7 +37,7 @@ export type Egress = {
   quota?: EgressQuota;
   quotaUsage?: EgressQuotaUsage | null;
   health: EgressHealth;
-  reason: string | null;
+  reasons: NetworkReason[];
 };
 export type QuotaPeriod = "ONE_TIME" | "DAILY" | "WEEKLY" | "MONTHLY";
 export type Weekday = "MON" | "TUE" | "WED" | "THU" | "FRI" | "SAT" | "SUN";
@@ -68,6 +69,17 @@ export type QuotaDirectionUsage = {
   remainingBytes: number | null;
   state: QuotaState;
 };
+/** The zone a local window is reckoned in; `name` is null when it has no IANA name. */
+export type LocalTimeZone = { name: string | null; offsetSeconds: number };
+/** A zone by its name, else by its offset from UTC. */
+export function zoneText({ name, offsetSeconds }: LocalTimeZone): string {
+  if (name !== null) {
+    return name;
+  }
+  const minutes = Math.trunc(Math.abs(offsetSeconds) / 60);
+  const two = (value: number) => String(value).padStart(2, "0");
+  return `${offsetSeconds < 0 ? "-" : "+"}${two(Math.trunc(minutes / 60))}:${two(minutes % 60)}`;
+}
 /** An egress's spend this period in each direction; `state` is the tighter of the two. */
 export type EgressQuotaUsage = {
   down: QuotaDirectionUsage;
@@ -75,7 +87,7 @@ export type EgressQuotaUsage = {
   state: QuotaState;
   periodStartEpochMs: number | null;
   periodEndEpochMs: number | null;
-  timezoneName: string;
+  timezone: LocalTimeZone;
 };
 /** Bytes per second in each direction over every egress together; null is no limit. */
 /** Usenet's percentage of the global download limit; torrents get the rest. */
@@ -118,7 +130,7 @@ export type LegFlow = Leg & {
   open: number;
   opening: number;
   state: LegState | "ACTIVE";
-  reason: string | null;
+  reasons: NetworkReason[];
   pinnedAddress: string | null;
   sourceAddress?: string | null;
   /** On a torrent leg, the address its trackers and peers report seeing it at. */
@@ -603,7 +615,7 @@ export type TestedLeg = {
   egressId: number;
   weight: number;
   down: boolean;
-  downReason: string | null;
+  downReasons: NetworkReason[];
   path: Leg["path"];
   target: number;
 };

@@ -10,7 +10,6 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use tower_http::limit::RequestBodyLimitLayer;
 
 use weaver_server_core::auth::generate_api_key;
 use weaver_server_core::auth::repository::{SETUP_PENDING_SETTING_KEY, SetupPending};
@@ -80,10 +79,12 @@ async fn enforce_http_host(security: &RuntimeSecurityConfig, req: Request, next:
 }
 
 pub(super) fn build_backup_routes(backup_request_limit: usize) -> Router {
-    let uploads = Router::new()
-        .route("/inspect", post(super::backup::backup_inspect_handler))
-        .route("/restore", post(super::backup::backup_restore_handler))
-        .route_layer(RequestBodyLimitLayer::new(backup_request_limit));
+    let uploads = super::backup::upload_routes(
+        Router::new()
+            .route("/inspect", post(super::backup::backup_inspect_handler))
+            .route("/restore", post(super::backup::backup_restore_handler)),
+        backup_request_limit,
+    );
     Router::new()
         .route(
             "/api/backup/status",

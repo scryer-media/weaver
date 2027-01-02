@@ -208,7 +208,7 @@ fn claims_that_do_not_fit_are_refused_without_showing_them() {
         let Err(JwtError::InvalidClaims(error)) = verify_jwt(&token(payload), &secret) else {
             panic!("{payload} was not refused for its claims");
         };
-        assert!(!error.contains("private"), "{error}");
+        assert!(!error.to_string().contains("private"), "{error}");
     }
 }
 

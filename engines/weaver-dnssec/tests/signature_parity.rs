@@ -47,7 +47,6 @@ fn run_with_signature_checks(resolver: &FakeResolver, name: &str) -> (Verdict, u
                 .supply(&query, &resolver.answer(&query).unwrap())
                 .unwrap(),
             Step::Done { verdict, .. } => return (verdict, signature_checks(&validation)),
-            step => panic!("unexpected step {step:?}"),
         }
     }
 }

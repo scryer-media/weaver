@@ -3559,6 +3559,10 @@ export const nextIt: LocaleDictionary = {
     "{{name}} non può prestare le sue connessioni: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Il server ha lasciato il pool di connessioni.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "il controllo dello stato lo ha messo fuori servizio",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "ha meno connessioni ({{configured}}) di quelle previste dal test ({{planned}})",
   "next.networking.speed.failure.STOPPED":
     "Il test di velocità è stato interrotto.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
@@ -3869,6 +3873,8 @@ export const nextIt: LocaleDictionary = {
     "L'account deve prima accedere di nuovo.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Questo provider richiede email e password dell'account.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indica l'email o il nome utente dell'account, non entrambi.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Questo provider richiede una configurazione WireGuard dell'account.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

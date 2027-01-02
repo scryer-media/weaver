@@ -166,7 +166,7 @@ pub(super) fn encode(
             return Ok((text, count));
         }
     }
-    anyhow::bail!("announce too large")
+    anyhow::bail!(super::AnnounceEnd::TooLarge)
 }
 
 fn present<'de, D: serde::Deserializer<'de>, T: serde::Deserialize<'de>>(

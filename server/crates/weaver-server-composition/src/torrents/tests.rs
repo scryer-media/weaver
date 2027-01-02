@@ -11,9 +11,9 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
-use crate::torrents::persistence::{
-    BeginsWith, FilesMove, FolderRecord, OwedMove, TorrentSettingRows,
-};
+use crate::torrents::persistence::{BeginsWith, FilesMove, TorrentSettingRows};
+#[cfg(unix)]
+use crate::torrents::persistence::{FolderRecord, OwedMove};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
@@ -24,6 +24,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
+#[cfg(unix)]
 use weaver_server_torrent_store::torrents::relocate::Carried;
 
 pub(crate) use super::test_fixture::torrent;

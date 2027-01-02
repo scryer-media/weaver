@@ -284,10 +284,7 @@ impl TorrentMetadata {
         request: &HashRequest,
         hashes: &[Id32],
     ) -> anyhow::Result<()> {
-        let v2 = self
-            .v2
-            .as_ref()
-            .context("a v1 torrent has no piece layers")?;
+        let v2 = self.v2.as_ref().context(AskFault::NoLayers)?;
         if v2.add_chunk(request, hashes)?
             && let Some(layers) = v2.layers()
         {
@@ -347,7 +344,9 @@ fn with_piece_layers(torrent: &[u8], layers: &[(Id32, &[Id32])]) -> anyhow::Resu
     use std::collections::BTreeMap;
 
     let top: BTreeMap<ByteBuf<'_>, WithRawBytes<serde::de::IgnoredAny, ByteBuf<'_>>> =
-        from_bytes(torrent).map_err(|e| anyhow::anyhow!("{e}"))?;
+        from_bytes(torrent).map_err(|e| AskFault::Undecodable {
+            said: e.to_string(),
+        })?;
     let concatenated: Vec<Vec<u8>> = layers
         .iter()
         .map(|(_, layer)| layer.iter().flat_map(|h| h.0).collect())
@@ -743,7 +742,7 @@ impl ManagedTorrent {
         mut f: impl FnMut(&Arc<TorrentMetadata>) -> R,
     ) -> anyhow::Result<R> {
         let r = self.metadata.load();
-        let r = r.as_ref().context("torrent is not resolved")?;
+        let r = r.as_ref().context(AskFault::NotResolved)?;
         Ok(f(r))
     }
 
@@ -821,9 +820,9 @@ impl ManagedTorrent {
         self.prioritize_files(|files, _| {
             let count = files.len();
             for (index, priority) in priorities.iter().copied() {
-                let slot = files.get_mut(index).with_context(|| {
-                    format!("file {index} is out of range: the torrent has {count} files")
-                })?;
+                let slot = files
+                    .get_mut(index)
+                    .context(AskFault::NoFile { index, count })?;
                 *slot = priority;
             }
             Ok(())
@@ -889,7 +888,7 @@ impl ManagedTorrent {
         change: impl FnOnce(&mut Vec<FilePriority>, &mut bool) -> anyhow::Result<()>,
     ) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
-        let metadata = metadata.as_ref().context("torrent is not resolved")?;
+        let metadata = metadata.as_ref().context(AskFault::NotResolved)?;
         let mut g = self.locked.write();
         let mut files = g.files.clone();
         let mut first_last = g.first_last;
@@ -932,7 +931,7 @@ impl ManagedTorrent {
     /// A change made while the files are checked holds from the check's end.
     pub fn set_piece_priorities(&self, priorities: &[(u32, PiecePriority)]) -> anyhow::Result<()> {
         let metadata = self.metadata.load();
-        let metadata = metadata.as_ref().context("torrent is not resolved")?;
+        let metadata = metadata.as_ref().context(AskFault::NotResolved)?;
         let priorities = validate_piece_priorities(metadata.lengths(), priorities)?;
 
         let mut g = self.locked.write();
@@ -994,7 +993,9 @@ impl ManagedTorrent {
                 .lock_read("chunk_tracker")
                 .get_chunks()
                 .context("error getting chunks")?)),
-            _ => bail!("no chunk tracker, torrent neither paused nor live"),
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => bail!(AskFault::NoTracker),
         }
     }
 
@@ -1008,7 +1009,9 @@ impl ManagedTorrent {
                     .checkpoint(&*p.files, p.metadata.file_infos.len()),
             ),
             ManagedTorrentState::Live(l) => l.checkpoint().ok(),
-            _ => None,
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => None,
         }
     }
 
@@ -1180,7 +1183,10 @@ impl ManagedTorrent {
         let g = self.locked.read();
         match &g.state {
             ManagedTorrentState::Live(live) => Some(live.clone()),
-            _ => None,
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Paused(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => None,
         }
     }
 
@@ -1203,7 +1209,7 @@ impl ManagedTorrent {
             | ManagedTorrentState::None => return Ok(()),
         };
         let Some(id) = paused.metadata.lengths().validate_piece_index(piece) else {
-            bail!("the torrent has no piece {piece}");
+            bail!(AskFault::NoPiece { piece });
         };
         if paused.chunk_tracker.is_piece_have(id) {
             return Ok(());
@@ -1242,7 +1248,7 @@ impl ManagedTorrent {
                     "bug: torrent encountered in None state during fatal error handling"
                 )
             }
-            _ => {}
+            ManagedTorrentState::Initializing(_) | ManagedTorrentState::Paused(_) => {}
         };
 
         self.state_change_notify.notify_waiters();
@@ -1852,7 +1858,11 @@ impl ManagedTorrent {
                     ManagedTorrentState::Initializing(init) if init.is_checking() => {
                         init.request_pause();
                     }
-                    _ => return self.forget(&mut g),
+                    ManagedTorrentState::Initializing(_)
+                    | ManagedTorrentState::Paused(_)
+                    | ManagedTorrentState::Live(_)
+                    | ManagedTorrentState::Error(_)
+                    | ManagedTorrentState::None => return self.forget(&mut g),
                 }
             }
             tokio::select! {
@@ -1939,7 +1949,10 @@ impl ManagedTorrent {
             // looked at again once the turn is had.
             let turns = match &self.locked.read().state {
                 ManagedTorrentState::Paused(paused) => paused.files.read_turns(),
-                _ => continue,
+                ManagedTorrentState::Initializing(_)
+                | ManagedTorrentState::Live(_)
+                | ManagedTorrentState::Error(_)
+                | ManagedTorrentState::None => continue,
             };
             let _turn = seed_mode::read_turn(&self.shared.spawner, &turns);
             let g = self.locked.read();
@@ -2062,7 +2075,10 @@ impl ManagedTorrent {
         let moved = self.shared.moved_before_run();
         match &g.state {
             ManagedTorrentState::Live(live) => moved + TorrentTotals::from(&live.stats_snapshot()),
-            _ => moved,
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Paused(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => moved,
         }
     }
 
@@ -2082,7 +2098,10 @@ impl ManagedTorrent {
         };
         let totals = match &g.state {
             ManagedTorrentState::Live(live) => moved + TorrentTotals::from(&live.stats_snapshot()),
-            _ => moved,
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Paused(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => moved,
         };
         totals.since(&from)
     }
@@ -2105,7 +2124,9 @@ impl ManagedTorrent {
                 .get_chunks()
                 .ok()?
                 .per_file_have_bytes()),
-            _ => None,
+            ManagedTorrentState::Initializing(_)
+            | ManagedTorrentState::Error(_)
+            | ManagedTorrentState::None => None,
         }
     }
 
@@ -2198,7 +2219,7 @@ impl ManagedTorrent {
                     ManagedTorrentState::Initializing(_) => Ok(false),
                     ManagedTorrentState::Error(e) => Err(TorrentFault::Stopped(e.clone())),
                     ManagedTorrentState::None => Err(TorrentFault::NoState),
-                    _ => Ok(true),
+                    ManagedTorrentState::Paused(_) | ManagedTorrentState::Live(_) => Ok(true),
                 })?;
                 if done {
                     return Ok(());
@@ -2376,4 +2397,23 @@ fn spawn_untracked_drop(
             }
         },
     );
+}
+
+/// Why a torrent did not do what it was asked.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum AskFault {
+    #[error("a v1 torrent has no piece layers")]
+    NoLayers,
+    #[error("torrent is not resolved")]
+    NotResolved,
+    #[error("no chunk tracker, torrent neither paused nor live")]
+    NoTracker,
+    #[error("{said}")]
+    /// The held torrent file does not decode, at what its words name.
+    Undecodable { said: String },
+    #[error("file {index} is out of range: the torrent has {count} files")]
+    NoFile { index: usize, count: usize },
+    #[error("the torrent has no piece {piece}")]
+    #[cfg(feature = "test-support")]
+    NoPiece { piece: u32 },
 }

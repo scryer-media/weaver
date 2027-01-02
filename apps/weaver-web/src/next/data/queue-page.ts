@@ -131,9 +131,13 @@ export function queueSelection({
   return selection;
 }
 
+type QueueSortField =
+  "NAME" | "STATE" | "PRIORITY" | "CATEGORY" | "PROGRESS" | "SIZE";
+type QueueSortDirection = "ASC" | "DESC";
+
 const SORT_FIELDS: Record<
   QueueSort,
-  { sortField: string; sortDirection: string } | null
+  { sortField: QueueSortField; sortDirection: QueueSortDirection } | null
 > = {
   // Queue order is priority order, and the order every time left counts in.
   priority: null,
@@ -146,8 +150,8 @@ const SORT_FIELDS: Record<
 export interface QueuePageInput extends QueueSelection {
   pageIndex: number;
   pageSize: number;
-  sortField?: string;
-  sortDirection?: string;
+  sortField?: QueueSortField;
+  sortDirection?: QueueSortDirection;
 }
 
 export function queuePageInput(

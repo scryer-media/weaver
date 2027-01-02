@@ -196,6 +196,36 @@ fn a_stream_fault_keeps_its_kind_and_words() {
             io::ErrorKind::TimedOut,
             "blocking s2n timed out during recv: blocked=1",
         ),
+        (
+            StreamFault::ReadTurnSpent,
+            io::ErrorKind::InvalidData,
+            "TLS read turn reached its limit without application plaintext",
+        ),
+        (
+            StreamFault::ManualRead,
+            io::ErrorKind::Unsupported,
+            "manual TLS transport requires read_into_buf",
+        ),
+        (
+            StreamFault::ManualWrite,
+            io::ErrorKind::Unsupported,
+            "manual TLS transport requires NntpTransport::write_all",
+        ),
+        (
+            StreamFault::ManualFlush,
+            io::ErrorKind::Unsupported,
+            "manual TLS transport requires NntpTransport::flush",
+        ),
+        (
+            StreamFault::ManualShutdown,
+            io::ErrorKind::Unsupported,
+            "manual TLS transport shutdown is handled by dropping the connection",
+        ),
+        (
+            StreamFault::TunnelBlocks,
+            io::ErrorKind::Other,
+            "tunnel adapter requires blocking calls",
+        ),
     ] {
         let error = fault.into_io();
         assert_eq!(error.kind(), kind);

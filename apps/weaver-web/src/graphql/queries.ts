@@ -245,7 +245,10 @@ const SERVER_FIELDS = `
       blocked
       windowStartsAtEpochMs
       windowEndsAtEpochMs
-      timezoneName
+      timezone {
+        name
+        offsetSeconds
+      }
     }
   }
 `;
@@ -283,7 +286,10 @@ const SERVER_DETAILS_FIELDS = `
       blocked
       windowStartsAtEpochMs
       windowEndsAtEpochMs
-      timezoneName
+      timezone {
+        name
+        offsetSeconds
+      }
     }
   }
 `;
@@ -621,7 +627,10 @@ const DOWNLOAD_BLOCK_FIELDS = `
     remainingBytes
     windowStartsAtEpochMs
     windowEndsAtEpochMs
-    timezoneName
+    timezone {
+      name
+      offsetSeconds
+    }
     scheduledSpeedLimit
     speedLimitInForce
     speedLimitBySchedule
@@ -2174,6 +2183,20 @@ export const DELETE_TRACKER_RULE_MUTATION = gql`
   ${TRACKER_RULE_FIELDS}
 `;
 
+const TRACKER_FILE_VALUE_FIELDS = gql`
+  fragment TrackerFileValueFields on TrackerFileValue {
+    state
+    enabled
+    encryption
+    transport
+    ratio
+    minutes
+    goalMode
+    action
+    counting
+  }
+`;
+
 /** What importing a tracker file would do; nothing is kept. */
 export const PREVIEW_TRACKER_FILE_MUTATION = gql`
   mutation PreviewTrackerFile($file: String!, $password: String) {
@@ -2184,10 +2207,14 @@ export const PREVIEW_TRACKER_FILE_MUTATION = gql`
       ruleId
       ruleName
       changes {
-        field
+        setting
         locked
-        old
-        new
+        oldValue {
+          ...TrackerFileValueFields
+        }
+        newValue {
+          ...TrackerFileValueFields
+        }
       }
       hasSsl
       sslSubject
@@ -2196,6 +2223,7 @@ export const PREVIEW_TRACKER_FILE_MUTATION = gql`
       fingerprint
     }
   }
+  ${TRACKER_FILE_VALUE_FIELDS}
 `;
 
 export const APPLY_TRACKER_FILE_MUTATION = gql`
@@ -3135,7 +3163,7 @@ export const TEST_OIDC_PROVIDER_MUTATION = gql`
   mutation TestOidcProvider($input: OidcProviderInput!) {
     testOidcProvider(input: $input) {
       ok
-      code
+      reason
     }
   }
 `;
@@ -3393,7 +3421,7 @@ export const SECURITY_SETUP_STATE_QUERY = gql`
     }
     serverRestart {
       supported
-      reason
+      refusal
       deployment
     }
   }
@@ -3849,11 +3877,11 @@ const SCRIPT_TEST_RUN_FIELDS = gql`
   }
 `;
 
-/** The operating system the server runs on, as it names it: "linux", "macos", "windows". */
+/** The operating system the server runs on. */
 export const SERVER_PLATFORM_QUERY = gql`
   query ServerPlatform {
     platformNetworking {
-      platform
+      operatingSystem
     }
   }
 `;
@@ -4286,7 +4314,7 @@ export const BACKUP_LIBRARY_QUERY = gql`
     backups {
       filename
       sizeBytes
-      createdAt
+      createdTime
       formatVersion
       sourceWeaverVersion
       sourceEngine
@@ -4456,7 +4484,9 @@ export const PREVIEW_CLIENT_CONFIG_MUTATION = gql`
         time
         enabled
         action
-        detail
+        limitBytesPerSec
+        serverName
+        scriptName
         state
       }
       scripts {

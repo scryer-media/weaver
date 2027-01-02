@@ -171,13 +171,9 @@ impl Judge for Validating<'_, '_> {
             };
             let (query, hints) = match off_the_workers(|| validation.step()).await {
                 Step::Need { awaited, ahead, .. } => (awaited, ahead),
-                // The check is over. A step this build does not know ends it
-                // too, as a failure.
-                step => {
-                    found[at] = Some(match step {
-                        Step::Done { verdict, .. } => judged(verdict, &mut failures[at]),
-                        _ => Err(Exchanged::Invalid),
-                    });
+                // The check is over.
+                Step::Done { verdict, .. } => {
+                    found[at] = Some(judged(verdict, &mut failures[at]));
                     checks[at] = None;
                     // A query only this check waited on, and not yet sent,
                     // is not sent at all.
@@ -285,10 +281,7 @@ fn judged(verdict: Verdict, failures: &mut BTreeMap<Query, Exchanged>) -> Result
                 .unwrap_or(Exchanged::Closed),
             UnansweredCause::Truncated => Exchanged::Invalid,
             UnansweredCause::Rcode(rcode) => Exchanged::Rcode(rcode),
-            _ => Exchanged::Invalid,
         }),
-        // A verdict this build does not know is never taken as an answer.
-        _ => Err(Exchanged::Invalid),
     }
 }
 
@@ -394,7 +387,6 @@ pub(in crate::dns) fn bogus_words(reason: BogusReason) -> &'static str {
         BogusReason::Nsec3Iterations => {
             "the zone's NSEC3 records use more iterations than Weaver will compute"
         }
-        _ => "the proof failed for a reason this build does not name",
     }
 }
 
@@ -404,7 +396,22 @@ pub(in crate::dns) fn clock_words(reason: BogusReason) -> &'static str {
         BogusReason::SignatureExpired | BogusReason::SignatureNotYetValid => {
             "; the host clock may be wrong"
         }
-        _ => "",
+        BogusReason::MalformedReply
+        | BogusReason::SignaturesMissing
+        | BogusReason::SignatureInvalid
+        | BogusReason::NoMatchingKey
+        | BogusReason::KeysNotProven
+        | BogusReason::TrustAnchorMismatch
+        | BogusReason::NoDnssecRecords
+        | BogusReason::SignerNotAZone
+        | BogusReason::SignerMismatch
+        | BogusReason::DelegationUnproven
+        | BogusReason::DenialMissing
+        | BogusReason::DenialInvalid
+        | BogusReason::WildcardUnproven
+        | BogusReason::AliasInvalid
+        | BogusReason::Nsec3Iterations
+        | BogusReason::WorkLimit => "",
     }
 }
 
@@ -417,7 +424,6 @@ pub(in crate::dns) fn insecure_words(reason: InsecureReason) -> &'static str {
             "the zone is signed only with algorithms Weaver does not check"
         }
         InsecureReason::PrivateName => "the name is in a private zone",
-        _ => "the name is not signed for another reason",
     }
 }
 

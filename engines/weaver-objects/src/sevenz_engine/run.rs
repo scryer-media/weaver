@@ -403,6 +403,13 @@ impl Walk<'_, '_> {
     }
 }
 
+// Why an entry takes no more bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum PiecesFault {
+    #[error("the walk stopped")]
+    Stopped,
+}
+
 // An entry's bytes as the decoder writes them on, each piece handed to the
 // walk as the unordered walk hands it.
 struct Pieces<'w, 's, 'a> {
@@ -421,7 +428,7 @@ impl io::Write for Pieces<'_, '_, '_> {
         };
         if let Err(error) = self.walk.event(event) {
             self.error = Some(error);
-            return Err(io::Error::other("the walk stopped"));
+            return Err(io::Error::other(PiecesFault::Stopped));
         }
         self.offset += bytes.len() as u64;
         Ok(bytes.len())

@@ -54,7 +54,7 @@ use crate::delivered::{DeliveredDecodeError, DeliveredParts};
 use crate::driver::{FileCheckpoint, PartException, PostCheckpoint, PostLimits, WholeFileHashes};
 use crate::geometry::CutStyle;
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
-use crate::job::{JobPlan, JobSettings, Recovery, check_job_name, validate_settings};
+use crate::job::{JobPlan, JobSettings, Recovery, SettingPart, check_job_name, validate_settings};
 use crate::names::{MAX_LISTED_NAME_BYTES, MAX_LISTED_RENAMES, Rename, RenameReasons, Renames};
 use crate::par2_sizing::{DEFAULT_RECOVERY_PERCENT, MAX_INPUT_BLOCKS, Par2Shape, max_slice_bytes};
 use crate::par3_sizing::{Par3Shape, par3_input_blocks, par3_shape_for};
@@ -119,12 +119,116 @@ pub struct RecoveryFile {
     pub par2_blake3_pin: Option<[u8; 32]>,
 }
 
+// What a saved value is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum SavedKind {
+    #[error("plan")]
+    Plan,
+    #[error("checkpoint")]
+    Checkpoint,
+}
+
+// What a saved value holds that the job could not have saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum ValueFault {
+    #[error("PAR2 volumes that do not hold the recovery blocks")]
+    Par2Volumes,
+    #[error("a 7z folder")]
+    SevenZFolder,
+    #[error("a 7z folder's coders")]
+    SevenZCoders,
+    #[error("a BLAKE3 index pin on a file other than the PAR2 index")]
+    PinOffIndex,
+    #[error("a PAR2 article cut")]
+    Par2Cut,
+    #[error("a PAR2 block count")]
+    Par2Blocks,
+    #[error("a PAR2 slice size")]
+    Par2Slice,
+    #[error("a PAR2 slice size past the job's largest")]
+    Par2SliceTooLarge,
+    #[error("a PAR3 block size")]
+    Par3Block,
+    #[error("a PAR3 input block count")]
+    Par3InputBlocks,
+    #[error("a PAR3 recovery geometry")]
+    Par3Geometry,
+    #[error("a compressed member in a stored archive")]
+    CompressedInStored,
+    #[error("a duration past a day")]
+    DurationPastDay,
+    #[error("a duration's nanoseconds")]
+    DurationNanos,
+    #[error("a file outside the job's folder")]
+    OutsideFolder,
+    #[error("a file's name")]
+    FileName,
+    #[error("a file's name, twice")]
+    FileNameTwice,
+    #[error("a file's posted name")]
+    PostedName,
+    #[error("a file's posted name, twice")]
+    PostedNameTwice,
+    #[error("a file's read path")]
+    ReadPath,
+    #[error("a flag")]
+    Flag,
+    #[error("a job's name")]
+    JobName,
+    #[error("a listed rename's length")]
+    RenameLength,
+    #[error("a modified time's nanoseconds")]
+    ModifiedNanos,
+    #[error("a packaging")]
+    Packaging,
+    #[error("a part owing two checks")]
+    OwedTwice,
+    #[error("a recovery kind")]
+    RecoveryKind,
+    #[error("a recovery shape the job does not make")]
+    RecoveryShape,
+    #[error("a rename's reasons")]
+    RenameReasons,
+    #[error("a server's id")]
+    ServerId,
+    #[error("a ship mark past its file's parts")]
+    MarkPastParts,
+    #[error("a staged file is not a bare name")]
+    StagedName,
+    #[error("a try past the job's reposts")]
+    TryPastReposts,
+    #[error("an archive the packaging does not make")]
+    ArchiveShape,
+    #[error("an archive's member decisions")]
+    MemberDecisions,
+    #[error("an archive's progress for a job without one")]
+    ProgressWithoutArchive,
+    #[error("an archive's progress format")]
+    ProgressFormat,
+    #[error("an empty file's read path")]
+    EmptyReadPath,
+    #[error("an exception past its file's parts")]
+    ExceptionPastParts,
+    #[error("an obfuscation level")]
+    Obfuscation,
+    #[error("an owed check past its file's parts")]
+    OwedPastParts,
+    #[error("more owed checks than a checkpoint lists")]
+    TooManyOwed,
+    #[error("the listed renames")]
+    RenameList,
+    #[error("where an archive's LZMA2 folders start")]
+    CodedStart,
+    #[error("{0}")]
+    Setting(SettingPart),
+}
+
 #[derive(Debug, Error, PartialEq, Eq)]
 pub enum ResumeError {
     #[error("the value is {len} bytes, past the {MAX_RESUME_BYTES} it may take")]
     TooLarge { len: usize },
     #[error("the value is not a posting job's {0}")]
-    Magic(&'static str),
+    Magic(SavedKind),
     #[error("format version {found} is not {expected}")]
     Version { found: u16, expected: u16 },
     #[error("the value ends early")]
@@ -136,7 +240,7 @@ pub enum ResumeError {
     #[error("the job's folder {0:?} is not UTF-8")]
     BaseNotUtf8(PathBuf),
     #[error("{0}")]
-    Value(&'static str),
+    Value(ValueFault),
     #[error("a delivered bitmap: {0}")]
     Delivered(#[from] DeliveredDecodeError),
 }
@@ -151,7 +255,8 @@ pub fn encode_plan(plan: &JobPlan) -> Result<Vec<u8>, ResumeError> {
 }
 
 pub fn decode_plan(bytes: &[u8]) -> Result<JobPlan, ResumeError> {
-    let (mut input, version) = Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, "plan")?;
+    let (mut input, version) =
+        Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, SavedKind::Plan)?;
     let renames = read_renames(&mut input, version)?;
     let mut plan = read_plan(&mut input, version)?;
     plan.renames = renames;
@@ -165,7 +270,8 @@ pub fn decode_plan(bytes: &[u8]) -> Result<JobPlan, ResumeError> {
 // The renames a saved plan lists, read from its head alone; none for a plan
 // saved before names were cleaned.
 pub fn plan_renames(bytes: &[u8]) -> Result<Renames, ResumeError> {
-    let (mut input, version) = Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, "plan")?;
+    let (mut input, version) =
+        Reader::open(bytes, PLAN_MAGIC, &PLAN_FORMATS_READ, SavedKind::Plan)?;
     read_renames(&mut input, version)
 }
 
@@ -194,10 +300,10 @@ fn read_renames(input: &mut Reader<'_>, version: u16) -> Result<Renames, ResumeE
             .flatten()
             .any(|name| name.len() > MAX_LISTED_NAME_BYTES)
         {
-            return Err(ResumeError::Value("a listed rename's length"));
+            return Err(ResumeError::Value(ValueFault::RenameLength));
         }
         let reasons = RenameReasons::from_bits(input.u8()?)
-            .ok_or(ResumeError::Value("a rename's reasons"))?;
+            .ok_or(ResumeError::Value(ValueFault::RenameReasons))?;
         Ok(Rename {
             from,
             to,
@@ -206,7 +312,7 @@ fn read_renames(input: &mut Reader<'_>, version: u16) -> Result<Renames, ResumeE
         })
     })?;
     if listed.len() > MAX_LISTED_RENAMES || listed.len() != count.min(MAX_LISTED_RENAMES) {
-        return Err(ResumeError::Value("the listed renames"));
+        return Err(ResumeError::Value(ValueFault::RenameList));
     }
     Ok(Renames { listed, count })
 }
@@ -238,7 +344,7 @@ fn read_empty_paths(input: &mut Reader<'_>, plan: &mut JobPlan) -> Result<(), Re
     for (index, path) in elsewhere {
         // Ascending, each once, and inside the list.
         if index < after || index >= plan.empty_paths.len() {
-            return Err(ResumeError::Value("an empty file's read path"));
+            return Err(ResumeError::Value(ValueFault::EmptyReadPath));
         }
         after = index + 1;
         plan.empty_paths[index] = joined_path(&path)?;
@@ -267,7 +373,7 @@ impl PostCheckpoint {
             bytes,
             CHECKPOINT_MAGIC,
             &CHECKPOINT_FORMATS_READ,
-            "checkpoint",
+            SavedKind::Checkpoint,
         )?;
         let staging = input.list(RECOVERY_LEAST, read_staged)?;
         // Only the job's PAR2 index file carries a pin.
@@ -276,16 +382,12 @@ impl PostCheckpoint {
             .iter()
             .any(|file| file.par2_blake3_pin.is_some() && Some(&file.name) != index.as_ref())
         {
-            return Err(ResumeError::Value(
-                "a BLAKE3 index pin on a file other than the PAR2 index",
-            ));
+            return Err(ResumeError::Value(ValueFault::PinOffIndex));
         }
         let files = read_checkpoint(&mut input)?;
         let archive = input.option(read_archive)?;
         if archive.is_some() && plan.archive.is_none() {
-            return Err(ResumeError::Value(
-                "an archive's progress for a job without one",
-            ));
+            return Err(ResumeError::Value(ValueFault::ProgressWithoutArchive));
         }
         let max_attempt = plan.settings.limits.max_attempt();
         if files.iter().any(|file| {
@@ -293,7 +395,7 @@ impl PostCheckpoint {
                 .iter()
                 .any(|exception| exception.attempt > max_attempt)
         }) {
-            return Err(ResumeError::Value("a try past the job's reposts"));
+            return Err(ResumeError::Value(ValueFault::TryPastReposts));
         }
         input.end()?;
         Ok(Self {
@@ -314,7 +416,7 @@ fn write_staged(out: &mut Writer, file: &RecoveryFile) {
 fn read_staged(input: &mut Reader<'_>) -> Result<RecoveryFile, ResumeError> {
     let name = input.string()?;
     if name.is_empty() || name == "." || name == ".." || name.contains(['/', '\\']) {
-        return Err(ResumeError::Value("a staged file is not a bare name"));
+        return Err(ResumeError::Value(ValueFault::StagedName));
     }
     Ok(RecoveryFile {
         name,
@@ -413,7 +515,7 @@ fn last_part(name: &str) -> &str {
 // Where a file is read from, below the job's folder: the parts of `path`
 // joined by `/`, as the platform names them.
 fn read_path(path: &Path) -> Result<Vec<u8>, ResumeError> {
-    let outside = || ResumeError::Value("a file outside the job's folder");
+    let outside = || ResumeError::Value(ValueFault::OutsideFolder);
     let mut joined = Vec::new();
     for component in path.components() {
         let Component::Normal(part) = component else {
@@ -454,7 +556,7 @@ fn read_path_bytes(input: &mut Reader<'_>) -> Result<Vec<u8>, ResumeError> {
 }
 
 fn check_read_path(path: &[u8]) -> Result<(), ResumeError> {
-    let refused = || ResumeError::Value("a file's read path");
+    let refused = || ResumeError::Value(ValueFault::ReadPath);
     if path.is_empty() || path.contains(&0) {
         return Err(refused());
     }
@@ -477,7 +579,7 @@ fn joined_path(path: &[u8]) -> Result<PathBuf, ResumeError> {
             (components.next(), components.next()),
             (Some(Component::Normal(only)), None) if only == part
         ) {
-            return Err(ResumeError::Value("a file's read path"));
+            return Err(ResumeError::Value(ValueFault::ReadPath));
         }
         joined.push(part);
     }
@@ -500,7 +602,7 @@ fn os_part(part: &[u8]) -> Result<&std::ffi::OsStr, ResumeError> {
 fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeError> {
     let name = input.string()?;
     if !check_job_name(&name) {
-        return Err(ResumeError::Value("a job's name"));
+        return Err(ResumeError::Value(ValueFault::JobName));
     }
     let base = PathBuf::from(input.string()?);
     let root = if version >= 5 {
@@ -526,7 +628,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
             match input.option(Reader::string)? {
                 Some(posted) => {
                     if posted.contains('/') || check_name(&posted).is_err() {
-                        return Err(ResumeError::Value("a file's posted name"));
+                        return Err(ResumeError::Value(ValueFault::PostedName));
                     }
                     posted
                 }
@@ -551,7 +653,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
                 .next()
                 .filter(|_| path.contains(&b'/'));
             if bare != Some(name.as_bytes()) {
-                return Err(ResumeError::Value("a file's read path"));
+                return Err(ResumeError::Value(ValueFault::ReadPath));
             }
             read_elsewhere = true;
         }
@@ -563,7 +665,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
         let secs = input.u64()? as i64;
         let nanos = input.u32()?;
         if nanos >= 1_000_000_000 {
-            return Err(ResumeError::Value("a modified time's nanoseconds"));
+            return Err(ResumeError::Value(ValueFault::ModifiedNanos));
         }
         Ok(WalkedFile {
             path,
@@ -577,16 +679,16 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
     let empty_dirs = input.list(STRING_LEAST, walked_name)?;
     let empty_paths = empty_files.iter().map(|name| root.join(name)).collect();
     if duplicate_name(&files, &empty_files).is_some() {
-        return Err(ResumeError::Value("a file's name, twice"));
+        return Err(ResumeError::Value(ValueFault::FileNameTwice));
     }
     let mut posted = HashSet::with_capacity(files.len());
     if !files.iter().all(|file| posted.insert(file.posted.as_str())) {
-        return Err(ResumeError::Value("a file's posted name, twice"));
+        return Err(ResumeError::Value(ValueFault::PostedNameTwice));
     }
     // The walk names a file by its bare name only when it is the job's one
     // entry.
     if read_elsewhere && (files.len() != 1 || !empty_files.is_empty() || !empty_dirs.is_empty()) {
-        return Err(ResumeError::Value("a file's read path"));
+        return Err(ResumeError::Value(ValueFault::ReadPath));
     }
     let par2 = input.option(|input| {
         Ok(Par2Shape {
@@ -607,7 +709,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
     })?;
     let settings = read_settings(input, version)?;
     if par2.is_some() != settings.recovery.par2() || par3.is_some() != settings.recovery.par3() {
-        return Err(ResumeError::Value("a recovery shape the job does not make"));
+        return Err(ResumeError::Value(ValueFault::RecoveryShape));
     }
     let decisions = input.option(|input| {
         let stored = input.list(1, Reader::flag)?;
@@ -618,15 +720,13 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
         (Packaging::Direct, None) => None,
         (Packaging::SevenZ(sevenz), Some((stored, at))) => {
             if stored.len() != files.len() {
-                return Err(ResumeError::Value("an archive's member decisions"));
+                return Err(ResumeError::Value(ValueFault::MemberDecisions));
             }
             if !sevenz.compress && stored.iter().any(|stored| !stored) {
-                return Err(ResumeError::Value(
-                    "a compressed member in a stored archive",
-                ));
+                return Err(ResumeError::Value(ValueFault::CompressedInStored));
             }
             if at != coded_at(&files, &stored, sevenz.encrypt) {
-                return Err(ResumeError::Value("where an archive's LZMA2 folders start"));
+                return Err(ResumeError::Value(ValueFault::CodedStart));
             }
             Some(planned_archive(
                 &name,
@@ -640,7 +740,7 @@ fn read_plan(input: &mut Reader<'_>, version: u16) -> Result<JobPlan, ResumeErro
                 sevenz.encrypt,
             ))
         }
-        _ => return Err(ResumeError::Value("an archive the packaging does not make")),
+        _ => return Err(ResumeError::Value(ValueFault::ArchiveShape)),
     };
     let sizes: Vec<u64> = match &archive {
         Some(archive) => vec![archive.estimate_bytes],
@@ -679,16 +779,16 @@ fn check_par3_shape(
     article_bytes: u64,
 ) -> Result<(), ResumeError> {
     if shape.block_bytes != article_bytes {
-        return Err(ResumeError::Value("a PAR3 block size"));
+        return Err(ResumeError::Value(ValueFault::Par3Block));
     }
     if shape.input_blocks != par3_input_blocks(sizes, shape.block_bytes) {
-        return Err(ResumeError::Value("a PAR3 input block count"));
+        return Err(ResumeError::Value(ValueFault::Par3InputBlocks));
     }
     if shape.recovery_blocks == 0
         || par3_shape_for(shape.block_bytes, shape.input_blocks, shape.recovery_blocks).as_ref()
             != Ok(shape)
     {
-        return Err(ResumeError::Value("a PAR3 recovery geometry"));
+        return Err(ResumeError::Value(ValueFault::Par3Geometry));
     }
     Ok(())
 }
@@ -698,23 +798,19 @@ fn check_par3_shape(
 // input or recovery blocks, or volumes that do not hold the recovery blocks.
 fn check_par2_shape(shape: &Par2Shape, max_slice: u64) -> Result<(), ResumeError> {
     if shape.slice_bytes == 0 || !shape.slice_bytes.is_multiple_of(4) {
-        return Err(ResumeError::Value("a PAR2 slice size"));
+        return Err(ResumeError::Value(ValueFault::Par2Slice));
     }
     if shape.slice_bytes > max_slice {
-        return Err(ResumeError::Value(
-            "a PAR2 slice size past the job's largest",
-        ));
+        return Err(ResumeError::Value(ValueFault::Par2SliceTooLarge));
     }
     if u64::from(shape.input_blocks) > MAX_INPUT_BLOCKS
         || u64::from(shape.recovery_blocks) > MAX_INPUT_BLOCKS
     {
-        return Err(ResumeError::Value("a PAR2 block count"));
+        return Err(ResumeError::Value(ValueFault::Par2Blocks));
     }
     let held: u64 = shape.volumes.iter().map(|&blocks| u64::from(blocks)).sum();
     if held != u64::from(shape.recovery_blocks) {
-        return Err(ResumeError::Value(
-            "PAR2 volumes that do not hold the recovery blocks",
-        ));
+        return Err(ResumeError::Value(ValueFault::Par2Volumes));
     }
     Ok(())
 }
@@ -723,7 +819,7 @@ fn check_par2_shape(shape: &Par2Shape, max_slice: u64) -> Result<(), ResumeError
 // that joined to the base it stays inside it.
 fn walked_name(input: &mut Reader<'_>) -> Result<String, ResumeError> {
     let name = input.string()?;
-    check_name(&name).map_err(|_| ResumeError::Value("a file's name"))?;
+    check_name(&name).map_err(|_| ResumeError::Value(ValueFault::FileName))?;
     Ok(name)
 }
 
@@ -782,7 +878,7 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
         0 => Obfuscation::None,
         1 => Obfuscation::Names,
         2 => Obfuscation::Full,
-        _ => return Err(ResumeError::Value("an obfuscation level")),
+        _ => return Err(ResumeError::Value(ValueFault::Obfuscation)),
     };
     let from = input.string()?;
     let domain = input.option(Reader::string)?;
@@ -805,7 +901,7 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
         1 => Recovery::Par2,
         2 => Recovery::Par3,
         3 => Recovery::Par2AndPar3,
-        _ => return Err(ResumeError::Value("a recovery kind")),
+        _ => return Err(ResumeError::Value(ValueFault::RecoveryKind)),
     };
     let recovery_percent = if version >= 6 {
         input.u32()?
@@ -819,13 +915,13 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
             compress: input.flag()?,
             encrypt: version >= 7 && input.flag()?,
         }),
-        _ => return Err(ResumeError::Value("a packaging")),
+        _ => return Err(ResumeError::Value(ValueFault::Packaging)),
     };
     let par2_cut = if version >= 8 {
         match input.u8()? {
             0 => CutStyle::Fixed,
             1 => CutStyle::Par2PacketAligned,
-            _ => return Err(ResumeError::Value("a PAR2 article cut")),
+            _ => return Err(ResumeError::Value(ValueFault::Par2Cut)),
         }
     } else {
         CutStyle::Fixed
@@ -851,7 +947,8 @@ fn read_settings(input: &mut Reader<'_>, version: u16) -> Result<JobSettings, Re
         keep_staging,
         packaging,
     };
-    validate_settings(&settings).map_err(|error| ResumeError::Value(error.what()))?;
+    validate_settings(&settings)
+        .map_err(|error| ResumeError::Value(ValueFault::Setting(error.part())))?;
     Ok(settings)
 }
 
@@ -913,10 +1010,10 @@ fn read_owed(
         .collect();
     owed.sort_unstable_by_key(|&(part, _)| part);
     if owed.last().is_some_and(|&(part, _)| part >= parts) {
-        return Err(ResumeError::Value("an owed check past its file's parts"));
+        return Err(ResumeError::Value(ValueFault::OwedPastParts));
     }
     if owed.windows(2).any(|pair| pair[0].0 == pair[1].0) {
-        return Err(ResumeError::Value("a part owing two checks"));
+        return Err(ResumeError::Value(ValueFault::OwedTwice));
     }
     Ok(owed)
 }
@@ -934,10 +1031,10 @@ fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, Resume
                 .as_ref()
                 .is_some_and(|id| id.is_empty() || id.len() > MAX_SERVER_ID_BYTES)
             {
-                return Err(ResumeError::Value("a server's id"));
+                return Err(ResumeError::Value(ValueFault::ServerId));
             }
             if part >= delivered.parts() {
-                return Err(ResumeError::Value("an exception past its file's parts"));
+                return Err(ResumeError::Value(ValueFault::ExceptionPastParts));
             }
             Ok(PartException {
                 part,
@@ -948,7 +1045,7 @@ fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, Resume
         let first_accepted = input.option(Reader::u64)?;
         let mark = input.u32()?;
         if mark > delivered.parts() {
-            return Err(ResumeError::Value("a ship mark past its file's parts"));
+            return Err(ResumeError::Value(ValueFault::MarkPastParts));
         }
         let hashes = input.option(|input| {
             Ok(WholeFileHashes {
@@ -959,9 +1056,7 @@ fn read_checkpoint(input: &mut Reader<'_>) -> Result<Vec<FileCheckpoint>, Resume
         let owed = read_owed(input, delivered.parts())?;
         owed_total += owed.len();
         if owed_total > MAX_OWED_CHECKS {
-            return Err(ResumeError::Value(
-                "more owed checks than a checkpoint lists",
-            ));
+            return Err(ResumeError::Value(ValueFault::TooManyOwed));
         }
         Ok(FileCheckpoint {
             delivered,
@@ -1003,7 +1098,7 @@ fn write_archive(out: &mut Writer, archive: &ArchiveCheckpoint) {
 
 fn read_archive(input: &mut Reader<'_>) -> Result<ArchiveCheckpoint, ResumeError> {
     if input.u8()? != ARCHIVE_FORMAT_TAG {
-        return Err(ResumeError::Value("an archive's progress format"));
+        return Err(ResumeError::Value(ValueFault::ProgressFormat));
     }
     let streamed = input.list(BLOCK_LEAST + ENTRY_LEAST, |input| {
         Ok((read_block(input)?, read_entry(input)?))
@@ -1073,7 +1168,7 @@ fn write_block(out: &mut Writer, block: &SavedBlock) {
 fn read_block(input: &mut Reader<'_>) -> Result<SavedBlock, ResumeError> {
     let len = input.u32()? as usize;
     if len > MAX_CODER_BYTES {
-        return Err(ResumeError::Value("a 7z folder's coders"));
+        return Err(ResumeError::Value(ValueFault::SevenZCoders));
     }
     let block = SavedBlock {
         coders: input.take(len)?.to_vec(),
@@ -1086,7 +1181,7 @@ fn read_block(input: &mut Reader<'_>) -> Result<SavedBlock, ResumeError> {
     };
     block
         .record()
-        .map_err(|_| ResumeError::Value("a 7z folder"))?;
+        .map_err(|_| ResumeError::Value(ValueFault::SevenZFolder))?;
     Ok(block)
 }
 
@@ -1199,7 +1294,7 @@ impl<'a> Reader<'a> {
         bytes: &'a [u8],
         magic: &[u8; 4],
         readable: &[u16],
-        what: &'static str,
+        what: SavedKind,
     ) -> Result<(Self, u16), ResumeError> {
         if bytes.len() > MAX_RESUME_BYTES {
             return Err(ResumeError::TooLarge { len: bytes.len() });
@@ -1241,7 +1336,7 @@ impl<'a> Reader<'a> {
         match self.u8()? {
             0 => Ok(false),
             1 => Ok(true),
-            _ => Err(ResumeError::Value("a flag")),
+            _ => Err(ResumeError::Value(ValueFault::Flag)),
         }
     }
 
@@ -1267,11 +1362,11 @@ impl<'a> Reader<'a> {
         let secs = self.u64()?;
         let nanos = self.u32()?;
         if nanos >= 1_000_000_000 {
-            return Err(ResumeError::Value("a duration's nanoseconds"));
+            return Err(ResumeError::Value(ValueFault::DurationNanos));
         }
         let duration = Duration::new(secs, nanos);
         if duration > MAX_DURATION {
-            return Err(ResumeError::Value("a duration past a day"));
+            return Err(ResumeError::Value(ValueFault::DurationPastDay));
         }
         Ok(duration)
     }

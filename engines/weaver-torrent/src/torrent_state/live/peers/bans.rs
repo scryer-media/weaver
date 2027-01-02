@@ -53,7 +53,7 @@ pub fn operator_room<'a>(
 ) -> Result<(), TooManyBans> {
     let held = held.into_iter().filter_map(|ban| match ban {
         Ban::Operator(ip) => Some(*ip),
-        _ => None,
+        Ban::Address(_) | Ban::Endpoint(_) => None,
     });
     room(held, ips)
 }

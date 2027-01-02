@@ -146,6 +146,15 @@ fn failure(error: &Error, offered: bool, encrypted: bool) -> Parsed {
     }
 }
 
+// Why the bytes in hand answer no read or seek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum SparseFault {
+    #[error("not in hand")]
+    NotInHand,
+    #[error("seek out of range")]
+    SeekOutside,
+}
+
 // A reader over the bytes in hand. A read that reaches a hole fails and
 // remembers the hole.
 struct Sparse<'a> {
@@ -175,7 +184,7 @@ impl Read for Sparse<'_> {
                 .min(self.position.saturating_add(reach))
                 .min(self.len);
             self.missing = Some(ByteRange::new(self.position, end.max(self.position + 1)));
-            return Err(io::Error::other("not in hand"));
+            return Err(io::Error::other(SparseFault::NotInHand));
         }
         buffer[..take].copy_from_slice(&ahead[..take]);
         self.read
@@ -192,7 +201,7 @@ impl Seek for Sparse<'_> {
             SeekFrom::End(delta) => self.len.checked_add_signed(delta),
             SeekFrom::Current(delta) => self.position.checked_add_signed(delta),
         };
-        self.position = position.ok_or_else(|| io::Error::other("seek out of range"))?;
+        self.position = position.ok_or_else(|| io::Error::other(SparseFault::SeekOutside))?;
         Ok(self.position)
     }
 }

@@ -1703,7 +1703,7 @@ impl Recovery for RarRecovery {
             _ if sound => SliceVerdict::Intact,
             Some(RepairOutcome::Clean | RepairOutcome::Repaired { .. }) => SliceVerdict::Intact,
             Some(RepairOutcome::Impossible { .. }) => SliceVerdict::Damaged,
-            _ => SliceVerdict::Unknown,
+            Some(RepairOutcome::Waiting | RepairOutcome::Unread) | None => SliceVerdict::Unknown,
         });
     }
 
@@ -1727,7 +1727,7 @@ impl Recovery for RarRecovery {
                     0
                 }
             }
-            _ => 0,
+            Some(Ruling::Reached(_)) | None => 0,
         };
         // A set its own footers refute is the files it was posted as: what
         // of them was deferred is wanted now, so each is whole when it is

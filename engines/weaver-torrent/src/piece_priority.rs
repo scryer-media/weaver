@@ -59,12 +59,13 @@ pub(crate) fn validate_piece_priorities(
     priorities
         .iter()
         .map(|(index, priority)| {
-            let valid = lengths.validate_piece_index(*index).with_context(|| {
-                format!(
-                    "piece {index} is out of range: the torrent has {} pieces",
-                    lengths.total_pieces()
-                )
-            })?;
+            let valid =
+                lengths
+                    .validate_piece_index(*index)
+                    .context(PriorityFault::OutOfRange {
+                        index: *index,
+                        total: lengths.total_pieces(),
+                    })?;
             Ok((valid, *priority))
         })
         .collect()
@@ -183,6 +184,13 @@ pub(crate) fn wanted_files(files: &[FilePriority]) -> Vec<usize> {
         .filter(|(_, level)| level.wanted())
         .map(|(index, _)| index)
         .collect()
+}
+
+/// A priority was set on no piece of the torrent.
+#[derive(Debug, thiserror::Error)]
+enum PriorityFault {
+    #[error("piece {index} is out of range: the torrent has {total} pieces")]
+    OutOfRange { index: u32, total: u32 },
 }
 
 #[cfg(test)]
