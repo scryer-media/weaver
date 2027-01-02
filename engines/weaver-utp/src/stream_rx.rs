@@ -957,7 +957,9 @@ impl OutOfOrderQueue {
             Type::Data if msg.payload().is_empty() => return Err(Error::ZeroPayloadStData),
             Type::Data => OoqMessage::Payload(msg.data),
             Type::Fin => OoqMessage::Eof,
-            _ => return Err(Error::BugInvalidMessageExpectedStDataOrFin),
+            Type::State | Type::Reset | Type::Syn => {
+                return Err(Error::BugInvalidMessageExpectedStDataOrFin);
+            }
         };
 
         let slot = self

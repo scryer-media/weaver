@@ -374,7 +374,8 @@ impl Failed for weaver_utp::Error {
                     Failure::Other
                 }
             }
-            weaver_utp::Error::ConnectionIdsExhausted
+            weaver_utp::Error::SynCutShort
+            | weaver_utp::Error::ConnectionIdsExhausted
             | weaver_utp::Error::TaskCancelled
             | weaver_utp::Error::Recv(_)
             | weaver_utp::Error::RemoteInactiveForTooLong

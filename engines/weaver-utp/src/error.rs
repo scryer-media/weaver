@@ -12,6 +12,9 @@ pub enum Error {
     #[error("error sending SYN: {0}")]
     ErrorSendingSyn(Arc<std::io::Error>),
 
+    #[error("the SYN datagram was not fully accepted")]
+    SynCutShort,
+
     #[error("all connection IDs for this endpoint and parity are reserved")]
     ConnectionIdsExhausted,
 
