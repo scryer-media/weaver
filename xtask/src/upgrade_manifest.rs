@@ -73,12 +73,84 @@ pub(crate) enum UpgradeManifestGeneration {
     V2,
 }
 
+// The system an asset runs on, by the manifest's word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Platform {
+    Linux,
+    Darwin,
+    Windows,
+}
+
+impl Platform {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Linux => "linux",
+            Self::Darwin => "darwin",
+            Self::Windows => "windows",
+        }
+    }
+}
+
+// The processor an asset is built for, by the manifest's word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Arch {
+    X8664,
+    Arm64,
+    Armv7,
+    I686,
+}
+
+impl Arch {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::X8664 => "x86_64",
+            Self::Arm64 => "arm64",
+            Self::Armv7 => "armv7",
+            Self::I686 => "i686",
+        }
+    }
+}
+
+// How an asset is installed, by the manifest's word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Channel {
+    Portable,
+    Msi,
+    App,
+}
+
+impl Channel {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::Portable => "portable",
+            Self::Msi => "msi",
+            Self::App => "app",
+        }
+    }
+}
+
+// What an asset is packed as, by the manifest's word.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Archive {
+    TarGz,
+    Msi,
+}
+
+impl Archive {
+    const fn as_str(self) -> &'static str {
+        match self {
+            Self::TarGz => "tar.gz",
+            Self::Msi => "msi",
+        }
+    }
+}
+
 // One release asset the manifest describes, and how to classify it.
 struct UpgradeManifestAssetSpec {
-    platform: &'static str,
-    arch: &'static str,
-    channel: &'static str,
-    archive: &'static str,
+    platform: Platform,
+    arch: Arch,
+    channel: Channel,
+    archive: Archive,
     // The asset filename for an architecture, e.g. `weaver-linux-arm64-portable.tar.gz`.
     asset_name: fn(&str) -> String,
 }
@@ -90,59 +162,59 @@ struct UpgradeManifestAssetSpec {
 // from, and the MSI a direct Windows install upgrades through.
 const UPGRADE_MANIFEST_ASSETS: &[UpgradeManifestAssetSpec] = &[
     UpgradeManifestAssetSpec {
-        platform: "linux",
-        arch: "x86_64",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Linux,
+        arch: Arch::X8664,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-linux-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "linux",
-        arch: "arm64",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Linux,
+        arch: Arch::Arm64,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-linux-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "darwin",
-        arch: "x86_64",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Darwin,
+        arch: Arch::X8664,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-darwin-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "darwin",
-        arch: "arm64",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Darwin,
+        arch: Arch::Arm64,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-darwin-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "windows",
-        arch: "x86_64",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Windows,
+        arch: Arch::X8664,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-windows-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "windows",
-        arch: "arm64",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Windows,
+        arch: Arch::Arm64,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-windows-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "windows",
-        arch: "x86_64",
-        channel: "msi",
-        archive: "msi",
+        platform: Platform::Windows,
+        arch: Arch::X8664,
+        channel: Channel::Msi,
+        archive: Archive::Msi,
         asset_name: |arch| format!("weaver-windows-{arch}.msi"),
     },
     UpgradeManifestAssetSpec {
-        platform: "windows",
-        arch: "arm64",
-        channel: "msi",
-        archive: "msi",
+        platform: Platform::Windows,
+        arch: Arch::Arm64,
+        channel: Channel::Msi,
+        archive: Archive::Msi,
         asset_name: |arch| format!("weaver-windows-{arch}.msi"),
     },
 ];
@@ -157,31 +229,31 @@ const UPGRADE_MANIFEST_ASSETS: &[UpgradeManifestAssetSpec] = &[
 // test guards.
 const UPGRADE_MANIFEST_V2_ONLY_ASSETS: &[UpgradeManifestAssetSpec] = &[
     UpgradeManifestAssetSpec {
-        platform: "linux",
-        arch: "armv7",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Linux,
+        arch: Arch::Armv7,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-linux-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "linux",
-        arch: "i686",
-        channel: "portable",
-        archive: "tar.gz",
+        platform: Platform::Linux,
+        arch: Arch::I686,
+        channel: Channel::Portable,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-linux-{arch}-portable.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "darwin",
-        arch: "x86_64",
-        channel: "app",
-        archive: "tar.gz",
+        platform: Platform::Darwin,
+        arch: Arch::X8664,
+        channel: Channel::App,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-darwin-{arch}.app.tar.gz"),
     },
     UpgradeManifestAssetSpec {
-        platform: "darwin",
-        arch: "arm64",
-        channel: "app",
-        archive: "tar.gz",
+        platform: Platform::Darwin,
+        arch: Arch::Arm64,
+        channel: Channel::App,
+        archive: Archive::TarGz,
         asset_name: |arch| format!("weaver-darwin-{arch}.app.tar.gz"),
     },
 ];
@@ -299,7 +371,7 @@ fn collect_upgrade_manifest_artifact(
     repository: &str,
     artifacts_dir: &Path,
 ) -> Result<UpgradeArtifact> {
-    let asset_name = (spec.asset_name)(spec.arch);
+    let asset_name = (spec.asset_name)(spec.arch.as_str());
     let path = artifacts_dir.join(&asset_name);
     let metadata = std::fs::metadata(&path).with_context(|| {
         format!(
@@ -311,20 +383,20 @@ fn collect_upgrade_manifest_artifact(
     if !metadata.is_file() {
         bail!("release asset {asset_name} is not a regular file");
     }
-    let members = if spec.archive == "tar.gz" {
-        collect_tar_gz_members(&path, spec.channel == "app")?
+    let members = if spec.archive == Archive::TarGz {
+        collect_tar_gz_members(&path, spec.channel == Channel::App)?
     } else {
         Vec::new()
     };
     Ok(UpgradeArtifact {
-        platform: spec.platform.to_string(),
-        arch: spec.arch.to_string(),
-        channel: spec.channel.to_string(),
+        platform: spec.platform.as_str().to_string(),
+        arch: spec.arch.as_str().to_string(),
+        channel: spec.channel.as_str().to_string(),
         url: format!("https://github.com/{repository}/releases/download/{tag}/{asset_name}"),
         asset_name,
         size: metadata.len(),
         blake3: blake3_of(&path)?,
-        archive: spec.archive.to_string(),
+        archive: spec.archive.as_str().to_string(),
         members,
     })
 }
@@ -497,9 +569,9 @@ mod tests {
             .iter()
             .chain(UPGRADE_MANIFEST_V2_ONLY_ASSETS.iter())
         {
-            let asset_name = (spec.asset_name)(spec.arch);
+            let asset_name = (spec.asset_name)(spec.arch.as_str());
             let path = dir.join(&asset_name);
-            if spec.archive == "msi" {
+            if spec.archive == Archive::Msi {
                 std::fs::write(&path, format!("msi payload for {asset_name}"))
                     .expect("write msi fixture");
                 continue;
@@ -515,7 +587,7 @@ mod tests {
         asset_name: &str,
     ) -> Vec<(String, Vec<u8>, u32, bool)> {
         let body = |name: &str| format!("{name} content for {asset_name}").into_bytes();
-        match (spec.platform, spec.channel) {
+        match (spec.platform.as_str(), spec.channel.as_str()) {
             ("windows", "portable") => vec![
                 ("weaver.exe".to_string(), body("weaver.exe"), 0o755, false),
                 (
@@ -843,7 +915,7 @@ mod tests {
             .iter()
             .chain(UPGRADE_MANIFEST_V2_ONLY_ASSETS.iter())
         {
-            let asset_name = (spec.asset_name)(spec.arch);
+            let asset_name = (spec.asset_name)(spec.arch.as_str());
             assert!(
                 seen.insert(asset_name.clone()),
                 "duplicate asset {asset_name}"
