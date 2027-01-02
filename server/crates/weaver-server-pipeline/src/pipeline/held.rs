@@ -32,15 +32,17 @@ pub fn held_spool_dir(working_dir: &Location) -> Location {
     working_dir.join(weaver_graph::names::INTERNAL_DIR)
 }
 
+// What sits where a job's held parts are spooled is no folder of its own.
+#[derive(Debug, thiserror::Error)]
+#[error("held part spool directory is not a directory: {0}")]
+struct NotAFolder(Location);
+
 // Whether `dir` may hold a job's held parts: a directory of its own, not a
 // link to one. The one check a spill makes before it writes and a restore
 // makes before it reads.
 fn check_held_spool_dir(dir: &Location) -> weaver_server_disk::store::Result<()> {
     if !Disk::local().stat_entry_blocking(dir)?.is_folder() {
-        return Err(std::io::Error::other(format!(
-            "held part spool directory is not a directory: {dir}"
-        ))
-        .into());
+        return Err(std::io::Error::other(NotAFolder(dir.clone())).into());
     }
     Ok(())
 }

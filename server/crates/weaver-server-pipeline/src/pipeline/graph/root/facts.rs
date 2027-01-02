@@ -86,6 +86,21 @@ pub enum ArticleFacts {
     Lost { damaged: bool },
 }
 
+// What the post has that the facts were not taken from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum PostMismatch {
+    #[error("another file name")]
+    FileName,
+    #[error("another number of files")]
+    FileCount,
+    #[error("another number of articles")]
+    ArticleCount,
+    #[error("another article ordinal")]
+    ArticleOrdinal,
+    #[error("a raised article not in the post")]
+    RaisedArticle,
+}
+
 #[derive(Debug, PartialEq, Eq, thiserror::Error)]
 pub enum RootFactsError {
     #[error("the root's facts are version {0}, which this build does not read")]
@@ -93,7 +108,7 @@ pub enum RootFactsError {
     #[error("the root's facts do not decode: {0}")]
     Decode(PartsFault),
     #[error("the root's facts do not match the post: {0}")]
-    Mismatch(&'static str),
+    Mismatch(PostMismatch),
 }
 
 impl ArticleRoot {
@@ -103,7 +118,7 @@ impl ArticleRoot {
     pub fn restore(files: &[RootFile], facts: &RootFacts) -> Result<Self, RootFactsError> {
         let mut root = Self::new(files);
         if root.posted != facts.posted {
-            return Err(RootFactsError::Mismatch("another file name"));
+            return Err(RootFactsError::Mismatch(PostMismatch::FileName));
         }
         root.map.restore(&facts.volumes)?;
         root.checksums.restore(&facts.volumes);

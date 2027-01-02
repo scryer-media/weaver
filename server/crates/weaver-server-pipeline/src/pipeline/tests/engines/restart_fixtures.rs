@@ -512,8 +512,12 @@ impl CheckpointView<'_> {
         for node in &self.0.nodes {
             blobs.push(node.facts.clone());
             blobs.extend(node.volumes.iter().cloned());
-            blobs.push(node.kind.as_bytes().to_vec());
-            blobs.extend(node.reason.iter().map(|reason| reason.as_bytes().to_vec()));
+            blobs.push(node.kind.as_str().as_bytes().to_vec());
+            blobs.extend(
+                node.reason
+                    .iter()
+                    .map(|reason| reason.text().as_bytes().to_vec()),
+            );
             blobs.extend(
                 node.winning_password
                     .iter()
@@ -584,11 +588,12 @@ impl CheckpointView<'_> {
         (self.0.holds.len() - on_file, on_file)
     }
 
-    pub fn member_refusals(&self) -> impl Iterator<Item = &str> {
+    pub fn member_refusals(&self) -> impl Iterator<Item = String> + '_ {
         self.0
             .members
             .iter()
-            .filter_map(|row| row.refused.as_deref())
+            .filter_map(|row| row.refused.as_ref())
+            .map(|why| why.text().to_string())
     }
 
     pub fn has_lifted_members(&self) -> bool {

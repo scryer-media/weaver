@@ -14,6 +14,7 @@ use weaver_server_disk::store::{Cause, Disk, DiskFile, Location, OpenMode};
 use weaver_server_ingest::ingest::submission_options::{
     IntakeStep, SubmissionOptions, SubmitNzbError,
 };
+use weaver_server_jobs::jobs::model::JobPriority;
 use weaver_server_settings::settings::model::SharedConfig;
 
 const MAX_SCAN_INPUT_BYTES: u64 = 256 * 1024 * 1024;
@@ -32,10 +33,10 @@ pub fn source_url(metadata: &[(String, String)]) -> Option<String> {
 pub fn numeric_priority(value: &str) -> i64 {
     value
         .parse()
-        .unwrap_or_else(|_| match value.to_ascii_uppercase().as_str() {
-            "HIGH" => 50,
-            "LOW" => -50,
-            _ => 0,
+        .unwrap_or_else(|_| match JobPriority::parse(value) {
+            Some(JobPriority::High) => 50,
+            Some(JobPriority::Low) => -50,
+            Some(JobPriority::Normal) | None => 0,
         })
 }
 
@@ -280,9 +281,9 @@ pub fn apply_scan_environment_changes(
             context.facts.parameters.retain(|(name, _)| name != key);
             let value = if key == "priority" {
                 match numeric_priority(value).cmp(&0) {
-                    std::cmp::Ordering::Less => "LOW",
-                    std::cmp::Ordering::Equal => "NORMAL",
-                    std::cmp::Ordering::Greater => "HIGH",
+                    std::cmp::Ordering::Less => JobPriority::Low.as_str(),
+                    std::cmp::Ordering::Equal => JobPriority::Normal.as_str(),
+                    std::cmp::Ordering::Greater => JobPriority::High.as_str(),
                 }
                 .to_string()
             } else {

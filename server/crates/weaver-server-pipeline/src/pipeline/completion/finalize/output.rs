@@ -383,6 +383,15 @@ pub fn move_path_with_copy_fallback(
     })
 }
 
+// Why a destination could not be copied to.
+#[derive(Debug, thiserror::Error)]
+enum DestinationFault {
+    #[error("destination has no name: {0}")]
+    NoName(Location),
+    #[error("destination already exists: {0}")]
+    Taken(Location),
+}
+
 // The name a file is copied under, beside its own name in the destination,
 // until it is whole there. Only a move makes such a name, and the same file
 // always has the same one, so what a copy stopped by a kill left is found
@@ -391,7 +400,7 @@ fn unfinished_copy(dst: &Location) -> std::io::Result<Location> {
     let (Some(folder), Some(name)) = (dst.parent(), dst.file_name()) else {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
-            format!("destination has no name: {dst}"),
+            DestinationFault::NoName(dst.clone()),
         ));
     };
     let hash = blake3::hash(name.as_encoded_bytes()).to_hex();
@@ -430,7 +439,7 @@ fn copy_file_whole(
         Ok(_) => {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::AlreadyExists,
-                format!("destination already exists: {dst}"),
+                DestinationFault::Taken(dst.clone()),
             ));
         }
     }
@@ -490,7 +499,7 @@ fn move_looked_at_by_copy(
             if error.cause() == Cause::Exists {
                 std::io::Error::new(
                     std::io::ErrorKind::AlreadyExists,
-                    format!("destination already exists: {dst}"),
+                    DestinationFault::Taken(dst.clone()),
                 )
             } else {
                 error.into()
@@ -2976,7 +2985,7 @@ impl Pipeline {
                         job_id,
                         Stage::Claim(left_behind),
                         &path,
-                        &why.to_string(),
+                        &why,
                         Wants {
                             quota,
                             ..Wants::default()
@@ -3124,7 +3133,7 @@ impl Pipeline {
                         job_id,
                         Stage::Restored,
                         &path,
-                        &why.to_string(),
+                        &why,
                         Wants {
                             quota,
                             ..Wants::default()
@@ -3170,13 +3179,7 @@ impl Pipeline {
             .failure();
             if let Some(wants) = room {
                 let path = dest.parent().unwrap_or_else(|| dest.clone());
-                self.hold_move_for_full_disk(
-                    job_id,
-                    Stage::Restored,
-                    &path,
-                    &failure.to_string(),
-                    wants,
-                );
+                self.hold_move_for_full_disk(job_id, Stage::Restored, &path, &failure, wants);
             } else {
                 self.fail_job(job_id, failure);
             }
@@ -3222,7 +3225,7 @@ impl Pipeline {
                     job_id,
                     Stage::Moving(dest, again),
                     &path,
-                    &failure.to_string(),
+                    &failure,
                     wants,
                 );
             } else {
@@ -3572,7 +3575,7 @@ impl Pipeline {
                     job_id,
                     Stage::Claim(left_behind),
                     &data_dir,
-                    &not_recorded.to_string(),
+                    &not_recorded,
                     Wants::default(),
                 );
             }
@@ -3591,7 +3594,7 @@ impl Pipeline {
                     job_id,
                     Stage::Moving(dest, again.into_iter().collect()),
                     &path,
-                    &why.to_string(),
+                    &why,
                     Wants {
                         needs,
                         left: None,
@@ -4410,7 +4413,29 @@ impl Pipeline {
                 job_id,
                 failure: error.clone(),
             },
-            _ => PipelineEvent::JobCompleted { job_id },
+            Some(
+                JobStatus::AwaitingQueueScripts
+                | JobStatus::Queued
+                | JobStatus::Downloading
+                | JobStatus::Checking
+                | JobStatus::Verifying
+                | JobStatus::QueuedRepair
+                | JobStatus::Repairing
+                | JobStatus::QueuedExtract
+                | JobStatus::Extracting
+                | JobStatus::Moving
+                | JobStatus::QueuedPostProcessing
+                | JobStatus::PostProcessing
+                | JobStatus::Sending
+                | JobStatus::Complete
+                | JobStatus::Partial
+                | JobStatus::Paused
+                | JobStatus::FetchingMetadata
+                | JobStatus::CheckingFiles
+                | JobStatus::Seeding
+                | JobStatus::Stalled,
+            )
+            | None => PipelineEvent::JobCompleted { job_id },
         };
         self.close_download_pass(job_id);
         self.job_order.retain(|id| *id != job_id);

@@ -844,7 +844,13 @@ impl Pipeline {
                 metrics::failed(metrics::FailedFor::RepairImpossible);
                 JobStatus::Repairing
             }
-            _ => {
+            Some(
+                PipelineFailureStage::Download
+                | PipelineFailureStage::Verify
+                | PipelineFailureStage::Extract
+                | PipelineFailureStage::Move,
+            )
+            | None => {
                 metrics::failed(metrics::FailedFor::NothingWhole);
                 JobStatus::Extracting
             }

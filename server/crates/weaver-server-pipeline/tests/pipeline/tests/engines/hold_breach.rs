@@ -450,7 +450,7 @@ async fn a_member_refused_for_its_holds_in_a_checkpoint_is_delivered_after_its_r
         let restarted = run_restarting_at(
             &scenario,
             &mut |rows| {
-                refused.extend(rows.member_refusals().map(str::to_owned));
+                refused.extend(rows.member_refusals());
             },
             Down::RefusingForHolds,
             &|nth| nth == 8,

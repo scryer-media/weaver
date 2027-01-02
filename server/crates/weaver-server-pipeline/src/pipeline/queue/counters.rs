@@ -11,6 +11,15 @@ use crate::jobs::phase_progress::{JobPhase, JobPhaseProgress, PhaseCounters};
 use weaver_server_base::events::model::PipelineEvent;
 use weaver_server_base::operations::metrics::{PipelineMetrics, RateSeries};
 
+// Why the recorded bandwidth was not written out.
+#[derive(Debug, thiserror::Error)]
+pub(crate) enum BandwidthFlushFault {
+    #[error("the bandwidth flush task failed: {0}")]
+    Task(tokio::task::JoinError),
+    #[error("{0}")]
+    Store(crate::StateError),
+}
+
 // Counts the ticker's samples, so a test can pin that a parked ticker takes
 // none.
 #[cfg(any(test, feature = "pipeline-test-fixtures"))]
@@ -294,11 +303,11 @@ impl Queue {
     // Write out the bandwidth the samples recorded, off the async runtime:
     // the ledger's write is a blocking database call. The one way every
     // caller on the runtime flushes it.
-    pub(crate) async fn flush_bandwidth(self: Arc<Self>) -> Result<(), String> {
+    pub(crate) async fn flush_bandwidth(self: Arc<Self>) -> Result<(), BandwidthFlushFault> {
         tokio::task::spawn_blocking(move || self.sample_bandwidth(true))
             .await
-            .map_err(|error| format!("the bandwidth flush task failed: {error}"))?
-            .map_err(|error| error.to_string())
+            .map_err(BandwidthFlushFault::Task)?
+            .map_err(BandwidthFlushFault::Store)
     }
 
     pub(crate) fn sample_bandwidth(&self, flush: bool) -> Result<(), crate::StateError> {

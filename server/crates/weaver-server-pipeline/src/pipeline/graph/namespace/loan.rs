@@ -676,11 +676,15 @@ fn will_need(file: &DiskFile, offset: u64, len: u64) -> bool {
     )
 }
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("the loan was stopped")]
+struct LoanStopped;
+
 // What a read the loan was stopped before gives.
 fn stopped_read() -> std::io::Result<()> {
     Err(std::io::Error::new(
         std::io::ErrorKind::BrokenPipe,
-        "the loan was stopped",
+        LoanStopped,
     ))
 }
 

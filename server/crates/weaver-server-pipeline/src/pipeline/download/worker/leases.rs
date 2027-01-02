@@ -179,7 +179,9 @@ impl ScanMemo {
                 self.quota_short.get_or_insert(estimate);
                 SchedulerBlockClause::ProviderPriority
             }
-            _ => SchedulerBlockClause::ProviderPriority,
+            ArticleEligibility::Excluded
+            | ArticleEligibility::Unavailable
+            | ArticleEligibility::HigherPriority(_) => SchedulerBlockClause::ProviderPriority,
         };
         self.conditions.weighed = self.conditions.weighed.max(estimate);
         self.refused_by = self.refused_by.with(clause);
@@ -236,7 +238,11 @@ impl ServableWorkFilter<'_> {
                 }
                 return Some(SchedulerBlockClause::ProviderPriority);
             }
-            _ => return Some(SchedulerBlockClause::ProviderPriority),
+            ArticleEligibility::Excluded
+            | ArticleEligibility::Unavailable
+            | ArticleEligibility::HigherPriority(_) => {
+                return Some(SchedulerBlockClause::ProviderPriority);
+            }
         }
         if self
             .bootstrap_files

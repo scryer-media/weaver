@@ -170,7 +170,24 @@ impl JobOutcome {
             weaver_server_core::JobStatus::Complete => Some(Self::Complete),
             weaver_server_core::JobStatus::Partial => Some(Self::Partial),
             weaver_server_core::JobStatus::Failed { .. } => Some(Self::Failed),
-            _ => None,
+            weaver_server_core::JobStatus::AwaitingQueueScripts
+            | weaver_server_core::JobStatus::Queued
+            | weaver_server_core::JobStatus::Downloading
+            | weaver_server_core::JobStatus::Checking
+            | weaver_server_core::JobStatus::Verifying
+            | weaver_server_core::JobStatus::QueuedRepair
+            | weaver_server_core::JobStatus::Repairing
+            | weaver_server_core::JobStatus::QueuedExtract
+            | weaver_server_core::JobStatus::Extracting
+            | weaver_server_core::JobStatus::Moving
+            | weaver_server_core::JobStatus::QueuedPostProcessing
+            | weaver_server_core::JobStatus::PostProcessing
+            | weaver_server_core::JobStatus::Sending
+            | weaver_server_core::JobStatus::Paused
+            | weaver_server_core::JobStatus::FetchingMetadata
+            | weaver_server_core::JobStatus::CheckingFiles
+            | weaver_server_core::JobStatus::Seeding
+            | weaver_server_core::JobStatus::Stalled => None,
         }
     }
 
@@ -746,6 +763,7 @@ pub struct ClassResume {
 }
 
 pub use weaver_server_core::ingest::UnknownPriority;
+use weaver_server_core::jobs::model::JobPriority;
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Enum)]
 pub enum QueuePriority {
@@ -754,31 +772,41 @@ pub enum QueuePriority {
     High,
 }
 
+impl From<JobPriority> for QueuePriority {
+    fn from(priority: JobPriority) -> Self {
+        match priority {
+            JobPriority::Low => Self::Low,
+            JobPriority::Normal => Self::Normal,
+            JobPriority::High => Self::High,
+        }
+    }
+}
+
+impl From<QueuePriority> for JobPriority {
+    fn from(priority: QueuePriority) -> Self {
+        match priority {
+            QueuePriority::Low => Self::Low,
+            QueuePriority::Normal => Self::Normal,
+            QueuePriority::High => Self::High,
+        }
+    }
+}
+
 impl QueuePriority {
     pub fn from_metadata(metadata: &[(String, String)]) -> Self {
-        metadata
-            .iter()
-            .find(|(key, _)| key.eq_ignore_ascii_case(PRIORITY_ATTRIBUTE_KEY))
-            .and_then(|(_, value)| Self::parse(value).ok())
-            .unwrap_or(Self::Normal)
+        JobPriority::of_metadata(metadata).into()
     }
 
     /// The word a job's priority attribute holds.
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::High => "HIGH",
-            Self::Normal => "NORMAL",
-            Self::Low => "LOW",
-        }
+    pub fn as_str(self) -> &'static str {
+        JobPriority::from(self).as_str()
     }
 
     /// The level a caller names, in any case.
     pub fn parse(value: &str) -> std::result::Result<Self, UnknownPriority> {
-        let value = value.trim();
-        [Self::High, Self::Normal, Self::Low]
-            .into_iter()
-            .find(|level| value.eq_ignore_ascii_case(level.as_str()))
-            .ok_or_else(|| UnknownPriority(value.to_owned()))
+        JobPriority::parse(value)
+            .map(Self::from)
+            .ok_or_else(|| UnknownPriority(value.trim().to_owned()))
     }
 
     pub const fn rank(self) -> u8 {
@@ -2003,7 +2031,23 @@ fn terminal_queue_item_state(info: QueueStateFacts<'_>) -> Option<QueueItemState
         // and clients read a partial delivery as failed.
         return Some(match QueueItemState::from(info.status) {
             QueueItemState::Failed => QueueItemState::Failed,
-            _ => QueueItemState::Completed,
+            QueueItemState::AwaitingQueueScripts
+            | QueueItemState::Queued
+            | QueueItemState::Downloading
+            | QueueItemState::FetchingRepairData
+            | QueueItemState::FinalizingDownload
+            | QueueItemState::Checking
+            | QueueItemState::Verifying
+            | QueueItemState::Repairing
+            | QueueItemState::Extracting
+            | QueueItemState::Finalizing
+            | QueueItemState::PostProcessing
+            | QueueItemState::Completed
+            | QueueItemState::Paused
+            | QueueItemState::FetchingMetadata
+            | QueueItemState::CheckingFiles
+            | QueueItemState::Seeding
+            | QueueItemState::Stalled => QueueItemState::Completed,
         });
     }
 
@@ -2040,7 +2084,18 @@ fn resolve_queue_item_state(
             weaver_server_core::PostState::PostProcessing => {
                 return QueueItemState::PostProcessing;
             }
-            _ => {}
+            weaver_server_core::PostState::AwaitingQueueScripts
+            | weaver_server_core::PostState::Idle
+            | weaver_server_core::PostState::QueuedRepair
+            | weaver_server_core::PostState::Repairing
+            | weaver_server_core::PostState::QueuedExtract
+            | weaver_server_core::PostState::Extracting
+            | weaver_server_core::PostState::WaitingForVolumes
+            | weaver_server_core::PostState::AwaitingRepair
+            | weaver_server_core::PostState::Verifying
+            | weaver_server_core::PostState::QueuedPostProcessing
+            | weaver_server_core::PostState::Completed
+            | weaver_server_core::PostState::Failed => {}
         }
     }
 

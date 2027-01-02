@@ -11,7 +11,8 @@ use weaver_graph::{ByteRange, VolumeIndex};
 
 use super::{ArticleMap, Class, Move, State, Volume};
 use crate::pipeline::graph::root::facts::{
-    ArticleFacts, CHUNK, Chunk, ClassFacts, RootFactsError, VolumeFacts, of_boundary, of_ordinal,
+    ArticleFacts, CHUNK, Chunk, ClassFacts, PostMismatch, RootFactsError, VolumeFacts, of_boundary,
+    of_ordinal,
 };
 
 impl ArticleMap {
@@ -27,15 +28,15 @@ impl ArticleMap {
     // from the states alone.
     pub(crate) fn restore(&mut self, facts: &[VolumeFacts]) -> Result<(), RootFactsError> {
         if facts.len() != self.volumes.len() {
-            return Err(RootFactsError::Mismatch("another number of files"));
+            return Err(RootFactsError::Mismatch(PostMismatch::FileCount));
         }
         for (index, (volume, facts)) in self.volumes.iter_mut().zip(facts).enumerate() {
             if volume.articles.len() != facts.articles.len() {
-                return Err(RootFactsError::Mismatch("another number of articles"));
+                return Err(RootFactsError::Mismatch(PostMismatch::ArticleCount));
             }
             for (at, (ordinal, state)) in facts.articles.iter().enumerate() {
                 if volume.articles[at].ordinal != *ordinal {
-                    return Err(RootFactsError::Mismatch("another article ordinal"));
+                    return Err(RootFactsError::Mismatch(PostMismatch::ArticleOrdinal));
                 }
                 let state = match *state {
                     ArticleFacts::Waiting => State::Waiting,
@@ -77,7 +78,7 @@ impl ArticleMap {
             // post is reclassed as the one that went down was.
             for (ordinal, raised) in &facts.raised {
                 let Some(at) = volume.index(*ordinal) else {
-                    return Err(RootFactsError::Mismatch("a raised article not in the post"));
+                    return Err(RootFactsError::Mismatch(PostMismatch::RaisedArticle));
                 };
                 if volume.articles[at].state != State::Waiting {
                     continue;

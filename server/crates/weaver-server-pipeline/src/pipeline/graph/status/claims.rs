@@ -984,7 +984,15 @@ fn withheld_because(name: &str, why: Why, given: bool) -> String {
         Why::TooMany { entries, limit } => {
             return format!("contains {entries} entries, limit is {limit}");
         }
-        _ => "was refused",
+        Why::TailUnreachable
+        | Why::UnboundedEntry
+        | Why::NotAFile
+        | Why::FirstBytesLost
+        | Why::HoldsBreached
+        | Why::Unsupported
+        | Why::TooDeep
+        | Why::Scattered
+        | Why::Packed => "was refused",
     };
     said.to_owned()
 }

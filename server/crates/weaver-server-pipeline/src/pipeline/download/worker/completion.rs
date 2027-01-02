@@ -104,7 +104,15 @@ impl Pipeline {
         match failure.kind {
             DownloadFailureKind::EstablishedTransport => {}
             DownloadFailureKind::Unanswered => return None,
-            _ => {
+            DownloadFailureKind::ArticleNotFound
+            | DownloadFailureKind::CapacityUnavailable
+            | DownloadFailureKind::ServerQuota
+            | DownloadFailureKind::LaneUnavailable
+            | DownloadFailureKind::RouteCapacity
+            | DownloadFailureKind::Unrequested
+            | DownloadFailureKind::ConnectionEstablishment
+            | DownloadFailureKind::Auth
+            | DownloadFailureKind::ContentOrProtocol => {
                 self.transport_failure_streaks.remove(&segment_id);
                 return None;
             }
@@ -1196,7 +1204,7 @@ impl Pipeline {
                 debug!(segment = %result.segment_id, error = %error, "streamed yEnc decode failed");
                 self.handle_decode_failure(
                     result.segment_id,
-                    &error.to_string(),
+                    &error,
                     PoolServers::stamped(
                         result.runtime_generation,
                         source_server_idx,
@@ -1602,7 +1610,16 @@ impl Pipeline {
                         excluded_servers,
                         article_not_found_server_idx,
                     ),
-                    _ => excluded_servers,
+                    DownloadFailureKind::CapacityUnavailable
+                    | DownloadFailureKind::ServerQuota
+                    | DownloadFailureKind::LaneUnavailable
+                    | DownloadFailureKind::RouteCapacity
+                    | DownloadFailureKind::Unrequested
+                    | DownloadFailureKind::ConnectionEstablishment
+                    | DownloadFailureKind::EstablishedTransport
+                    | DownloadFailureKind::Unanswered
+                    | DownloadFailureKind::Auth
+                    | DownloadFailureKind::ContentOrProtocol => excluded_servers,
                 };
                 // A 430 from a server the article already excluded taught
                 // the retry nothing: the next attempt re-enters selection

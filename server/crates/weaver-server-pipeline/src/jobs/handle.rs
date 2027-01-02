@@ -2030,7 +2030,14 @@ impl SchedulerHandle {
                     }
                 }
             },
-            _ => tracing::warn!(?action, "service schedule action reached download pipeline"),
+            ScheduleAction::PauseWatchFolderScanning
+            | ScheduleAction::ResumeWatchFolderScanning
+            | ScheduleAction::PauseRss
+            | ScheduleAction::ResumeRss
+            | ScheduleAction::SetServerActive { .. }
+            | ScheduleAction::PruneHistory { .. } => {
+                tracing::warn!(?action, "service schedule action reached download pipeline");
+            }
         }
         Ok(())
     }
