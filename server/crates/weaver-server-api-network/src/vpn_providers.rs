@@ -933,7 +933,7 @@ mod tests {
                 "the account's email or username, and password, are required",
             ),
         ] {
-            let refused = request(email, username).err().expect("refused");
+            let refused = request(email, username).expect_err("refused");
             assert_eq!(refused.message, message);
             assert_eq!(
                 refused.extensions().get("code"),
