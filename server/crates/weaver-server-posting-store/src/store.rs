@@ -158,6 +158,30 @@ pub struct StartedQueued {
     pub staging_bytes: u64,
 }
 
+// The tags of a posting job past their bounds.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TagsFault {
+    #[error("a posting job takes at most {MAX_JOB_TAGS} tags, not {0}")]
+    TooMany(usize),
+    #[error("a tag is at most {MAX_TAG_BYTES} bytes; {0} bytes were given")]
+    TooLong(usize),
+}
+
+// The texts of a torrent job that cannot be stored.
+#[derive(Debug, thiserror::Error)]
+pub enum TorrentTextsFault {
+    #[error("a torrent takes at most {MAX_TORRENT_TRACKERS} trackers, not {0}")]
+    TooManyTrackers(usize),
+    #[error("a torrent takes at most {MAX_TORRENT_WEB_SEEDS} web seeds, not {0}")]
+    TooManyWebSeeds(usize),
+    #[error("a URL is at most {MAX_TORRENT_URL_BYTES} bytes; {0} bytes were given")]
+    UrlTooLong(usize),
+    #[error("a comment or source is at most {MAX_TORRENT_TEXT_BYTES} bytes; {0} bytes were given")]
+    TextTooLong(usize),
+    #[error("{0}")]
+    Unwritable(#[source] weaver_json::JsonError),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum StoreError {
     #[error(transparent)]
@@ -170,10 +194,10 @@ pub enum StoreError {
     TooManyProfiles,
     #[error("a posting profile cannot be called {0:?}")]
     ProfileName(String),
-    #[error("{0}")]
-    Tags(String),
-    #[error("{0}")]
-    TorrentOptions(String),
+    #[error(transparent)]
+    Tags(#[from] TagsFault),
+    #[error(transparent)]
+    TorrentOptions(#[from] TorrentTextsFault),
     #[error(transparent)]
     Servers(#[from] ServerChoiceError),
     #[error("the servers a job posts to cannot be stored: {0}")]
@@ -194,16 +218,10 @@ pub const MAX_TAG_BYTES: usize = 64;
 // Refuse more than `MAX_JOB_TAGS` tags, or a tag over `MAX_TAG_BYTES`.
 pub fn check_tags(tags: &[String]) -> Result<(), StoreError> {
     if tags.len() > MAX_JOB_TAGS {
-        return Err(StoreError::Tags(format!(
-            "a posting job takes at most {MAX_JOB_TAGS} tags, not {}",
-            tags.len()
-        )));
+        return Err(TagsFault::TooMany(tags.len()).into());
     }
     if let Some(tag) = tags.iter().find(|tag| tag.len() > MAX_TAG_BYTES) {
-        return Err(StoreError::Tags(format!(
-            "a tag is at most {MAX_TAG_BYTES} bytes; {} bytes were given",
-            tag.len()
-        )));
+        return Err(TagsFault::TooLong(tag.len()).into());
     }
     Ok(())
 }
@@ -211,35 +229,23 @@ pub fn check_tags(tags: &[String]) -> Result<(), StoreError> {
 // Refuse a torrent job's text past the bounds: tracker and web seed counts,
 // URL length, and comment and source length.
 pub fn check_torrent_texts(options: &TorrentTexts) -> Result<(), StoreError> {
-    let refuse = |text: String| Err(StoreError::TorrentOptions(text));
     let trackers = options.trackers.iter().map(Vec::len).sum::<usize>();
     if trackers > MAX_TORRENT_TRACKERS {
-        return refuse(format!(
-            "a torrent takes at most {MAX_TORRENT_TRACKERS} trackers, not {trackers}"
-        ));
+        return Err(TorrentTextsFault::TooManyTrackers(trackers).into());
     }
     if options.web_seeds.len() > MAX_TORRENT_WEB_SEEDS {
-        return refuse(format!(
-            "a torrent takes at most {MAX_TORRENT_WEB_SEEDS} web seeds, not {}",
-            options.web_seeds.len()
-        ));
+        return Err(TorrentTextsFault::TooManyWebSeeds(options.web_seeds.len()).into());
     }
     let urls = options.trackers.iter().flatten().chain(&options.web_seeds);
     if let Some(url) = urls
         .into_iter()
         .find(|url| url.len() > MAX_TORRENT_URL_BYTES)
     {
-        return refuse(format!(
-            "a URL is at most {MAX_TORRENT_URL_BYTES} bytes; {} bytes were given",
-            url.len()
-        ));
+        return Err(TorrentTextsFault::UrlTooLong(url.len()).into());
     }
     for text in [&options.comment, &options.source].into_iter().flatten() {
         if text.len() > MAX_TORRENT_TEXT_BYTES {
-            return refuse(format!(
-                "a comment or source is at most {MAX_TORRENT_TEXT_BYTES} bytes; {} bytes were given",
-                text.len()
-            ));
+            return Err(TorrentTextsFault::TextTooLong(text.len()).into());
         }
     }
     Ok(())
@@ -440,8 +446,7 @@ fn seal_urls<T: serde::Serialize>(
     key: Option<&EncryptionKey>,
     urls: &[T],
 ) -> Result<String, StoreError> {
-    let json = weaver_json::to_string(urls)
-        .map_err(|error| StoreError::TorrentOptions(error.to_string()))?;
+    let json = weaver_json::to_string(urls).map_err(TorrentTextsFault::Unwritable)?;
     if urls.is_empty() {
         return Ok(json);
     }
