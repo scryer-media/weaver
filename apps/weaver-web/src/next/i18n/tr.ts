@@ -3466,6 +3466,10 @@ export const nextTr: LocaleDictionary = {
     "{{name}} bağlantılarını ödünç veremiyor: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Sunucu bağlantı havuzundan ayrıldı.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "durum izleyicisi onu hizmet dışı bıraktı",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "bağlantı sayısı ({{configured}}) testin planladığından ({{planned}}) az",
   "next.networking.speed.failure.STOPPED": "Hız testi durduruldu.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hız testi beklenmedik şekilde durdu.",

@@ -484,9 +484,7 @@ impl NetworkRefusal {
                 server,
                 name,
                 reason,
-            } => {
-                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
-            }
+            } => reason.params(*server, name),
             Self::TestPathCount { limit } => weaver_json::json!({ "limit": limit }),
             Self::ProxyAddressCount => weaver_json::json!({ "limit": super::MAX_TUNNEL_ADDRESSES }),
             Self::ProxyDnsServerCount => weaver_json::json!({ "limit": super::MAX_DNS_SERVERS }),

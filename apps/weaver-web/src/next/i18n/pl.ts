@@ -3648,6 +3648,10 @@ export const nextPl: LocaleDictionary = {
     "{{name}} nie może użyczyć swoich połączeń: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serwer opuścił pulę połączeń.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "monitor stanu wyłączył go z użytku",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "ma mniej połączeń ({{configured}}), niż planuje test ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Test prędkości został zatrzymany.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Test prędkości nieoczekiwanie się zatrzymał.",

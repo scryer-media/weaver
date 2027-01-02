@@ -3628,6 +3628,10 @@ export const nextEl: LocaleDictionary = {
     "Δεν είναι δυνατός ο δανεισμός συνδέσεων από {{name}}: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Ο διακομιστής αποχώρησε από τη δεξαμενή συνδέσεων.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "η παρακολούθηση κατάστασης τον έχει θέσει εκτός λειτουργίας",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "έχει λιγότερες συνδέσεις ({{configured}}) από όσες προβλέπει η δοκιμή ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Η δοκιμή ταχύτητας διακόπηκε.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Η δοκιμή ταχύτητας σταμάτησε απροσδόκητα.",

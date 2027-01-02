@@ -3514,6 +3514,10 @@ export const nextCs: LocaleDictionary = {
     "{{name}} nemůže zapůjčit svá připojení: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Server opustil fond připojení.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "sledování stavu ho vyřadilo z provozu",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "má méně připojení ({{configured}}), než test plánuje ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Test rychlosti byl zastaven.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Test rychlosti se neočekávaně zastavil.",

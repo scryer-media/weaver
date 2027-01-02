@@ -3559,6 +3559,10 @@ export const nextIt: LocaleDictionary = {
     "{{name}} non può prestare le sue connessioni: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Il server ha lasciato il pool di connessioni.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "il controllo dello stato lo ha messo fuori servizio",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "ha meno connessioni ({{configured}}) di quelle previste dal test ({{planned}})",
   "next.networking.speed.failure.STOPPED":
     "Il test di velocità è stato interrotto.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":

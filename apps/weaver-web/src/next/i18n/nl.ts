@@ -3553,6 +3553,10 @@ export const nextNl: LocaleDictionary = {
     "{{name}} kan zijn verbindingen niet uitlenen: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "De server heeft de verbindingspool verlaten.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "de statusbewaking heeft hem buiten gebruik gesteld",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "hij heeft minder verbindingen ({{configured}}) dan de test plant ({{planned}})",
   "next.networking.speed.failure.STOPPED": "De snelheidstest is gestopt.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "De snelheidstest is onverwacht gestopt.",

@@ -128,9 +128,7 @@ impl SpeedTestFailure {
                 server,
                 name,
                 reason,
-            } => {
-                weaver_json::json!({ "serverId": server, "name": name, "reason": reason.to_string() })
-            }
+            } => reason.params(*server, name),
             Self::NoLegUp
             | Self::ServerLeftPool
             | Self::Stopped

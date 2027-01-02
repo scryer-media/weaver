@@ -3529,6 +3529,10 @@ export const nextFi: LocaleDictionary = {
     "{{name}} ei voi lainata yhteyksiään: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Palvelin poistui yhteyspoolista.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "kunnonvalvonta on ottanut sen pois käytöstä",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "sillä on vähemmän yhteyksiä ({{configured}}) kuin testi suunnittelee ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Nopeustesti pysäytettiin.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Nopeustesti pysähtyi odottamatta.",

@@ -3238,6 +3238,9 @@ export const nextZhHk: LocaleDictionary = {
   "next.networking.speed.failure.LEASE_REFUSED":
     "{{name}} 無法借出其連線：{{reason}}。",
   "next.networking.speed.failure.SERVER_LEFT_POOL": "伺服器已離開連線池。",
+  "next.networking.speed.lease.OUT_OF_SERVICE": "健康監測已將其停用",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "其連線數（{{configured}}）少於測試計劃的數目（{{planned}}）",
   "next.networking.speed.failure.STOPPED": "速度測試已停止。",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY": "速度測試意外停止。",
   "next.networking.speed.failure.NO_BYTES": "沒有收到任何位元組。",

@@ -3562,6 +3562,10 @@ export const nextEs: LocaleDictionary = {
     "{{name}} no puede prestar sus conexiones: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "El servidor salió del grupo de conexiones.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "el control de estado lo tiene fuera de servicio",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "tiene menos conexiones ({{configured}}) de las que prevé la prueba ({{planned}})",
   "next.networking.speed.failure.STOPPED": "La prueba de velocidad se detuvo.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "La prueba de velocidad se detuvo de forma inesperada.",

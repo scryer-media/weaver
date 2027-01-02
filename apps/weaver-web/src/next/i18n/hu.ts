@@ -3522,6 +3522,10 @@ export const nextHu: LocaleDictionary = {
     "{{name}}: nem tudja kölcsönadni a kapcsolatait: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "A szerver kilépett a kapcsolatkészletből.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "az állapotfigyelő üzemen kívül helyezte",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "kevesebb kapcsolata van ({{configured}}), mint amennyit a teszt tervez ({{planned}})",
   "next.networking.speed.failure.STOPPED": "A sebességteszt leállt.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "A sebességteszt váratlanul leállt.",

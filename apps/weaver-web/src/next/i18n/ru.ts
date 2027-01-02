@@ -3580,6 +3580,10 @@ export const nextRu: LocaleDictionary = {
     "{{name}} не может одолжить свои соединения: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер покинул пул соединений.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "контроль состояния вывел его из работы",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "у него меньше соединений ({{configured}}), чем планирует тест ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест скорости остановлен.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест скорости неожиданно остановился.",

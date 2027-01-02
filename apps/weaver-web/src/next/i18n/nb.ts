@@ -3490,6 +3490,10 @@ export const nextNb: LocaleDictionary = {
     "{{name}} kan ikke låne ut tilkoblingene sine: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Serveren forlot tilkoblingspoolen.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "tilstandsovervåkingen har tatt den ut av drift",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "den har færre tilkoblinger ({{configured}}) enn testen planlegger ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Hastighetstesten ble stoppet.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Hastighetstesten stoppet uventet.",

@@ -3564,6 +3564,10 @@ export const nextPt: LocaleDictionary = {
     "{{name}} não pode emprestar as suas conexões: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "O servidor saiu do pool de conexões.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "o monitor de estado colocou-o fora de serviço",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "tem menos conexões ({{configured}}) do que o teste prevê ({{planned}})",
   "next.networking.speed.failure.STOPPED": "O teste de velocidade foi parado.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "O teste de velocidade parou inesperadamente.",

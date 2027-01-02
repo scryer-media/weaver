@@ -3521,6 +3521,10 @@ export const nextSr: LocaleDictionary = {
     "{{name}} не може да позајми своје везе: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер је напустио пул веза.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "праћење стања га је искључило из употребе",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "има мање веза ({{configured}}) него што тест планира ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест брзине је заустављен.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест брзине се неочекивано зауставио.",

@@ -3422,6 +3422,10 @@ export const nextKo: LocaleDictionary = {
     "{{name}}이(가) 연결을 빌려줄 수 없습니다: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "서버가 연결 풀에서 빠졌습니다.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "상태 모니터링에서 사용 중지된 상태입니다",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "연결 수({{configured}})가 테스트에서 계획한 수({{planned}})보다 적습니다",
   "next.networking.speed.failure.STOPPED": "속도 테스트가 중지되었습니다.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "속도 테스트가 예기치 않게 중지되었습니다.",

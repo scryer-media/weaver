@@ -3435,6 +3435,10 @@ export const nextEn: LocaleDictionary = {
     "{{name}} cannot lend its connections: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "The server left the connection pool.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "its health tracker has it out of service",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "it has {{configured}} connections, fewer than the {{planned}} the run planned",
   "next.networking.speed.failure.STOPPED": "The speed test was stopped.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "The speed test stopped unexpectedly.",

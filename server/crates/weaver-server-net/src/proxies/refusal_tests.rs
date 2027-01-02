@@ -916,6 +916,7 @@ fn only_the_sentences_that_name_values_carry_them() {
                 serde_json::json!({
                     "serverId": 2,
                     "name": "Primary",
+                    "reasonCode": "OUT_OF_SERVICE",
                     "reason": "its health tracker has it out of service",
                 })
             ),

@@ -3620,6 +3620,10 @@ export const nextUk: LocaleDictionary = {
     "{{name}} не може позичити свої з'єднання: {{reason}}.",
   "next.networking.speed.failure.SERVER_LEFT_POOL":
     "Сервер вийшов із пулу з'єднань.",
+  "next.networking.speed.lease.OUT_OF_SERVICE":
+    "контроль стану вивів його з роботи",
+  "next.networking.speed.lease.TOO_FEW_CONNECTIONS":
+    "він має менше з'єднань ({{configured}}), ніж планує тест ({{planned}})",
   "next.networking.speed.failure.STOPPED": "Тест швидкості зупинено.",
   "next.networking.speed.failure.STOPPED_UNEXPECTEDLY":
     "Тест швидкості несподівано зупинився.",
