@@ -2053,6 +2053,11 @@ async fn a_move_of_many_torrents_is_one_unit() {
             below(rig, &mut record.storage_dir);
             below(rig, &mut record.files_dir);
             below(rig, &mut record.save_path);
+            // Where the folder leads, every link on the way followed.
+            let led = std::fs::canonicalize(rig.dir.path()).unwrap();
+            if let Some(dir) = &mut record.resolved_dir {
+                *dir = dir.replacen(led.to_str().unwrap(), "", 1);
+            }
         }
         stored
     };
