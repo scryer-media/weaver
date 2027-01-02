@@ -8,6 +8,7 @@ use weaver_server_core::jobs::{DuplicatePolicy, HeldClass, Protocol};
 use weaver_server_core::runtime::HardwareProfile;
 use weaver_server_core::runtime::hardware_profile::Reservations;
 use weaver_server_core::runtime::system_profile::SystemProfile;
+use weaver_server_core::settings::tracker_file;
 use weaver_server_core::settings::{Leaf, Level};
 use weaver_server_core::watch_folder::WatchFolderMode;
 
@@ -1458,8 +1459,8 @@ pub struct TrackerBinding {
     pub host_patterns: Vec<String>,
 }
 
-impl From<weaver_server_core::settings::tracker_file::Binding> for TrackerBinding {
-    fn from(bound: weaver_server_core::settings::tracker_file::Binding) -> Self {
+impl From<tracker_file::Binding> for TrackerBinding {
+    fn from(bound: tracker_file::Binding) -> Self {
         Self {
             name: bound.name,
             revision: bound.revision,
@@ -1498,14 +1499,114 @@ pub struct TrackerFilePreview {
 /// leaves it, absent when not set.
 #[derive(Debug, Clone, PartialEq, SimpleObject)]
 pub struct TrackerFileChange {
+    #[graphql(deprecation = "Use setting.")]
     pub field: String,
+    pub setting: TrackerFileSettingGql,
     pub locked: bool,
+    #[graphql(deprecation = "Use oldValue.")]
     pub old: Option<String>,
+    #[graphql(deprecation = "Use newValue.")]
     pub new: Option<String>,
+    pub old_value: TrackerFileValue,
+    pub new_value: TrackerFileValue,
 }
 
-impl From<weaver_server_core::settings::tracker_file::Preview> for TrackerFilePreview {
-    fn from(preview: weaver_server_core::settings::tracker_file::Preview) -> Self {
+/// A setting a tracker file gives a value for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Enum)]
+#[graphql(name = "TrackerFileSetting")]
+pub enum TrackerFileSettingGql {
+    Dht,
+    Webrtc,
+    Pex,
+    Lsd,
+    PeerTcp,
+    PeerUtp,
+    Encryption,
+    PreferDownloading,
+    PreferSeeding,
+    RatioGoal,
+    SeedTimeGoal,
+    InactiveGoal,
+    GoalMode,
+    SeedingAction,
+    SeedTimeCounting,
+}
+
+impl From<tracker_file::Setting> for TrackerFileSettingGql {
+    fn from(setting: tracker_file::Setting) -> Self {
+        use tracker_file::Setting;
+        match setting {
+            Setting::Dht => Self::Dht,
+            Setting::Webrtc => Self::Webrtc,
+            Setting::Pex => Self::Pex,
+            Setting::Lsd => Self::Lsd,
+            Setting::PeerTcp => Self::PeerTcp,
+            Setting::PeerUtp => Self::PeerUtp,
+            Setting::Encryption => Self::Encryption,
+            Setting::PreferDownloading => Self::PreferDownloading,
+            Setting::PreferSeeding => Self::PreferSeeding,
+            Setting::RatioGoal => Self::RatioGoal,
+            Setting::SeedTimeGoal => Self::SeedTimeGoal,
+            Setting::InactiveGoal => Self::InactiveGoal,
+            Setting::GoalMode => Self::GoalMode,
+            Setting::SeedingAction => Self::SeedingAction,
+            Setting::SeedTimeCounting => Self::SeedTimeCounting,
+        }
+    }
+}
+
+/// A value of one of those settings. While `state` is `SET`, the field of
+/// its kind holds it and every other one is absent.
+#[derive(Debug, Clone, Copy, PartialEq, SimpleObject)]
+pub struct TrackerFileValue {
+    pub state: LeafStateGql,
+    pub enabled: Option<bool>,
+    pub encryption: Option<TorrentEncryptionGql>,
+    pub transport: Option<PeerTransportGql>,
+    pub ratio: Option<f64>,
+    pub minutes: Option<u32>,
+    pub goal_mode: Option<SeedingGoalModeGql>,
+    pub action: Option<SeedingActionGql>,
+    pub counting: Option<SeedTimeCountingGql>,
+}
+
+impl From<Leaf<tracker_file::Value>> for TrackerFileValue {
+    fn from(value: Leaf<tracker_file::Value>) -> Self {
+        use tracker_file::Value;
+        let mut held = Self {
+            state: LeafStateGql::Inherit,
+            enabled: None,
+            encryption: None,
+            transport: None,
+            ratio: None,
+            minutes: None,
+            goal_mode: None,
+            action: None,
+            counting: None,
+        };
+        match value {
+            Leaf::Inherit => {}
+            Leaf::Off => held.state = LeafStateGql::Off,
+            Leaf::Set(value) => {
+                held.state = LeafStateGql::Set;
+                match value {
+                    Value::Flag(on) => held.enabled = Some(on),
+                    Value::Encryption(value) => held.encryption = Some(value.into()),
+                    Value::Transport(value) => held.transport = Some(value.into()),
+                    Value::Ratio(value) => held.ratio = Some(value),
+                    Value::Minutes(value) => held.minutes = Some(value),
+                    Value::GoalMode(value) => held.goal_mode = Some(value.into()),
+                    Value::Action(value) => held.action = Some(value.into()),
+                    Value::Counting(value) => held.counting = Some(value.into()),
+                }
+            }
+        }
+        held
+    }
+}
+
+impl From<tracker_file::Preview> for TrackerFilePreview {
+    fn from(preview: tracker_file::Preview) -> Self {
         Self {
             name: preview.name,
             revision: preview.revision,
@@ -1516,10 +1617,13 @@ impl From<weaver_server_core::settings::tracker_file::Preview> for TrackerFilePr
                 .changes
                 .into_iter()
                 .map(|change| TrackerFileChange {
-                    field: change.field.to_owned(),
+                    field: change.setting.as_str().to_owned(),
+                    setting: change.setting.into(),
                     locked: change.locked,
-                    old: change.old,
-                    new: change.new,
+                    old: tracker_file::value_text(change.old),
+                    new: tracker_file::value_text(change.new),
+                    old_value: change.old.into(),
+                    new_value: change.new.into(),
                 })
                 .collect(),
             has_ssl: preview.has_ssl,

@@ -3155,8 +3155,12 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
         format!(
             r#"mutation {{ previewTrackerFile(file: "{file}", password: "upload-secret-word") {{
                 name revision hostPatterns ruleId ruleName hasSsl sslSubject sslNotAfter
-                archivePasswordCount fingerprint changes {{ field locked old new }}
-            }} }}"#
+                archivePasswordCount fingerprint
+                changes {{ field setting locked old new oldValue {{ ...value }} newValue {{ ...value }} }}
+            }} }}
+            fragment value on TrackerFileValue {{
+                state enabled encryption transport ratio minutes goalMode action counting
+            }}"#
         )
     };
     let apply_query = |file: &str, fingerprint: &str| {
@@ -3174,6 +3178,18 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
     let preview = serde_json::to_value(&response.data).unwrap()["previewTrackerFile"].clone();
     responses.push(preview.to_string());
     let fingerprint = preview["fingerprint"].as_str().unwrap().to_owned();
+    // A value holds its state, and its own kind's field while it is set.
+    let value = |state: &str, kind: &str, held: serde_json::Value| {
+        let mut value = serde_json::json!({
+            "state": state, "enabled": null, "encryption": null, "transport": null,
+            "ratio": null, "minutes": null, "goalMode": null, "action": null, "counting": null,
+        });
+        value[kind] = held;
+        value
+    };
+    let unset = value("INHERIT", "enabled", serde_json::Value::Null);
+    let off = value("SET", "enabled", false.into());
+    let ratio = value("SET", "ratio", 1.5.into());
     assert_eq!(
         preview,
         serde_json::json!({
@@ -3182,9 +3198,12 @@ async fn a_tracker_file_is_previewed_then_applied_by_its_fingerprint() {
             "sslNotAfter": 1_924_992_000_000_i64, "archivePasswordCount": 1,
             "fingerprint": fingerprint,
             "changes": [
-                { "field": "dht", "locked": true, "old": null, "new": "false" },
-                { "field": "pex", "locked": false, "old": null, "new": "false" },
-                { "field": "seeding.ratio_goal", "locked": false, "old": null, "new": "1.5" },
+                { "field": "dht", "setting": "DHT", "locked": true, "old": null, "new": "false",
+                  "oldValue": unset, "newValue": off },
+                { "field": "pex", "setting": "PEX", "locked": false, "old": null, "new": "false",
+                  "oldValue": unset, "newValue": off },
+                { "field": "seeding.ratio_goal", "setting": "RATIO_GOAL", "locked": false,
+                  "old": null, "new": "1.5", "oldValue": unset, "newValue": ratio },
             ],
         })
     );

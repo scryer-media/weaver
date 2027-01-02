@@ -2183,6 +2183,20 @@ export const DELETE_TRACKER_RULE_MUTATION = gql`
   ${TRACKER_RULE_FIELDS}
 `;
 
+const TRACKER_FILE_VALUE_FIELDS = gql`
+  fragment TrackerFileValueFields on TrackerFileValue {
+    state
+    enabled
+    encryption
+    transport
+    ratio
+    minutes
+    goalMode
+    action
+    counting
+  }
+`;
+
 /** What importing a tracker file would do; nothing is kept. */
 export const PREVIEW_TRACKER_FILE_MUTATION = gql`
   mutation PreviewTrackerFile($file: String!, $password: String) {
@@ -2193,10 +2207,14 @@ export const PREVIEW_TRACKER_FILE_MUTATION = gql`
       ruleId
       ruleName
       changes {
-        field
+        setting
         locked
-        old
-        new
+        oldValue {
+          ...TrackerFileValueFields
+        }
+        newValue {
+          ...TrackerFileValueFields
+        }
       }
       hasSsl
       sslSubject
@@ -2205,6 +2223,7 @@ export const PREVIEW_TRACKER_FILE_MUTATION = gql`
       fingerprint
     }
   }
+  ${TRACKER_FILE_VALUE_FIELDS}
 `;
 
 export const APPLY_TRACKER_FILE_MUTATION = gql`
