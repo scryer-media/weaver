@@ -28,7 +28,7 @@ import { useVisibleInterval } from "../../../data/timers";
 interface BackupInfo {
   filename: string;
   sizeBytes: number;
-  createdAt: string;
+  createdTime: string;
   sourceWeaverVersion: string;
   trigger: "MANUAL" | "AUTO";
   status: "CREATING" | "READY" | "FAILED";
@@ -300,7 +300,7 @@ export function StoredBackups({
         id: backup.filename,
         searchText: `${backup.filename} ${backup.trigger} ${backup.status} ${backup.sourceWeaverVersion}`,
         touch: {
-          name: formatDate(Date.parse(backup.createdAt)),
+          name: formatDate(Date.parse(backup.createdTime)),
           status: (
             <RecordStatus
               color={
@@ -352,7 +352,7 @@ export function StoredBackups({
         },
         cells: [
           <Cell key="created" title={backup.filename}>
-            {formatDate(Date.parse(backup.createdAt))}
+            {formatDate(Date.parse(backup.createdTime))}
           </Cell>,
           <Cell key="trigger">
             {t(

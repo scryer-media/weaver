@@ -224,7 +224,7 @@ window.fetch = async (request, init) => {
     state.backups.push({
       filename: "weaver_backup_automatic_fixture.enc",
       sizeBytes: 2048,
-      createdAt: "2026-01-03T03:00:00Z",
+      createdTime: "2026-01-03T03:00:00Z",
       sourceWeaverVersion: "0.14.2",
       trigger: "AUTO",
       status: "READY",
@@ -257,7 +257,7 @@ window.fetch = async (request, init) => {
     const info = {
       filename: `weaver_backup_fixture_${++sequence}.enc`,
       sizeBytes: 1024,
-      createdAt: "2026-01-02T03:00:00Z",
+      createdTime: "2026-01-02T03:00:00Z",
       sourceWeaverVersion: "0.14.2",
       trigger: "MANUAL",
       status: "READY",

@@ -53,7 +53,10 @@ pub(crate) fn backup_error(error: BackupServiceError) -> graphql_turbo::Error {
 pub struct BackupInfoGql {
     pub filename: String,
     pub size_bytes: u64,
+    #[graphql(deprecation = "Use createdTime.")]
     pub created_at: String,
+    /// When the backup was made.
+    pub created_time: jiff::Timestamp,
     pub format_version: String,
     pub source_weaver_version: String,
     /// Null when the bundle names no engine this version knows.
@@ -90,6 +93,7 @@ impl From<weaver_server_core::operations::backup::BackupInfo> for BackupInfoGql 
             filename: info.filename,
             size_bytes: info.size_bytes,
             created_at: created_at_text(info.created_at),
+            created_time: info.created_at,
             format_version: info.format_version,
             source_weaver_version: info.source_weaver_version,
             source_engine: info.source_engine.known().map(Into::into),
@@ -167,6 +171,31 @@ mod tests {
             let at = jiff::Timestamp::new(1_767_323_045, nanos).unwrap();
             assert_eq!(created_at_text(at), expected);
         }
+    }
+
+    #[test]
+    fn a_backup_gives_its_time_as_an_instant_and_as_its_released_text() {
+        use weaver_server_core::jobs::stored_word::StoredWord;
+        use weaver_server_core::operations::backup::{
+            BackupArtifactStatus, BackupInfo, BackupTrigger,
+        };
+        use weaver_server_core::persistence::sql_runtime::SqlEngine;
+        let at = jiff::Timestamp::new(1_767_323_045, 678_000_000).unwrap();
+        let shown = BackupInfoGql::from(BackupInfo {
+            filename: "weaver.backup".into(),
+            size_bytes: 1,
+            created_at: at,
+            format_version: "1".into(),
+            source_weaver_version: "0.19.0".into(),
+            source_engine: StoredWord::Known(SqlEngine::Sqlite),
+            encrypted: false,
+            row_counts: Default::default(),
+            trigger: BackupTrigger::Manual,
+            status: BackupArtifactStatus::Ready,
+            error: None,
+        });
+        assert_eq!(shown.created_time, at);
+        assert_eq!(shown.created_at, "2026-01-02T03:04:05.678+00:00");
     }
 
     // The GraphQL code follows the /api status of each kind; the sentence

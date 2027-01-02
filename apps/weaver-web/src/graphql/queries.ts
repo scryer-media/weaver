@@ -4286,7 +4286,7 @@ export const BACKUP_LIBRARY_QUERY = gql`
     backups {
       filename
       sizeBytes
-      createdAt
+      createdTime
       formatVersion
       sourceWeaverVersion
       sourceEngine
