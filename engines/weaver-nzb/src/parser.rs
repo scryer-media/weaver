@@ -391,9 +391,8 @@ fn visit_nzb_files<R: BufRead>(
                                     match val.trim().parse::<u32>() {
                                         Ok(parsed) => bytes = Some(parsed),
                                         Err(_) => {
-                                            invalid_reason.get_or_insert_with(|| {
-                                                SkipReason::InvalidBytes(val)
-                                            });
+                                            invalid_reason
+                                                .get_or_insert({ SkipReason::InvalidBytes(val) });
                                         }
                                     }
                                 }
@@ -402,9 +401,8 @@ fn visit_nzb_files<R: BufRead>(
                                     match val.trim().parse::<u32>() {
                                         Ok(parsed) => number = Some(parsed),
                                         Err(_) => {
-                                            invalid_reason.get_or_insert_with(|| {
-                                                SkipReason::InvalidNumber(val)
-                                            });
+                                            invalid_reason
+                                                .get_or_insert({ SkipReason::InvalidNumber(val) });
                                         }
                                     }
                                 }
