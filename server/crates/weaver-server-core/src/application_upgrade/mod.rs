@@ -42,16 +42,17 @@ pub use service::{
 // `GetTickCount64`; other platforms have no reboot-required path, so they
 // answer `None` and the journal keeps waiting as it did.
 #[cfg(windows)]
-pub fn operating_system_boot_time() -> Option<std::time::SystemTime> {
+pub fn operating_system_boot_time() -> Option<jiff::Timestamp> {
     // SAFETY: `GetTickCount64` reads a counter and takes no arguments.
     let uptime_ms = unsafe { windows_sys::Win32::System::SystemInformation::GetTickCount64() };
-    std::time::SystemTime::now().checked_sub(std::time::Duration::from_millis(uptime_ms))
+    let uptime = jiff::SignedDuration::from_millis(i64::try_from(uptime_ms).ok()?);
+    jiff::Timestamp::now().checked_sub(uptime).ok()
 }
 
 // When the operating system last booted. Not reported off Windows, which is
 // the only platform with a reboot-required upgrade phase.
 #[cfg(not(windows))]
-pub fn operating_system_boot_time() -> Option<std::time::SystemTime> {
+pub fn operating_system_boot_time() -> Option<jiff::Timestamp> {
     None
 }
 

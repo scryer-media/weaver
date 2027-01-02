@@ -12,7 +12,7 @@ use crate::Database;
 #[cfg(test)]
 use crate::bandwidth::Weekday;
 #[cfg(test)]
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 #[cfg(test)]
 use std::sync::Arc;
 

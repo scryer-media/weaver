@@ -10,7 +10,7 @@ use crate::persistence::Database;
 #[cfg(test)]
 use crate::servers::ServerDownloadUsage;
 #[cfg(test)]
-use chrono::DateTime;
+use jiff::Timestamp;
 
 #[cfg(test)]
 mod tests;

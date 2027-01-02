@@ -3788,8 +3788,6 @@ async fn nzbget_editqueue_move_commands_reorder_queue() {
 
 #[tokio::test]
 async fn nzbget_servervolumes_report_quota_window_usage() {
-    use chrono::TimeZone as _;
-
     let db = Database::open_in_memory().unwrap();
     db.insert_server(&weaver_server_core::servers::ServerConfig {
         id: 1,
@@ -3816,9 +3814,9 @@ async fn nzbget_servervolumes_report_quota_window_usage() {
         server_id: 1,
         lifetime_bytes: 5 * 1024 * 1024,
         quota_baseline_bytes: 2 * 1024 * 1024,
-        window_start: Some(chrono::Utc.timestamp_opt(1_700_000_000, 0).unwrap()),
+        window_start: Some(jiff::Timestamp::from_second(1_700_000_000).unwrap()),
         window_end: None,
-        updated_at: chrono::Utc.timestamp_opt(1_700_000_500, 0).unwrap(),
+        updated_at: jiff::Timestamp::from_second(1_700_000_500).unwrap(),
     })
     .unwrap();
     let app = nzbget_test_router(

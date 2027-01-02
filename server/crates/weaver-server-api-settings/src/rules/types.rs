@@ -4,8 +4,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use chrono::{DateTime, TimeZone, Utc};
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, OneofObject, Result, SimpleObject};
+use jiff::Timestamp;
 use tokio::sync::OnceCell;
 use weaver_rules::builder::{
     self, Condition, DecodeError, Entry, Model, Output, Problems, RowProblem, Schema, SchemaField,
@@ -26,8 +26,8 @@ use weaver_server_api_core::auth::not_found;
 use weaver_server_api_core::observability::spawn_blocking_with;
 use weaver_server_api_core::refusal_code::RuleErrorCode;
 
-fn at(ms: i64) -> Option<DateTime<Utc>> {
-    Utc.timestamp_millis_opt(ms).single()
+fn at(ms: i64) -> Option<Timestamp> {
+    Timestamp::from_millisecond(ms).ok()
 }
 
 fn number(count: usize) -> u64 {
@@ -406,8 +406,8 @@ pub struct RuleGql {
     /// How long a job must match before the rule acts on it.
     pub grace_seconds: u32,
     pub confirmed: Option<RuleConfirmationGql>,
-    pub created_at: Option<DateTime<Utc>>,
-    pub updated_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
+    pub updated_at: Option<Timestamp>,
     #[graphql(skip)]
     standings: Standings,
 }
@@ -458,7 +458,7 @@ impl RuleGql {
         Ok(self.standing(ctx).await?.matches)
     }
 
-    async fn last_action_at(&self, ctx: &Context<'_>) -> Result<Option<DateTime<Utc>>> {
+    async fn last_action_at(&self, ctx: &Context<'_>) -> Result<Option<Timestamp>> {
         Ok(self.standing(ctx).await?.last_action_ms.and_then(at))
     }
 
@@ -957,7 +957,7 @@ pub struct RuleRevisionGql {
     pub revision: u32,
     pub rego: String,
     pub form: RuleFormGql,
-    pub created_at: Option<DateTime<Utc>>,
+    pub created_at: Option<Timestamp>,
 }
 
 /// A rule with its text.
@@ -1160,9 +1160,9 @@ pub struct RuleCandidateGql {
     /// The text of the rule it matched.
     pub revision: u32,
     pub state: RuleCandidateStateGql,
-    pub first_match_at: Option<DateTime<Utc>>,
+    pub first_match_at: Option<Timestamp>,
     /// When its grace period ends, while it waits.
-    pub due_at: Option<DateTime<Utc>>,
+    pub due_at: Option<Timestamp>,
 }
 
 impl From<Candidate> for RuleCandidateGql {
@@ -1201,7 +1201,7 @@ pub struct RuleActionGql {
     /// The limit; 0 takes it away.
     pub bytes_per_second: Option<u64>,
     pub result: RuleActionOutcomeGql,
-    pub at: Option<DateTime<Utc>>,
+    pub at: Option<Timestamp>,
 }
 
 impl From<Action> for RuleActionGql {

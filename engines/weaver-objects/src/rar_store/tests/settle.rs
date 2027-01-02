@@ -8,6 +8,7 @@
 use weaver_graph::{ByteRange, Delivery, Object, Provenance, VolumeIndex};
 
 use super::super::counts;
+use super::super::walk::behind;
 use super::owner::Owner;
 use super::writer::{Item, Options, Version, write};
 use super::{PASSWORD, find, no_trouble, posted_whole, store};
@@ -287,6 +288,63 @@ fn many_members_cost_grows_with_the_set() {
             assert!(c.read_members <= WALKS_PER_MEMBER * members, "{at}");
             assert!(c.filed <= WALKS_PER_MEMBER * members, "{at}");
         }
+    }
+}
+
+// One delivery that holds the headers of thousands of members is looked at a
+// bounded number of times, whatever it holds, and nothing it looked through
+// of the members' data stays in the store.
+#[test]
+fn a_delivery_packed_with_headers_is_read_in_a_few_looks() {
+    const MEMBERS: usize = 2_000;
+    const SIZE: usize = 40;
+    for version in [Version::Rar5, Version::Rar4] {
+        let items: Vec<Item> = (0..MEMBERS)
+            .map(|at| {
+                let name: &'static str = Box::leak(format!("m{at:05}.bin").into_boxed_str());
+                Item::File(name, payload(at as u64, SIZE))
+            })
+            .collect();
+        let volumes = write(&items, &Options::new(version));
+        let length = volumes[0].len() as u64;
+        let mut owner = Owner::named(store(), volumes);
+        owner.bind(0);
+        counts::take();
+        behind::take();
+        // Cut inside a header, so the second delivery reads on from the
+        // first's last bytes.
+        owner.deliver(0, ByteRange::new(0, length / 2));
+        owner.deliver(0, ByteRange::new(length / 2, length));
+        let counted = counts::take();
+        assert!(counted.walks <= 64, "{version:?}: {} walks", counted.walks);
+        assert!(counted.syncs <= 64, "{version:?}: {} syncs", counted.syncs);
+        // Collected from the start on each look, a RAR4 volume's headers would
+        // be read again and again: many times what is kept of them. Each look
+        // reads on from the last.
+        let behind = behind::take();
+        let held: u64 = behind.iter().map(|walk| walk.held).sum();
+        let read: u64 = behind.iter().map(|walk| walk.read).sum();
+        println!("{version:?}: {held} bytes before the cursor, {read} of them read again");
+        assert!(held > length, "{version:?}: {held} of {length}");
+        assert_eq!(read, 0, "{version:?}");
+        let kept = &owner.object.volumes[&VolumeIndex(0)].kept;
+        let data = (MEMBERS * SIZE) as u64;
+        assert!(
+            kept.len() < length - data + 64 * SIZE as u64,
+            "{version:?}: {} of {length} bytes kept",
+            kept.len()
+        );
+        owner.close(0);
+        no_trouble(&owner);
+        owner.object.assert_laid_as_in_one_go();
+        assert_eq!(owner.members.len(), MEMBERS);
+        for at in 0..MEMBERS {
+            let got = owner.member(&format!("m{at:05}.bin"));
+            assert!(got.closed, "{version:?}: m{at:05}.bin");
+            assert_eq!(got.bytes, payload(at as u64, SIZE), "{version:?}");
+        }
+        assert_eq!(owner.held(), 0, "{version:?}");
+        posted_whole(&owner);
     }
 }
 

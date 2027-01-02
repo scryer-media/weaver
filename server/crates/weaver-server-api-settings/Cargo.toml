@@ -20,7 +20,7 @@ weaver-server-rules = { path = "../weaver-server-rules" }
 weaver-server-rules-jobs = { path = "../weaver-server-rules-jobs" }
 weaver-server-rules-store = { path = "../weaver-server-rules-store" }
 base64 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 graphql-turbo = { workspace = true }
 serde = { workspace = true }
 thiserror = { workspace = true }

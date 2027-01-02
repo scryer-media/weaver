@@ -2954,6 +2954,8 @@ export const nextIt: LocaleDictionary = {
     "Fermato: file condivisi con un altro torrent",
   "next.torrents.stated.LISTED_FILES":
     "Fermato: un altro torrent ha lo stesso file",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Fermato: cartella cambiata, va ricontrollato",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "In attesa: verifica se un altro torrent ha i file",
   "next.torrents.routesEmpty": "Nessuna rotta.",

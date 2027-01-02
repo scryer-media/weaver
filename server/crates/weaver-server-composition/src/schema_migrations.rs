@@ -54,6 +54,8 @@ pub(crate) mod registered_dns_servers_v215;
 pub(crate) mod rss_feed_fault_backfill_v214;
 #[cfg(test)]
 pub(crate) mod rss_feed_faults_v207;
+#[cfg(test)]
+pub(crate) mod rule_script_runs_v216;
 pub(crate) mod script_concurrency_v58;
 pub(crate) mod script_instances_v55;
 #[cfg(test)]
@@ -65,6 +67,8 @@ pub(crate) use weaver_server_migrations::schema_migrations::rss_attributes_v158;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_metainfo_outputs_v140;
 pub(crate) use weaver_server_migrations::schema_migrations::torrent_saved_peers_v156;
 pub mod torrent_private_v126;
+#[cfg(test)]
+pub(crate) mod torrent_resolved_folder_v218;
 #[cfg(test)]
 pub(crate) mod upgrade_run_failure_v213;
 pub(crate) use weaver_server_migrations::schema_migrations::tracker_hosts_v105;
@@ -297,7 +301,7 @@ async fn run_rust_hook(
         stored_forms_v200::HOOK_ID => {
             stored_forms_v200::store_one_form_past_history(
                 &mut SqlConn::Sqlite(tx),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .await
         }
@@ -1998,7 +2002,7 @@ mod tests {
         run_embedded_migrations_on_path_blocking(&db_path).unwrap();
 
         let pool = open_test_pool(&db_path).await;
-        assert_eq!(CURRENT_SCHEMA_VERSION, 215);
+        assert_eq!(CURRENT_SCHEMA_VERSION, 218);
         assert_eq!(
             max_recorded_migration_version(&pool).await.unwrap(),
             Some(CURRENT_SCHEMA_VERSION)
@@ -3565,6 +3569,7 @@ mod tests {
             names,
             [
                 "idx_job_history_attributes_job_key_position",
+                "idx_job_history_attributes_job_key_value_position",
                 "idx_job_history_attributes_key_completed_job",
                 "idx_job_history_attributes_key_value_completed_job",
                 "idx_job_history_attributes_validated_archive_password",
@@ -3693,11 +3698,20 @@ mod tests {
                     ),
                     "{statement}: {plan:?}"
                 );
-                // A job's earlier copy of the pair is one seek, not a walk
-                // of its rows.
-                let duplicate = "SEARCH d USING COVERING INDEX \
-                     idx_job_history_attributes_job_key_position \
-                     (job_id=? AND key=? AND position<?)";
+                // A job's earlier copy of the key, or of the pair, is one
+                // seek, not a walk of its rows.
+                let duplicate = match filter.0 {
+                    Some(_) => {
+                        "SEARCH d USING COVERING INDEX \
+                         idx_job_history_attributes_job_key_value_position \
+                         (job_id=? AND key=? AND value=? AND position<?)"
+                    }
+                    None => {
+                        "SEARCH d USING COVERING INDEX \
+                         idx_job_history_attributes_job_key_position \
+                         (job_id=? AND key=? AND position<?)"
+                    }
+                };
                 assert!(
                     plan.iter().any(|step| step == duplicate),
                     "{statement}: {plan:?}"
@@ -5860,7 +5874,7 @@ mod tests {
                AND m.name NOT LIKE 'cross_seed_excluded%'
                AND m.name NOT IN ('search_source_secrets', 'rss_feed_secrets',
                                   'script_instance_input_secrets', 'dns_server_list_secrets',
-                                  'setting_secrets') ORDER BY 1";
+                                  'setting_secrets', 'rule_script_runs') ORDER BY 1";
         const ALL: [&str; 7] = [
             INSTANCES, INPUTS, CATEGORIES, FEEDS, OUTPUTS, INDEXES, REFERENCES,
         ];

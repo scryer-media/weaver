@@ -23,6 +23,7 @@ pub(crate) mod holes;
 mod host_share;
 pub mod reader;
 mod request_read;
+pub mod save_folder;
 mod storage_kind;
 pub mod volume;
 pub mod volume_buffers;

@@ -683,6 +683,12 @@ async fn finishing_downloads_stops_many_seeds_in_one_pass_as_one_by_one_did() {
                 row.storage_dir = row
                     .storage_dir
                     .map(|dir| dir.strip_prefix(root).unwrap().to_owned());
+                // Where the folder leads, every link on the way followed.
+                let led = std::fs::canonicalize(root).unwrap();
+                row.resolved_dir = row.resolved_dir.map(|dir| {
+                    let below = dir.strip_prefix(led.to_str().unwrap()).unwrap();
+                    below.to_owned()
+                });
                 row
             })
             .collect::<Vec<_>>()
@@ -761,6 +767,12 @@ async fn seeds_meeting_their_goals_stop_in_one_pass_as_one_by_one_did() {
                 row.storage_dir = row
                     .storage_dir
                     .map(|dir| dir.strip_prefix(root).unwrap().to_owned());
+                // Where the folder leads, every link on the way followed.
+                let led = std::fs::canonicalize(root).unwrap();
+                row.resolved_dir = row.resolved_dir.map(|dir| {
+                    let below = dir.strip_prefix(led.to_str().unwrap()).unwrap();
+                    below.to_owned()
+                });
                 row
             })
             .collect::<Vec<_>>()
@@ -1109,6 +1121,7 @@ fn unpack_comes_from_the_torrent_then_its_rule_then_its_category_then_the_defaul
         save_path: None,
         content_layout: None,
         files_dir: None,
+        resolved_dir: None,
         seed_mode: false,
         move_to: None,
         queue_position: 0,

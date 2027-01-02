@@ -384,7 +384,7 @@ mod tests {
             .unwrap();
         let rows = list_backups(
             &root.path().join("backups"),
-            weaver_server_base::e2e_clock::utc_now(),
+            weaver_server_base::e2e_clock::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
@@ -539,7 +539,7 @@ mod tests {
             .unwrap();
         let rows = list_backups(
             &root.path().join("backups"),
-            weaver_server_base::e2e_clock::utc_now(),
+            weaver_server_base::e2e_clock::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);
@@ -579,7 +579,7 @@ mod tests {
         assert_eq!(
             list_backups(
                 &root.path().join("backups"),
-                weaver_server_base::e2e_clock::utc_now()
+                weaver_server_base::e2e_clock::now()
             )
             .unwrap()
             .len(),
@@ -612,7 +612,7 @@ mod tests {
             .unwrap();
         let rows = list_backups(
             &root.path().join("backups"),
-            weaver_server_base::e2e_clock::utc_now(),
+            weaver_server_base::e2e_clock::now(),
         )
         .unwrap();
         assert_eq!(rows.len(), 1);

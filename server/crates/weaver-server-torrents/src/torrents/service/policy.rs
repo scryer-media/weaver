@@ -238,7 +238,7 @@ fn may_stop_seeding(torrent: &Live) -> Result<(), ActionError> {
     {
         return refused(InvalidCause::BeingChecked);
     }
-    if !torrent.seeding() || torrent.files_missing {
+    if !torrent.seeding() || torrent.files_held().is_some() {
         return refused(InvalidCause::NotSeeding);
     }
     if torrent.record.forced {

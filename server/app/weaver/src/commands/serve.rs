@@ -133,7 +133,7 @@ pub(crate) async fn run(
             // eligibility before serving so later credential damage cannot
             // accidentally reopen first-run setup.
             db.delete_setting(weaver_server_core::auth::repository::SETUP_PENDING_SETTING_KEY)?;
-            db.mark_initial_setup_completed(chrono::Utc::now().timestamp())?;
+            db.mark_initial_setup_completed(jiff::Timestamp::now().as_second())?;
             db.set_setting(
                 weaver_server_core::security::SETTING_SECURITY_POLICY_REVISION,
                 weaver_server_core::security::PolicyRevision::Authenticated.as_str(),
@@ -612,7 +612,8 @@ pub(crate) async fn run(
         }),
         Some(rss.clone()),
         shared_config.clone(),
-    )?;
+    )
+    .await?;
     let update_check =
         weaver_server_core::update_check::UpdateCheckService::new(db.clone(), proxies.clone());
     // Linked VPN provider accounts. Nothing is contacted until an account

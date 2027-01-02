@@ -7,10 +7,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use chrono::{DateTime, Utc};
 use graphql_turbo::{
     Context, Enum, ErrorExtensions, InputObject, MaybeUndefined, Object, Result, SimpleObject,
 };
+use jiff::Timestamp;
 use weaver_server_core::Database;
 use weaver_server_core::proxies::{Consumer, I2pAddressFault, i2p_address_fault};
 use weaver_server_core::rss::SearchSourceFault;
@@ -36,7 +36,7 @@ use weaver_server_api_shared::torrents::not_on;
 use weaver_server_api_types::jobs::types::ms_to_datetime;
 use weaver_server_core::rss::RssService;
 
-fn secs_to_datetime(secs: i64) -> DateTime<Utc> {
+fn secs_to_datetime(secs: i64) -> Timestamp {
     ms_to_datetime(secs.saturating_mul(1_000))
 }
 
@@ -96,10 +96,10 @@ pub struct CrossSeedSearchSourceGql {
     pub has_secret: bool,
     /// Until when it is not asked anything, as it said itself; null when it
     /// may be asked now.
-    pub snoozed_until: Option<DateTime<Utc>>,
+    pub snoozed_until: Option<Timestamp>,
     /// When the last daily pass over the torrents began on it; null before
     /// the first.
-    pub last_sweep_at: Option<DateTime<Utc>>,
+    pub last_sweep_at: Option<Timestamp>,
     /// The last time it gave no answer since its request or secret was
     /// changed; null for none. A later answer leaves it.
     pub last_fault: Option<CrossSeedSearchSourceFaultGql>,
@@ -112,7 +112,7 @@ pub struct CrossSeedSearchSourceFaultGql {
     pub status: CrossSeedSearchSourceStatusGql,
     /// The HTTP status of an HTTP error.
     pub http_status: Option<u16>,
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
 }
 
 impl From<LastFault> for CrossSeedSearchSourceFaultGql {
@@ -142,7 +142,7 @@ impl CrossSeedSearchSourceGql {
         state: SearchSourceState,
         names: &BTreeMap<SecretId, String>,
     ) -> Self {
-        let now = Utc::now().timestamp();
+        let now = Timestamp::now().as_second();
         Self {
             id: source.id,
             name: source.name,
@@ -488,7 +488,9 @@ fn prepare(
 }
 
 // Saves `input` as a new source, or over the one of `id`. Where a named secret
-// is sent is changed only by who may change secrets.
+// is sent is changed only by who may change secrets. No other save runs from the
+// read of the saved source to the write over it, so what was judged against is
+// what is replaced, and the route is the one its host was held to.
 async fn save(
     ctx: &Context<'_>,
     id: Option<u32>,
@@ -496,8 +498,9 @@ async fn save(
 ) -> Result<CrossSeedSearchSourceGql> {
     require_search_sources(ctx).await?;
     let db = ctx.data::<Database>()?.clone();
+    let runtime = weaver_server_api_shared::routes::runtime(ctx)?;
+    let guard = runtime.mutations.lock().await;
     let on_i2p = {
-        let runtime = weaver_server_api_shared::routes::runtime(ctx)?;
         let policy = runtime.policy(Consumer::CrossSeedSearch);
         runtime.network.policy_ends_in_i2p(&policy)
     };
@@ -542,6 +545,7 @@ async fn save(
         |error| error,
     )
     .await?;
+    drop(guard);
     ctx.data::<RssService>()?.search_changed();
     Ok(saved)
 }
@@ -642,7 +646,7 @@ pub struct CrossSeedSearchSourceTestGql {
     /// The HTTP status of an HTTP error.
     pub http_status: Option<u16>,
     /// Until when it is not asked anything.
-    pub snoozed_until: Option<DateTime<Utc>>,
+    pub snoozed_until: Option<Timestamp>,
 }
 
 impl CrossSeedSearchSourceTestGql {

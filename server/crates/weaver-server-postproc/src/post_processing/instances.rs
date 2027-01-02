@@ -23,7 +23,7 @@ use super::secrets_persistence::{PostProcessingSecretsQueries, SecretRef, secret
 use weaver_server_db::persistence::StateError;
 use weaver_server_db::persistence::encryption::{decrypt_value, seal_value};
 use weaver_server_db::persistence::sql_runtime::{
-    SqlArg, SqlRuntime, SqlTx, is_foreign_key_violation, max_rows_for_tx,
+    SqlArg, SqlRuntime, SqlTx, is_foreign_key_violation, max_rows_for_engine, max_rows_for_tx,
 };
 use weaver_server_net::bandwidth::Weekday;
 use weaver_server_secrets::{
@@ -696,6 +696,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesLocalQueries for D {
 pub trait PostProcessingInstancesQueries {
     fn script_instances(&self) -> Result<Vec<ScriptInstance>, StateError>;
     fn script_instance(&self, id: &str) -> Result<Option<ScriptInstance>, StateError>;
+    fn rule_script_instances(&self, ids: &[String]) -> Result<BTreeSet<String>, StateError>;
     fn script_instances_for(
         &self,
         event: &ScriptEventLabel,
@@ -736,6 +737,42 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
             .next())
     }
 
+    // Those of `ids` that a rule may run now, read by their key without their
+    // inputs: one statement per chunk of the bind limit.
+    fn rule_script_instances(&self, ids: &[String]) -> Result<BTreeSet<String>, StateError> {
+        if ids.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let datastore = self.datastore();
+        let ids = ids.to_vec();
+        self.run_sql_blocking_read(async move {
+            let mut found = BTreeSet::new();
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let placeholders = vec!["{}"; chunk.len()].join(", ");
+                let args: Vec<SqlArg> = chunk.iter().cloned().map(SqlArg::Text).collect();
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!(
+                        "SELECT id, trigger_kind, trigger_detail, enabled
+                           FROM script_instances WHERE id IN ({placeholders})"
+                    ),
+                    &args,
+                )
+                .await?
+                {
+                    let trigger = InstanceTrigger::from_stored(
+                        &row.text("trigger_kind")?,
+                        &row.text("trigger_detail")?,
+                    );
+                    if trigger == Some(InstanceTrigger::Rule) && row.bool("enabled")? {
+                        found.insert(row.text("id")?);
+                    }
+                }
+            }
+            Ok(found)
+        })
+    }
+
     // The instances `event` starts for a download in `category`, in run order.
     fn script_instances_for(
         &self,
@@ -764,7 +801,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
         getrandom::fill(&mut entropy).map_err(storage)?;
         let id = hex::encode(entropy);
         let datastore = self.datastore();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         let created = id.clone();
         let result = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::CreateScriptInstance, |tx| {
@@ -796,7 +833,7 @@ impl<D: PostprocDatabase> PostProcessingInstancesQueries for D {
     ) -> Result<ScriptInstance, ScriptInstanceError> {
         let instance = self.validate_script_instance(draft)?;
         let datastore = self.datastore();
-        let now = chrono::Utc::now().timestamp_millis();
+        let now = jiff::Timestamp::now().as_millisecond();
         let target = id.to_string();
         let found = self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::UpdateScriptInstance, |tx| {

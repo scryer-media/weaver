@@ -2892,6 +2892,8 @@ export const nextSv: LocaleDictionary = {
     "Stoppad: delar filer med en annan torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stoppad: en annan torrent har samma fil",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stoppad: mappen har ändrats, kontrollera igen",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Väntar: kontrollerar om en annan torrent har filerna",
   "next.torrents.routesEmpty": "Inga rutter.",

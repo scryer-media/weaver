@@ -205,6 +205,10 @@ decides.
      adds one in its tracker rule.
    - `FILES_MISSING` → its files are not where they were (drive not
      mounted).
+   - `STOPPED` with `stateReason` `FOLDER_CHANGED` → its save folder leads to
+     another folder than before. The operator puts the folder back or keeps the
+     new one, then rechecks the torrent: it seeds the pieces the check finds
+     there and fetches the rest.
    - `FETCHING_METADATA` with `stateReason` `FETCH_WAITING` → no peer named that
      may serve the metadata.
    - Every tracker `NOT_WORKING`, `UNREACHABLE` or `TRACKER_ERROR` → a

@@ -2951,6 +2951,8 @@ export const nextPt: LocaleDictionary = {
     "Parado: partilha ficheiros com outro torrent",
   "next.torrents.stated.LISTED_FILES":
     "Parado: outro torrent tem o mesmo ficheiro",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Parado: a pasta mudou, é preciso verificar novamente",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Em espera: a verificar se outro torrent tem os ficheiros",
   "next.torrents.routesEmpty": "Nenhuma rota.",

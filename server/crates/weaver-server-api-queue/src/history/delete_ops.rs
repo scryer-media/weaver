@@ -314,7 +314,7 @@ impl HistoryDeleteManager {
                 .copied()
                 .map(weaver_server_core::JobId)
                 .collect::<BTreeSet<_>>();
-            let now = chrono::Utc::now().timestamp();
+            let now = jiff::Timestamp::now().as_second();
             // A batch the queue could not run fails each of its ids, as a
             // delete batch does; a later archive of any of them is safe.
             if let Err(error) = self
@@ -438,7 +438,7 @@ impl HistoryDeleteManager {
         for id in removed {
             self.replay
                 .append(PersistedQueueEvent {
-                    occurred_at_ms: chrono::Utc::now().timestamp_millis(),
+                    occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
                     kind: QueueEventKind::ItemRemoved,
                     item_id: Some(id),
                     item: None,

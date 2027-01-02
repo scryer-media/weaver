@@ -857,6 +857,32 @@ where
         })
     }
 
+    // Each job of `ids` there is, in no order: one statement per chunk of the
+    // bind limit, by primary key.
+    pub fn jobs_of(&self, ids: &[u64]) -> Result<Vec<UploadJobRow>, StateError> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let datastore = self.db.datastore();
+        let ids = ids.to_vec();
+        self.read_sql(async move {
+            let mut jobs = Vec::with_capacity(ids.len());
+            for chunk in ids.chunks(max_rows_for_engine(datastore.engine(), 1)) {
+                let (placeholders, args) = id_list(chunk);
+                for row in SqlRuntime::fetch_all(
+                    datastore.read_exec(),
+                    &format!("SELECT {JOB_COLUMNS} FROM upload_jobs WHERE id IN ({placeholders})"),
+                    &args,
+                )
+                .await?
+                {
+                    jobs.push(job_from_row(&row)?);
+                }
+            }
+            Ok(jobs)
+        })
+    }
+
     // What a rule reads of at most `limit` jobs of either kind after job
     // `after`, oldest first.
     pub fn outlines(&self, after: u64, limit: usize) -> Result<Vec<UploadOutline>, StateError> {

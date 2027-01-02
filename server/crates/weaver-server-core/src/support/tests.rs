@@ -1007,6 +1007,7 @@ fn only_a_stop_for_a_fault_is_a_failure() {
         (StopCause::Error, Some(words), true),
         (StopCause::RestoreHeld, Some(words), true),
         (StopCause::Linked, Some(words), true),
+        (StopCause::FolderChanged, None, true),
         (StopCause::GoalMet, None, false),
         (StopCause::Asked, None, false),
         (StopCause::TorrentsOff, None, false),

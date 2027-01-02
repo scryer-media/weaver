@@ -897,7 +897,7 @@ impl SettingsMutation {
         let (routed, rules) = spawn_blocking_with(
             move || {
                 let routed = previous_routes(&db)?;
-                let now = chrono::Utc::now().timestamp_millis();
+                let now = jiff::Timestamp::now().as_millisecond();
                 let rules = db.save_tracker_rule(id, rule, keeps_ssl, keeps_passwords, now)?;
                 Ok::<_, weaver_server_core::StateError>(rules.map(|rules| (routed, rules)))
             },
@@ -990,7 +990,7 @@ impl SettingsMutation {
                     return Ok(Err(ImportRefused::StalePreview));
                 }
                 let routed = routed_rules(&rules);
-                let now = chrono::Utc::now().timestamp_millis();
+                let now = jiff::Timestamp::now().as_millisecond();
                 match db.apply_tracker_file_to_snapshot(&file, now, &mut rules) {
                     Err(weaver_server_core::StateError::Conflict(refusal)) => {
                         return Ok(Err(ImportRefused::NotApplied(refusal)));
@@ -1020,7 +1020,7 @@ impl SettingsMutation {
         let (routed, rules) = spawn_blocking_with(
             move || {
                 let routed = previous_routes(&db)?;
-                let now = chrono::Utc::now().timestamp_millis();
+                let now = jiff::Timestamp::now().as_millisecond();
                 if !db.unbind_tracker_rule(id, now)? {
                     return Ok(Err(TrackerRuleRefusal::NotFound(id)));
                 }

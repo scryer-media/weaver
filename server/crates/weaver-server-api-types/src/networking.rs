@@ -390,8 +390,8 @@ impl From<weaver_server_core::servers::transfer_policy::EgressQuotaUsage> for Eg
             state: value.download.state.max(value.upload.state).into(),
             period_start_epoch_ms: value
                 .window_start
-                .map(|start| start.timestamp_millis() as f64),
-            period_end_epoch_ms: value.window_end.map(|end| end.timestamp_millis() as f64),
+                .map(|start| start.as_millisecond() as f64),
+            period_end_epoch_ms: value.window_end.map(|end| end.as_millisecond() as f64),
             timezone_name: value.timezone,
         }
     }

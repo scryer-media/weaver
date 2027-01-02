@@ -79,7 +79,7 @@ use crate::runtime::HardwareProfile;
 fn find_active_on_track(
     entries: &[ScheduleEntry],
     day: Weekday,
-    time: NaiveTime,
+    time: Time,
     track: ScheduleTrack,
 ) -> Option<&ScheduleEntry> {
     most_recently_fired(entries, day, time, |entry| {
@@ -113,7 +113,7 @@ const GLOBAL_SPEED: ScheduleTrack = ScheduleTrack::Speed(crate::bandwidth::Speed
 fn find_active_entry(
     entries: &[ScheduleEntry],
     day: Weekday,
-    time: NaiveTime,
+    time: Time,
 ) -> Option<&ScheduleEntry> {
     find_active_on_track(entries, day, time, ScheduleTrack::Downloads)
 }
@@ -121,7 +121,7 @@ fn find_active_entry(
 fn find_active_profile(
     entries: &[ScheduleEntry],
     day: Weekday,
-    time: NaiveTime,
+    time: Time,
 ) -> Option<HardwareProfile> {
     find_active_on_track(entries, day, time, ScheduleTrack::Profile).and_then(|entry| {
         match entry.action {
@@ -150,7 +150,7 @@ fn picks_most_recent_entry() {
         entry("1", "08:00", vec![], ScheduleAction::Pause),
         entry("2", "18:00", vec![], ScheduleAction::Resume),
     ];
-    let now = NaiveTime::from_hms_opt(20, 0, 0).unwrap();
+    let now = jiff::civil::time(20, 0, 0, 0);
     let active = find_active_entry(&entries, Weekday::Mon, now).unwrap();
     assert_eq!(active.id, "2");
 }
@@ -161,7 +161,7 @@ fn picks_pause_before_resume_fires() {
         entry("1", "08:00", vec![], ScheduleAction::Pause),
         entry("2", "18:00", vec![], ScheduleAction::Resume),
     ];
-    let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let now = jiff::civil::time(12, 0, 0, 0);
     let active = find_active_entry(&entries, Weekday::Mon, now).unwrap();
     assert_eq!(active.id, "1");
 }
@@ -172,7 +172,7 @@ fn respects_day_filter() {
         entry("mon", "08:00", vec![Weekday::Mon], ScheduleAction::Pause),
         entry("wed", "08:00", vec![Weekday::Wed], ScheduleAction::Resume),
     ];
-    let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let now = jiff::civil::time(12, 0, 0, 0);
     assert_eq!(
         find_active_entry(&entries, Weekday::Mon, now).unwrap().id,
         "mon"
@@ -189,7 +189,7 @@ fn a_rule_holds_across_the_days_it_skips() {
         entry("mon", "08:00", vec![Weekday::Mon], ScheduleAction::Pause),
         entry("fri", "08:00", vec![Weekday::Fri], ScheduleAction::Resume),
     ];
-    let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let now = jiff::civil::time(12, 0, 0, 0);
     assert_eq!(
         find_active_entry(&entries, Weekday::Wed, now).unwrap().id,
         "mon"
@@ -213,7 +213,7 @@ fn a_pause_set_in_the_evening_holds_past_midnight() {
         (6, 0, "resume"),
         (22, 59, "resume"),
     ] {
-        let now = NaiveTime::from_hms_opt(hour, minute, 0).unwrap();
+        let now = jiff::civil::time(hour, minute, 0, 0);
         assert_eq!(
             find_active_entry(&entries, Weekday::Tue, now).unwrap().id,
             expected,
@@ -225,7 +225,7 @@ fn a_pause_set_in_the_evening_holds_past_midnight() {
 #[test]
 fn a_single_rule_is_in_force_before_its_time_of_day() {
     let entries = vec![entry("1", "18:00", vec![], ScheduleAction::Pause)];
-    let now = NaiveTime::from_hms_opt(8, 0, 0).unwrap();
+    let now = jiff::civil::time(8, 0, 0, 0);
     assert_eq!(
         find_active_entry(&entries, Weekday::Mon, now).unwrap().id,
         "1"
@@ -235,7 +235,7 @@ fn a_single_rule_is_in_force_before_its_time_of_day() {
 #[test]
 fn empty_days_means_every_day() {
     let entries = vec![entry("1", "08:00", vec![], ScheduleAction::Pause)];
-    let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let now = jiff::civil::time(12, 0, 0, 0);
     assert!(find_active_entry(&entries, Weekday::Sat, now).is_some());
 }
 
@@ -243,7 +243,7 @@ fn empty_days_means_every_day() {
 fn disabled_entry_skipped() {
     let mut e = entry("1", "08:00", vec![], ScheduleAction::Pause);
     e.enabled = false;
-    let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let now = jiff::civil::time(12, 0, 0, 0);
     assert!(find_active_entry(&[e], Weekday::Mon, now).is_none());
 }
 
@@ -253,7 +253,7 @@ fn speed_limit_entry() {
         entry("1", "09:00", vec![], global_speed(1_000_000)),
         entry("2", "17:00", vec![], ScheduleAction::Resume),
     ];
-    let now = NaiveTime::from_hms_opt(12, 0, 0).unwrap();
+    let now = jiff::civil::time(12, 0, 0, 0);
     let active = find_active_on_track(&entries, Weekday::Mon, now, GLOBAL_SPEED).unwrap();
     assert_eq!(active.action, global_speed(1_000_000));
 }
@@ -267,8 +267,8 @@ fn profile_rule(
     entry(id, time, days, ScheduleAction::HardwareProfile { profile })
 }
 
-fn at(hour: u32, minute: u32) -> NaiveTime {
-    NaiveTime::from_hms_opt(hour, minute, 0).unwrap()
+fn at(hour: i8, minute: i8) -> Time {
+    jiff::civil::time(hour, minute, 0, 0)
 }
 
 #[test]
@@ -372,17 +372,14 @@ fn later_profile_rule_wins_at_the_same_minute() {
     );
 }
 
-fn local_time(day: u32, hour: u32, minute: u32) -> NaiveDateTime {
-    chrono::NaiveDate::from_ymd_opt(2026, 9, day)
-        .unwrap()
-        .and_hms_opt(hour, minute, 0)
-        .unwrap()
+fn local_time(day: i8, hour: i8, minute: i8) -> DateTime {
+    jiff::civil::date(2026, 9, day).at(hour, minute, 0, 0)
 }
 
 async fn tick(
     evaluator: &mut HoldEvaluator,
     entries: &[ScheduleEntry],
-    now: NaiveDateTime,
+    now: DateTime,
 ) -> Vec<ScheduleAction> {
     let mut actions = Vec::new();
     evaluator
@@ -445,9 +442,13 @@ async fn equal_actions_from_different_rules_and_new_daily_occurrences_reapply() 
     let start = local_time(28, 9, 0);
     for minutes in 1..23 * 60 {
         assert!(
-            tick(&mut evaluator, &entries, start + Duration::minutes(minutes))
-                .await
-                .is_empty()
+            tick(
+                &mut evaluator,
+                &entries,
+                start + SignedDuration::from_mins(minutes)
+            )
+            .await
+            .is_empty()
         );
     }
     assert_eq!(
@@ -542,7 +543,7 @@ async fn small_backward_clock_steps_preserve_applied_holds() {
     // Crossing the occurrence boundary backwards must not replace an operator's
     // manual pause or speed setting, nor replay when the clock catches up.
     assert!(
-        tick(&mut evaluator, &entries, now - Duration::seconds(1))
+        tick(&mut evaluator, &entries, now - SignedDuration::from_secs(1))
             .await
             .is_empty()
     );
@@ -561,7 +562,7 @@ fn one_shots_skip_startup_and_fire_crossed_minutes_once() {
 }
 
 // A start whose watermark is `mark`, at local and UTC time `at` alike.
-fn started_after(mark: Option<NaiveDateTime>) -> OneShotEvaluator {
+fn started_after(mark: Option<DateTime>) -> OneShotEvaluator {
     let mut evaluator = OneShotEvaluator::default();
     evaluator.restore(mark.map(|at| OneShotWatermark { utc: at, local: at }));
     evaluator
@@ -1256,7 +1257,7 @@ fn speeds(limits: &[(crate::bandwidth::SpeedTarget, u64)]) -> ScheduleAction {
 async fn effects_at(
     evaluator: &mut HoldEvaluator,
     entries: &[ScheduleEntry],
-    now: NaiveDateTime,
+    now: DateTime,
 ) -> Vec<(ScheduleTrack, ScheduleAction)> {
     let mut effects = Vec::new();
     evaluator
@@ -1370,7 +1371,7 @@ async fn removing_the_last_one_egress_metering_rule_hands_it_back_to_every_egres
     async fn run(
         evaluator: &mut HoldEvaluator,
         entries: &[ScheduleEntry],
-        now: NaiveDateTime,
+        now: DateTime,
         registry: &ServerTransferRegistry,
     ) {
         evaluator

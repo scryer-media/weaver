@@ -4,13 +4,14 @@
 use std::io::Read;
 use std::path::Path;
 
-use chrono::{SecondsFormat, Utc};
+use jiff::Timestamp;
 use serde::Serialize;
 use tokio::sync::broadcast;
 use tracing::{error, info};
 
 use crate::{shutdown, wiring};
 use weaver_server_core::Database;
+use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339};
 use weaver_server_core::events::model::PipelineEvent;
 use weaver_server_core::ingest::{self, SubmissionOptions, SubmitNzbError};
 use weaver_server_core::jobs::{DuplicateMode, JobFailure, JobId, JobStatus, SubmissionOrigin};
@@ -301,7 +302,7 @@ struct DownloadReport<'a> {
 }
 
 fn timestamp_now() -> String {
-    Utc::now().to_rfc3339_opts(SecondsFormat::Nanos, true)
+    rfc3339(Timestamp::now(), Fraction::Nanos, UtcMark::Z)
 }
 
 // How a job the command waited on ended, short of failing: whole, or

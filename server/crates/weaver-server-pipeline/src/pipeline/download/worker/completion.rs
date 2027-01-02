@@ -348,8 +348,8 @@ impl Pipeline {
             remaining_bytes: snapshot.remaining_bytes.unwrap_or(0),
             window_starts_at_epoch_ms: snapshot
                 .window_start
-                .map(|start| start.timestamp_millis() as f64),
-            window_ends_at_epoch_ms: snapshot.window_end.map(|end| end.timestamp_millis() as f64),
+                .map(|start| start.as_millisecond() as f64),
+            window_ends_at_epoch_ms: snapshot.window_end.map(|end| end.as_millisecond() as f64),
             timezone_name: snapshot.timezone,
         })
     }

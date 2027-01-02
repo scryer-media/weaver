@@ -88,6 +88,7 @@ export type DownloadWait =
   | "COPY_FAILED"
   | "LINKED_FILES"
   | "LISTED_FILES"
+  | "FOLDER_CHANGED"
   | "LOGIN_REFUSED"
   | "TORRENT_DETAIL";
 

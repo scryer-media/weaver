@@ -44,6 +44,7 @@ use crate::torrents::snatches::{
     BegunSnatch, CrossSeedSnatches, MAX_TORRENT_FILE_BYTES, SnatchKey,
 };
 use crate::{Database, StateError};
+use weaver_server_base::date_text;
 use weaver_server_secrets::{PostProcessingSecretsQueries, SecretId, SecretValues};
 
 const DAY_SECS: i64 = 24 * 60 * 60;
@@ -705,10 +706,9 @@ fn retry_after(response: &reqwest::Response, now: i64) -> Option<i64> {
         .trim();
     let secs = match value.parse::<u64>() {
         Ok(secs) => i64::try_from(secs).unwrap_or(i64::MAX),
-        Err(_) => chrono::DateTime::parse_from_rfc2822(value)
-            .ok()?
-            .timestamp()
-            .saturating_sub(now),
+        Err(_) => {
+            date_text::unix_seconds(date_text::parse_rfc2822(value).ok()?).saturating_sub(now)
+        }
     };
     Some(secs.clamp(1, MAX_SNOOZE_SECS))
 }

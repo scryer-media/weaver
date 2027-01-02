@@ -6,10 +6,10 @@ use super::completion::{Landing, Landings, Placing, Recorded, UnpackStep};
 use super::file_work::Working;
 use super::intake::Resolving;
 use super::live::{LeftRun, LettingGo, Live, runs_closed};
-use super::restore::Attached;
+use super::restore::{Attached, Note};
 use super::{
     ActionError, FailCause, PeerTerms, StateFault, TICK, TorrentService, ignored_of, load_of,
-    state_error,
+    locked, state_error,
 };
 use crate::jobs::JobId;
 use crate::persistence::WriteLabel;
@@ -20,12 +20,13 @@ use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::sessions::{
     OPENING, Placements, RouteFailure, RouteKey, RoutePlan, SessionError, SessionView,
 };
-use crate::torrents::status::{Engine, Held};
+use crate::torrents::status::{Engine, FilesHeld, Held};
 use crate::torrents::store::TorrentStore;
 use crate::torrents::{FilePriority, KeptIntent, UnpackEnd};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::{Arc, PoisonError};
 use tokio::sync::watch;
+use weaver_server_disk::operations::disk::save_folder::FolderChanged;
 use weaver_server_settings::categories::model::resolve_category_config;
 use weaver_server_torrent_store::torrents::listed::ListersUnknown;
 use weaver_torrent::{Identity, Leave, Session};
@@ -346,6 +347,12 @@ impl TorrentService {
                 self.inner.signal.forget_writes(job_id);
                 continue;
             };
+            // Its folder leads elsewhere: it is out of its session from here,
+            // and nothing it wrote or owes is looked at until a recheck.
+            if store.folder_changed() {
+                self.hold_for_folder(job_id, &store).await;
+                continue;
+            }
             if let Some(fault) = self.inner.signal.take_refused(job_id) {
                 self.inner.signal.forget_writes(job_id);
                 // Its history entry keeps the words.
@@ -423,6 +430,42 @@ impl TorrentService {
         self.settle_over(&dirty).await;
     }
 
+    // A torrent whose save folder leads elsewhere leaves its session, its
+    // pieces kept: its trackers hear `stopped`, and it joins none until a
+    // recheck (`Live::files_held`). Said once in the log, whether or not it
+    // was in a session.
+    pub(super) async fn hold_for_folder(&self, job_id: JobId, store: &TorrentStore) {
+        // A write refused for it is no failure of the torrent's.
+        self.inner.signal.take_refused(job_id);
+        self.inner.signal.forget_writes(job_id);
+        let (says, left) = {
+            let mut live = self.inner.live.lock().await;
+            match live
+                .get_mut(&job_id)
+                .filter(|torrent| torrent.files_held() == Some(FilesHeld::FolderChanged))
+            {
+                Some(torrent) => {
+                    let says = !std::mem::replace(&mut torrent.folder_said, true);
+                    let left = torrent.attached.is_some();
+                    if left {
+                        self.detach(torrent).await;
+                    }
+                    (says, left)
+                }
+                None => (false, false),
+            }
+        };
+        if says {
+            Note::FolderChanged {
+                pieces: store.count(),
+            }
+            .say(job_id);
+        }
+        if left {
+            self.keep_last_readings(&[job_id]).await;
+        }
+    }
+
     // `asked` of `job_id` as it stands now: false for one gone, which
     // completes no more.
     async fn as_it_stands(&self, job_id: JobId, asked: impl Fn(&Live) -> bool) -> bool {
@@ -444,6 +487,7 @@ impl TorrentService {
                 .filter(|(job_id, torrent)| {
                     torrent.completion_due()
                         && !torrent.removing
+                        && torrent.files_held() != Some(FilesHeld::FolderChanged)
                         && !self.inner.signal.holds_refused(**job_id)
                 })
                 .map(|(&job_id, _)| job_id)
@@ -619,6 +663,7 @@ impl TorrentService {
         // at once: a torrent reads as kept until its job is back.
         self.start_restores();
         self.ask_listers().await;
+        self.write_folders();
         self.follow_routes().await;
         // Taken after the routes are followed, whose readings take their
         // own: no reading in the tick runs from before one already kept.
@@ -682,6 +727,34 @@ impl TorrentService {
                     Ok(())
                 })
                 .await;
+        }
+    }
+
+    // Where the save folders of torrents with none on their rows lead, queued
+    // as one write. One that fails is kept for the next tick, unless a later
+    // look took its place.
+    fn write_folders(&self) {
+        let found = std::mem::take(&mut *locked(&self.inner.signal.folders));
+        if found.is_empty() {
+            return;
+        }
+        let found: Vec<(JobId, String)> = found.into_iter().collect();
+        let signal = Arc::clone(&self.inner.signal);
+        let queued = self
+            .inner
+            .db
+            .try_queue_write(WriteLabel::WriteTorrentFolders, move |db| {
+                if let Err(error) = db.write_torrent_folders(&found) {
+                    tracing::warn!(error = %error, torrents = found.len(), "could not record where torrents' save folders lead; tried again at the next tick");
+                    let mut folders = locked(&signal.folders);
+                    for (job_id, leads) in found {
+                        folders.entry(job_id).or_insert(leads);
+                    }
+                }
+                Ok(())
+            });
+        if let Err(error) = queued {
+            tracing::debug!(error = %error, "where torrents' save folders lead was not recorded; the next start looks again");
         }
     }
 
@@ -1273,12 +1346,19 @@ impl TorrentService {
             let copied = loop {
                 let mut ticks = self.ticks();
                 ticks.mark_unchanged();
-                let copied = relevel_off(Arc::clone(&store), ignored.clone()).await;
-                // Not known yet who else lists the files: the copy waits for
-                // that, as a write does. The torrent's end ends this wait,
-                // and so does the service's: nothing was copied, and the
-                // next start's store copies them out as it is made.
-                if !matches!(&copied, Err(error) if ListersUnknown::is_io(error)) {
+                // Nothing is copied to a folder that leads elsewhere.
+                let copied = if store.folder_changed() {
+                    Err(FolderChanged.into())
+                } else {
+                    relevel_off(Arc::clone(&store), ignored.clone()).await
+                };
+                // Not known yet who else lists the files, or the folder
+                // leads elsewhere until a recheck: the copy waits for that,
+                // as a write does. The torrent's end ends this wait, and so
+                // does the service's: nothing was copied, and the next
+                // start's store copies them out as it is made.
+                let waits = matches!(&copied, Err(error) if ListersUnknown::is_io(error) || store.folder_changed());
+                if !waits {
                     break copied;
                 }
                 tokio::select! {
@@ -1286,6 +1366,18 @@ impl TorrentService {
                         break copied;
                     },
                     () = self.inner.file_work.closed() => return,
+                }
+                let holds = {
+                    let live = self.inner.live.lock().await;
+                    live.get(&job_id)
+                        .and_then(|torrent| torrent.store.as_ref())
+                        .is_some_and(|own| Arc::ptr_eq(own, &store))
+                };
+                if !holds {
+                    break copied;
+                }
+                if store.folder_changed() {
+                    continue;
                 }
                 let asked = Arc::clone(&store);
                 let _ = tokio::task::spawn_blocking(move || asked.look_again()).await;

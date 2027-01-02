@@ -4,8 +4,7 @@
 package media.scryer.weaver.core
 
 import java.util.concurrent.CountDownLatch
-import org.junit.Assert.assertFalse
-import org.junit.Assert.assertTrue
+import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class InboundReadsTest {
@@ -14,17 +13,18 @@ class InboundReadsTest {
         val started = CountDownLatch(1)
         val answer = CountDownLatch(1)
         val rest = CountDownLatch(2)
-        assertTrue(
-            reads.submit {
+        assertEquals(
+            InboundReads.Admission.TAKEN,
+            reads.submit(asksSender = true) {
                 started.countDown()
                 answer.await()
             },
         )
         // Read on a thread of its own: the caller is not held by it.
         started.await()
-        assertTrue(reads.submit { rest.countDown() })
-        assertTrue(reads.submit { rest.countDown() })
-        assertFalse(reads.submit { error("not run") })
+        assertEquals(InboundReads.Admission.TAKEN, reads.submit(asksSender = true) { rest.countDown() })
+        assertEquals(InboundReads.Admission.TAKEN, reads.submit(asksSender = true) { rest.countDown() })
+        assertEquals(InboundReads.Admission.FULL, reads.submit(asksSender = true) { error("not run") })
         answer.countDown()
         rest.await()
     }

@@ -4,6 +4,29 @@
 use super::*;
 use weaver_server_core::JobStatus;
 
+// The text of the `DateTime` scalar for every precision a field can have.
+#[test]
+fn a_time_field_is_written_to_the_fraction_it_holds() {
+    use graphql_turbo::{JsonWriter, ScalarType, Value};
+
+    for (nanos, expected) in [
+        (0, "2026-01-02T03:04:05Z"),
+        (678_000_000, "2026-01-02T03:04:05.678Z"),
+        (678_901_000, "2026-01-02T03:04:05.678901Z"),
+        (678_901_234, "2026-01-02T03:04:05.678901234Z"),
+    ] {
+        let at = Timestamp::new(1_767_323_045, nanos).unwrap();
+        assert_eq!(at.to_value(), Value::from(expected));
+        let mut json = JsonWriter::default();
+        at.write_json(&mut json);
+        assert_eq!(json.finish(), Value::from(expected));
+    }
+    assert_eq!(
+        ms_to_datetime(-1).to_value(),
+        Value::from("1969-12-31T23:59:59.999Z")
+    );
+}
+
 #[test]
 fn submission_rejects_internal_attribute_keys() {
     for key in [

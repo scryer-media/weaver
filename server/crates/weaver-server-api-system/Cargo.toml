@@ -17,7 +17,7 @@ weaver-server-disk = { path = "../weaver-server-disk" }
 weaver-yenc = { path = "../../../engines/weaver-yenc", default-features = false }
 async-stream = { version = "0.3", default-features = false }
 axum = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 graphql-turbo = { workspace = true }
 hex = { workspace = true }
 serde = { workspace = true }

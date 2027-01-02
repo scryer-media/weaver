@@ -466,7 +466,7 @@ fn prepare<D: PostprocDatabase>(
                 script: instance.script,
                 event,
                 adapter,
-                started_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+                started_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
                 timeout_seconds,
                 inputs,
                 arguments,

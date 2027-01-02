@@ -1086,7 +1086,7 @@ impl JobsMutation {
         map_scheduler_result(handle.cancel_job(JobId(id)).await)?;
         replay
             .append(PersistedQueueEvent {
-                occurred_at_ms: chrono::Utc::now().timestamp_millis(),
+                occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
                 kind: QueueEventKind::ItemRemoved,
                 item_id: Some(id),
                 item: previous_item.clone(),
@@ -1318,7 +1318,7 @@ async fn delete_history_ids(
     for id in deleted {
         replay
             .append(PersistedQueueEvent {
-                occurred_at_ms: chrono::Utc::now().timestamp_millis(),
+                occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
                 kind: QueueEventKind::ItemRemoved,
                 item_id: Some(id),
                 item: None,

@@ -17,7 +17,7 @@ weaver-i2p-router = { path = "../../../engines/weaver-i2p-router" }
 weaver-nzb = { path = "../../../engines/weaver-nzb", default-features = false }
 async-stream = { version = "0.3", default-features = false }
 base64 = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 graphql-turbo = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }

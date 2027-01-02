@@ -91,7 +91,7 @@ tokio-rustls = { workspace = true }
 toml = { workspace = true }
 rayon = { workspace = true, default-features = false }
 libc = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 serde_json = { workspace = true }
 weaver-json = { workspace = true }
 tracing = { workspace = true }

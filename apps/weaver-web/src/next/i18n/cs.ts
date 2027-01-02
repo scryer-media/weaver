@@ -2918,6 +2918,8 @@ export const nextCs: LocaleDictionary = {
     "Zastaveno: soubory sdílí s jiným torrentem",
   "next.torrents.stated.LISTED_FILES":
     "Zastaveno: jiný torrent má stejný soubor",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Zastaveno: složka se změnila, je třeba překontrolovat",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Čeká: zjišťuje se, kdo další má soubory",
   "next.torrents.routesEmpty": "Žádné trasy.",

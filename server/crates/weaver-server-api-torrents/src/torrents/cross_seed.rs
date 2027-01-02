@@ -7,8 +7,8 @@
 
 use base64::Engine;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
-use chrono::{DateTime, Utc};
 use graphql_turbo::{Context, Enum, InputObject, OneofObject, Result, SimpleObject, Upload};
+use jiff::Timestamp;
 use weaver_server_core::jobs::class::CrossSeedAsker;
 use weaver_server_core::jobs::ids::JobId;
 use weaver_server_core::jobs::stored_word::StoredWord;
@@ -183,7 +183,7 @@ pub struct CrossSeedSnatchGql {
     /// What came of it; null until that is known.
     pub decision: Option<CrossSeedSnatchDecisionGql>,
     /// When it last moved.
-    pub at: DateTime<Utc>,
+    pub at: Timestamp,
     /// What asked for it.
     pub origin: Option<CrossSeedOriginGql>,
     /// The RSS feed that asked for it; null for one no feed did.
@@ -194,7 +194,7 @@ pub struct CrossSeedSnatchGql {
     pub attempts: u32,
     /// From when on it may be asked for or looked at again; null when it is
     /// not to be, or its .torrent came.
-    pub next_attempt_at: Option<DateTime<Utc>>,
+    pub next_attempt_at: Option<Timestamp>,
     /// The torrent added for it; null for none, or one removed since.
     pub made_job_id: Option<u64>,
     /// What that torrent's files were made from; null when there is none.

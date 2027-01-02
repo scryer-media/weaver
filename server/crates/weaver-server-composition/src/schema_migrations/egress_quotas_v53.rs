@@ -8,8 +8,6 @@ mod tests {
     use crate::bandwidth::Weekday;
     use crate::persistence::sql_runtime::SqlConn;
     use crate::servers::{ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod};
-    use chrono::Local;
-    use chrono::TimeZone;
     use sqlx::SqlitePool;
     use sqlx::sqlite::SqlitePoolOptions;
 
@@ -91,7 +89,10 @@ mod tests {
         ] {
             setting(&pool, key, value).await;
         }
-        let now = Local.with_ymd_and_hms(2026, 7, 9, 12, 0, 0).unwrap();
+        let now = jiff::civil::date(2026, 7, 9)
+            .at(12, 0, 0, 0)
+            .to_zoned_datetime(crate::local_zone::local_zone())
+            .unwrap();
         let quota = ServerDownloadQuotaConfig {
             enabled: true,
             limit_bytes: 5_000,
@@ -100,9 +101,9 @@ mod tests {
             weekly_reset_weekday: Weekday::Wed,
             monthly_reset_day: 3,
         };
-        let window = crate::servers::transfer_policy::quota_window(now, (&quota).into()).unwrap();
-        let first = window.start.timestamp().div_euclid(60);
-        let last = window.end.timestamp().div_euclid(60) - 1;
+        let window = crate::servers::transfer_policy::quota_window(&now, (&quota).into()).unwrap();
+        let first = window.start.as_second().div_euclid(60);
+        let last = window.end.as_second().div_euclid(60) - 1;
         // Counted: metered bytes inside the window.
         bucket(&pool, first, true, 300).await;
         bucket(&pool, last, true, 400).await;
@@ -124,7 +125,7 @@ mod tests {
                 .await
                 .unwrap();
         }
-        move_at(&mut SqlConn::Sqlite(&mut tx), now).await.unwrap();
+        move_at(&mut SqlConn::Sqlite(&mut tx), &now).await.unwrap();
         tx.commit().await.unwrap();
 
         let row: (i64, i64, String, i64, String, i64) = sqlx::query_as(
@@ -148,7 +149,7 @@ mod tests {
         // The quota picks the window up as its own, so the bytes count as used.
         assert_eq!(
             usage,
-            (700, 0, window.start.timestamp(), window.end.timestamp())
+            (700, 0, window.start.as_second(), window.end.as_second())
         );
         assert_eq!(remaining_cap_keys(&pool).await, 0);
     }

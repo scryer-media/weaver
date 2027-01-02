@@ -6,8 +6,8 @@ use super::super::model::ScriptName;
 use super::*;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 
-fn at(time: &str) -> NaiveDateTime {
-    NaiveDateTime::parse_from_str(time, "%Y-%m-%d %H:%M").unwrap()
+fn at(time: &str) -> DateTime {
+    DateTime::strptime("%Y-%m-%d %H:%M", time).unwrap()
 }
 
 fn job(times: &[&str]) -> ScriptInstance {

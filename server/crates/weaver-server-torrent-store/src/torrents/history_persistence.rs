@@ -9,7 +9,7 @@ use super::file_paths::{UnpackedPathRows, add_unpacked_tx, hold_paths_tx, name_u
 use super::model::HistoryEnd;
 use super::persistence::{RetiringMark, delete_torrents_tx, stored, update_column_tx};
 use super::queries::{TorrentDatabase, count, metainfo_among, names_among, outputs_among};
-use super::service::resolved;
+use super::service::{folder_changed, resolved};
 use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::connection::Database as SqlDatabase;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime, SqlTx, max_rows_for_engine};
@@ -139,7 +139,7 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceMarkTorrentRetiringInterna
             let rows = SqlRuntime::fetch_all(
                 datastore.read_exec(),
                 "SELECT t.job_id, t.retiring, t.name, t.custom_name, t.infohash_v1, t.infohash_v2, \
-                        t.storage_dir, t.files_dir, t.added_at_ms, \
+                        t.storage_dir, t.files_dir, t.resolved_dir, t.added_at_ms, \
                         CASE WHEN t.move_to IS NOT NULL THEN t.save_path END AS download_dir, \
                         t.completed_at_ms, h.status AS had_status, \
                         h.error_message AS had_error, \
@@ -267,8 +267,9 @@ impl<D: TorrentDatabase + 'static> TorrentsPersistenceWriteRetiringLocalQueries 
                         write_histories_files_tx(tx, &lists).await?;
                         // Its torrent's file list is not read at a start:
                         // the row says nothing of which files are whole.
-                        let unlisted: Vec<(i64, Option<&CompletedList>)> =
-                            lists.iter().map(|(id, _)| (*id, None)).collect();
+                        let unlisted = EndedFiles::default();
+                        let unlisted: Vec<(i64, &EndedFiles)> =
+                            lists.iter().map(|(id, _)| (*id, &unlisted)).collect();
                         write_histories_completed_tx(tx, &unlisted).await?;
                         let ids: Vec<i64> = lists.iter().map(|(id, _)| *id).collect();
                         delete_torrents_tx(tx, &ids).await?;
@@ -328,6 +329,8 @@ pub struct RetiringRow {
     pub(crate) metainfo: Option<Vec<u8>>,
     pub(crate) storage_dir: Option<String>,
     pub(crate) files_dir: Option<String>,
+    // Where the folder its files are in led (`folder_changed`).
+    pub(crate) resolved_dir: Option<String>,
     // The folder it downloads in before it moves under its save path: set
     // only while a move is owed.
     pub(crate) download_dir: Option<String>,
@@ -433,6 +436,7 @@ fn retiring_row(
             }),
         storage_dir,
         files_dir,
+        resolved_dir: row.opt_text("resolved_dir")?,
         download_dir: row.opt_text("download_dir")?,
         outputs,
         renamed,
@@ -528,30 +532,61 @@ pub struct CompletedList {
     pub files: Vec<String>,
 }
 
-// The completed files of each of `lists`, a job's id and its list or none,
+// What a torrent had of its files as its job went to history: those it held
+// whole, when it ended complete and its file list is known, and where its
+// save folder led, which its row may not have yet.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EndedFiles {
+    pub completed: Option<CompletedList>,
+    pub led: Option<String>,
+}
+
+impl From<Option<CompletedList>> for EndedFiles {
+    fn from(completed: Option<CompletedList>) -> Self {
+        Self {
+            completed,
+            led: None,
+        }
+    }
+}
+
+// The completed files of each of `lists`, a job's id and what it ended with,
 // with its history row in `tx`, in place of any list before: a job with
-// none comes to have none. A job appears once. One statement per
-// bind-sized chunk for each of the clear, the folders and the files.
+// none comes to have none. A job appears once. Where its folder led is as its
+// torrent's row has it, or as it ended with while that row has none; a
+// history row written again once both are gone keeps what it had. One
+// statement per bind-sized chunk for each of the clear, the folders and the
+// files.
 pub async fn write_histories_completed_tx(
     tx: &mut SqlTx<'_>,
-    lists: &[(i64, Option<&CompletedList>)],
+    lists: &[(i64, &EndedFiles)],
 ) -> Result<(), StateError> {
     let ids: Vec<i64> = lists.iter().map(|(job_id, _)| *job_id).collect();
     delete_by_job_tx(tx, "job_history_completed_files", &ids).await?;
     for chunk in lists.chunks(weaver_server_db::persistence::sql_runtime::max_rows_for_tx(
-        tx, 3,
+        tx, 5,
     )) {
         let cases = vec!["WHEN {} THEN {}"; chunk.len()].join(" ");
         let among = vec!["{}"; chunk.len()].join(", ");
-        let mut args = Vec::with_capacity(chunk.len() * 3);
-        for (job_id, list) in chunk {
+        let mut args = Vec::with_capacity(chunk.len() * 5);
+        for (job_id, ended) in chunk {
             args.push(SqlArg::I64(*job_id));
-            args.push(SqlArg::OptText(list.map(|list| list.root.clone())));
+            let root = ended.completed.as_ref().map(|list| list.root.clone());
+            args.push(SqlArg::OptText(root));
+        }
+        for (job_id, ended) in chunk {
+            args.push(SqlArg::I64(*job_id));
+            args.push(SqlArg::OptText(ended.led.clone()));
         }
         args.extend(chunk.iter().map(|(job_id, _)| SqlArg::I64(*job_id)));
         tx.execute(
             &format!(
-                "UPDATE job_history SET completed_files_root = CASE job_id {cases} END \
+                "UPDATE job_history SET completed_files_root = CASE job_id {cases} END, \
+                        completed_files_resolved = COALESCE( \
+                        (SELECT resolved_dir FROM torrents \
+                          WHERE torrents.job_id = job_history.job_id), \
+                        CASE job_id {cases} END, \
+                        completed_files_resolved) \
                   WHERE job_id IN ({among})"
             ),
             &args,
@@ -560,7 +595,7 @@ pub async fn write_histories_completed_tx(
     }
     let rows: Vec<(i64, usize, &String)> = lists
         .iter()
-        .filter_map(|(job_id, list)| Some((*job_id, (*list)?)))
+        .filter_map(|(job_id, ended)| Some((*job_id, ended.completed.as_ref()?)))
         .flat_map(|(job_id, list)| {
             list.files
                 .iter()
@@ -637,15 +672,18 @@ impl TorrentsPersistenceJobHistoryFilesInternalQueries for SqlDatabase {
 }
 
 // What a torrent job's history row lists: its files, and the folder it says
-// they were in as it ended, kept only of one that ended complete.
+// they were in as it ended, kept only of one that ended complete, and where
+// that folder `led` then.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct HistoryList {
     pub files: Vec<HistoryFile>,
     pub root: Option<Location>,
+    pub led: Option<String>,
 }
 
-// The folder a finished torrent's files are in.
-const HISTORY_FILES_ROOT: &str = "SELECT COALESCE(completed_files_root, output_dir) AS root \
+// The folder a finished torrent's files are in, and where it led.
+const HISTORY_FILES_ROOT: &str = "SELECT COALESCE(completed_files_root, output_dir) AS root, \
+             completed_files_resolved AS led \
       FROM job_history WHERE job_id = {}";
 
 // Whether a finished torrent's list has a file at one of a path's
@@ -683,7 +721,13 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
         let mut lists: std::collections::BTreeMap<JobId, HistoryList> = self
             .job_history_files(job_ids)?
             .into_iter()
-            .map(|(job_id, files)| (job_id, HistoryList { files, root: None }))
+            .map(|(job_id, files)| {
+                let list = HistoryList {
+                    files,
+                    ..HistoryList::default()
+                };
+                (job_id, list)
+            })
             .collect();
         if job_ids.is_empty() {
             return Ok(lists);
@@ -707,7 +751,8 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                 let rows = SqlRuntime::fetch_all(
                     datastore.read_exec(),
                     &format!(
-                        "SELECT job_id, completed_files_root FROM job_history \
+                        "SELECT job_id, completed_files_root, completed_files_resolved \
+                           FROM job_history \
                           WHERE protocol = {{}} AND job_id IN ({placeholders})"
                     ),
                     &args,
@@ -718,13 +763,16 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
                     torrents.push((
                         JobId(count(&row, TorrentColumn::JobId)?),
                         root.as_deref().map(Location::from_text),
+                        row.opt_text("completed_files_resolved")?,
                     ));
                 }
             }
             Ok(torrents)
         })?;
-        for (job_id, root) in torrents {
-            lists.entry(job_id).or_default().root = root;
+        for (job_id, root, led) in torrents {
+            let list = lists.entry(job_id).or_default();
+            list.root = root;
+            list.led = led;
         }
         Ok(lists)
     }
@@ -753,8 +801,9 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     }
 
     // The folder a finished torrent's files are in, and the name there of
-    // the one `requested` names, when its history row lists it. One read of
-    // the row and one of its list, each by its key.
+    // the one `requested` names, when its history row lists it. None once the
+    // folder leads elsewhere than when the row was written, where the row says
+    // where it led. One read of the row and one of its list, each by its key.
     fn history_file_named(
         &self,
         job_id: JobId,
@@ -762,20 +811,23 @@ impl TorrentsPersistenceTorrentHistoryListsInternalQueries for SqlDatabase {
     ) -> Result<Option<(Location, String)>, StateError> {
         let id = stored(job_id.0)?;
         let datastore = self.datastore();
-        let root = self.run_sql_blocking_read(async move {
+        let row = self.run_sql_blocking_read(async move {
             SqlRuntime::fetch_optional(
                 datastore.read_exec(),
                 HISTORY_FILES_ROOT,
                 &[SqlArg::I64(id)],
             )
             .await?
-            .map(|row| row.opt_text("root"))
+            .map(|row| Ok((row.opt_text("root")?, row.opt_text("led")?)))
             .transpose()
-            .map(Option::flatten)
         })?;
-        let Some(root) = root.as_deref().map(Location::from_text) else {
+        let Some((Some(root), led)) = row else {
             return Ok(None);
         };
+        let root = Location::from_text(&root);
+        if folder_changed(&root, led.as_deref()) {
+            return Ok(None);
+        }
         let Some(name) = name_under(&root, requested) else {
             return Ok(None);
         };

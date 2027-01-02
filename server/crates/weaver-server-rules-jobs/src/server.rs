@@ -26,9 +26,10 @@ pub struct RulesServer {
 }
 
 impl RulesServer {
-    /// Starts judging jobs, on the runtime of the caller. Called once the
-    /// jobs a restart found are in the queue.
-    pub fn start(
+    /// Takes on the scripts rules had waiting, then starts judging jobs, on the
+    /// runtime of the caller. Called once the jobs a restart found are in the
+    /// queue.
+    pub async fn start(
         db: Database,
         scheduler: SchedulerHandle,
         torrents: Option<TorrentService>,
@@ -46,6 +47,7 @@ impl RulesServer {
             sources.push(Arc::new(UploadSource::new(uploads.clone(), db.clone())));
         }
         let scripts = Scripts::new(state, torrents.clone(), uploads.clone(), db.clone(), config);
+        scripts.recover().await;
         let actions = Actions::new(
             scheduler,
             torrents,

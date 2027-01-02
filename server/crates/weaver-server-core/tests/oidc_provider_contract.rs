@@ -128,8 +128,9 @@ fn removing_the_provider_ends_only_the_sessions_it_signed_in() {
     assert!(!db.delete_oidc_provider(1_400).unwrap());
 }
 
-// The word of a provider that is no longer the one saved, or is off, opens no
-// session: nothing would end it with the others of that provider.
+// The word of a provider that is no longer the one saved, is off, or may let
+// in others than when it was asked opens no session: nothing would end it with
+// the others of that provider, or for the account no longer being allowed.
 #[test]
 fn a_session_opens_only_while_the_provider_that_vouched_for_it_is_saved() {
     let db = Database::open_in_memory().unwrap();
@@ -138,6 +139,9 @@ fn a_session_opens_only_while_the_provider_that_vouched_for_it_is_saved() {
         issuer: saved.issuer.clone(),
         client_id: saved.client_id.clone(),
         subject: "sub-1".into(),
+        allowed_subject: saved.allowed_subject.clone(),
+        required_group: saved.required_group.clone(),
+        groups_claim: saved.groups_claim.clone(),
     };
     let opens = |label: &str| {
         let session = session(label, proof.method());
@@ -161,10 +165,34 @@ fn a_session_opens_only_while_the_provider_that_vouched_for_it_is_saved() {
             enabled: false,
             ..saved.clone()
         },
+        StoredOidcProvider {
+            allowed_subject: Some("sub-2".into()),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            required_group: Some("weaver-admins".into()),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            required_group: None,
+            allowed_subject: Some("sub-2".into()),
+            ..saved.clone()
+        },
+        StoredOidcProvider {
+            groups_claim: "roles".into(),
+            ..saved.clone()
+        },
     ] {
         db.save_oidc_provider(&changed).unwrap();
         assert!(!opens("changed"));
     }
+    // What says nothing of who may sign in changes nothing of it.
+    db.save_oidc_provider(&StoredOidcProvider {
+        display_name: "Away".into(),
+        ..saved.clone()
+    })
+    .unwrap();
+    assert!(opens("renamed"));
     db.save_oidc_provider(&saved).unwrap();
     db.delete_oidc_provider(1_400).unwrap();
     assert!(!opens("removed"));

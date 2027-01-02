@@ -47,8 +47,8 @@ fn history_item_roundtrips_attributes_and_client_request_id() {
     assert_eq!(item.attributes[0].key, "source");
     assert_eq!(item.attributes[0].value, "rss");
     assert_eq!(item.attention.unwrap().code, AttentionCode::JobFailed);
-    assert_eq!(item.created_at.timestamp(), 1_700_000_000);
-    assert_eq!(item.completed_at.timestamp(), 1_700_000_100);
+    assert_eq!(item.created_at.as_second(), 1_700_000_000);
+    assert_eq!(item.completed_at.as_second(), 1_700_000_100);
 }
 
 // An ended job's progress is of the bytes it was out to bring: recovery it

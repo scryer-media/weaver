@@ -9,8 +9,10 @@ use aws_lc_rs::encoding::{AsDer as _, PublicKeyX509Der};
 use aws_lc_rs::rand::SystemRandom;
 use aws_lc_rs::rsa::KeySize;
 use aws_lc_rs::signature::{KeyPair as _, RSA_PKCS1_SHA256, RsaKeyPair};
+use jiff::Timestamp;
 use std::sync::LazyLock;
 use weaver_server_base::clock::ManualClock;
+use weaver_server_base::date_text::{Fraction, UtcMark, rfc3339};
 
 const SERVER_KEY: &str = "xTIBA5rboUvnH4htodjb6e697QjLERt1NAB4mZqp8Dg=";
 const API_TOKEN: &str = "https://apiv5.privateinternetaccess.com/api/client/v5/api_token";
@@ -80,9 +82,8 @@ fn pia_on(clock: Arc<ManualClock>) -> Pia {
 
 // The date `days` after the clock's start.
 fn in_days(days: i64) -> String {
-    DateTime::from_timestamp_millis(START_MS + TimeDelta::days(days).num_milliseconds())
-        .unwrap()
-        .to_rfc3339()
+    let at = Timestamp::from_millisecond(START_MS).unwrap() + SignedDuration::from_hours(24 * days);
+    rfc3339(at, Fraction::Shortest, UtcMark::Numeric)
 }
 
 fn session(api_days: i64, vpn_days: i64) -> SessionBlob {

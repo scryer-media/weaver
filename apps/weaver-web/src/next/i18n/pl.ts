@@ -3040,6 +3040,8 @@ export const nextPl: LocaleDictionary = {
     "Zatrzymano: pliki wspólne z innym torrentem",
   "next.torrents.stated.LISTED_FILES":
     "Zatrzymano: inny torrent ma ten sam plik",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Zatrzymano: folder się zmienił, sprawdź ponownie",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Oczekuje: sprawdzanie, czy inny torrent ma te pliki",
   "next.torrents.routesEmpty": "Brak tras.",

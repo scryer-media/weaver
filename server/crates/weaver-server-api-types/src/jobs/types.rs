@@ -3,8 +3,8 @@
 
 use crate::system::types::{DownloadBlock, Metrics};
 use base64::Engine;
-use chrono::{DateTime, Utc};
 use graphql_turbo::{Enum, InputObject, SimpleObject, Upload};
+use jiff::Timestamp;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use weaver_server_api_core::refusal_code::{RefusalCode, RefusalWord};
@@ -341,6 +341,9 @@ pub enum QueueDownloadWait {
     LinkedFiles,
     /// Another torrent lists one of its files.
     ListedFiles,
+    /// A torrent whose save folder leads to another place than when its files
+    /// were written there, until it is rechecked.
+    FolderChanged,
     /// The servers in `downloadWaitServers` refuse the login.
     LoginRefused,
     /// A torrent waits for what `downloadWaitDetail` says.
@@ -381,6 +384,7 @@ impl From<&WaitReason> for QueueDownloadWait {
                 WaitCode::CopyFailed => Self::CopyFailed,
                 WaitCode::LinkedFiles => Self::LinkedFiles,
                 WaitCode::ListedFiles => Self::ListedFiles,
+                WaitCode::FolderChanged => Self::FolderChanged,
             },
             WaitReason::LoginRefused(_) => Self::LoginRefused,
             WaitReason::TorrentDetail(_) => Self::TorrentDetail,
@@ -1909,8 +1913,8 @@ pub fn split_attributes(metadata: &[(String, String)]) -> (Option<String>, Vec<A
     )
 }
 
-pub fn ms_to_datetime(ms: i64) -> DateTime<Utc> {
-    DateTime::from_timestamp_millis(ms).unwrap_or(DateTime::<Utc>::UNIX_EPOCH)
+pub fn ms_to_datetime(ms: i64) -> Timestamp {
+    Timestamp::from_millisecond(ms).unwrap_or_default()
 }
 
 // The fields the queue state is read from, borrowed from a job or a queue
@@ -2235,7 +2239,8 @@ pub struct QueueItem {
     /// they have not failed to be.
     #[serde(default)]
     pub failure: Option<ShareSendFailureGql>,
-    pub created_at: DateTime<Utc>,
+    #[serde(with = "weaver_server_core::date_text::stored")]
+    pub created_at: Timestamp,
     pub attention: Option<QueueAttention>,
     /// Compact durable duplicate state loaded with queue lists. It omits source
     /// NZB material and credentials, which remain unavailable to GraphQL.

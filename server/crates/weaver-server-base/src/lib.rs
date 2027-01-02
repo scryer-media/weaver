@@ -5,10 +5,12 @@
 
 pub mod clock;
 pub mod closed_words;
+pub mod date_text;
 pub mod e2e_clock;
 pub mod e2e_failpoint;
 pub mod error;
 pub mod events;
+pub mod local_zone;
 pub mod jobs {
     pub mod give_up_reason;
     pub mod graph_checkpoint;

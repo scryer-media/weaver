@@ -18,7 +18,7 @@
 use std::collections::HashSet;
 use std::io;
 use std::path::{Component, Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock, RwLockReadGuard};
 use std::time::Duration;
 
@@ -29,6 +29,7 @@ use super::layout::PieceLayout;
 use super::model::Renamed;
 use super::shared::{Doubt, Shared};
 use weaver_server_disk::operations::disk::beneath::{self, Access, BeneathError};
+use weaver_server_disk::operations::disk::save_folder::{FolderChanged, SaveFolder};
 #[cfg(any(target_os = "linux", target_os = "android"))]
 use weaver_server_disk::store::CacheHint;
 use weaver_server_disk::store::{Cause, Disk, DiskFile, Location};
@@ -265,7 +266,7 @@ impl HandlePool {
 // Where the files are, what each is named there, and the keys their
 // handles to read are open under.
 struct At {
-    dir: Location,
+    folder: Arc<SaveFolder>,
     // Each file's path under the directory now; none for padding, which is
     // never on disk. Changed only under the write lock, by a rename.
     names: Arc<Vec<Option<PathBuf>>>,
@@ -282,9 +283,9 @@ struct At {
 }
 
 impl At {
-    fn new(dir: Location, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
+    fn new(folder: Arc<SaveFolder>, names: Arc<Vec<Option<PathBuf>>>, shut: bool) -> Self {
         Self {
-            dir,
+            folder,
             reads: (0..names.len()).map(|_| AtomicU64::new(key())).collect(),
             names,
             shut,
@@ -308,6 +309,22 @@ impl At {
         Ok(())
     }
 
+    fn dir(&self) -> &Location {
+        self.folder.dir()
+    }
+
+    // The file opened to be read. One whose folder leads elsewhere by now is
+    // refused as the files shut are: what is there is not the torrent's.
+    fn open(&self, name: &Path) -> io::Result<DiskFile> {
+        self.folder.open_file(name, Access::Read).map_err(|error| {
+            if FolderChanged::is_beneath(&error) {
+                weaver_torrent::storage::FilesShut::refused()
+            } else {
+                error.into()
+            }
+        })
+    }
+
     // The file's path under the directory; an error for padding, which is
     // never on disk.
     fn name(&self, file: usize) -> io::Result<&Path> {
@@ -328,6 +345,9 @@ pub struct Files {
     // for padding.
     original: Vec<Option<PathBuf>>,
     at: RwLock<At>,
+    // Whether the directory was found to lead elsewhere (`SaveFolder`), read
+    // with no lock.
+    changed: Arc<AtomicBool>,
     pool: &'static HandlePool,
     // Where each file's last read and last write ended.
     ends: Vec<FileEnds>,
@@ -444,19 +464,26 @@ fn names_of(layout: &PieceLayout, renamed: &Renamed) -> io::Result<(Names, Names
 impl Files {
     // The files of `layout`, named as `renamed` says where it names them,
     // under `dir`: the one way a torrent's files are made.
-    pub fn new(layout: &PieceLayout, renamed: &Renamed, dir: Location) -> io::Result<Self> {
+    pub fn new(
+        layout: &PieceLayout,
+        renamed: &Renamed,
+        dir: impl Into<SaveFolder>,
+    ) -> io::Result<Self> {
         Self::in_pool(layout, renamed, dir, &SHARED)
     }
 
     pub(crate) fn in_pool(
         layout: &PieceLayout,
         renamed: &Renamed,
-        dir: Location,
+        dir: impl Into<SaveFolder>,
         pool: &'static HandlePool,
     ) -> io::Result<Self> {
         let (original, names) = names_of(layout, renamed)?;
-        let at = At::new(dir, Arc::new(names), false);
+        let folder = Arc::new(dir.into());
+        let changed = folder.changed_flag();
+        let at = At::new(folder, Arc::new(names), false);
         Ok(Self {
+            changed,
             ends: original.iter().map(|_| FileEnds::default()).collect(),
             original,
             at: RwLock::new(at),
@@ -470,7 +497,32 @@ impl Files {
 
     // The directory the files are under now.
     pub fn dir(&self) -> Location {
-        self.at().dir.clone()
+        self.at().dir().clone()
+    }
+
+    pub fn folder(&self) -> Arc<SaveFolder> {
+        Arc::clone(&self.at().folder)
+    }
+
+    // `folder`, or none while a move holds the files: it waits for none.
+    pub fn folder_unless_moving(&self) -> Option<Arc<SaveFolder>> {
+        match self.at.try_read() {
+            Ok(at) => Some(Arc::clone(&at.folder)),
+            Err(std::sync::TryLockError::Poisoned(at)) => Some(Arc::clone(&at.into_inner().folder)),
+            Err(std::sync::TryLockError::WouldBlock) => None,
+        }
+    }
+
+    // Whether the directory was found to lead elsewhere than when its files
+    // were written there. It waits for no move.
+    pub fn folder_changed(&self) -> bool {
+        self.changed.load(Ordering::Acquire)
+    }
+
+    // Where the directory led when the files were last written or checked
+    // there (`SaveFolder`), as a row keeps it.
+    pub fn folder_led(&self) -> Option<String> {
+        self.at().folder.recorded().map(Location::into_text)
     }
 
     // Each file's path under the directory now; padding has none.
@@ -489,7 +541,7 @@ impl Files {
     pub fn path(&self, file: usize) -> Option<Location> {
         let at = self.at();
         let name = at.names.get(file)?.as_ref()?;
-        Some(at.dir.join(name))
+        Some(at.dir().join(name))
     }
 
     // Where the files are, held there while the guard is: a move waits for
@@ -509,9 +561,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let key = at.key(file);
-        let handle = self.pool.open(key, || {
-            beneath::open_file(&at.dir, name, Access::Read).map_err(Into::into)
-        })?;
+        let handle = self.pool.open(key, || at.open(name))?;
         counted(
             &self.ends[file].read,
             offset,
@@ -535,9 +585,7 @@ impl Files {
         if at.shut {
             return;
         }
-        if let Ok(handle) = self.pool.open(at.key(file), || {
-            beneath::open_file(&at.dir, name, Access::Read).map_err(Into::into)
-        }) {
+        if let Ok(handle) = self.pool.open(at.key(file), || at.open(name)) {
             advise_will_need(&handle, offset, len);
         }
     }
@@ -549,9 +597,7 @@ impl Files {
         let name = at.name(file)?;
         at.read()?;
         let key = at.key(file);
-        let handle = self.pool.open(key, || {
-            beneath::open_file(&at.dir, name, Access::Read).map_err(Into::into)
-        })?;
+        let handle = self.pool.open(key, || at.open(name))?;
         let len = outs.iter().map(|out| out.len()).sum();
         counted(
             &self.ends[file].read,
@@ -590,7 +636,7 @@ impl Files {
     pub fn held_since(&self, file: usize) -> Option<(u64, Option<i64>)> {
         let (dir, name) = {
             let at = self.at();
-            (at.dir.clone(), at.name(file).ok()?.to_path_buf())
+            (at.dir().clone(), at.name(file).ok()?.to_path_buf())
         };
         #[cfg(any(test, feature = "test-support"))]
         LOOKS.with(|looks| looks.set(looks.get() + 1));
@@ -608,8 +654,8 @@ impl Files {
     // that must not wait out a move asks this.
     pub fn dir_unless_moving(&self) -> Option<Location> {
         match self.at.try_read() {
-            Ok(at) => Some(at.dir.clone()),
-            Err(std::sync::TryLockError::Poisoned(at)) => Some(at.into_inner().dir.clone()),
+            Ok(at) => Some(at.dir().clone()),
+            Err(std::sync::TryLockError::Poisoned(at)) => Some(at.into_inner().dir().clone()),
             Err(std::sync::TryLockError::WouldBlock) => None,
         }
     }
@@ -630,8 +676,7 @@ impl Files {
     pub fn release(&self) {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         self.pool.forget(&at.keys());
-        let dir = std::mem::replace(&mut at.dir, Location::local(""));
-        *at = At::new(dir, Arc::clone(&at.names), at.shut);
+        *at = At::new(Arc::clone(&at.folder), Arc::clone(&at.names), at.shut);
     }
 
     // Whether any handle to read them is open.
@@ -660,10 +705,11 @@ impl Files {
     ) -> Result<T, E> {
         let mut at = self.at.write().unwrap_or_else(PoisonError::into_inner);
         self.pool.forget(&at.keys());
-        match relocate(&at.dir) {
+        match relocate(at.dir()) {
             Ok((to, outcome)) => {
                 let shut = at.shut || shut(Ok(&outcome));
-                *at = At::new(to, Arc::clone(&at.names), shut);
+                let folder = Arc::new(at.folder.moved_to(to));
+                *at = At::new(folder, Arc::clone(&at.names), shut);
                 Ok(outcome)
             }
             Err(error) => {
@@ -695,13 +741,19 @@ impl Files {
         before();
         self.pool.forget(&at.keys());
         let names = super::rename::rename(
-            &at.dir, &at.names, changes, outputs, shared, folders, record,
+            at.dir(),
+            &at.names,
+            changes,
+            outputs,
+            shared,
+            folders,
+            record,
         );
         // Every handle was let go: fresh keys whatever the outcome.
         let names = names.map(Arc::new);
         let kept = Arc::clone(&at.names);
-        let dir = std::mem::replace(&mut at.dir, Location::local(""));
-        *at = At::new(dir, names.as_ref().map_or(kept, Arc::clone), at.shut);
+        let folder = Arc::clone(&at.folder);
+        *at = At::new(folder, names.as_ref().map_or(kept, Arc::clone), at.shut);
         names.map(|_| ())
     }
 
@@ -728,14 +780,14 @@ pub struct Placed<'a> {
 impl Placed<'_> {
     // Where the file is; an error for padding, which is never on disk.
     pub fn path(&self, file: usize) -> io::Result<Location> {
-        Ok(self.at.dir.join(self.at.name(file)?))
+        Ok(self.at.dir().join(self.at.name(file)?))
     }
 
     // Where the file is, with the folder it must resolve inside.
     pub fn place(&self, file: usize) -> io::Result<super::writes::Place> {
         Ok(super::writes::Place {
             path: self.path(file)?,
-            within: self.at.dir.clone(),
+            within: Arc::clone(&self.at.folder),
         })
     }
 

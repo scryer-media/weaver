@@ -2878,6 +2878,8 @@ export const nextTr: LocaleDictionary = {
     "Durduruldu: dosyaları başka bir torrentle ortak",
   "next.torrents.stated.LISTED_FILES":
     "Durduruldu: aynı dosya başka bir torrentte var",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Durduruldu: klasör değişti, yeniden denetlenmeli",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Bekliyor: dosyaların başka torrentte olup olmadığı denetleniyor",
   "next.torrents.routesEmpty": "Rota yok.",

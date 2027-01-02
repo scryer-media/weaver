@@ -899,6 +899,16 @@ fn every_weaver_state_maps_to_one_client_state() {
             },
             "error",
         ),
+        // So is a save folder that leads elsewhere.
+        (
+            TorrentView {
+                completed_at_ms: done,
+                stated: Some(status::Stated::FolderChanged),
+                stop_cause: Some(status::StopCause::FolderChanged),
+                ..view(TorrentState::Stopped)
+            },
+            "error",
+        ),
     ];
     for (view, expected) in cases {
         assert_eq!(state(&view), expected, "{:?}", view.state);
@@ -7334,6 +7344,15 @@ async fn a_body_gives_its_fields_by_its_content_type() {
         let made = rig.get("/api/v2/torrents/tags").await;
         assert_eq!(made.body, tags, "{content_type}");
     }
+}
+
+#[test]
+fn a_feed_article_date_is_written_with_a_numeric_utc_offset() {
+    assert_eq!(
+        super::article_date(1_767_323_045),
+        "Fri, 2 Jan 2026 03:04:05 +0000"
+    );
+    assert_eq!(super::article_date(i64::MAX), "");
 }
 
 mod creator;

@@ -383,7 +383,7 @@ pub async fn persist_tls_diagnostics(
                     server_id,
                     cipher_suite,
                     honors_client_cipher_order: result.tls_honors_client_cipher_order,
-                    probed_at: chrono::Utc::now(),
+                    probed_at: jiff::Timestamp::now(),
                 };
                 let persisted = diagnostics.clone();
                 spawn_blocking_db("servers.mutation.tls_diagnostics.persist", move || {

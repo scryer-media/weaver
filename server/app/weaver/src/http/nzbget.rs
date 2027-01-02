@@ -2823,7 +2823,7 @@ fn nzbget_history_item(
         category,
         item.total_bytes,
         &item.output_dir.clone().unwrap_or_default(),
-        item.completed_at.timestamp(),
+        item.completed_at.as_second(),
         history_statuses(
             cancelled,
             if cancelled {
@@ -2862,7 +2862,7 @@ fn nzbget_history_queue_item(
         // advance on every poll (perpetually "newest", re-firing change
         // detection) and then jump backward once the row moved to DB history.
         // created_at is stable and never later than the eventual completed_at.
-        item.created_at.timestamp(),
+        item.created_at.as_second(),
         history_statuses(false, failed_for(failed, cause)),
         timings,
         nzbget_health_of(
@@ -4070,9 +4070,9 @@ async fn servervolumes(ctx: &NzbgetFacadeContext) -> Result<Value, RpcError> {
             window_bytes(entry),
             entry
                 .window_start
-                .map(|start| start.timestamp())
+                .map(|start| start.as_second())
                 .unwrap_or(0),
-            entry.updated_at.timestamp(),
+            entry.updated_at.as_second(),
         ));
     }
     Ok(Value::Array(entries))

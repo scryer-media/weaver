@@ -10,7 +10,7 @@ use weaver_server_history::history::persistence::unique_runs;
 pub use weaver_server_torrent_store::torrents::history_persistence::*;
 pub use weaver_server_torrent_store::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 pub use weaver_server_torrent_store::torrents::persistence::{
-    BeginsWith, FilesMove, MadeRead, OwedMove, RetiringMark, TORRENT_OUTPUTS_PAGE,
+    BeginsWith, FilesMove, FolderRecord, MadeRead, OwedMove, RetiringMark, TORRENT_OUTPUTS_PAGE,
     TorrentSeedWrites, TorrentSettingRows, TorrentsPersistenceInsertPlacedTorrentInternalQueries,
     TorrentsPersistenceLiveHeldPathsInternalQueries, update_column_tx, update_table_column_tx,
 };
@@ -32,31 +32,22 @@ impl crate::persistence::DatabaseWriterExecutor {
         status: &CopiedHistoryStatus,
         retires: bool,
         files: &[HistoryFile],
-        completed: Option<&std::sync::Arc<CompletedList>>,
+        ended: &std::sync::Arc<EndedFiles>,
     ) -> Result<(), StateError> {
         let id = stored(entry.job_id)?;
         let datastore = self.datastore();
         let entry = entry.clone();
         let status = status.clone();
         let files = files.to_vec();
-        let completed = completed.cloned();
+        let ended = std::sync::Arc::clone(ended);
         self.run_sql_blocking(async move {
             SqlRuntime::run_in_transaction(&datastore, WriteLabel::WriteTorrentHistory, |tx| {
                 let entry = entry.clone();
                 let status = status.clone();
                 let files = files.clone();
-                let completed = completed.clone();
+                let ended = std::sync::Arc::clone(&ended);
                 Box::pin(async move {
-                    torrent_history_tx(
-                        tx,
-                        id,
-                        &entry,
-                        &status,
-                        retires,
-                        &files,
-                        completed.as_deref(),
-                    )
-                    .await
+                    torrent_history_tx(tx, id, &entry, &status, retires, &files, &ended).await
                 })
             })
             .await
@@ -94,12 +85,12 @@ impl crate::persistence::DatabaseWriterExecutor {
                             .map(|(entry, _, _, files, _)| Ok((stored(entry.job_id)?, &files[..])))
                             .collect::<Result<Vec<_>, StateError>>()?;
                         write_histories_files_tx(tx, &lists).await?;
-                        let completed: Vec<(i64, Option<&CompletedList>)> = run
+                        let ended: Vec<(i64, &EndedFiles)> = run
                             .iter()
                             .zip(&lists)
-                            .map(|((.., completed), (id, _))| (*id, completed.as_deref()))
+                            .map(|((.., ended), (id, _))| (*id, &**ended))
                             .collect();
-                        write_histories_completed_tx(tx, &completed).await?;
+                        write_histories_completed_tx(tx, &ended).await?;
                         let retiring: Vec<i64> = run
                             .iter()
                             .zip(&lists)
@@ -127,17 +118,17 @@ impl crate::persistence::DatabaseWriterExecutor {
 
 // One torrent's job's history row in a batch's write: the row, the status
 // it is written with, whether the torrent `retires` with it, the files it
-// lists, and the files it held whole.
+// lists, and what it had of its files as it ended.
 pub(crate) type TorrentHistoryWrite = (
     JobHistoryRow,
     CopiedHistoryStatus,
     bool,
     std::sync::Arc<[HistoryFile]>,
-    Option<std::sync::Arc<CompletedList>>,
+    std::sync::Arc<EndedFiles>,
 );
 
 // A torrent's job's history row in `tx`, written with `status`, the files
-// it lists beside it and those it held whole, and the torrent gone when it
+// it lists beside it and what it `ended` with, and the torrent gone when it
 // `retires`.
 async fn torrent_history_tx(
     tx: &mut SqlTx<'_>,
@@ -146,11 +137,11 @@ async fn torrent_history_tx(
     status: &CopiedHistoryStatus,
     retires: bool,
     files: &[HistoryFile],
-    completed: Option<&CompletedList>,
+    ended: &EndedFiles,
 ) -> Result<(), StateError> {
     crate::history::persistence::insert_copied_job_history_tx(tx, entry, status).await?;
     write_history_files_tx(tx, id, files).await?;
-    write_histories_completed_tx(tx, &[(id, completed)]).await?;
+    write_histories_completed_tx(tx, &[(id, ended)]).await?;
     if retires {
         delete_torrent_tx(tx, id).await?;
     }

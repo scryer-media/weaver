@@ -8,7 +8,8 @@ use std::collections::HashMap;
 use std::sync::{Mutex, PoisonError};
 
 use axum::http::HeaderValue;
-use chrono::{DateTime, TimeDelta, Utc};
+use jiff::{SignedDuration, Timestamp};
+use weaver_server_core::date_text::parse_rfc2822;
 
 pub(super) const MAX_SITES: usize = 64;
 pub(super) const MAX_COOKIES: usize = 50;
@@ -18,7 +19,7 @@ struct Cookie {
     name: String,
     value: String,
     path: String,
-    expires: Option<DateTime<Utc>>,
+    expires: Option<Timestamp>,
 }
 
 #[derive(Default)]
@@ -47,7 +48,7 @@ pub(super) struct Jar(Mutex<Sites>);
 
 impl Jar {
     // What `host` is sent as `Cookie` for `path`, the longest path first.
-    pub(super) fn of(&self, host: &str, path: &str, now: DateTime<Utc>) -> Option<HeaderValue> {
+    pub(super) fn of(&self, host: &str, path: &str, now: Timestamp) -> Option<HeaderValue> {
         let mut sites = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         let used = sites.next_use();
         let kept = sites.by_host.get_mut(host)?;
@@ -74,14 +75,14 @@ impl Jar {
         host: &str,
         path: &str,
         set: impl Iterator<Item = &'a HeaderValue>,
-        now: DateTime<Utc>,
+        now: Timestamp,
     ) {
         for cookie in set.filter_map(|set| Cookie::read(set.to_str().ok()?, path, now)) {
             self.put(host, cookie, now);
         }
     }
 
-    fn put(&self, host: &str, cookie: Cookie, now: DateTime<Utc>) {
+    fn put(&self, host: &str, cookie: Cookie, now: Timestamp) {
         let mut sites = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         if !sites.by_host.contains_key(host) {
             if !cookie.lasts(now) {
@@ -123,7 +124,7 @@ impl Jar {
 impl Cookie {
     // `Secure` is not asked for, as the way to a site is I2P's own, and a
     // `Domain` widens nothing: a cookie is its one host's.
-    fn read(set: &str, page: &str, now: DateTime<Utc>) -> Option<Self> {
+    fn read(set: &str, page: &str, now: Timestamp) -> Option<Self> {
         if set.len() > MAX_COOKIE_BYTES {
             return None;
         }
@@ -145,16 +146,14 @@ impl Cookie {
                 max_age = value.parse::<i64>().ok();
             } else if key.eq_ignore_ascii_case("expires") {
                 // Some write the date with dashes.
-                date = DateTime::parse_from_rfc2822(&value.replace('-', " ")).ok();
+                date = parse_rfc2822(&value.replace('-', " ")).ok();
             }
         }
         let expires = match max_age {
-            Some(seconds) if seconds <= 0 => Some(DateTime::UNIX_EPOCH),
+            Some(seconds) if seconds <= 0 => Some(Timestamp::UNIX_EPOCH),
             // One too far off to be told is one that does not end.
-            Some(seconds) => {
-                TimeDelta::try_seconds(seconds).and_then(|age| now.checked_add_signed(age))
-            }
-            None => date.map(|date| date.to_utc()),
+            Some(seconds) => now.checked_add(SignedDuration::from_secs(seconds)).ok(),
+            None => date,
         };
         Some(Self {
             name: name.to_owned(),
@@ -164,7 +163,7 @@ impl Cookie {
         })
     }
 
-    fn lasts(&self, now: DateTime<Utc>) -> bool {
+    fn lasts(&self, now: Timestamp) -> bool {
         self.expires.is_none_or(|expires| expires > now)
     }
 }

@@ -48,6 +48,8 @@ pub enum StateFault {
     PageRefused,
     #[error("the move did not finish: {0}")]
     MoveEnded(Shared<JoinError>),
+    #[error("the recheck did not begin: {0}")]
+    RecheckEnded(Shared<JoinError>),
     #[error("the rename did not finish: {0}")]
     RenameEnded(Shared<JoinError>),
     #[error("the removal did not finish: {0}")]
@@ -286,7 +288,7 @@ fn of_unmade(fault: &UnmadeFault) -> JobFailureCode {
 fn of_restore(fault: &RestoreFault) -> JobFailureCode {
     match fault {
         RestoreFault::Store(error) | RestoreFault::Rows(error) => of_state(error),
-        RestoreFault::Listers(error) => JobFailureCode::of_io(error),
+        RestoreFault::Listers(error) | RestoreFault::Folder(error) => JobFailureCode::of_io(error),
         RestoreFault::Rebuild(unrestored) => match unrestored {
             Unrestored::Rows(_) => JobFailureCode::StoreUnavailable,
             Unrestored::Job(_) => JobFailureCode::Internal,
@@ -343,6 +345,7 @@ fn of_fault(fault: &StateFault) -> JobFailureCode {
         | StateFault::Unanswered(_)
         | StateFault::LoadEnded(_)
         | StateFault::MoveEnded(_)
+        | StateFault::RecheckEnded(_)
         | StateFault::RenameEnded(_)
         | StateFault::RemovalEnded(_)
         | StateFault::NamesEnded(_)

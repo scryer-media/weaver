@@ -2975,6 +2975,8 @@ export const nextFr: LocaleDictionary = {
     "Arrêté : fichiers partagés avec un autre torrent",
   "next.torrents.stated.LISTED_FILES":
     "Arrêté : un autre torrent a le même fichier",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Arrêté : dossier modifié, revérification requise",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "En attente : vérifie si un autre torrent a les fichiers",
   "next.torrents.routesEmpty": "Aucune route.",

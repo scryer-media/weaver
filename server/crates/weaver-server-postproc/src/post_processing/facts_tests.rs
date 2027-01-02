@@ -129,6 +129,22 @@ fn message(event: QueueEvent, facts: &ToldFacts) -> EventMessage<'_> {
     }
 }
 
+#[test]
+fn an_event_time_is_written_to_the_second_in_utc() {
+    let facts = sample(QueueEvent::JobFinished).told().unwrap();
+    for (raised_at_ms, expected) in [
+        (1_767_323_045_000, "2026-01-02T03:04:05Z"),
+        (1_767_323_045_999, "2026-01-02T03:04:05Z"),
+        (i64::MAX, "1970-01-01T00:00:00Z"),
+    ] {
+        let message = EventMessage {
+            raised_at_ms,
+            ..message(QueueEvent::JobFinished, &facts)
+        };
+        assert_eq!(message.fact("time"), Some(FactValue::Text(expected.into())));
+    }
+}
+
 // The names an editor offers for an event are the facts the event says, and
 // each reads as the kind it is listed with.
 #[test]

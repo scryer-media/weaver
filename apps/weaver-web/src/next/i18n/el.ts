@@ -3013,6 +3013,8 @@ export const nextEl: LocaleDictionary = {
     "Σταμάτησε: κοινά αρχεία με άλλο torrent",
   "next.torrents.stated.LISTED_FILES":
     "Σταμάτησε: άλλο torrent έχει το ίδιο αρχείο",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Σταμάτησε: ο φάκελος άλλαξε, απαιτείται επανέλεγχος",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Αναμονή: έλεγχος αν άλλο torrent έχει τα αρχεία",
   "next.torrents.routesEmpty": "Δεν υπάρχουν διαδρομές.",

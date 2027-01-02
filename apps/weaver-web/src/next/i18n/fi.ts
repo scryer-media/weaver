@@ -2930,6 +2930,8 @@ export const nextFi: LocaleDictionary = {
     "Pysäytetty: jakaa tiedostoja toisen torrentin kanssa",
   "next.torrents.stated.LISTED_FILES":
     "Pysäytetty: toisella torrentilla on sama tiedosto",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Pysäytetty: kansio vaihtui, tarkista uudelleen",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Odottaa: tarkistetaan, onko tiedostot toisella torrentilla",
   "next.torrents.routesEmpty": "Ei reittejä.",

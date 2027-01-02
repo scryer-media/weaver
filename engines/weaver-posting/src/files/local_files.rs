@@ -102,10 +102,6 @@ impl SourceFiles for LocalFiles {
     fn opened(&self, name: &Path) -> io::Result<Entry> {
         std::fs::metadata(self.at(name)).map(|found| entry_of(&found))
     }
-
-    fn local_path(&self, name: &Path) -> Option<PathBuf> {
-        Some(self.at(name))
-    }
 }
 
 impl StagingFiles for LocalFiles {

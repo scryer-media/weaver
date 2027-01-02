@@ -11,7 +11,9 @@ use crate::torrents::persistence::TorrentsPersistenceInsertPlacedTorrentInternal
 use crate::torrents::persistence::TorrentsPersistenceInsertTorrentQueries;
 use crate::torrents::persistence::TorrentsPersistenceLiveHeldPathsInternalQueries;
 use crate::torrents::persistence::TorrentsPersistenceMarkTorrentRetiringInternalQueries;
-use crate::torrents::persistence::{BeginsWith, FilesMove, TorrentSettingRows};
+use crate::torrents::persistence::{
+    BeginsWith, FilesMove, FolderRecord, OwedMove, TorrentSettingRows,
+};
 use crate::torrents::queries::TorrentsInternalQueries;
 use crate::torrents::queries::TorrentsQueries;
 use crate::torrents::{
@@ -22,6 +24,7 @@ use weaver_server_base::jobs::ids::JobId;
 use weaver_server_db::persistence::WriteLabel;
 use weaver_server_db::persistence::store_fault::StoreFault;
 use weaver_server_disk::store::Location;
+use weaver_server_torrent_store::torrents::relocate::Carried;
 
 pub(crate) use super::test_fixture::torrent;
 
@@ -3084,4 +3087,108 @@ fn metainfo_with_no_folder_for_its_files_is_refused() {
         ))
     ));
     assert_eq!(db.get_torrent(JobId(5)).unwrap().unwrap().metainfo, None);
+}
+
+// Where a torrent's save folder leads is on its row from each write that says
+// where its files are, by the folder it is written with: links followed, none
+// for one not there.
+#[cfg(unix)]
+#[test]
+fn a_row_records_where_its_save_folder_leads() {
+    let disk = tempfile::tempdir().unwrap();
+    let real = std::fs::canonicalize(disk.path()).unwrap();
+    let text = |name: &str| real.join(name).to_string_lossy().into_owned();
+    for name in ["a", "b"] {
+        std::fs::create_dir(real.join(name)).unwrap();
+    }
+    std::os::unix::fs::symlink(real.join("a"), real.join("to-a")).unwrap();
+    let db = Database::open_in_memory().unwrap();
+    let leads = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().resolved_dir;
+
+    let mut linked = torrent(1, Some([1; 20]), None);
+    linked.storage_dir = Some(text("to-a"));
+    db.insert_torrent(&linked, &[]).unwrap();
+    assert_eq!(leads(1), Some(text("a")));
+
+    // One whose folder is not there yet has none, until it is found.
+    let mut later = torrent(2, Some([2; 20]), None);
+    later.storage_dir = Some(text("later"));
+    db.insert_torrent(&later, &[]).unwrap();
+    assert_eq!(leads(2), None);
+
+    // A folder that leads elsewhere is said to be another with what it led to
+    // kept, until a recheck.
+    let mut kept = torrent(3, Some([3; 20]), None);
+    kept.storage_dir = Some(text("to-a"));
+    db.insert_torrent(&kept, &[]).unwrap();
+    db.record_torrent_dir_move(
+        JobId(3),
+        &text("b"),
+        Carried::Renamed,
+        OwedMove::Stays,
+        FolderRecord::Kept,
+    )
+    .unwrap();
+    assert_eq!(leads(3), Some(text("a")));
+    db.record_torrent_files_move(
+        JobId(3),
+        FilesMove {
+            to: &text("b"),
+            folder: FolderRecord::Kept,
+            ..FilesMove::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(leads(3), Some(text("a")));
+
+    db.record_torrent_dir_move(
+        JobId(1),
+        &text("b"),
+        Carried::Renamed,
+        OwedMove::Stays,
+        FolderRecord::AsFound,
+    )
+    .unwrap();
+    assert_eq!(leads(1), Some(text("b")));
+    db.record_torrent_files_move(
+        JobId(1),
+        FilesMove {
+            to: &text("to-a"),
+            ..FilesMove::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(leads(1), Some(text("a")));
+    // Its files are not in its own directory: that one moving is not theirs.
+    db.record_torrent_dir_move(
+        JobId(1),
+        &text("b"),
+        Carried::Renamed,
+        OwedMove::Stays,
+        FolderRecord::AsFound,
+    )
+    .unwrap();
+    assert_eq!(leads(1), Some(text("a")));
+}
+
+// The folders found for torrents with none recorded are written at once, past
+// what one statement binds, and a row that has one keeps it.
+#[test]
+fn folders_found_are_recorded_past_the_bind_limit() {
+    let db = Database::open_in_memory().unwrap();
+    for job_id in [1, 2, 20_000] {
+        db.insert_torrent(&torrent(job_id, Some([job_id as u8; 20]), None), &[])
+            .unwrap();
+    }
+    let leads = |job_id| db.get_torrent(JobId(job_id)).unwrap().unwrap().resolved_dir;
+    db.write_torrent_folders(&[(JobId(2), "/first".to_owned())])
+        .unwrap();
+    let found: Vec<_> = (1..=20_000)
+        .map(|job_id| (JobId(job_id), format!("/found/{job_id}")))
+        .collect();
+    db.write_torrent_folders(&found).unwrap();
+    assert_eq!(
+        [leads(1), leads(2), leads(20_000)],
+        ["/found/1", "/first", "/found/20000"].map(|dir| Some(dir.to_owned()))
+    );
 }

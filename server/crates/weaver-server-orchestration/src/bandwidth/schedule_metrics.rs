@@ -12,7 +12,8 @@ use std::collections::HashMap;
 use std::sync::atomic::{AtomicI64, AtomicU8, AtomicU64, Ordering};
 use std::sync::{Arc, LazyLock, RwLock};
 
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
+use jiff::tz::Offset;
 
 use super::model::{ScheduleAction, ScheduleTrack};
 use super::schedule::SharedSchedules;
@@ -349,7 +350,7 @@ pub(crate) fn record_action(
     action: &ScheduleAction,
     track: Option<ScheduleTrack>,
     outcome: ActionOutcome,
-    utc: NaiveDateTime,
+    utc: DateTime,
     replay: Option<ReplayReason>,
 ) {
     let kind = ActionKind::of(action);
@@ -374,9 +375,10 @@ pub(crate) fn record_action(
     }
     let slots = rule(id);
     slots.fires[outcome as usize].fetch_add(1, Ordering::Relaxed);
+    let at = Offset::UTC.to_timestamp(utc).unwrap_or_default();
     slots
         .last_fire_ms
-        .store(utc.and_utc().timestamp_millis(), Ordering::Relaxed);
+        .store(at.as_millisecond(), Ordering::Relaxed);
     slots.last_outcome.store(outcome as u8, Ordering::Relaxed);
 }
 
@@ -574,9 +576,7 @@ mod tests {
         // Rule ids no other test records under keep the shared registry's
         // counts this test's own.
         let fired = "schedule-metrics-fired";
-        let at = chrono::DateTime::from_timestamp(1_700_000_060, 0)
-            .unwrap()
-            .naive_utc();
+        let at = Offset::UTC.to_datetime(jiff::Timestamp::from_second(1_700_000_060).unwrap());
         record_action(
             fired,
             &ScheduleAction::Pause,
@@ -645,9 +645,7 @@ mod tests {
     #[test]
     fn a_class_action_is_counted_per_class() {
         let class = crate::torrents::CLASS;
-        let at = chrono::DateTime::from_timestamp(1_700_000_060, 0)
-            .unwrap()
-            .naive_utc();
+        let at = Offset::UTC.to_datetime(jiff::Timestamp::from_second(1_700_000_060).unwrap());
         let count = |snapshot: &ScheduleMetricsSnapshot, kind: ActionKind| {
             snapshot
                 .actions

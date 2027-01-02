@@ -680,6 +680,10 @@ pub struct TorrentRecord {
     // The directory its files sit in when they were placed outside a folder
     // of its own; None when they sit in its storage directory.
     pub files_dir: Option<String>,
+    // Where the folder its files are in led when Weaver last wrote or checked
+    // there, as its row was read; None for one never recorded. Its store is
+    // made with it, and keeps it from then on.
+    pub resolved_dir: Option<String>,
     // Added in seed mode and not out of it yet: its session takes every
     // piece as had and checks each as a peer first asks for it.
     pub seed_mode: bool,

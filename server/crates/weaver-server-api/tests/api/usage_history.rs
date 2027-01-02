@@ -8,14 +8,22 @@ use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries
 use weaver_server_core::servers::persistence::ServersPersistenceQueries;
 
 use crate::common::{TestHarness, assert_has_errors, assert_no_errors, response_data};
-use chrono::{NaiveDate, TimeZone};
+use jiff::civil::Date;
+use weaver_server_core::local_zone::{first_instant, local_zone};
 use weaver_server_core::operations::{UsageConsumerKind, UsageCounts, UsageDayRow, UsageFlush};
 
-fn day(y: i32, m: u32, d: u32) -> Option<NaiveDate> {
-    NaiveDate::from_ymd_opt(y, m, d)
+fn day(y: i16, m: i8, d: i8) -> Option<Date> {
+    Date::new(y, m, d).ok()
 }
 
-fn usage(date: Option<NaiveDate>, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
+// The epoch second of an hour of a local day.
+fn local_second(date: Date, hour: i8) -> i64 {
+    first_instant(&local_zone(), date.at(hour, 0, 0, 0))
+        .unwrap()
+        .as_second()
+}
+
+fn usage(date: Option<Date>, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
     UsageDayRow {
         day: date,
         kind,
@@ -142,11 +150,7 @@ async fn the_kind_picks_categories() {
 #[tokio::test]
 async fn jobs_finished_in_the_range_count_by_how_they_ended() {
     let harness = TestHarness::new().await;
-    let start = chrono::Local
-        .from_local_datetime(&day(2024, 5, 2).unwrap().and_hms_opt(12, 0, 0).unwrap())
-        .earliest()
-        .unwrap()
-        .timestamp();
+    let start = local_second(day(2024, 5, 2).unwrap(), 12);
     for (id, status, at) in [
         (1, HistoryStatus::Complete, start),
         (2, HistoryStatus::Partial, start + 60),
@@ -250,11 +254,7 @@ fn finished_row(id: u64, status: HistoryStatus, at: i64) -> weaver_server_core::
 async fn the_finished_count_matches_the_history_it_links_to() {
     let harness = TestHarness::new().await;
     let date = day(2024, 5, 2).unwrap();
-    let start = chrono::Local
-        .from_local_datetime(&date.and_hms_opt(0, 0, 0).unwrap())
-        .earliest()
-        .unwrap()
-        .timestamp();
+    let start = local_second(date, 0);
     for (id, status) in [
         (1, HistoryStatus::Complete),
         (2, HistoryStatus::Failed),
@@ -284,7 +284,7 @@ async fn the_finished_count_matches_the_history_it_links_to() {
 }
 
 fn counted(
-    date: Option<NaiveDate>,
+    date: Option<Date>,
     kind: UsageConsumerKind,
     id: &str,
     counts: UsageCounts,
@@ -361,11 +361,7 @@ async fn integrity_reads_the_job_ledger_and_the_history() {
             expire_removed_at: None,
         })
         .unwrap();
-    let noon = chrono::Local
-        .from_local_datetime(&day(2024, 5, 2).unwrap().and_hms_opt(12, 0, 0).unwrap())
-        .earliest()
-        .unwrap()
-        .timestamp();
+    let noon = local_second(day(2024, 5, 2).unwrap(), 12);
     for (id, status, at, available, fetched) in [
         (1, HistoryStatus::Complete, noon, 100, 0),
         (2, HistoryStatus::Failed, noon + 60, 40, 40),
@@ -438,13 +434,7 @@ async fn integrity_history_figures_start_where_the_ledger_does() {
             expire_removed_at: None,
         })
         .unwrap();
-    let noon = |date: NaiveDate| {
-        chrono::Local
-            .from_local_datetime(&date.and_hms_opt(12, 0, 0).unwrap())
-            .earliest()
-            .unwrap()
-            .timestamp()
-    };
+    let noon = |date: Date| local_second(date, 12);
     for (id, at, recovery) in [
         (1, noon(day(2024, 4, 10).unwrap()), 7),
         (2, noon(day(2024, 5, 1).unwrap()), 5),
@@ -714,10 +704,9 @@ async fn a_removed_server_shows_under_its_old_name_apart_from_a_new_one_with_its
     let harness = TestHarness::new().await;
     seed(&harness);
     let db = harness.db.clone();
-    let removed_at = chrono::Local
-        .with_ymd_and_hms(2024, 5, 3, 12, 0, 0)
-        .earliest()
-        .unwrap();
+    let removed_at = jiff::Timestamp::from_second(local_second(day(2024, 5, 3).unwrap(), 12))
+        .unwrap()
+        .to_zoned_datetime(local_zone());
     let kept = tokio::task::spawn_blocking(move || {
         db.insert_server(&quota_server(9, "news.eweka.nl")).unwrap();
         db.write_usage_flush(&UsageFlush {
@@ -726,7 +715,7 @@ async fn a_removed_server_shows_under_its_old_name_apart_from_a_new_one_with_its
         })
         .unwrap();
         let kept = db
-            .delete_server_at(9, removed_at)
+            .delete_server_at(9, &removed_at)
             .unwrap()
             .kept_usage
             .unwrap();

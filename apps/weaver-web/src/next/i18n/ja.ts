@@ -2919,6 +2919,8 @@ export const nextJa: LocaleDictionary = {
   "next.torrents.stated.LINKED_FILES": "停止: 他のトレントとファイルを共有",
   "next.torrents.stated.LISTED_FILES":
     "停止: 他のトレントに同じファイルがあります",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "停止: フォルダーが変わりました。再チェックが必要です",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "待機中: 他のトレントにファイルがあるか確認しています",
   "next.torrents.routesEmpty": "ルートはありません。",

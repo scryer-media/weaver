@@ -10,6 +10,7 @@
 
 use crate::jobs::JobId;
 use crate::post_processing::events::PostProcessingEventsInvalidateQueueScriptAdmissionInternalQueries;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 use weaver_server_disk::store::Location;
 
@@ -211,19 +212,24 @@ impl TorrentService {
         view
     }
 
-    /// The job a rule runs a script for, as `job_id`'s torrent stands now:
-    /// what a queue event would tell of it. None when there is no such
-    /// torrent.
-    pub async fn rule_script_context(&self, job_id: JobId) -> Option<EventContext> {
-        self.ensure(&[job_id]).await;
+    /// The jobs rules run scripts for, as the torrent of each of `jobs` stands
+    /// now: what a queue event would tell of it. One that is no torrent is
+    /// left out.
+    pub async fn rule_script_contexts(&self, jobs: &[JobId]) -> BTreeMap<JobId, EventContext> {
+        self.ensure(jobs).await;
         let live = self.inner.live.lock().await;
-        let view = self.script_view(live.get(&job_id)?);
+        let views: Vec<(JobId, TorrentView)> = jobs
+            .iter()
+            .filter_map(|job_id| Some((*job_id, self.script_view(live.get(job_id)?))))
+            .collect();
         drop(live);
-        Some(torrent_context(
-            &view,
-            &self.inner.env.script_dirs,
-            EventContext::for_rule,
-        ))
+        views
+            .into_iter()
+            .map(|(job_id, view)| {
+                let dirs = &self.inner.env.script_dirs;
+                (job_id, torrent_context(&view, dirs, EventContext::for_rule))
+            })
+            .collect()
     }
 
     fn event_of(&self, view: &TorrentView, event: QueueEvent) -> RaisedEvent {

@@ -22,9 +22,11 @@ use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 use std::time::{Duration, Instant};
 
-use chrono::{DateTime, Local, Utc};
+use jiff::{Timestamp, ZonedDateTime};
 
 use crate::clock::Clock;
+use crate::date_text::{DateTextFault, parse_rfc3339};
+use crate::local_zone;
 
 const E2E_MODE_ENV: &str = "WEAVER_E2E_MODE";
 const E2E_CLOCK_FILE_ENV: &str = "WEAVER_E2E_CLOCK_FILE";
@@ -50,7 +52,7 @@ pub enum ClockFault {
     ClockMalformed {
         path: PathBuf,
         #[source]
-        error: chrono::ParseError,
+        error: DateTextFault,
     },
     #[error("read Weaver e2e torrent clock offset {}: {error}", .path.display())]
     OffsetUnread {
@@ -78,29 +80,23 @@ pub enum OffsetFault {
 static CLOCK_CONFIG: OnceLock<ClockConfig> = OnceLock::new();
 static TORRENT_CLOCK_OFFSET_PATH: OnceLock<Option<PathBuf>> = OnceLock::new();
 
-pub fn local_now() -> DateTime<Local> {
+pub fn now() -> Timestamp {
     match clock_config() {
-        ClockConfig::System => Local::now(),
-        ClockConfig::File(path) => read_clock(path)
-            .unwrap_or_else(|error| panic!("{error}"))
-            .with_timezone(&Local),
+        ClockConfig::System => Timestamp::now(),
+        ClockConfig::File(path) => read_clock(path).unwrap_or_else(|error| panic!("{error}")),
     }
 }
 
-pub fn utc_now() -> DateTime<Utc> {
-    local_now().with_timezone(&Utc)
+/// [`now`] in the process's local time.
+pub fn zoned_now() -> ZonedDateTime {
+    local_zone::to_local(now())
 }
 
-// Seconds since the Unix epoch on the same clock as [`local_now`], without
+// Seconds since the Unix epoch on the same clock as [`zoned_now`], without
 // resolving the local timezone. Per-article accounting only buckets and
 // compares instants; it never needs a calendar.
 pub fn unix_seconds() -> i64 {
-    match clock_config() {
-        ClockConfig::System => Utc::now().timestamp(),
-        ClockConfig::File(path) => read_clock(path)
-            .unwrap_or_else(|error| panic!("{error}"))
-            .timestamp(),
-    }
+    now().as_second()
 }
 
 pub fn validate() -> Result<(), ClockFault> {
@@ -145,7 +141,7 @@ impl Clock for TorrentOffsetClock {
         let offset_ms = i64::try_from(seconds)
             .unwrap_or(i64::MAX)
             .saturating_mul(1000);
-        Utc::now().timestamp_millis().saturating_add(offset_ms)
+        Timestamp::now().as_millisecond().saturating_add(offset_ms)
     }
 }
 
@@ -250,7 +246,7 @@ fn configured_clock_path() -> Option<PathBuf> {
         .map(PathBuf::from)
 }
 
-fn read_clock(path: &Path) -> Result<DateTime<chrono::FixedOffset>, ClockFault> {
+fn read_clock(path: &Path) -> Result<Timestamp, ClockFault> {
     let raw = std::fs::read_to_string(path).map_err(|error| ClockFault::ClockUnread {
         path: path.to_path_buf(),
         error,
@@ -261,10 +257,6 @@ fn read_clock(path: &Path) -> Result<DateTime<chrono::FixedOffset>, ClockFault> 
     })
 }
 
-fn parse_rfc3339(value: &str) -> Result<DateTime<chrono::FixedOffset>, chrono::ParseError> {
-    DateTime::parse_from_rfc3339(value)
-}
-
 #[cfg(test)]
 mod tests {
     use super::parse_rfc3339;
@@ -272,7 +264,7 @@ mod tests {
     #[test]
     fn parses_clock_contract_as_rfc3339() {
         let parsed = parse_rfc3339("2032-03-14T01:59:59-07:00").expect("valid clock");
-        assert_eq!(parsed.timestamp(), 1_962_867_599);
+        assert_eq!(parsed.as_second(), 1_962_867_599);
     }
 
     #[test]
@@ -375,9 +367,9 @@ mod tests {
         let path = dir.path().join("offset");
         let clock = TorrentOffsetClock::new(path.clone());
         let within = |offset_s: i64| {
-            let before = chrono::Utc::now().timestamp_millis();
+            let before = jiff::Timestamp::now().as_millisecond();
             let read = clock.unix_ms();
-            let after = chrono::Utc::now().timestamp_millis();
+            let after = jiff::Timestamp::now().as_millisecond();
             let offset_ms = offset_s * 1000;
             assert!(
                 before + offset_ms <= read && read <= after + offset_ms,

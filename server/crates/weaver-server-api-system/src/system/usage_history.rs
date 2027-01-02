@@ -5,9 +5,13 @@
 //!
 //! Every date is a local date on this host, and a week starts on Monday.
 
-use chrono::{Days, Local, NaiveDate, TimeZone};
 use graphql_turbo::{Enum, InputObject, SimpleObject};
+use jiff::civil::{Date, Time};
+use jiff::tz::Offset;
+use jiff::{SignedDuration, Timestamp};
 use serde::{Deserialize, Serialize};
+use weaver_server_core::date_text;
+use weaver_server_core::local_zone::{self, first_instant, local_zone};
 use weaver_server_core::operations::usage_history::OperationsUsageHistoryQueries;
 
 use weaver_server_core::operations::{
@@ -161,7 +165,7 @@ impl From<UsageConsumerSummary> for UsageConsumer {
                 .days
                 .into_iter()
                 .map(|(day, counts)| UsageDay {
-                    day: day.format("%Y-%m-%d").to_string(),
+                    day: date_text::day(day),
                     bytes: counts.bytes,
                     articles_tried: counts.articles_tried,
                     articles_succeeded: counts.articles_succeeded,
@@ -234,10 +238,9 @@ impl std::fmt::Display for UsageRangeError {
 }
 
 pub fn usage_period(range: &UsageRange) -> Result<UsagePeriod, UsageRangeError> {
-    let parse = |value: &Option<String>| -> Result<NaiveDate, UsageRangeError> {
+    let parse = |value: &Option<String>| -> Result<Date, UsageRangeError> {
         let value = value.as_deref().ok_or(UsageRangeError::MissingDay)?.trim();
-        NaiveDate::parse_from_str(value, "%Y-%m-%d")
-            .map_err(|_| UsageRangeError::BadDay(value.to_string()))
+        date_text::parse_day(value).map_err(|_| UsageRangeError::BadDay(value.to_string()))
     };
     Ok(match range.period {
         UsagePeriodGql::Today => UsagePeriod::Today,
@@ -248,7 +251,7 @@ pub fn usage_period(range: &UsageRange) -> Result<UsagePeriod, UsageRangeError> 
         UsagePeriodGql::Custom => {
             let from = parse(&range.from_day)?;
             let to = parse(&range.to_day)?;
-            if (to - from).num_days().abs() >= MAX_USAGE_RANGE_DAYS {
+            if i64::from((to - from).get_days()).abs() >= MAX_USAGE_RANGE_DAYS {
                 return Err(UsageRangeError::TooLong);
             }
             UsagePeriod::Custom { from, to }
@@ -258,28 +261,33 @@ pub fn usage_period(range: &UsageRange) -> Result<UsagePeriod, UsageRangeError> 
 
 /// The epoch second the local date starts at. A date whose midnight a
 /// clock change skips starts at its first real moment.
-fn local_day_start(day: NaiveDate) -> i64 {
-    let midnight = day.and_hms_opt(0, 0, 0).unwrap_or_default();
-    match Local.from_local_datetime(&midnight).earliest() {
-        Some(start) => start.timestamp(),
-        None => (1..=4)
-            .find_map(|hour| {
-                Local
-                    .from_local_datetime(&(midnight + chrono::Duration::hours(hour)))
-                    .earliest()
-            })
-            .map_or_else(|| midnight.and_utc().timestamp(), |start| start.timestamp()),
-    }
+fn local_day_start(day: Date) -> i64 {
+    let zone = local_zone();
+    let midnight = day.to_datetime(Time::midnight());
+    (0..=4)
+        .find_map(|hours| {
+            first_instant(
+                &zone,
+                midnight.saturating_add(SignedDuration::from_hours(hours)),
+            )
+        })
+        .or_else(|| Offset::UTC.to_timestamp(midnight).ok())
+        .unwrap_or(if day.year() < 0 {
+            Timestamp::MIN
+        } else {
+            Timestamp::MAX
+        })
+        .as_second()
 }
 
-fn next_day(day: NaiveDate) -> NaiveDate {
-    day.checked_add_days(Days::new(1)).unwrap_or(day)
+fn next_day(day: Date) -> Date {
+    day.tomorrow().unwrap_or(day)
 }
 
 /// Read and sum the ledger for one request, against `today`.
 pub fn load_usage_history(
     db: &Database,
-    today: NaiveDate,
+    today: Date,
     period: UsagePeriod,
     kind: Option<CoreKind>,
 ) -> Result<UsageHistory, StateError> {
@@ -292,15 +300,14 @@ pub fn load_usage_history(
         start.map(local_day_start),
         local_day_start(next_day(summary.range_end)),
     )?;
-    let day = |date: NaiveDate| date.format("%Y-%m-%d").to_string();
     let mut consumers: Vec<UsageConsumer> = summary.consumers.into_iter().map(Into::into).collect();
     if kind.is_none_or(|kind| kind == CoreKind::Server) {
         name_removed_servers(db, &mut consumers)?;
     }
     Ok(UsageHistory {
-        today: day(summary.today),
-        range_start: day(summary.range_start),
-        range_end: day(summary.range_end),
+        today: date_text::day(summary.today),
+        range_start: date_text::day(summary.range_start),
+        range_end: date_text::day(summary.range_end),
         today_start_epoch_sec: today_start,
         total: summary.total.into(),
         consumers,
@@ -331,15 +338,15 @@ fn name_removed_servers(db: &Database, consumers: &mut [UsageConsumer]) -> Resul
 }
 
 /// This host's local date now.
-pub fn local_today() -> NaiveDate {
-    Local::now().date_naive()
+pub fn local_today() -> Date {
+    local_zone::now().date()
 }
 
 /// The ledger read and summed for one kind, or every kind with servers as
 /// the total.
 fn read_summary(
     db: &Database,
-    today: NaiveDate,
+    today: Date,
     period: UsagePeriod,
     kind: Option<CoreKind>,
 ) -> Result<UsageSummary, StateError> {
@@ -353,10 +360,6 @@ fn read_summary(
         period,
         kind.unwrap_or(CoreKind::Server),
     ))
-}
-
-fn day_text(date: NaiveDate) -> String {
-    date.format("%Y-%m-%d").to_string()
 }
 
 #[derive(Debug, Clone, Copy, Default, SimpleObject)]
@@ -439,11 +442,7 @@ pub struct IntegrityHistory {
 /// day when it starts later. `None` is every day, for a range with no
 /// start over a ledger whose first days are folded together, which is
 /// every day it counted.
-fn history_from(
-    start: Option<NaiveDate>,
-    ledger: UsageStart,
-    today: NaiveDate,
-) -> Option<NaiveDate> {
+fn history_from(start: Option<Date>, ledger: UsageStart, today: Date) -> Option<Date> {
     let ledger = match ledger {
         UsageStart::Folded => return start,
         // Nothing counted yet: the ledger, like the range it shows, starts
@@ -457,7 +456,7 @@ fn history_from(
 /// Read the integrity ledger and history for one request, against `today`.
 pub fn load_integrity_history(
     db: &Database,
-    today: NaiveDate,
+    today: Date,
     period: UsagePeriod,
 ) -> Result<IntegrityHistory, StateError> {
     use weaver_server_core::operations::{JOBS_FINISHED, JOBS_REPAIRED};
@@ -494,9 +493,9 @@ pub fn load_integrity_history(
         row.into()
     };
     Ok(IntegrityHistory {
-        today: day_text(jobs.today),
-        range_start: day_text(jobs.range_start),
-        range_end: day_text(jobs.range_end),
+        today: date_text::day(jobs.today),
+        range_start: date_text::day(jobs.range_start),
+        range_end: date_text::day(jobs.range_end),
         finished: job(JOBS_FINISHED),
         repaired: job(JOBS_REPAIRED),
         stages: stages.consumers.into_iter().map(Into::into).collect(),
@@ -621,7 +620,7 @@ pub struct TorrentHistoryWants {
 /// against `today`.
 pub fn load_torrent_history(
     db: &Database,
-    today: NaiveDate,
+    today: Date,
     period: UsagePeriod,
     wants: TorrentHistoryWants,
     live: TorrentLiveTotals,
@@ -630,9 +629,9 @@ pub fn load_torrent_history(
         true => {
             let total = read_summary(db, today, period, Some(CoreKind::Torrent))?;
             Some(TorrentSpan {
-                today: day_text(total.today),
-                range_start: day_text(total.range_start),
-                range_end: day_text(total.range_end),
+                today: date_text::day(total.today),
+                range_start: date_text::day(total.range_start),
+                range_end: date_text::day(total.range_end),
                 total: total.total.into(),
             })
         }
@@ -761,7 +760,7 @@ mod tests {
             bytes,
             ..UsageCounts::default()
         };
-        let day = NaiveDate::from_ymd_opt(2026, 11, 23).unwrap();
+        let day = jiff::civil::date(2026, 11, 23);
         UsageConsumerSummary {
             kind: CoreKind::Tracker,
             consumer_id: id.to_owned(),

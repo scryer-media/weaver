@@ -11,8 +11,8 @@ use axum::body::{Body, to_bytes};
 use axum::extract::{ConnectInfo, Extension, Path};
 use axum::http::{HeaderMap, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use chrono::Utc;
 use graphql_turbo::futures_util::stream;
+use jiff::Timestamp;
 use tokio::task::JoinSet;
 use weaver_server_core::Database;
 use weaver_server_core::persistence::i2p::{
@@ -82,7 +82,7 @@ impl Arriving {
             // It does not unpack, or to more than is held.
             return;
         };
-        let Ok(now) = u64::try_from(Utc::now().timestamp()) else {
+        let Ok(now) = u64::try_from(Timestamp::now().as_second()) else {
             return;
         };
         if bytes.is_empty() {

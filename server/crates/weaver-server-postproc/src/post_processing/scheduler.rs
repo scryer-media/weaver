@@ -13,7 +13,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use chrono::{Datelike, Duration, NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::ToSpan;
+use jiff::civil::{Date, DateTime, Time};
 
 use super::events::{About, EventContext, EventRun, launch_event};
 use super::instances::{InstanceTrigger, ScriptInstance};
@@ -21,24 +22,24 @@ use super::model::{ScriptEventLabel, ScriptTaskTime};
 use super::offer::ExecutionRefusal;
 use super::runner::CompatibilityFacts;
 use weaver_server_db::persistence::StateError;
-use weaver_server_net::bandwidth::Weekday;
+use weaver_server_net::bandwidth::{Weekday, time_of_day};
 use weaver_server_settings::settings::model::SharedConfig;
 
 // Which occurrences have fired, so each fires once however the ticks fall.
 #[derive(Default)]
 pub struct Occurrences {
-    last: Option<NaiveDateTime>,
-    pub fired: BTreeSet<(String, NaiveDate, NaiveTime)>,
+    last: Option<DateTime>,
+    pub fired: BTreeSet<(String, Date, Time)>,
 }
 
 impl Occurrences {
     // The jobs due between the last tick and `now`. The first tick starts
     // only startup jobs. After a forward clock jump, each job catches up its
     // latest missed occurrence once, without replaying the entire backlog.
-    pub fn advance(&mut self, jobs: &[ScriptInstance], now: NaiveDateTime) -> Vec<String> {
+    pub fn advance(&mut self, jobs: &[ScriptInstance], now: DateTime) -> Vec<String> {
         let previous = self.last.replace(now);
-        self.fired
-            .retain(|(_, date, _)| *date >= now.date() - Duration::days(2));
+        let oldest = now.date().saturating_sub(2.days());
+        self.fired.retain(|(_, date, _)| *date >= oldest);
         let scheduled = jobs
             .iter()
             .filter(|job| job.enabled && job.trigger == InstanceTrigger::Schedule);
@@ -48,8 +49,7 @@ impl Occurrences {
                 .map(|job| job.id.clone())
                 .collect();
         };
-        let delta = now - previous;
-        if delta <= Duration::zero() {
+        if now <= previous {
             return Vec::new();
         }
         let mut due = Vec::new();
@@ -59,33 +59,30 @@ impl Occurrences {
                 match time {
                     ScriptTaskTime::Startup => {}
                     ScriptTaskTime::Daily { hour, minute } => {
-                        times.extend(NaiveTime::from_hms_opt(hour.into(), minute.into(), 0));
+                        times.extend(time_of_day(hour, minute));
                     }
-                    ScriptTaskTime::Hourly { minute } => times.extend(
-                        (0..24).filter_map(|hour| NaiveTime::from_hms_opt(hour, minute.into(), 0)),
-                    ),
+                    ScriptTaskTime::Hourly { minute } => {
+                        times.extend((0..24).filter_map(|hour| time_of_day(hour, minute)));
+                    }
                 }
             }
             let mut fired = false;
             // Every supported rule repeats at least weekly. Eight dates
             // cover the latest eligible occurrence even after a long sleep.
-            'dates: for offset in 0..=7 {
-                let Some(date) = now.date().checked_sub_signed(Duration::days(offset)) else {
+            'dates: for offset in 0..=7_i32 {
+                let Ok(date) = now.date().checked_sub(offset.days()) else {
                     break;
                 };
                 if date < previous.date() {
                     break;
                 }
                 if !job.schedule.days.is_empty()
-                    && !job
-                        .schedule
-                        .days
-                        .contains(&Weekday::from_chrono(date.weekday()))
+                    && !job.schedule.days.contains(&Weekday::from(date.weekday()))
                 {
                     continue;
                 }
                 for time in times.iter().rev() {
-                    let occurrence = date.and_time(*time);
+                    let occurrence = date.to_datetime(*time);
                     if previous < occurrence
                         && occurrence <= now
                         && self.fired.insert((job.id.clone(), date, *time))
@@ -171,10 +168,9 @@ pub fn spawn_script_evaluator<D: PostprocDatabase>(db: D, config: SharedConfig) 
                     continue;
                 }
             };
-            for id in occurrences.advance(
-                &jobs,
-                weaver_server_base::e2e_clock::local_now().naive_local(),
-            ) {
+            for id in
+                occurrences.advance(&jobs, weaver_server_base::e2e_clock::zoned_now().datetime())
+            {
                 if running.contains_key(&id) {
                     tracing::debug!(instance = %id, "skipping an overlapping scheduled script");
                     continue;

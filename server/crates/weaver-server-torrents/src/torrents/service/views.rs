@@ -36,6 +36,7 @@ use std::sync::Arc;
 use weaver_server_disk::operations::disk::StorageCapacity;
 use weaver_server_disk::store::{Disk, Location};
 use weaver_server_settings::categories::model::resolve_category_config;
+use weaver_server_torrent_store::torrents::service::folder_changed;
 use weaver_torrent::{Magnet, TorrentVersion, TrackerAnnounce};
 
 /// A torrent as consumers read it.
@@ -1041,6 +1042,7 @@ impl TorrentService {
                 | status::Stated::Held(_)
                 | status::Stated::Fetching(_)
                 | status::Stated::ListersUnknown
+                | status::Stated::FolderChanged
                 | status::Stated::Linked(LinkedFault::Write | LinkedFault::Changed { .. }),
             )
             | None => detail,
@@ -1373,20 +1375,33 @@ impl TorrentService {
     /// The folder the torrent's files are in, and the name there of the one
     /// `requested` names, a path from that folder or an absolute one: a file
     /// the torrent lists or one its unpacking placed, looked up by the path.
-    /// None for any other path. Nothing says it is on disk.
+    /// None for any other path, and for every one once that folder leads
+    /// elsewhere than when its files were written. Nothing says it is on disk.
     pub async fn listed_file(
         &self,
         job_id: JobId,
         requested: String,
     ) -> Result<Option<(Location, String)>, ActionError> {
         self.ensure(&[job_id]).await;
-        let root = {
+        let (root, store, led) = {
             let live = self.inner.live.lock().await;
-            super::files_dir(live.get(&job_id).ok_or(ActionError::NotFound(job_id))?)
+            let torrent = live.get(&job_id).ok_or(ActionError::NotFound(job_id))?;
+            (
+                super::files_dir(torrent),
+                torrent.store.clone(),
+                torrent.record.resolved_dir.clone(),
+            )
         };
         let db = self.inner.db.clone();
         let dir = root.clone();
         let look = move || {
+            let changed = match &store {
+                Some(store) => store.files().folder().check().is_err(),
+                None => folder_changed(&dir, led.as_deref()),
+            };
+            if changed {
+                return Ok(None);
+            }
             let Some(name) = name_under(&dir, &requested) else {
                 return Ok(None);
             };
@@ -2054,6 +2069,8 @@ pub fn job_status(view: &TorrentView) -> JobStatus {
         TorrentState::FilesMissing => JobStatus::Paused,
         TorrentState::Stopped => match view.stop_cause {
             Some(status::StopCause::GoalMet) => JobStatus::Complete,
+            // Held stopped until it is rechecked.
+            Some(status::StopCause::FolderChanged) => JobStatus::Paused,
             // Once torrents are on it goes on from where it is.
             Some(status::StopCause::TorrentsOff | status::StopCause::WoundDown)
                 if view.completed_at_ms.is_none() =>

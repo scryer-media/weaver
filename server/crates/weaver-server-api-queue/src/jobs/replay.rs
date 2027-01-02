@@ -329,7 +329,7 @@ async fn queue_event_records_from_pipeline_event(
         return Vec::new();
     }
 
-    let occurred_at_ms = chrono::Utc::now().timestamp_millis();
+    let occurred_at_ms = jiff::Timestamp::now().as_millisecond();
     let mut queue_events = Vec::new();
 
     if matches!(
@@ -498,7 +498,7 @@ async fn global_state_record(
 ) -> PersistedQueueEvent {
     let max_download_speed = config.read().await.bandwidth.download_bps;
     PersistedQueueEvent {
-        occurred_at_ms: chrono::Utc::now().timestamp_millis(),
+        occurred_at_ms: jiff::Timestamp::now().as_millisecond(),
         kind: QueueEventKind::GlobalStateChanged,
         item_id: None,
         item: None,

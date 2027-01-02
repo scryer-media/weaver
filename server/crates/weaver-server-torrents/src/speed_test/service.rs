@@ -664,7 +664,7 @@ impl SpeedTestService {
                 consumer,
                 consumer_name,
                 request: request.clone(),
-                started_at_ms: chrono::Utc::now().timestamp_millis(),
+                started_at_ms: jiff::Timestamp::now().as_millisecond(),
                 tested: snapshot,
                 progress: {
                     let progress = Progress::new(tested.legs.len());
@@ -1261,7 +1261,7 @@ async fn finish(inner: Arc<ServiceInner>, cell: Arc<RunCell>, gate: Arc<Gate>, o
         life.status = status;
         life.phase = None;
         life.error = error.clone();
-        life.finished_at_ms = Some(chrono::Utc::now().timestamp_millis());
+        life.finished_at_ms = Some(jiff::Timestamp::now().as_millisecond());
         life.result = result.clone();
         result
     };

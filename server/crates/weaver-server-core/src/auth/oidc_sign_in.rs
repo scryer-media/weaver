@@ -96,7 +96,8 @@ pub struct TakenFlow {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Completed {
     // The account may sign in; the caller creates its session, which opens
-    // only while the provider that vouched for it is the one saved.
+    // only while the provider that vouched for it, and whom it may let in, are
+    // as saved.
     SignedIn { proof: SignInProof },
     // The account is now the allowed one.
     Linked,
@@ -483,6 +484,9 @@ impl OidcSignIn {
                         issuer: stored.issuer,
                         client_id: stored.client_id,
                         subject: identity.subject,
+                        allowed_subject: stored.allowed_subject,
+                        required_group: stored.required_group,
+                        groups_claim: stored.groups_claim,
                     },
                 })
             }

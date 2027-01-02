@@ -12,7 +12,7 @@ use std::fmt;
 use std::io::Write;
 use std::sync::OnceLock;
 
-use chrono::{DateTime, Local, SecondsFormat, TimeZone};
+use jiff::ZonedDateTime;
 use serde::Serialize;
 use tracing::field::{Field, Visit};
 use tracing::span::Record;
@@ -23,6 +23,8 @@ use tracing_subscriber::fmt::time::FormatTime;
 use tracing_subscriber::fmt::{FmtContext, FormattedFields};
 use tracing_subscriber::registry::LookupSpan;
 use weaver_json::Value;
+use weaver_server_core::date_text::{Fraction, UtcMark, rfc3339_zoned};
+use weaver_server_core::local_zone;
 use weaver_server_core::runtime::log_delivery::{DeliveryGuard, LogDelivery};
 
 // Renders a log timestamp as RFC 3339 in the zone of `now`.
@@ -31,12 +33,8 @@ use weaver_server_core::runtime::log_delivery::{DeliveryGuard, LogDelivery};
 // set `TZ` (for example through Docker) see wall-clock times that match their
 // other services. The offset is always written explicitly (`Z` for UTC,
 // otherwise `+HH:MM`/`-HH:MM`) so the string stays machine-parseable.
-fn render_timestamp<Tz>(now: DateTime<Tz>, precision: SecondsFormat) -> String
-where
-    Tz: TimeZone,
-    Tz::Offset: fmt::Display,
-{
-    now.to_rfc3339_opts(precision, true)
+fn render_timestamp(now: &ZonedDateTime) -> String {
+    rfc3339_zoned(now, Fraction::Micros, UtcMark::Z)
 }
 
 // Timer for `tracing_subscriber` layers that prints the host's local
@@ -46,7 +44,7 @@ pub(crate) struct LocalTimer;
 
 impl FormatTime for LocalTimer {
     fn format_time(&self, w: &mut Writer<'_>) -> fmt::Result {
-        w.write_str(&render_timestamp(Local::now(), SecondsFormat::Micros))
+        w.write_str(&render_timestamp(&local_zone::now()))
     }
 }
 
@@ -131,10 +129,7 @@ where
 
         let mut record = Vec::with_capacity(256);
         record.extend_from_slice(b"{\"timestamp\":");
-        push_json(
-            &mut record,
-            &render_timestamp(Local::now(), SecondsFormat::Micros),
-        )?;
+        push_json(&mut record, &render_timestamp(&local_zone::now()))?;
         record.extend_from_slice(b",\"level\":");
         push_json(&mut record, metadata.level().as_str())?;
         record.extend_from_slice(b",\"target\":");
@@ -358,7 +353,7 @@ const SETUP_CODE_INSTRUCTIONS: &str = "Open Weaver in your browser and enter thi
 // viewer and the log file, and neither should hold a live credential.
 pub(crate) fn announce_setup_code(code: &str) {
     let format = CONSOLE_FORMAT.get().copied().unwrap_or_default();
-    let timestamp = render_timestamp(Local::now(), SecondsFormat::Micros);
+    let timestamp = render_timestamp(&local_zone::now());
     let announcement = setup_code_announcement(code, format, &timestamp);
     let mut stderr = std::io::stderr().lock();
     let _ = stderr.write_all(announcement.as_bytes());
@@ -469,6 +464,8 @@ impl LogColor {
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_core::date_text::parse_rfc3339;
+
     use super::*;
     use serde_json::Value;
 
@@ -581,31 +578,29 @@ mod tests {
         assert!(!LogColor::Never.should_colour(true, false));
     }
 
+    // What a stamp with microseconds says its offset is.
+    fn offset_of(stamp: &str) -> &str {
+        stamp.get(26..).expect("an offset after the microseconds")
+    }
+
     #[test]
     fn render_timestamp_writes_explicit_offset_for_non_utc_zones() {
-        let zone = chrono::FixedOffset::east_opt(2 * 3600).expect("offset");
-        let now = zone
-            .with_ymd_and_hms(2026, 9, 6, 15, 30, 11)
-            .single()
+        let now = jiff::civil::date(2026, 9, 6)
+            .at(15, 30, 11, 0)
+            .to_zoned_datetime(jiff::tz::offset(2).to_time_zone())
             .expect("timestamp");
 
-        assert_eq!(
-            render_timestamp(now, SecondsFormat::Micros),
-            "2026-09-06T15:30:11.000000+02:00"
-        );
+        assert_eq!(render_timestamp(&now), "2026-09-06T15:30:11.000000+02:00");
     }
 
     #[test]
     fn render_timestamp_keeps_z_suffix_for_utc() {
-        let now = chrono::Utc
-            .with_ymd_and_hms(2026, 9, 6, 13, 30, 11)
-            .single()
+        let now = jiff::civil::date(2026, 9, 6)
+            .at(13, 30, 11, 0)
+            .to_zoned_datetime(jiff::tz::TimeZone::UTC)
             .expect("timestamp");
 
-        assert_eq!(
-            render_timestamp(now, SecondsFormat::Micros),
-            "2026-09-06T13:30:11.000000Z"
-        );
+        assert_eq!(render_timestamp(&now), "2026-09-06T13:30:11.000000Z");
     }
 
     // The text format, which an operator can still ask for, starts each line
@@ -655,7 +650,7 @@ mod tests {
         let line = raw.lines().next().expect("one emitted line");
         let (timestamp, rest) = line.split_once(' ').expect("timestamp then level");
 
-        DateTime::parse_from_rfc3339(timestamp)
+        parse_rfc3339(timestamp)
             .unwrap_or_else(|error| panic!("line {line:?} lacks an rfc3339 timestamp: {error}"));
         assert!(
             rest.trim_start().starts_with("INFO"),
@@ -764,10 +759,10 @@ mod tests {
         let raw = json_records(|| tracing::info!("stamp"));
         let record: Value = serde_json::from_str(raw.trim_end()).expect("json");
         let stamp = record["timestamp"].as_str().expect("timestamp");
-        let parsed = DateTime::parse_from_rfc3339(stamp).expect("rfc3339");
+        parse_rfc3339(stamp).expect("rfc3339");
         assert_eq!(
-            parsed.offset().local_minus_utc(),
-            Local::now().offset().local_minus_utc()
+            offset_of(stamp),
+            offset_of(&render_timestamp(&local_zone::now()))
         );
         // Microseconds, as the text format writes them.
         let fraction = stamp.split('.').nth(1).expect("fraction");
@@ -780,17 +775,12 @@ mod tests {
         let mut writer = Writer::new(&mut buffer);
         LocalTimer.format_time(&mut writer).expect("format time");
 
-        let parsed = DateTime::parse_from_rfc3339(&buffer).expect("rfc3339 timestamp");
-        let now = chrono::Utc::now();
-        assert!(
-            (now - parsed.with_timezone(&chrono::Utc))
-                .num_seconds()
-                .abs()
-                < 60
-        );
+        let parsed = parse_rfc3339(&buffer).expect("rfc3339 timestamp");
+        let now = jiff::Timestamp::now();
+        assert!(now.duration_since(parsed).as_secs().abs() < 60);
         assert_eq!(
-            parsed.offset().local_minus_utc(),
-            Local::now().offset().local_minus_utc()
+            offset_of(&buffer),
+            offset_of(&render_timestamp(&local_zone::now()))
         );
     }
 

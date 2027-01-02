@@ -164,6 +164,35 @@ async fn removals_too_long_ago_to_be_told_are_looked_up() {
     assert_eq!(removed, [held[0]]);
 }
 
+// Past the removals the rows keep, a torrent already given is looked up too,
+// and told gone once.
+#[tokio::test]
+async fn a_given_torrent_gone_too_long_ago_to_be_told_is_told_gone() {
+    let rig = rig().await;
+    let like = view(&rig).await;
+    let snapshot = rig.torrents.snapshot();
+    let first = like.job_id.0;
+    put(snapshot, &like, first + 1, 0);
+    let source = TorrentSource::new(rig.torrents.clone());
+    let (revision, given, removed) = drain(&source, 0, 10);
+    assert_eq!((given, removed), (vec![first, first + 1], vec![]));
+    take(snapshot, first);
+    let mut passing = first + 10;
+    let pass = |passing: &mut u64, since: u64| {
+        while snapshot.since(since).removed.is_some() {
+            put(snapshot, &like, *passing, 0);
+            take(snapshot, *passing);
+            *passing += 1;
+        }
+    };
+    pass(&mut passing, revision);
+    let (revision, given, removed) = drain(&source, revision, 10);
+    assert_eq!((given, removed), (vec![], vec![first]));
+    pass(&mut passing, revision);
+    let (_, given, removed) = drain(&source, revision, 10);
+    assert_eq!((given, removed), (vec![], vec![]));
+}
+
 // Of an address with a key in it, the host alone is given.
 #[tokio::test]
 async fn a_torrent_gives_the_hosts_and_states_of_its_trackers_alone() {

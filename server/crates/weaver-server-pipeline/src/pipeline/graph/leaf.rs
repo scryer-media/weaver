@@ -25,6 +25,7 @@ use bytes::Bytes;
 use weaver_graph::{Algorithm, ByteRange, Digest, Evidenced};
 
 use crate::pipeline::graph::limits::Device;
+use weaver_server_disk::operations::disk::save_folder::SaveFolder;
 use weaver_server_disk::operations::disk::volume::LoopSite;
 use weaver_server_disk::operations::disk::writer::{Barrier, Create, Opened, Submitter};
 use weaver_server_disk::pipeline::graph::sparse::{PlatformMarker, create_sized_known};
@@ -292,7 +293,7 @@ fn owned(bytes: &[u8]) -> Bytes {
 
 // Open the file at `path` for a volume's writer, as a leaf opens its own,
 // with the length it was left at when that is known.
-fn open_sized(at: &Location, length: Option<u64>, _: Option<&Location>) -> io::Result<Opened> {
+fn open_sized(at: &Location, length: Option<u64>, _: Option<&SaveFolder>) -> io::Result<Opened> {
     let began = std::time::Instant::now();
     if let Some(parent) = at.above() {
         Disk::local().create_dir_all_blocking(parent)?;

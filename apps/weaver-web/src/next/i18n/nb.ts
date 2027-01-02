@@ -2898,6 +2898,8 @@ export const nextNb: LocaleDictionary = {
     "Stoppet: deler filer med en annen torrent",
   "next.torrents.stated.LISTED_FILES":
     "Stoppet: en annen torrent har samme fil",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Stoppet: mappen er endret, må kontrolleres på nytt",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Venter: sjekker om en annen torrent har filene",
   "next.torrents.routesEmpty": "Ingen ruter.",

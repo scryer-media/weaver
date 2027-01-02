@@ -3,7 +3,7 @@
 
 use crate::{PgoCollectArgs, TaskContext};
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use jiff::ZonedDateTime;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -74,7 +74,12 @@ fn resolve_e2e_dir(ctx: &TaskContext, configured: Option<PathBuf>) -> Result<Pat
 
 fn resolve_out_dir(ctx: &TaskContext, configured: Option<PathBuf>) -> PathBuf {
     configured.map_or_else(
-        || ctx.path(&format!("tmp/pgo/{}", Local::now().format("%Y%m%d-%H%M%S"))),
+        || {
+            ctx.path(&format!(
+                "tmp/pgo/{}",
+                crate::stamp::for_file(&ZonedDateTime::now())
+            ))
+        },
         |path| resolve_path(&ctx.repo_root, path),
     )
 }

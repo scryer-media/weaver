@@ -48,13 +48,16 @@ pub enum Stated {
     /// Stopped for files that are another torrent's too, which it may not
     /// write. It has words beside it: what became of them.
     Linked(LinkedFault),
+    /// Stopped, as its save folder leads to another place than when its
+    /// files were written there, until it is rechecked.
+    FolderChanged,
 }
 
 /// The words beside [`Stated::CopyFailed`].
 pub const COPY_FAILED: &str = "could not copy a file's bytes out of the side store";
 
 impl Stated {
-    pub const ALL: [Self; 15] = [
+    pub const ALL: [Self; 16] = [
         Self::DiskSpace,
         Self::DiskTooSmall,
         Self::DiskFull,
@@ -70,6 +73,7 @@ impl Stated {
         Self::CopyFailed,
         Self::Linked(LinkedFault::Write),
         Self::Linked(LinkedFault::ListedByAnother { other: JobId(0) }),
+        Self::FolderChanged,
     ];
 
     /// The wait its torrent's job gives: a wait for room and a hold are what
@@ -88,6 +92,7 @@ impl Stated {
             Self::CopyFailed => WaitCode::CopyFailed,
             Self::Linked(LinkedFault::Write | LinkedFault::Changed { .. }) => WaitCode::LinkedFiles,
             Self::Linked(LinkedFault::ListedByAnother { .. }) => WaitCode::ListedFiles,
+            Self::FolderChanged => WaitCode::FolderChanged,
         }
     }
 
@@ -102,6 +107,17 @@ impl std::hash::Hash for Stated {
     fn hash<H: std::hash::Hasher>(&self, state: &mut H) {
         self.key().hash(state);
     }
+}
+
+/// Why a torrent is held out of every session for its files, its pieces kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FilesHeld {
+    /// Not one of the files its pieces are in was there when it was loaded:
+    /// it is held stopped until a start, a recheck or a move looks again.
+    Missing,
+    /// Its save folder leads elsewhere than when its files were written
+    /// there: it is held stopped until a recheck.
+    FolderChanged,
 }
 
 /// Why a check reads a torrent's pieces back.
@@ -329,7 +345,8 @@ impl Why {
                     | Stated::GoalMet
                     | Stated::Held(_)
                     | Stated::Fetching(_)
-                    | Stated::ListersUnknown => None,
+                    | Stated::ListersUnknown
+                    | Stated::FolderChanged => None,
                 },
                 stated: Some(stated),
                 ..WhyParts::default()
@@ -383,6 +400,8 @@ pub enum StopCause {
     Error,
     /// Files that are another torrent's too, which it may not write.
     Linked,
+    /// Its save folder leads elsewhere than when its files were written.
+    FolderChanged,
 }
 
 /// What a torrent shows: its state, the reason behind it when there is one
@@ -437,9 +456,8 @@ pub struct Observed {
     /// Why it did not move to its save folder once complete: it seeds from
     /// its download folder until a start moves it.
     pub move_failed: Option<super::service::ActionError>,
-    /// Not one of the files its pieces are in was there when it was loaded:
-    /// it is held stopped until a start, a recheck or a move looks again.
-    pub files_missing: bool,
+    /// Why it is held out of every session for its files.
+    pub files_held: Option<FilesHeld>,
     /// It waits for room on its disk, as a usenet job held for disk space
     /// does: in upload mode, seeding, until room is made.
     pub disk_space: bool,
@@ -459,11 +477,11 @@ impl Observed {
 
     /// Whether every piece it wants is had where it is: complete as its
     /// state reads it ([`seeding`]), with no check running, which lets go
-    /// of its pieces until it ends, and its files not missing. A complete
+    /// of its pieces until it ends, and not held for its files. A complete
     /// torrent keeps when it completed through both, until the check finds
     /// a file it wants short.
     pub fn has_wanted(&self) -> bool {
-        self.seeding() && !matches!(self.engine, Engine::Checking) && !self.files_missing
+        self.seeding() && !matches!(self.engine, Engine::Checking) && self.files_held.is_none()
     }
 
     // Its stop while a fault holds its restore.
@@ -539,9 +557,17 @@ pub fn project(seen: &Observed) -> Projected {
     }
     // Files not there show next, whatever the torrent was asked to be
     // (qBittorrent `TorrentImpl::updateState` decides MissingFiles after
-    // Moving and before anything else, torrentimpl.cpp:1299-1301).
-    if seen.files_missing {
-        return Projected::new(TorrentState::FilesMissing, None);
+    // Moving and before anything else, torrentimpl.cpp:1299-1301), and so
+    // does a folder that leads elsewhere.
+    match seen.files_held {
+        Some(FilesHeld::Missing) => return Projected::new(TorrentState::FilesMissing, None),
+        Some(FilesHeld::FolderChanged) => {
+            return Projected::stopped(
+                StopCause::FolderChanged,
+                Some(Stated::FolderChanged.into()),
+            );
+        }
+        None => {}
     }
     // A recheck asked for shows until it is judged, also on a paused or
     // stopped torrent: qBittorrent `TorrentImpl::forceRecheck` starts a stopped one
@@ -955,7 +981,7 @@ mod tests {
             moving: false,
             restore_held: None,
             move_failed: None,
-            files_missing: false,
+            files_held: None,
             disk_space: false,
             listers_unknown: false,
             disk_too_small: false,
@@ -987,6 +1013,7 @@ mod tests {
                 "copy_failed",
                 "linked_files",
                 "listed_files",
+                "folder_changed",
             ]
         );
         assert_eq!(
@@ -1032,13 +1059,39 @@ mod tests {
         );
     }
 
+    // Whatever it was asked to be, and whatever its session says.
+    #[test]
+    fn a_torrent_whose_folder_leads_elsewhere_is_stopped_and_says_so() {
+        for kept in [
+            KeptIntent::Intent(TorrentIntent::Resumed),
+            KeptIntent::Intent(TorrentIntent::Paused),
+            KeptIntent::Intent(TorrentIntent::Stopped),
+            KeptIntent::WoundDown,
+        ] {
+            let observed = Observed {
+                files_held: Some(FilesHeld::FolderChanged),
+                kept,
+                ..seen(Engine::Absent)
+            };
+            assert_eq!(
+                super::project(&observed),
+                Projected {
+                    state: TorrentState::Stopped,
+                    why: Some(Why::Stated(Stated::FolderChanged)),
+                    stopped: Some(StopCause::FolderChanged),
+                }
+            );
+            assert!(!observed.has_wanted());
+        }
+    }
+
     // A torrent whose files were not there when it was loaded says so,
     // paused, stopped, complete or held; a move or a start from what was
     // saved shows first.
     #[test]
     fn a_torrent_whose_files_are_missing_says_so() {
         let missing = |engine| Observed {
-            files_missing: true,
+            files_held: Some(FilesHeld::Missing),
             ..seen(engine)
         };
         for observed in [
@@ -1278,7 +1331,7 @@ mod tests {
                 ),
                 (
                     Observed {
-                        files_missing: true,
+                        files_held: Some(FilesHeld::Missing),
                         ..asked.clone()
                     },
                     TorrentState::FilesMissing,

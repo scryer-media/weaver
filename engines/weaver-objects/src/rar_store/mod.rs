@@ -61,6 +61,10 @@ use walk::{Step, Walk};
 // as far ahead for the tails that state its volumes' places.
 pub(crate) const WINDOW: u32 = 8;
 
+// How many looks one delivery is given a header at a time before the rest of
+// it is read at once: more than the few headers most deliveries hold take.
+const LOOKS_BY_HEADER: usize = 16;
+
 // One volume as the store holds it: everything it read of it, the headers
 // walked and the bytes kept for that, which is what travels with the member
 // when the store gives the volume back.
@@ -112,6 +116,19 @@ impl Volume {
             .facts
             .get_mut()
             .unwrap_or_else(|error| error.into_inner()) = None;
+    }
+
+    // Keep nothing in `window` of the data of the members from `member` on:
+    // it is placed by the headers, as data no look ever kept is.
+    fn let_data_go(&mut self, window: ByteRange, member: usize) {
+        let read = self.walk.blocks.get(member..).unwrap_or_default();
+        let mut data: Vec<ByteRange> = read
+            .iter()
+            .filter_map(|block| block.data.intersect(window))
+            .collect();
+        data.sort_unstable_by_key(|data| data.start);
+        self.kept.let_go(&data);
+        self.invalidate_facts();
     }
 
     // What the volume's headers have stated so far: what its walk read once
@@ -1299,8 +1316,14 @@ impl Object for RarStore {
         let volume = delivery.volume;
         let range = delivery.range();
         // Absorbing can make the object want more of this very delivery: a
-        // header's first bytes name its size.
+        // header's first bytes name its size. Each look costs as much as the
+        // set has grown to, so a delivery packed with headers has the rest of
+        // it kept after a few looks and read in one, and the members' data
+        // kept with it let go again.
+        let mut looks = 0;
+        let mut widened: Option<(u64, usize)> = None;
         loop {
+            looks += 1;
             let found = self.volume(volume);
             let generation = found.kept.generation();
             if let Some(at) = found
@@ -1344,7 +1367,21 @@ impl Object for RarStore {
             if found.kept.generation() == generation {
                 break;
             }
+            if looks >= LOOKS_BY_HEADER && widened.is_none() && !delivery.provenance.is_damaged() {
+                let hole = found.walk.hole(&found.kept, found.closed);
+                if range.contains(hole) {
+                    widened = Some((hole, found.walk.blocks.len()));
+                    found.kept.want(ByteRange::new(hole, range.end));
+                    found.invalidate_facts();
+                }
+            }
             // A range wanted anew is the store's own now, not held.
+            self.moved_at(volume);
+        }
+        if let Some((from, read_before)) = widened
+            && let Some(found) = self.volumes.get_mut(&volume)
+        {
+            found.let_data_go(ByteRange::new(from, range.end), read_before);
             self.moved_at(volume);
         }
         self.route(

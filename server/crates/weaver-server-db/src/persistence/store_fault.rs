@@ -7,6 +7,7 @@
 use super::database_target::DATABASE_URL_ENV;
 use super::error::{ServerChoiceFault, StateError};
 use weaver_server_base::closed_words::closed_words;
+use weaver_server_base::date_text::DateTextFault;
 
 // An error of a library this crate does not name, kept as the cause's source.
 pub type Source = Box<dyn std::error::Error + Send + Sync>;
@@ -234,7 +235,7 @@ pub enum StoreFault {
     #[error("{0}")]
     Range(#[from] std::num::TryFromIntError),
     #[error("{0}")]
-    Time(#[from] chrono::ParseError),
+    Time(#[from] DateTextFault),
     #[error("{0}")]
     Base64(#[from] base64::DecodeError),
     // A blocking task that ran part of a call ended without an answer.
@@ -301,10 +302,7 @@ pub enum StoreFault {
     #[error("setting {0} was not stored")]
     SettingNotStored(String),
     #[error("bad usage day {day:?}: {error}")]
-    UsageDay {
-        day: String,
-        error: chrono::ParseError,
-    },
+    UsageDay { day: String, error: DateTextFault },
     #[error("appearance writer unavailable")]
     AppearanceWriterGone,
     // A test's fault, standing where the store would fail.

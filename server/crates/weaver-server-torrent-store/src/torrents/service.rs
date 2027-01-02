@@ -49,9 +49,21 @@ pub struct Deletion {
     // The files left out of it because another torrent may list them: they
     // stay on disk, and stay listed as the torrent's.
     pub spared: Vec<Location>,
+    // The folder its files are in leads elsewhere than when they were written:
+    // none of what is there is its own, and nothing there is taken or listed.
+    pub elsewhere: bool,
 }
 
 impl Deletion {
+    // Nothing in the folder its files were in is its own any more.
+    pub fn leads_elsewhere(&mut self) {
+        self.paths.clear();
+        self.made.clear();
+        self.dir = None;
+        self.own = false;
+        self.elsewhere = true;
+    }
+
     // The torrent is going, and what is left in its folders is kept: none
     // reads as left by a placement that never ended.
     pub fn finish_dirs(&self) {
@@ -124,6 +136,7 @@ pub fn deletion(files: &Files, outputs: &[String], folder: FilesFolder) -> Delet
         work: None,
         download_dir: None,
         spared: Vec::new(),
+        elsewhere: false,
     }
 }
 
@@ -255,6 +268,11 @@ fn retiring_deletion(
     deletion.owner = Some(job_id);
     deletion.work = Some((work.clone(), unpacking_dir(work, job_id), job_id));
     deletion.download_dir = row.download_dir.as_deref().map(Location::from_text);
+    if base
+        .is_some_and(|base| folder_changed(&Location::from_text(base), row.resolved_dir.as_deref()))
+    {
+        deletion.leads_elsewhere();
+    }
     deletion
 }
 
@@ -352,6 +370,21 @@ pub fn held_key(path: &Location) -> Location {
 pub fn resolved<'a>(path: impl Into<LocationRef<'a>>) -> Location {
     let path = path.into();
     canonical(path).unwrap_or_else(|| under_resolved(path))
+}
+
+// Where the folder a torrent's files are in leads, as its row keeps it: none
+// when it is not there, and for a place on a share, where no link is followed.
+pub fn recorded_folder(dir: &Location) -> Option<String> {
+    if dir.share_key().is_some() {
+        return None;
+    }
+    canonical(dir.view()).map(Location::into_text)
+}
+
+// Whether `dir` leads elsewhere than `recorded`, a folder's path as
+// `recorded_folder` gave it: not when none is, nor when it is not there.
+pub fn folder_changed(dir: &Location, recorded: Option<&str>) -> bool {
+    recorded.is_some_and(|recorded| recorded_folder(dir).is_some_and(|leads| leads != recorded))
 }
 
 // `path`'s folder resolved, links and all, as far as it is there, and the
@@ -485,11 +518,14 @@ impl LiveHeld {
 
 // What an archive from history, or a delete with files, did with what a
 // torrent's job listed: how many paths were there and went, and the folders
-// it left because nothing proves Weaver may remove from them.
+// it left because nothing proves Weaver may remove from them. `elsewhere` is
+// of a folder that leads elsewhere than when the files were written, which
+// nothing was removed from.
 #[derive(Debug, Default)]
 pub struct ListedRemoval {
     pub removed: usize,
     pub not_managed: Vec<Location>,
+    pub elsewhere: bool,
 }
 
 // Whether `at` names a place from a root: every place on a share does.
@@ -541,7 +577,7 @@ pub fn history_base(
         .iter()
         .map(|file| Named::from_text(&file.path))
         .collect();
-    let mut folders = named
+    let folders = named
         .iter()
         .map(Named::view)
         .filter(|path| is_plain(*path) && !path.lies_in(intermediate))
@@ -554,14 +590,54 @@ pub fn history_base(
     {
         return root.clone();
     }
-    let first = folders.next().unwrap_or_else(|| dir.view());
-    folders
-        .fold(first, |over, folder| {
-            over.ancestors()
-                .find(|over| folder.lies_in(*over))
-                .unwrap_or(over)
-        })
+    deepest_over(folders)
+        .unwrap_or_else(|| dir.view())
         .to_location()
+}
+
+// The deepest folder over all of `folders`; None of none.
+fn deepest_over<'a>(folders: impl Iterator<Item = LocationRef<'a>>) -> Option<LocationRef<'a>> {
+    folders.reduce(|over, folder| {
+        over.ancestors()
+            .find(|over| folder.lies_in(*over))
+            .unwrap_or(over)
+    })
+}
+
+// Whether the folder the files a history row lists are in leads elsewhere
+// than `led`, where it led as they were written: not when the row has no such
+// place, nor when the folder is not there. Without a `root` the row does not
+// say which folder that was, only files under it: those beside `dir` when
+// there are any, as they are in the folder of others' the torrent shared.
+pub fn history_leads_elsewhere(
+    dir: &Location,
+    root: Option<&Location>,
+    files: &[HistoryFile],
+    intermediate: &Location,
+    led: Option<&str>,
+) -> bool {
+    let Some(led) = led else {
+        return false;
+    };
+    if let Some(root) = root {
+        return folder_changed(root, Some(led));
+    }
+    let named: Vec<Named<'_>> = files
+        .iter()
+        .map(|file| Named::from_text(&file.path))
+        .collect();
+    let folders = || {
+        named
+            .iter()
+            .map(Named::view)
+            .filter(|path| is_plain(*path) && !path.lies_in(intermediate))
+            .filter_map(LocationRef::parent)
+    };
+    let beside = deepest_over(folders().filter(|folder| !folder.lies_in(dir)));
+    beside
+        .or_else(|| deepest_over(folders()))
+        .and_then(canonical)
+        .is_some_and(|leads| !leads.lies_in(&Location::from_text(led)))
 }
 
 // Whether `path` names a place from a root and climbs nowhere.
@@ -778,6 +854,13 @@ pub fn delete_written(deletion: &Deletion, protected: &Protected) {
     use weaver_server_jobs::jobs::working_dir::{
         OutputDirOwner, output_dir_owner, remove_emptied_output_dir_but,
     };
+    if deletion.elsewhere {
+        let job_id = deletion.owner.map(|owner| owner.0);
+        tracing::warn!(
+            job_id,
+            "a removed torrent's save folder leads elsewhere than when its files were written; they stay"
+        );
+    }
     if let Some((root, work, job_id)) = &deletion.work {
         match weaver_server_jobs::jobs::working_dir::remove_job_working_dir(root, work, *job_id) {
             Ok(_) => {}

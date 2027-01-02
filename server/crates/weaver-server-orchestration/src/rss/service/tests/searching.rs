@@ -1336,9 +1336,9 @@ async fn a_source_asked_too_much_is_left_alone() {
 async fn too_much_is_said_in_more_than_one_way() {
     let searched = Searched::new().await;
     let until = searched.service.now() + 5_000;
-    let date = chrono::DateTime::from_timestamp(until, 0).unwrap();
+    let date = jiff::Timestamp::from_second(until).unwrap();
     searched.served.set_search(Answer {
-        retry_after: Some(date.format("%a, %d %b %Y %H:%M:%S GMT").to_string()),
+        retry_after: Some(date.strftime("%a, %d %b %Y %H:%M:%S GMT").to_string()),
         ..Answer::status(StatusCode::SERVICE_UNAVAILABLE)
     });
     assert_eq!(searched.search().await, Err(SearchSourceFault::RateLimited));

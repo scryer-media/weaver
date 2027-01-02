@@ -632,7 +632,10 @@ async fn a_rules_script_is_told_of_a_torrent_as_a_queue_events_is() {
     rig.db.admitted_so_far().await;
     let mut added = rig.db.queued_script_events(QueueEvent::TorrentAdded);
     let mut queued = added.pop().unwrap();
-    let ruled = rig.service.rule_script_context(job_id).await.unwrap();
+    let nobody = crate::jobs::JobId(job_id.0 + 1);
+    let mut contexts = rig.service.rule_script_contexts(&[nobody, job_id]).await;
+    let ruled = contexts.remove(&job_id).unwrap();
+    assert!(contexts.is_empty());
     assert_eq!(
         ruled.event,
         crate::post_processing::model::ScriptEventLabel::Rule
@@ -645,12 +648,6 @@ async fn a_rules_script_is_told_of_a_torrent_as_a_queue_events_is() {
     );
     assert_eq!(ruled.env, queued.env);
     assert_eq!(ruled.cwd, queued.cwd);
-    assert!(
-        rig.service
-            .rule_script_context(crate::jobs::JobId(job_id.0 + 1))
-            .await
-            .is_none()
-    );
     rig.service.stop().await;
 }
 
@@ -715,7 +712,8 @@ async fn a_rule_runs_its_script_for_a_live_torrent() {
         })
         .await
         .unwrap();
-    let context = rig.service.rule_script_context(job_id).await.unwrap();
+    let mut contexts = rig.service.rule_script_contexts(&[job_id]).await;
+    let context = contexts.remove(&job_id).unwrap();
     let result = run_rule_instance(
         &rig.db,
         &config(rig.dir.path()),

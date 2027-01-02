@@ -75,7 +75,7 @@ license-file = "LICENSE"
 repository = "https://github.com/scryer-media/weaver"
 
 [workspace.dependencies]
-artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag = "v0.1.4", default-features = false, features = [
+artifact-trust = { git = "https://github.com/scryer-media/artifact-trust", tag = "v0.1.5", default-features = false, features = [
     "verification",
 ] }
 tokio = { version = "1.54", default-features = false, features = ["fs", "io-util", "macros", "net", "process", "rt", "rt-multi-thread", "signal", "sync", "time"] }
@@ -90,7 +90,7 @@ http = { version = "1", default-features = false }
 # Its JSON engine follows `weaver-json`: each crate that depends on it turns on
 # `sonic-rs` on 64-bit x86 and ARM, and `serde_json` elsewhere. Without
 # `tempfile`, uploaded files are held in memory.
-graphql-turbo = { version = "2.1.0", default-features = false, features = ["chrono", "multipart", "resolvers", "tokio"] }
+graphql-turbo = { version = "2.1.0", default-features = false, features = ["jiff", "multipart", "resolvers", "tokio"] }
 crc-turbo = { version = "2.0.0", default-features = false, features = ["std"] }
 blake3 = { version = "1.8", default-features = false, features = ["std"] }
 # Bulk BLAKE3 (files, articles, NZBs): the kernels par2-rs and par3-rs use.
@@ -132,8 +132,7 @@ weaver-utp = { path = "engines/weaver-utp" }
 weaver-rules = { path = "engines/weaver-rules" }
 weaver-log-throttle = { path = "shared/crates/weaver-log-throttle" }
 weaver-json = { path = "shared/crates/weaver-json" }
-# SMB shares. An unpublished crate, on a development branch only: a pinned
-# published version replaces the path before any release.
+# SMB shares. Not on crates.io: pinned by tag, releases included.
 smb-share = { git = "https://github.com/scryer-media/smb-share.git", tag = "v0.1.1", default-features = false }
 anyhow = "1"
 arc-swap = "1.9"
@@ -184,11 +183,13 @@ rmcp = { version = "3.15", default-features = false, features = ["server", "tran
 socket2 = { version = "0.6.7", features = ["all"] }
 memchr = { version = "2", default-features = false, features = ["std"] }
 zeroize = { version = "1", default-features = false, features = ["alloc", "derive"] }
-sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "chrono", "json", "macros", "migrate"] }
+sqlx = { version = "0.9.1", default-features = false, features = ["runtime-tokio", "tls-rustls-aws-lc-rs", "sqlite", "postgres", "json", "macros", "migrate"] }
 tempfile = { version = "3", default-features = false, features = ["getrandom"] }
 memmap2 = { version = "0.9", default-features = false }
 zstd = { version = "0.14", default-features = false }
-chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+# The host's zone data first, and the bundled copy where it has none: the
+# shipped containers must know `TZ` without a tzdata package.
+jiff = { version = "1.2.0", default-features = false, features = ["std", "serde", "tz-system", "tz-fat", "tzdb-zoneinfo", "tzdb-concatenated", "tzdb-bundle-always"] }
 sevenz-turbo = { version = "0.31.5", default-features = false, features = ["aes256", "aws-lc-crypto", "brotli", "bzip2", "deflate", "lz4", "ppmd", "util", "zstd"] }
 lzma-turbo = { version = "0.12.4", default-features = false, features = ["std", "asm", "crc", "crypto", "xz"] }
 reqwest = { version = "0.13.5", default-features = false, features = ["rustls", "json", "gzip", "brotli", "deflate", "zstd", "socks"] }

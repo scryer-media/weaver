@@ -133,7 +133,7 @@ async fn run_postgres_rust_hook(
         stored_forms_v200::HOOK_ID => {
             stored_forms_v200::store_one_form(
                 &mut SqlConn::Postgres(tx),
-                chrono::Utc::now().timestamp(),
+                jiff::Timestamp::now().as_second(),
             )
             .await
         }
@@ -814,6 +814,48 @@ mod tests {
             })
             .await;
             only_a_failure_without_a_cause_takes_one(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0216: the script runs of rules that have not begun are held once each, and
+    // go with their rule.
+    #[tokio::test]
+    async fn postgres_0216_holds_the_script_runs_of_rules_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::rule_script_runs_v216::{
+            RULES, runs_are_held_once_and_go_with_their_rule,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 215, |pool| async move {
+                sqlx::raw_sql(RULES).execute(&pool).await.unwrap();
+            })
+            .await;
+            runs_are_held_once_and_go_with_their_rule(&StoreDatastore::Postgres { pool }).await;
+        })
+        .await;
+    }
+
+    // 0218: a torrent's row and a history row take where their folder leads, and
+    // those from before have none.
+    #[tokio::test]
+    async fn postgres_0218_records_where_a_torrents_folder_leads_when_configured() {
+        use crate::persistence::sql_runtime::StoreDatastore;
+        use crate::schema_migrations::torrent_resolved_folder_v218::{
+            earlier_rows_have_no_folder_recorded, rows,
+        };
+
+        in_scoped_schema(|pool| async move {
+            upgrade_from(&pool, 217, |pool| async move {
+                let rows = rows("'\\x0707070707070707070707070707070707070707'::bytea");
+                sqlx::raw_sql(sqlx::AssertSqlSafe(rows))
+                    .execute(&pool)
+                    .await
+                    .unwrap();
+            })
+            .await;
+            earlier_rows_have_no_folder_recorded(&StoreDatastore::Postgres { pool }).await;
         })
         .await;
     }

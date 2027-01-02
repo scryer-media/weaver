@@ -110,7 +110,7 @@ impl Pipeline {
 
         let ready_at = Instant::now() + remaining;
         let retry_at_epoch_ms =
-            chrono::Utc::now().timestamp_millis() + remaining.as_millis() as i64;
+            jiff::Timestamp::now().as_millisecond() + remaining.as_millis() as i64;
         self.propagation_ready_at
             .insert(job_id, (ready_at, retry_at_epoch_ms));
         self.emit_job_event(PipelineEvent::PhaseProgressUpdated { job_id });

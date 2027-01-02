@@ -285,6 +285,7 @@ pub(super) fn stored_magnets(db: &Database, count: u64) -> Vec<JobId> {
                 save_path: None,
                 content_layout: None,
                 files_dir: None,
+                resolved_dir: None,
                 seed_mode: false,
                 move_to: None,
                 queue_position: job_id as i64,
@@ -1787,6 +1788,7 @@ fn stored_resumed(db: &Database, dir: &Path, count: u64) -> Vec<JobId> {
             save_path: None,
             content_layout: None,
             files_dir: None,
+            resolved_dir: None,
             seed_mode: false,
             move_to: None,
             queue_position: job_id as i64,
@@ -2051,6 +2053,11 @@ async fn a_move_of_many_torrents_is_one_unit() {
             below(rig, &mut record.storage_dir);
             below(rig, &mut record.files_dir);
             below(rig, &mut record.save_path);
+            // Where the folder leads, every link on the way followed.
+            let led = std::fs::canonicalize(rig.dir.path()).unwrap();
+            if let Some(dir) = &mut record.resolved_dir {
+                *dir = dir.replacen(led.to_str().unwrap(), "", 1);
+            }
         }
         stored
     };

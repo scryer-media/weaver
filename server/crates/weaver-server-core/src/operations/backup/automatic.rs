@@ -7,8 +7,11 @@ use super::{BackupInfo, BackupService, BackupServiceError, BackupTrigger};
 use crate::persistence::encryption::{decrypt_value, seal_value};
 use crate::settings::persistence::SettingsPersistenceQueries;
 use crate::settings::queries::SettingsQueries;
-use chrono::{DateTime, Duration, Local, LocalResult, TimeZone, Utc};
+use jiff::civil::DateTime;
+use jiff::{SignedDuration, Timestamp, ZonedDateTime};
 use serde::Serialize;
+use weaver_server_base::date_text::{Fraction, UtcMark, rfc3339};
+use weaver_server_base::local_zone::first_instant;
 
 pub(super) use weaver_server_composition::operations::backup::automatic::{
     AUTO_SETTINGS_KEY, StoredAutoSettings, decode_auto_settings,
@@ -31,38 +34,42 @@ pub struct AutoBackupSettingsInput {
 
 pub fn compute_next_auto_backup_run_at(
     daily_time_local: &str,
-    now: DateTime<Local>,
-) -> Result<DateTime<Local>, BackupServiceError> {
+    now: &ZonedDateTime,
+) -> Result<ZonedDateTime, BackupServiceError> {
     compute_next_run(daily_time_local, now, |candidate| {
-        Local.from_local_datetime(&candidate)
+        first_instant(now.time_zone(), candidate)
     })
 }
 
-fn compute_next_run<Tz: TimeZone>(
+// `resolve` is the first moment a local time names, or none when the clocks
+// skip it: the run then goes to the first whole minute after it that there is.
+fn compute_next_run(
     daily_time_local: &str,
-    now: DateTime<Tz>,
-    resolve: impl Fn(chrono::NaiveDateTime) -> LocalResult<DateTime<Tz>>,
-) -> Result<DateTime<Tz>, BackupServiceError> {
+    now: &ZonedDateTime,
+    resolve: impl Fn(DateTime) -> Option<Timestamp>,
+) -> Result<ZonedDateTime, BackupServiceError> {
     let time = crate::bandwidth::schedule::parse_time(daily_time_local)
         .filter(|_| daily_time_local.len() == 5)
         .ok_or_else(|| BackupServiceError::Validation(BackupFault::DailyTimeInvalid))?;
-    for day in 0..=1 {
-        let candidate = (now.date_naive() + Duration::days(day)).and_time(time);
+    let today = now.date();
+    for day in [Some(today), today.tomorrow().ok()].into_iter().flatten() {
+        let candidate = day.to_datetime(time);
         for minute in 0..=180 {
-            let resolved = match resolve(candidate + Duration::minutes(minute)) {
-                LocalResult::Single(value) => Some(value),
-                LocalResult::Ambiguous(first, second) => Some(first.min(second)),
-                LocalResult::None => None,
-            };
-            if let Some(value) = resolved {
-                if value >= now {
-                    return Ok(value);
+            let at = candidate.saturating_add(SignedDuration::from_mins(minute));
+            if let Some(value) = resolve(at) {
+                if value >= now.timestamp() {
+                    return Ok(value.to_zoned_datetime(now.time_zone().clone()));
                 }
                 break;
             }
         }
     }
     Err(BackupServiceError::Validation(BackupFault::NoNextRun))
+}
+
+// When a run is due, as the settings report it: UTC, with a numeric offset.
+fn next_run_text(next: &ZonedDateTime) -> String {
+    rfc3339(next.timestamp(), Fraction::Shortest, UtcMark::Numeric)
 }
 
 impl BackupService {
@@ -101,7 +108,7 @@ impl BackupService {
         let _guard = self.inner.settings_lock.lock().await;
         let next = compute_next_auto_backup_run_at(
             &input.daily_time_local,
-            weaver_server_base::e2e_clock::local_now(),
+            &weaver_server_base::e2e_clock::zoned_now(),
         )?;
         let mut settings = self.stored_auto_settings().await?;
         if input.clear_auto_backup_key && input.set_auto_backup_key.is_some() {
@@ -153,9 +160,8 @@ impl BackupService {
             .inner
             .next_run
             .write()
-            .unwrap_or_else(|error| error.into_inner()) = settings
-            .enabled
-            .then(|| next.with_timezone(&Utc).to_rfc3339());
+            .unwrap_or_else(|error| error.into_inner()) =
+            settings.enabled.then(|| next_run_text(&next));
         self.inner
             .settings_changed
             .send_modify(|generation| *generation = generation.wrapping_add(1));
@@ -183,12 +189,12 @@ impl BackupService {
     }
 
     pub fn start_background_auto_backup_scheduler(&self) -> tokio::task::JoinHandle<()> {
-        self.start_auto_backup_scheduler_with_clock(weaver_server_base::e2e_clock::local_now)
+        self.start_auto_backup_scheduler_with_clock(weaver_server_base::e2e_clock::zoned_now)
     }
 
     pub(super) fn start_auto_backup_scheduler_with_clock(
         &self,
-        clock: impl Fn() -> DateTime<Local> + Send + Sync + 'static,
+        clock: impl Fn() -> ZonedDateTime + Send + Sync + 'static,
     ) -> tokio::task::JoinHandle<()> {
         let service = self.clone();
         let mut changes = self.inner.settings_changed.subscribe();
@@ -196,7 +202,7 @@ impl BackupService {
             if let Err(error) = service.cleanup_stale_backup_files().await {
                 tracing::warn!(%error, "could not clean abandoned backup files");
             }
-            let mut last_run = None;
+            let mut last_run: Option<ZonedDateTime> = None;
             let mut runs = tokio::task::JoinSet::new();
             loop {
                 changes.borrow_and_update();
@@ -223,10 +229,13 @@ impl BackupService {
                     continue;
                 }
                 let now = clock();
-                let after = last_run.map_or(now, |last: DateTime<Local>| {
-                    now.max(last + Duration::seconds(1))
-                });
-                let next = match compute_next_auto_backup_run_at(&settings.daily_time_local, after)
+                let after = match &last_run {
+                    Some(last) => now
+                        .clone()
+                        .max(last.saturating_add(SignedDuration::from_secs(1))),
+                    None => now.clone(),
+                };
+                let next = match compute_next_auto_backup_run_at(&settings.daily_time_local, &after)
                 {
                     Ok(next) => next,
                     Err(error) => {
@@ -241,21 +250,20 @@ impl BackupService {
                     .inner
                     .next_run
                     .write()
-                    .unwrap_or_else(|error| error.into_inner()) =
-                    Some(next.with_timezone(&Utc).to_rfc3339());
-                let delay = (next - now)
-                    .to_std()
+                    .unwrap_or_else(|error| error.into_inner()) = Some(next_run_text(&next));
+                let delay = std::time::Duration::try_from(next.duration_since(&now))
                     .unwrap_or_default()
                     .min(weaver_server_base::e2e_clock::schedule_poll_interval());
                 tokio::select! {
                     _ = tokio::time::sleep(delay) => {
                         if clock() < next { continue; }
-                        last_run = Some(next);
+                        last_run = Some(next.clone());
                         if runs.is_empty() {
                             let service = service.clone();
                             runs.spawn(async move { service.run_auto_backup().await });
                         } else {
-                            tracing::warn!(scheduled_at = %next, "skipping automatic backup because a previous run is still active");
+                            let scheduled_at = next.strftime("%Y-%m-%d %H:%M:%S %:z");
+                            tracing::warn!(%scheduled_at, "skipping automatic backup because a previous run is still active");
                         }
                     }
                     changed = changes.changed() => { if changed.is_err() { return; } }
@@ -274,7 +282,9 @@ mod tests {
     use crate::operations::recovery::credentials::StoredCredentialQueries;
     use crate::settings::persistence::SettingsPersistenceQueries;
     use crate::settings::queries::SettingsQueries;
-    use chrono::{FixedOffset, NaiveDate, Timelike};
+    use jiff::ToSpan;
+    use jiff::civil::date;
+    use jiff::tz::TimeZone;
 
     #[test]
     fn malformed_schedule_fields_preserve_encryption_key_validation() {
@@ -313,60 +323,50 @@ mod tests {
         }
     }
 
+    fn next_run(daily_time_local: &str, now: &ZonedDateTime) -> ZonedDateTime {
+        compute_next_auto_backup_run_at(daily_time_local, now).unwrap()
+    }
+
     #[test]
     fn daily_time_uses_today_at_exact_time_otherwise_next_day() {
-        let utc = FixedOffset::east_opt(0).unwrap();
-        let now = utc.with_ymd_and_hms(2026, 1, 2, 3, 0, 0).unwrap();
-        let resolve = |candidate| utc.from_local_datetime(&candidate);
-        assert_eq!(compute_next_run("03:00", now, resolve).unwrap(), now);
-        assert_eq!(
-            compute_next_run("03:00", now + Duration::seconds(1), resolve).unwrap(),
-            now + Duration::days(1)
-        );
-        assert_eq!(
-            compute_next_run("04:00", now, resolve).unwrap(),
-            now + Duration::hours(1)
-        );
+        let now = date(2026, 1, 2)
+            .at(3, 0, 0, 0)
+            .to_zoned_datetime(TimeZone::UTC)
+            .unwrap();
+        assert_eq!(next_run("03:00", &now), now);
+        assert_eq!(next_run("03:00", &(&now + 1.second())), &now + 1.day());
+        assert_eq!(next_run("04:00", &now), &now + 1.hour());
         for invalid in ["3:00", "24:00", "12:60", "bogus"] {
-            assert!(compute_next_run(invalid, now, resolve).is_err());
+            assert!(compute_next_auto_backup_run_at(invalid, &now).is_err());
         }
     }
 
     #[test]
     fn daily_time_walks_dst_gap_and_uses_earlier_ambiguous_instant() {
-        let standard = FixedOffset::west_opt(5 * 3600).unwrap();
-        let daylight = FixedOffset::west_opt(4 * 3600).unwrap();
-        let spring = NaiveDate::from_ymd_opt(2026, 3, 8).unwrap();
-        let now = standard
-            .from_local_datetime(&spring.and_hms_opt(0, 0, 0).unwrap())
-            .unwrap();
-        let next = compute_next_run("02:30", now, |candidate| {
-            if candidate.date() == spring && candidate.hour() == 2 {
-                LocalResult::None
-            } else if candidate.hour() >= 3 {
-                daylight.from_local_datetime(&candidate)
-            } else {
-                standard.from_local_datetime(&candidate)
-            }
-        })
-        .unwrap();
-        assert_eq!(next.naive_local(), spring.and_hms_opt(3, 0, 0).unwrap());
-        let fall = NaiveDate::from_ymd_opt(2026, 11, 1).unwrap();
-        let now = daylight
-            .from_local_datetime(&fall.and_hms_opt(0, 0, 0).unwrap())
-            .unwrap();
-        let next = compute_next_run("01:30", now, |candidate| {
-            if candidate.date() == fall && candidate.hour() == 1 {
-                LocalResult::Ambiguous(
-                    standard.from_local_datetime(&candidate).unwrap(),
-                    daylight.from_local_datetime(&candidate).unwrap(),
-                )
-            } else {
-                standard.from_local_datetime(&candidate)
-            }
-        })
-        .unwrap();
-        assert_eq!(next.offset(), &daylight);
-        assert!(compute_next_run("01:30", now, |_| LocalResult::None).is_err());
+        let new_york = TimeZone::get("America/New_York").unwrap();
+        let midnight = |day: jiff::civil::Date| day.to_zoned_datetime(new_york.clone()).unwrap();
+        let spring = date(2026, 3, 8);
+        let next = next_run("02:30", &midnight(spring));
+        assert_eq!(next.datetime(), spring.at(3, 0, 0, 0));
+        let fall = date(2026, 11, 1);
+        let next = next_run("01:30", &midnight(fall));
+        assert_eq!(next.datetime(), fall.at(1, 30, 0, 0));
+        assert_eq!(next.offset(), jiff::tz::offset(-4));
+        assert!(compute_next_run("01:30", &midnight(fall), |_| None).is_err());
+    }
+
+    // The text the settings report, whole seconds or not.
+    #[test]
+    fn the_next_run_is_reported_in_utc_with_a_numeric_offset() {
+        let local = |nanos| {
+            Timestamp::new(1_767_323_045, nanos)
+                .unwrap()
+                .to_zoned_datetime(TimeZone::get("America/Denver").unwrap())
+        };
+        assert_eq!(next_run_text(&local(0)), "2026-01-02T03:04:05+00:00");
+        assert_eq!(
+            next_run_text(&local(120_000_000)),
+            "2026-01-02T03:04:05.120+00:00"
+        );
     }
 }

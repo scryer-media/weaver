@@ -210,7 +210,8 @@ was over the memory profile's ceiling.
 A stopped torrent's job `state`: `FAILED` for a fault, with its reason;
 `COMPLETED` once it had completed; `QUEUED` when unfinished while torrents are
 turned off or wind down (it goes on once they are on); `PAUSED` when unfinished
-with nothing wrong (it goes on once resumed).
+with nothing wrong (it goes on once resumed), and for `FOLDER_CHANGED` (it goes
+on once rechecked).
 
 `stateReason` (`TorrentStateReason`): `DISK_SPACE`, `DISK_TOO_SMALL`,
 `DISK_FULL` (a write found no room; fetches nothing, keeps seeding),
@@ -219,6 +220,10 @@ with nothing wrong (it goes on once resumed).
 `LINKED_FILES` (a cross-seed's files are no longer as they were linked;
 `stateDetail` says how), `LISTED_FILES` (another torrent has a file this one
 has to write, so it stopped and wrote nothing; `stateDetail` names the other),
+`FOLDER_CHANGED` (its save folder's path leads to another folder than the one
+its files were written in, e.g. a link that was exchanged; it stopped, and
+nothing is read, written or deleted there until a recheck; a start or a move
+does not clear it),
 `LISTERS_UNKNOWN` (writes wait until it is known whether another torrent has
 the files; clears by itself), `GOAL_MET`, `HELD_MANUAL`, `HELD_SCHEDULED`, `HELD_SPEED_TEST`,
 `HELD_WIFI`, `FETCH_TRACKERS` (metadata from trackers only), `FETCH_DISCOVERY` (trackers,

@@ -88,6 +88,8 @@ export function downloadWaitDetail(
       return t("next.status.wait.fetch_discovery");
     case "FETCH_WAITING":
       return t("next.status.wait.fetch_waiting");
+    case "FOLDER_CHANGED":
+      return t("next.torrents.stated.FOLDER_CHANGED");
     case "TORRENT_DETAIL":
       return job.downloadWaitDetail ?? null;
     // The daemon words these itself.

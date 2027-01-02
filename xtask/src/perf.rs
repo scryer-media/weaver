@@ -5,7 +5,7 @@ pub(crate) mod compare;
 
 use crate::TaskContext;
 use anyhow::{Context, Result, bail};
-use chrono::Local;
+use jiff::ZonedDateTime;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -61,7 +61,7 @@ pub(crate) fn run_par2_x86(ctx: &TaskContext, args: Vec<String>) -> Result<()> {
     let out_dir = options.out_dir.clone().unwrap_or_else(|| {
         ctx.path(&format!(
             "tmp/par2-x86/{}-{}",
-            Local::now().format("%Y%m%d-%H%M%S"),
+            crate::stamp::for_file(&ZonedDateTime::now()),
             options.label
         ))
     });
@@ -767,7 +767,10 @@ fn write_par2_metadata(
 ) -> Result<()> {
     let mut meta = String::new();
     meta.push_str(&format!("label={}\n", options.label));
-    meta.push_str(&format!("started_at={}\n", Local::now().to_rfc3339()));
+    meta.push_str(&format!(
+        "started_at={}\n",
+        crate::stamp::for_record(&ZonedDateTime::now())
+    ));
     meta.push_str(&format!("fixture_dir={}\n", options.fixture_dir.display()));
     meta.push_str(&format!("seed_par2={}\n", seed_par2.display()));
     meta.push_str(&format!("weaver_bin={}\n", options.weaver_bin.display()));
@@ -1018,7 +1021,7 @@ fn parse_real_download_args(args: Vec<String>, ctx: &TaskContext) -> Result<Real
     let out_dir = out_dir.unwrap_or_else(|| {
         ctx.path(&format!(
             "tmp/real-download-{}",
-            Local::now().format("%Y%m%d-%H%M%S")
+            crate::stamp::for_file(&ZonedDateTime::now())
         ))
     });
 

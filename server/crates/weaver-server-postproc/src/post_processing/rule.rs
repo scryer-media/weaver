@@ -37,7 +37,7 @@ pub enum RuleRunRefusal {
 
 // Run the script job `run` names for `job` and return how it ended. `job` is
 // what `EventContext::for_rule` makes of a queue job, or the torrent
-// service's `rule_script_context` of a torrent, or
+// service's `rule_script_contexts` of a torrent, or
 // `EventContext::for_upload_rule` of an upload job. The run waits for a place
 // among the scripts that are waited for, and lasts no longer than the
 // instance may.
@@ -119,7 +119,7 @@ fn not_started(instance: ScriptInstance, refused: Option<ExecutionRefusal>) -> S
         output_tail: String::new(),
         output_truncated: false,
         error_message: refused.map(|refusal| refusal.to_string()),
-        finished_at_epoch_ms: chrono::Utc::now().timestamp_millis(),
+        finished_at_epoch_ms: jiff::Timestamp::now().as_millisecond(),
         confinement: Confinement::NotRecorded,
     }
 }

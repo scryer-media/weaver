@@ -2925,6 +2925,8 @@ export const nextHu: LocaleDictionary = {
   "next.torrents.stated.LINKED_FILES": "Leállítva: más torrenttel közös fájlok",
   "next.torrents.stated.LISTED_FILES":
     "Leállítva: egy másik torrenté ugyanez a fájl",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Leállítva: a mappa megváltozott, újraellenőrzés kell",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Várakozik: más torrentnél is megvannak-e a fájlok",
   "next.torrents.routesEmpty": "Nincs útvonal.",

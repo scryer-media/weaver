@@ -23,14 +23,15 @@ use super::{
 use aws_lc_rs::signature::{RSA_PKCS1_2048_8192_SHA256, UnparsedPublicKey};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use chrono::{DateTime, TimeDelta};
 use futures::StreamExt as _;
+use jiff::SignedDuration;
 use serde::Deserialize;
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use weaver_server_base::clock::{Clock, SystemClock};
+use weaver_server_base::date_text::{parse_rfc3339, unix_millis};
 
 pub static DESCRIPTOR: ProviderDescriptor = ProviderDescriptor {
     id: BuiltinProvider::Pia,
@@ -73,7 +74,7 @@ const REGISTERED_AT_ONCE: usize = 8;
 // How long the servers read with the list serve a registration.
 const REGIONS_TTL: Duration = Duration::from_secs(10 * 60);
 // A token is replaced once it has less than this left.
-const RENEW_WITHIN: TimeDelta = TimeDelta::days(21);
+const RENEW_WITHIN: SignedDuration = SignedDuration::from_hours(21 * 24);
 
 type Regions = HashMap<String, Vec<KeyServer>>;
 
@@ -126,9 +127,9 @@ impl Token {
     }
     // Whether the token runs out within `span`. One whose date cannot be
     // read does.
-    fn runs_out_within(&self, span: TimeDelta, clock: &dyn Clock) -> bool {
-        DateTime::parse_from_rfc3339(&self.expires_at).map_or(true, |at| {
-            at.timestamp_millis().saturating_sub(clock.unix_ms()) < span.num_milliseconds()
+    fn runs_out_within(&self, span: SignedDuration, clock: &dyn Clock) -> bool {
+        parse_rfc3339(&self.expires_at).map_or(true, |at| {
+            i128::from(unix_millis(at).saturating_sub(clock.unix_ms())) < span.as_millis()
         })
     }
 }
@@ -300,7 +301,7 @@ impl VpnProvider for Pia {
         let outcome = renew(http, &mut renewed, self.clock.as_ref()).await;
         let spent = renewed
             .vpn
-            .runs_out_within(TimeDelta::zero(), self.clock.as_ref());
+            .runs_out_within(SignedDuration::ZERO, self.clock.as_ref());
         let renewed = renewed.blob();
         let replaced = (renewed != *session).then_some(renewed);
         match outcome {

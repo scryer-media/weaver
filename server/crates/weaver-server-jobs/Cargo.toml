@@ -17,7 +17,6 @@ unicode-normalization = { workspace = true }
 blake3 = { workspace = true }
 tokio = { workspace = true }
 weaver-graph = { path = "../../../engines/weaver-graph" }
-chrono = { workspace = true }
 weaver-model = { path = "../../../shared/crates/weaver-model", default-features = false }
 serde = { workspace = true }
 weaver-json = { workspace = true }

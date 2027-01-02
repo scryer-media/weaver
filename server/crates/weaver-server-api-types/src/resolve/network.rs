@@ -455,7 +455,7 @@ pub fn flow(runtime: &ProxyRuntime) -> NetworkFlow {
             .collect(),
         proxies: profiles.into_iter().map(Into::into).collect(),
         proxy_pools: definitions.into_iter().map(Into::into).collect(),
-        sampled_at: chrono::Utc::now().timestamp_millis() as f64 / 1000.0,
+        sampled_at: jiff::Timestamp::now().as_millisecond() as f64 / 1000.0,
     }
 }
 

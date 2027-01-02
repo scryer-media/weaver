@@ -25,7 +25,7 @@ base64 = { workspace = true }
 tokio = { workspace = true }
 weaver-json = { workspace = true }
 graphql-turbo = { workspace = true }
-chrono = { workspace = true }
+jiff = { workspace = true }
 zstd = { workspace = true }
 hex = { workspace = true }
 reqwest = { workspace = true }

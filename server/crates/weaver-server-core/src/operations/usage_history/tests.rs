@@ -4,15 +4,15 @@
 use crate::history::persistence::HistoryPersistenceInsertJobHistoryQueries;
 use crate::jobs::model::HistoryStatus;
 use crate::servers::persistence::ServersPersistenceQueries;
-use chrono::NaiveDate;
+use jiff::civil::Date;
 
 use super::*;
 use crate::persistence::Database;
 use crate::persistence::database_target::DatabaseTarget;
 use crate::persistence::sql_runtime::StoreDatastore;
 
-fn date(y: i32, m: u32, d: u32) -> NaiveDate {
-    NaiveDate::from_ymd_opt(y, m, d).unwrap()
+fn date(y: i16, m: i8, d: i8) -> Date {
+    jiff::civil::date(y, m, d)
 }
 
 fn healthy() -> Option<ServerStateReading> {
@@ -203,7 +203,7 @@ fn torrents(list: Vec<TorrentUsageReading>) -> UsageReading {
     }
 }
 
-fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: NaiveDate) -> UsageDayRow {
+fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: Date) -> UsageDayRow {
     UsageDayRow {
         day: Some(day),
         kind,
@@ -212,7 +212,7 @@ fn counted(kind: UsageConsumerKind, id: &str, counts: UsageCounts, day: NaiveDat
     }
 }
 
-fn row(day: NaiveDate, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
+fn row(day: Date, kind: UsageConsumerKind, id: &str, bytes: u64) -> UsageDayRow {
     UsageDayRow {
         day: Some(day),
         kind,
@@ -692,7 +692,7 @@ fn assert_retention_fold(db: &Database) {
     db.write_usage_flush(&UsageFlush {
         rows: vec![
             row(
-                cutoff.pred_opt().unwrap(),
+                cutoff.yesterday().unwrap(),
                 UsageConsumerKind::Server,
                 "1",
                 7,
@@ -1006,7 +1006,7 @@ fn a_torrent_counts_from_now_under_each_tracker_and_once_in_the_total() {
 
 fn assert_new_columns_survive_flush_and_fold(db: &Database) {
     let today = date(2026, 3, 4);
-    let old = retention_cutoff(today).pred_opt().unwrap();
+    let old = retention_cutoff(today).yesterday().unwrap();
     let recorder = UsageRecorder::new();
     recorder.prime(&UsageReading::default(), 0);
     let mut reading = jobs(4, 1, &[(JobStageKind::Verify, 3, 900)]);
@@ -1309,8 +1309,11 @@ fn configured_server(
     }
 }
 
-fn local(y: i32, m: u32, d: u32, h: u32) -> chrono::DateTime<Local> {
-    Local.with_ymd_and_hms(y, m, d, h, 0, 0).earliest().unwrap()
+fn local(y: i16, m: i8, d: i8, h: i8) -> jiff::ZonedDateTime {
+    let zone = local_zone();
+    first_instant(&zone, date(y, m, d).at(h, 0, 0, 0))
+        .unwrap()
+        .to_zoned_datetime(zone)
 }
 
 fn expire_at(now: i64) -> UsageFlush {
@@ -1328,7 +1331,7 @@ fn server_totals(db: &Database) -> Vec<(String, u64)> {
         .collect()
 }
 
-fn seed_servers(db: &Database, day: NaiveDate) {
+fn seed_servers(db: &Database, day: Date) {
     db.write_usage_flush(&UsageFlush {
         rows: vec![
             row(day, UsageConsumerKind::Server, "3", 10),
@@ -1357,7 +1360,7 @@ fn assert_removed_server_kept_until_reset(db: &Database) {
             .collect()
     };
 
-    let removal = db.delete_server_at(3, local(2026, 11, 9, 12)).unwrap();
+    let removal = db.delete_server_at(3, &local(2026, 11, 9, 12)).unwrap();
     assert!(removal.removed);
     let kept = removal.kept_usage.expect("a monthly quota keeps the rows");
     assert!(kept.starts_with(REMOVED_SERVER_ID_PREFIX));
@@ -1365,7 +1368,7 @@ fn assert_removed_server_kept_until_reset(db: &Database) {
         server_totals(db),
         vec![("4".to_string(), 20), (kept.clone(), 10)]
     );
-    let reset = local(2026, 12, 1, 0).timestamp();
+    let reset = local(2026, 12, 1, 0).timestamp().as_second();
     assert_eq!(
         db.read_removed_servers().unwrap(),
         vec![RemovedServerUsage {
@@ -1395,7 +1398,7 @@ fn a_removed_server_with_no_reset_loses_its_rows_at_once() {
         let db = Database::open_in_memory().unwrap();
         db.insert_server(&server).unwrap();
         seed_servers(&db, date(2026, 11, 2));
-        let removal = db.delete_server_at(3, local(2026, 11, 9, 12)).unwrap();
+        let removal = db.delete_server_at(3, &local(2026, 11, 9, 12)).unwrap();
         assert!(removal.removed);
         assert_eq!(removal.kept_usage, None, "{}", server.host);
         assert_eq!(server_totals(&db), vec![("4".to_string(), 20)]);
@@ -1411,7 +1414,7 @@ fn a_new_server_given_the_id_starts_from_zero() {
         .unwrap();
     seed_servers(&db, date(2026, 11, 2));
     let kept = db
-        .delete_server_at(3, local(2026, 11, 9, 12))
+        .delete_server_at(3, &local(2026, 11, 9, 12))
         .unwrap()
         .kept_usage
         .unwrap();
@@ -1434,7 +1437,7 @@ fn a_new_server_given_the_id_starts_from_zero() {
 
     // Removing the new one too keeps both apart, each under its own id.
     let again = db
-        .delete_server_at(3, local(2026, 11, 9, 12))
+        .delete_server_at(3, &local(2026, 11, 9, 12))
         .unwrap()
         .kept_usage
         .unwrap();
@@ -1692,11 +1695,11 @@ fn a_removed_server_s_kept_rows_still_expire_at_their_time() {
         .unwrap();
     seed_servers(&db, date(2026, 11, 9));
     let kept = db
-        .delete_server_at(3, local(2026, 11, 9, 12))
+        .delete_server_at(3, &local(2026, 11, 9, 12))
         .unwrap()
         .kept_usage
         .unwrap();
-    let reset = local(2026, 11, 10, 0).timestamp();
+    let reset = local(2026, 11, 10, 0).timestamp().as_second();
     assert_eq!(db.read_next_usage_expiry().unwrap(), Some(reset));
 
     let today = date(2026, 11, 9);
@@ -1735,7 +1738,7 @@ fn kept_rows_and_their_removal_survive_a_restart() {
         let recorder = UsageRecorder::new();
         recorder.prime(&reading(vec![server(3, 0, 0, 0)], &[]), 0);
         recorder.observe(&reading(vec![server(3, 300, 0, 0)], &[]), today, 5);
-        let removal = db.delete_server_at(3, removed_at).unwrap();
+        let removal = db.delete_server_at(3, &removed_at).unwrap();
         let kept = removal.kept_usage.unwrap();
         recorder.retire_server(3, Some(&kept));
         db.write_usage_flush(&rows_only(recorder.take(today)))
@@ -1744,7 +1747,7 @@ fn kept_rows_and_their_removal_survive_a_restart() {
     };
     let db = Database::open(&path).unwrap();
     assert_eq!(server_totals(&db), vec![(kept.clone(), 300)]);
-    let reset = local(2026, 11, 10, 0).timestamp();
+    let reset = local(2026, 11, 10, 0).timestamp().as_second();
     assert_eq!(
         db.read_removed_servers().unwrap()[0].remove_at_epoch_sec,
         reset

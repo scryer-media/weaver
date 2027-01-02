@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+use std::collections::BTreeSet;
+
 use weaver_server_composition::Database;
 use weaver_server_db::persistence::sql_runtime::{SqlArg, SqlRuntime};
 
@@ -109,6 +111,10 @@ fn matched(rule: RuleId, job: u64) -> Candidate {
     candidate(rule, job, CandidateState::Matched, None)
 }
 
+fn acted(rule: RuleId, job: u64) -> Candidate {
+    candidate(rule, job, CandidateState::Acted, None)
+}
+
 fn waiting(rule: RuleId, job: u64, due_ms: i64) -> Candidate {
     candidate(rule, job, CandidateState::Waiting, Some(due_ms))
 }
@@ -122,6 +128,14 @@ fn paused(rule: RuleId, job: u64, at_ms: i64) -> NewAction {
         value: ActionValue::None,
         result: ActionResult::Applied,
         at_ms,
+    }
+}
+
+fn script(rule: RuleId, job: u64, instance_id: &str) -> ScriptRun {
+    ScriptRun {
+        job: JobId(job),
+        rule,
+        instance_id: instance_id.into(),
     }
 }
 
@@ -615,6 +629,9 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
     for &id in &ids {
         store.put_candidates(&[matched(id, 1)]).unwrap();
         store.record_actions(&[paused(id, 1, 1)]).unwrap();
+        store
+            .take_script_runs(&[script(id, 1, "a")], &[acted(id, 1)])
+            .unwrap();
     }
     let mut left = ids.clone();
     // The middle, the last, then the first.
@@ -622,7 +639,12 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
         let gone = left.remove(at);
         store.delete_rule(gone).unwrap();
         assert_eq!(order(&store), left);
-        for table in ["rule_sources", "rule_candidates", "rule_actions"] {
+        for table in [
+            "rule_sources",
+            "rule_candidates",
+            "rule_actions",
+            "rule_script_runs",
+        ] {
             assert_eq!(count(&store, table, gone), 0, "{table}");
             assert_eq!(count(&store, table, left[0]), 1, "{table}");
         }
@@ -635,6 +657,72 @@ fn a_deleted_rule_takes_all_it_had_and_leaves_no_gap() {
             Err(RulesStoreError::NotFound)
         ));
     }
+}
+
+// Runs are held in the order they were added, one added again keeps its
+// place, and those of a rule that is gone are left out and told apart.
+#[test]
+fn script_runs_are_held_in_order_until_they_begin() {
+    let store = store();
+    let (one, two) = (add(&store, "one").id, add(&store, "two").id);
+    let gone = RuleId(99);
+    let take = |runs: &[ScriptRun]| {
+        let acted: Vec<Candidate> = runs.iter().map(|run| acted(run.rule, run.job.0)).collect();
+        store.take_script_runs(runs, &acted).unwrap()
+    };
+    let first = [script(two, 9, "b"), script(one, 7, "a")];
+    assert_eq!(take(&first), BTreeSet::from([one, two]));
+    let again = [
+        script(one, 7, "b"),
+        script(two, 9, "b"),
+        script(gone, 7, "a"),
+    ];
+    assert_eq!(take(&again), BTreeSet::from([one, two]));
+    assert!(take(&[script(gone, 7, "a")]).is_empty());
+    let held = [first[0].clone(), first[1].clone(), again[0].clone()];
+    assert_eq!(store.script_runs(10).unwrap(), held);
+    assert_eq!(store.script_runs(1).unwrap(), held[..1]);
+    store
+        .remove_script_runs(&[held[0].clone(), held[2].clone(), script(gone, 7, "a")])
+        .unwrap();
+    assert_eq!(store.script_runs(10).unwrap(), held[1..2]);
+    let writes = store.writes();
+    assert!(take(&[]).is_empty());
+    store.remove_script_runs(&[]).unwrap();
+    assert_eq!(store.writes(), writes);
+}
+
+// A run and the match it comes of are there together or not at all.
+#[test]
+fn a_script_run_is_held_with_the_match_it_comes_of() {
+    let store = store();
+    let (one, two) = (add(&store, "one").id, add(&store, "two").id);
+    store.put_candidates(&[waiting(one, 7, 5)]).unwrap();
+    let run = [script(one, 7, "a")];
+    let matches = [acted(one, 7), acted(two, 7)];
+
+    execute(&store, "ALTER TABLE rule_script_runs RENAME TO away");
+    assert!(store.take_script_runs(&run, &matches).is_err());
+    execute(&store, "ALTER TABLE away RENAME TO rule_script_runs");
+    let rows = |rule| store.candidates_page(rule, None, 9).unwrap();
+    assert_eq!(rows(one), [waiting(one, 7, 5)]);
+    assert_eq!(rows(two), []);
+
+    // Decided by a revision that is no longer in force.
+    let old = Candidate {
+        revision: Revision(9),
+        ..acted(one, 7)
+    };
+    assert!(store.take_script_runs(&run, &[old]).unwrap().is_empty());
+    assert_eq!(rows(one), [waiting(one, 7, 5)]);
+    assert_eq!(store.script_runs(9).unwrap(), []);
+
+    // The match of every rule that decided on the job goes with it.
+    let held = store.take_script_runs(&run, &matches).unwrap();
+    assert_eq!(held, BTreeSet::from([one]));
+    assert_eq!(rows(one), [acted(one, 7)]);
+    assert_eq!(rows(two), [acted(two, 7)]);
+    assert_eq!(store.script_runs(9).unwrap(), run);
 }
 
 #[test]

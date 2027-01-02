@@ -460,6 +460,20 @@ impl Piece {
         })
     }
 
+    // This piece as far as `range`, which lies inside it, reaches.
+    fn part(&self, range: ByteRange) -> Self {
+        let mut part = Self::new(range);
+        for (start, bytes) in self.stretches.within(range) {
+            part.stretches.put(start, bytes);
+        }
+        for run in self.coverage.overlapping(range) {
+            if let Some(held) = run.range.intersect(range) {
+                part.coverage.write(held, run.provenance);
+            }
+        }
+        part
+    }
+
     // Everything another piece, apart from this one, holds.
     fn take_in(&mut self, other: &mut Piece) {
         self.stretches.take_in(std::mem::take(&mut other.stretches));
@@ -607,6 +621,38 @@ impl Kept {
             .collect();
         for start in gone {
             self.pieces.remove(&start);
+        }
+    }
+
+    // Keep nothing in `gone`, in order of start, and no longer want it: each
+    // piece that meets any of it is cut to what lies between, in one pass.
+    pub(crate) fn let_go(&mut self, gone: &[ByteRange]) {
+        let (Some(first), Some(end)) = (gone.first(), gone.iter().map(|range| range.end).max())
+        else {
+            return;
+        };
+        let met: Vec<u64> = self
+            .overlapping(ByteRange::new(first.start, end))
+            .map(|piece| piece.range.start)
+            .collect();
+        let mut gone = gone.iter().peekable();
+        for start in met {
+            let Some(piece) = self.pieces.remove(&start) else {
+                continue;
+            };
+            let mut at = piece.range.start;
+            while at < piece.range.end {
+                while gone.next_if(|gone| gone.end <= at).is_some() {}
+                let next = gone.peek().copied();
+                if let Some(gone) = next.filter(|gone| gone.start <= at) {
+                    at = gone.end;
+                    continue;
+                }
+                let until = next.map_or(piece.range.end, |gone| gone.start.min(piece.range.end));
+                let part = piece.part(ByteRange::new(at, until));
+                self.pieces.insert(at, part);
+                at = until;
+            }
         }
     }
 
@@ -1163,6 +1209,42 @@ mod tests {
                     .map(|at| model.get(&at).copied().flatten().map(|(byte, _)| byte))
                     .collect();
                 assert_eq!(kept.read(probe).map(<[u8]>::to_vec), expected);
+            }
+        }
+    }
+
+    // What is let go is neither in hand nor wanted any more, and everything
+    // else of the pieces it was cut out of is as it was, by every cut of two.
+    #[test]
+    fn what_is_let_go_leaves_the_rest_as_it_was() {
+        for (first, second) in [
+            (ByteRange::new(0, 4), ByteRange::new(6, 9)),
+            (ByteRange::new(3, 12), ByteRange::new(5, 7)),
+            (ByteRange::new(8, 21), ByteRange::new(28, 40)),
+            (ByteRange::new(12, 18), ByteRange::new(31, 33)),
+        ] {
+            let mut kept = Kept::default();
+            kept.want(ByteRange::new(0, 10));
+            kept.want(ByteRange::new(20, 40));
+            let bytes: Vec<u8> = (0..30).collect();
+            kept.absorb(ByteRange::new(0, 30), &bytes, Provenance::Fresh);
+            kept.absorb(ByteRange::new(24, 26), &[90, 91], Provenance::Repaired);
+            let was = kept.clone();
+            kept.let_go(&[first, second]);
+            assert!(kept.sound());
+            for at in 0..40 {
+                let byte = ByteRange::at(at, 1);
+                let (read, verified, wanted) = match first.contains(at) || second.contains(at) {
+                    true => (None, false, Vec::new()),
+                    false => (was.read(byte), was.verified(byte), was.ranges_in(byte)),
+                };
+                assert_eq!(kept.read(byte), read, "{first:?} {second:?} at {at}");
+                assert_eq!(
+                    kept.verified(byte),
+                    verified,
+                    "{first:?} {second:?} at {at}"
+                );
+                assert_eq!(kept.ranges_in(byte), wanted, "{first:?} {second:?} at {at}");
             }
         }
     }

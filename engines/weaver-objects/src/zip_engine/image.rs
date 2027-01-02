@@ -22,16 +22,13 @@ use weaver_graph::{Budget, VolumeIndex, Why};
 
 use crate::engine::Joined;
 use crate::zip::records::{
-    self, CENTRAL_LEN, END, END_LEN, END64, END64_LEN, End, Grow, LOCATOR, LOCATOR_LEN, TAIL,
+    self, END, END_LEN, END64, END64_LEN, End, Grow, LOCATOR, LOCATOR_LEN, LONGEST_ENTRY, TAIL,
 };
 
 // The directory is read this many bytes at a time, each entry rewritten as
 // soon as it is whole: what the run holds grows with the bytes really read,
 // never with the size or the count the end records state.
 const PIECE: usize = 1 << 20;
-// The longest entry a directory holds: its fixed part, then a name, an extra
-// field and a comment, each as long as its two-byte length allows.
-const LONGEST_ENTRY: usize = CENTRAL_LEN + 3 * u16::MAX as usize;
 
 // The most this thread held at once reading a directory, for a test.
 #[cfg(test)]

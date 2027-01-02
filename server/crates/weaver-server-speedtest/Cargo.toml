@@ -10,7 +10,7 @@ repository.workspace = true
 test-support = []
 
 [dependencies]
-chrono = { workspace = true }
+jiff = { workspace = true }
 serde = { workspace = true }
 tokio = { workspace = true }
 weaver-server-base = { path = "../weaver-server-base" }

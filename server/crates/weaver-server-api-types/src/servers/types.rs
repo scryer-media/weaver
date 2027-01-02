@@ -8,10 +8,11 @@ use crate::resolve::routes::{
 use crate::resolve::servers::certificate_fingerprint;
 use crate::settings::types::WeekdayGql;
 use base64::Engine;
-use chrono::Local;
 use graphql_turbo::{ComplexObject, Context, Enum, InputObject, Result, SimpleObject};
 use weaver_server_api_core::observability::spawn_blocking_db;
 use weaver_server_core::Database;
+use weaver_server_core::date_text::offset_text;
+use weaver_server_core::local_zone;
 use weaver_server_core::proxies::{Consumer, ProxiesPersistenceQueries};
 use weaver_server_core::servers::{
     DownloadLimitsFault, ServerDownloadQuotaConfig, ServerDownloadQuotaPeriod,
@@ -73,7 +74,7 @@ impl ServerDownloadQuota {
         snapshot: Option<&ServerDownloadQuotaSnapshot>,
     ) -> Self {
         let fallback_timezone =
-            std::env::var("TZ").unwrap_or_else(|_| Local::now().offset().to_string());
+            std::env::var("TZ").unwrap_or_else(|_| offset_text(local_zone::now().offset()));
         Self {
             enabled: config.enabled,
             limit_bytes: config.limit_bytes,
@@ -94,10 +95,10 @@ impl ServerDownloadQuota {
             blocked: snapshot.is_some_and(|value| value.blocked),
             window_starts_at_epoch_ms: snapshot
                 .and_then(|value| value.window_start)
-                .map(|value| value.timestamp_millis() as f64),
+                .map(|value| value.as_millisecond() as f64),
             window_ends_at_epoch_ms: snapshot
                 .and_then(|value| value.window_end)
-                .map(|value| value.timestamp_millis() as f64),
+                .map(|value| value.as_millisecond() as f64),
             timezone_name: snapshot
                 .map(|value| value.timezone.clone())
                 .unwrap_or(fallback_timezone),
@@ -129,10 +130,8 @@ impl From<&ServerDownloadQuotaSnapshot> for DownloadQuotaUsage {
             blocked: value.blocked,
             window_starts_at_epoch_ms: value
                 .window_start
-                .map(|value| value.timestamp_millis() as f64),
-            window_ends_at_epoch_ms: value
-                .window_end
-                .map(|value| value.timestamp_millis() as f64),
+                .map(|value| value.as_millisecond() as f64),
+            window_ends_at_epoch_ms: value.window_end.map(|value| value.as_millisecond() as f64),
             timezone_name: value.timezone.clone(),
         }
     }

@@ -49,7 +49,7 @@ pub mod host_network {
 }
 
 pub use weaver_server_base::{
-    clock, closed_words, e2e_clock, e2e_failpoint, error, events, security,
+    clock, closed_words, date_text, e2e_clock, e2e_failpoint, error, events, local_zone, security,
 };
 pub use weaver_server_net_runtime::sign_in;
 

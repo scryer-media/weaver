@@ -158,7 +158,7 @@ pub(in crate::http) async fn bench_over(passes: I2pSitePasses) -> Bench {
 async fn bench_with(passes: I2pSitePasses, library: Library) -> Bench {
     let db = Database::open_in_memory().unwrap();
     browse(&db, true).await;
-    let now = Utc::now().timestamp();
+    let now = Timestamp::now().as_second();
     let token = COOKIE.split_once('=').unwrap().1;
     db.create_browser_session(&BrowserSession {
         token_hash: token_hash(token),
@@ -1520,7 +1520,7 @@ async fn only_a_live_pass_to_the_site_lets_a_frame_in() {
     let token = COOKIE.split_once('=').unwrap().1;
     bench
         .db
-        .revoke_browser_session(&token_hash(token), Utc::now().timestamp())
+        .revoke_browser_session(&token_hash(token), Timestamp::now().as_second())
         .unwrap();
     bench.refused(format!("{SITES}{pass}/{HOST}/")).await;
     assert!(bench.passes.holder(&pass, HOST).is_none());
@@ -1604,7 +1604,7 @@ async fn a_site_page_may_ask_its_own_addresses_and_no_other() {
 #[test]
 fn a_jar_is_bounded_and_keeps_each_cookie_to_its_host_path_and_time() {
     use super::cookies::{MAX_COOKIE_BYTES, MAX_COOKIES, MAX_SITES};
-    let now = Utc::now();
+    let now = Timestamp::now();
     let jar = Jar::default();
     let keep = |jar: &Jar, host: &str, path: &str, set: &str| {
         jar.keep(
@@ -1632,7 +1632,7 @@ fn a_jar_is_bounded_and_keeps_each_cookie_to_its_host_path_and_time() {
     );
     assert_eq!(of(&jar, "a.i2p", "/xy", now).as_deref(), Some("two=2"));
     assert_eq!(of(&jar, "b.i2p", "/x/z", now), None);
-    let later = now + chrono::TimeDelta::seconds(61);
+    let later = now + jiff::SignedDuration::from_secs(61);
     assert_eq!(of(&jar, "a.i2p", "/x/z", later).as_deref(), Some("one=1"));
 
     let long = format!("long={}", "x".repeat(MAX_COOKIE_BYTES));

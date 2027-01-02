@@ -46,6 +46,10 @@ test("the other download waits read as before", () => {
     }),
     "Not seeding: route down",
   );
+  assert.equal(
+    said("FOLDER_CHANGED"),
+    "Stopped: folder changed, recheck needed",
+  );
   // One this page has no words for is told as unknown.
   assert.equal(said("COPY_FAILED"), "Unknown: copy_failed");
   assert.equal(said("FUTURE_WAIT" as DownloadWait), "Unknown: future_wait");

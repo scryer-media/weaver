@@ -2983,6 +2983,8 @@ export const nextDe: LocaleDictionary = {
     "Angehalten: teilt Dateien mit einem anderen Torrent",
   "next.torrents.stated.LISTED_FILES":
     "Angehalten: ein anderer Torrent hat dieselbe Datei",
+  "next.torrents.stated.FOLDER_CHANGED":
+    "Angehalten: Ordner geändert, erneut überprüfen",
   "next.torrents.stated.LISTERS_UNKNOWN":
     "Wartet: prüft, ob andere Torrents die Dateien haben",
   "next.torrents.routesEmpty": "Keine Routen.",
