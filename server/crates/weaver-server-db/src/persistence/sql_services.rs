@@ -448,6 +448,10 @@ pub fn sqlite_url_with_create(path: &str) -> String {
         };
     }
 
+    // A question mark in the path is part of the file's name, as in the
+    // `\\?\` a Windows path may open with. Written as it is, it would end the
+    // name and begin the URL's parameters.
+    let path = path.replace('?', "%3F");
     format!("sqlite://{path}?mode=rwc")
 }
 

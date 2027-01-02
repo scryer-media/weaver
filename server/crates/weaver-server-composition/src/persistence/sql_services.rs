@@ -37,6 +37,16 @@ mod tests {
         );
     }
 
+    // The database of a folder whose path holds a question mark, as a
+    // Windows path that opens with `\\?\` does, is the file at that path.
+    #[test]
+    fn a_question_mark_in_a_path_is_part_of_the_files_name() {
+        for path in [r"\\?\C:\data\weaver.db", "/data/what?/weaver.db"] {
+            let options = sqlite_connect_options(&sqlite_url_with_create(path), false).unwrap();
+            assert_eq!(options.get_filename(), std::path::Path::new(path));
+        }
+    }
+
     #[test]
     fn sqlite_url_with_create_keeps_existing_mode() {
         assert_eq!(
