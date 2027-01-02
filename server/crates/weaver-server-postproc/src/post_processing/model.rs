@@ -1097,19 +1097,6 @@ fn default_unacceptable_extensions() -> Vec<String> {
         .collect()
 }
 
-// The reason a job fails with when the unwanted extension policy refuses
-// `relative_path`: the file's extension and the file that carried it, as
-// the consumer app and the Jobs screen show it.
-pub fn unwanted_extension_reason(relative_path: &str) -> String {
-    let relative_path = relative_path.replace('\\', "/");
-    let extension = relative_path
-        .rsplit('/')
-        .next()
-        .and_then(|name| name.rsplit_once('.'))
-        .map_or_default(|(_, extension)| extension.to_ascii_lowercase());
-    format!("unwanted extension '.{extension}' in '{relative_path}'")
-}
-
 // How many removed files a job's reason names before it counts the rest.
 const REMOVED_NAMED: usize = 20;
 
