@@ -634,10 +634,7 @@ impl ManualTlsStream {
                 ciphertext_read_this_turn,
                 plaintext_read_this_turn,
             ) {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "TLS read turn reached its limit without application plaintext",
-                ));
+                return Err(StreamFault::ReadTurnSpent.into_io());
             }
             if plaintext_read_this_turn == plaintext_before_ready
                 && let Some(stats) = stats.as_deref_mut()
@@ -835,10 +832,9 @@ impl AsyncRead for NntpTransport {
             NntpTransportProj::Plain { inner, .. } => inner.poll_read(cx, buf),
             NntpTransportProj::Tls { inner, .. } => inner.poll_read(cx, buf),
             NntpTransportProj::S2nTls { inner, .. } => inner.poll_read(cx, buf),
-            NntpTransportProj::ManualTls { .. } => std::task::Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "manual TLS transport requires read_into_buf",
-            ))),
+            NntpTransportProj::ManualTls { .. } => {
+                std::task::Poll::Ready(Err(StreamFault::ManualRead.into_io()))
+            }
         }
     }
 }
@@ -853,10 +849,9 @@ impl AsyncWrite for NntpTransport {
             NntpTransportProj::Plain { inner, .. } => inner.poll_write(cx, buf),
             NntpTransportProj::Tls { inner, .. } => inner.poll_write(cx, buf),
             NntpTransportProj::S2nTls { inner, .. } => inner.poll_write(cx, buf),
-            NntpTransportProj::ManualTls { .. } => std::task::Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "manual TLS transport requires NntpTransport::write_all",
-            ))),
+            NntpTransportProj::ManualTls { .. } => {
+                std::task::Poll::Ready(Err(StreamFault::ManualWrite.into_io()))
+            }
         }
     }
 
@@ -868,10 +863,9 @@ impl AsyncWrite for NntpTransport {
             NntpTransportProj::Plain { inner, .. } => inner.poll_flush(cx),
             NntpTransportProj::Tls { inner, .. } => inner.poll_flush(cx),
             NntpTransportProj::S2nTls { inner, .. } => inner.poll_flush(cx),
-            NntpTransportProj::ManualTls { .. } => std::task::Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "manual TLS transport requires NntpTransport::flush",
-            ))),
+            NntpTransportProj::ManualTls { .. } => {
+                std::task::Poll::Ready(Err(StreamFault::ManualFlush.into_io()))
+            }
         }
     }
 
@@ -883,10 +877,9 @@ impl AsyncWrite for NntpTransport {
             NntpTransportProj::Plain { inner, .. } => inner.poll_shutdown(cx),
             NntpTransportProj::Tls { inner, .. } => inner.poll_shutdown(cx),
             NntpTransportProj::S2nTls { inner, .. } => inner.poll_shutdown(cx),
-            NntpTransportProj::ManualTls { .. } => std::task::Poll::Ready(Err(io::Error::new(
-                io::ErrorKind::Unsupported,
-                "manual TLS transport shutdown is handled by dropping the connection",
-            ))),
+            NntpTransportProj::ManualTls { .. } => {
+                std::task::Poll::Ready(Err(StreamFault::ManualShutdown.into_io()))
+            }
         }
     }
 }
