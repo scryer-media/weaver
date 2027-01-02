@@ -12,6 +12,20 @@ export function isOneOf<T extends string>(
 }
 
 /**
+ * What a menu or a control does with the option picked: it names one by its
+ * text, and `act` is given that option's own value.
+ */
+export function picked<T extends string>(
+  options: readonly { value: T }[],
+  act: (value: T) => void,
+): (value: string) => void {
+  return (value) => {
+    const option = options.find((entry) => entry.value === value);
+    if (option !== undefined) act(option.value);
+  };
+}
+
+/**
  * Reads one of an enum's values the server named. A newer server can name one
  * this page does not know: that is kept as it came, to be told as unknown.
  */

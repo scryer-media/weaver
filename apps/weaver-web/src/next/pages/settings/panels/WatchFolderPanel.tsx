@@ -14,6 +14,7 @@ import { settingsIds } from "@/next/testids";
 import { KeyValueRow } from "../../../components/chrome";
 import { SecondaryButton } from "../../../components/controls";
 import {
+  choiceControl,
   PanelControls,
   SettingsBlocks,
   useDraft,
@@ -119,7 +120,7 @@ const DEFAULTS: WatchFolder = {
 };
 
 /** Option labels are translation keys, resolved when the panel renders. */
-const MODES: { value: string; label: string }[] = [
+const MODES: { value: WatchFolderMode; label: string }[] = [
   { value: "OFF", label: "next.common.off" },
   { value: "POLLING", label: "next.watchFolder.polling" },
   { value: "REALTIME", label: "next.watchFolder.live" },
@@ -227,15 +228,15 @@ export function WatchFolderPanel() {
           id: "mode",
           label: t("next.watchFolder.watching"),
           keywords: "off polling realtime inotify",
-          control: {
+          control: choiceControl({
             kind: "segmented",
             value: values.mode,
             options: MODES.map((option) => ({
               ...option,
               label: t(option.label),
             })),
-            onChange: (next) => draft.set({ mode: next as WatchFolderMode }),
-          },
+            onChange: (next) => draft.set({ mode: next }),
+          }),
         },
         {
           id: "path",

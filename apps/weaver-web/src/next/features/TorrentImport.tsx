@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { operatingSystemFrom } from "@/lib/deployment";
 import {
   useEffect,
   useRef,
@@ -76,7 +77,9 @@ export function usePathStyle(): PathStyle {
   if (!data) {
     return null;
   }
-  return data.platformNetworking.platform === "windows" ? "WINDOWS" : "POSIX";
+  return operatingSystemFrom(data.platformNetworking.platform) === "windows"
+    ? "WINDOWS"
+    : "POSIX";
 }
 
 const NO_PAIRS: readonly PathPair[] = [];

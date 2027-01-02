@@ -3,6 +3,7 @@
 
 import { useQuery } from "urql";
 import { POSTING_CALLER_SCOPE_QUERY } from "@/graphql/posting";
+import type { ApiKeyScope } from "@/lib/api-key-link";
 import { postingAbilities, type PostingAbilities } from "./data";
 
 /**
@@ -11,7 +12,7 @@ import { postingAbilities, type PostingAbilities } from "./data";
  * offer nothing that changes a job or a setting.
  */
 export function usePostingAbilities(): PostingAbilities & { pending: boolean } {
-  const [{ data, fetching }] = useQuery<{ callerScope: string }>({
+  const [{ data, fetching }] = useQuery<{ callerScope: ApiKeyScope }>({
     query: POSTING_CALLER_SCOPE_QUERY,
   });
   return { ...postingAbilities(data?.callerScope), pending: fetching && !data };

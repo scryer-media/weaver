@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { isOneOf } from "../../data/named";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useNavigate } from "react-router";
 import { useClient, useMutation, useQuery } from "urql";
@@ -23,7 +24,11 @@ import {
   HEALTH_TONE_CLASS,
   healthTone,
 } from "@/lib/health-tone";
-import type { JobData } from "@/lib/job-types";
+import {
+  JOB_PRIORITIES,
+  type JobPriority,
+  type JobData,
+} from "@/lib/job-types";
 import { statusToken } from "@/lib/status-tokens";
 import {
   torrentErrorText,
@@ -80,14 +85,12 @@ interface OutputFilesResponse {
   } | null;
 }
 
-type Priority = "HIGH" | "NORMAL" | "LOW";
-
 /** Priority rides in the job's metadata; anything unset or unknown is Normal. */
-function jobPriority(job: JobData): Priority {
+function jobPriority(job: JobData): JobPriority {
   const raw = job.metadata
     .find((entry) => entry.key === "priority")
     ?.value?.toUpperCase();
-  return raw === "HIGH" || raw === "LOW" ? raw : "NORMAL";
+  return isOneOf(JOB_PRIORITIES, raw) ? raw : "NORMAL";
 }
 
 function EditField({
@@ -351,7 +354,7 @@ export function DownloadInspector({
   // answer can take a refresh to arrive, and a select that snaps back to the
   // old value in the meantime reads as a refusal.
   const [pending, setPending] = useState<{
-    priority?: Priority;
+    priority?: JobPriority;
     category?: string;
   }>({});
   const [notice, setNotice] = useState<string | null>(null);
@@ -369,7 +372,7 @@ export function DownloadInspector({
     setPending(({ category: _settled, ...rest }) => rest);
   }
 
-  const edit = (change: { priority?: Priority; category?: string }) => {
+  const edit = (change: { priority?: JobPriority; category?: string }) => {
     setPending((current) => ({ ...current, ...change }));
     setFailure(null);
     void updateJobs({ ids: [job.id], ...change }).then((result) => {
@@ -399,7 +402,7 @@ export function DownloadInspector({
     queue.refresh();
   };
 
-  const priorityOptions: { value: Priority; label: string }[] = [
+  const priorityOptions: { value: JobPriority; label: string }[] = [
     { value: "HIGH", label: t("upload.priorityHigh") },
     { value: "NORMAL", label: t("upload.priorityNormal") },
     { value: "LOW", label: t("upload.priorityLow") },

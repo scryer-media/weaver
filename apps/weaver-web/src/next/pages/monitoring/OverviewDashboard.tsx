@@ -74,7 +74,7 @@ function downloadsWord(
       return t("next.attention.scheduleHold");
     case "wifi":
       return t("next.attention.waitingForWifi");
-    default:
+    case "running":
       return t("next.overview.running");
   }
 }

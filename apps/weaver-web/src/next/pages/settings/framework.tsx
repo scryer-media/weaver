@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import { picked } from "../../data/named";
 import {
   Fragment,
   createContext,
@@ -81,6 +82,30 @@ export interface SelectOption {
   label: string;
   /** Shown and not offered; a segmented control greys it out. */
   disabled?: boolean;
+}
+
+/**
+ * A select or segmented control over a closed set of values: what it hands
+ * back is the value of one of its own options. A null value is none of them.
+ */
+export function choiceControl<T extends string>({
+  value,
+  options,
+  onChange,
+  ...rest
+}: {
+  kind: "select" | "segmented";
+  value: T | null;
+  options: readonly (Omit<SelectOption, "value"> & { value: T })[];
+  onChange: (next: T) => void;
+  className?: string;
+}): FieldControl {
+  return {
+    ...rest,
+    value: value ?? "",
+    options,
+    onChange: picked(options, onChange),
+  };
 }
 
 export type FieldControl =

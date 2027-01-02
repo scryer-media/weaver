@@ -62,7 +62,11 @@ import { onTv } from "../../../components/tv-frame";
 import { RecordStatus, TouchFact } from "../../../components/cards";
 import { WV } from "../../../data/palette";
 import { formatDayClock } from "../../../data/format";
-import type { FieldSpec, SettingsBlock } from "../framework";
+import {
+  choiceControl,
+  type FieldSpec,
+  type SettingsBlock,
+} from "../framework";
 
 /** The settings block id of the Provider accounts section. */
 export const PROVIDER_ACCOUNTS_BLOCK = "providerAccounts";
@@ -502,12 +506,12 @@ export function LinkAccountDialog({
       ? {
           id: "vpnProvider",
           label: t("next.vpn.provider"),
-          control: {
+          control: choiceControl({
             kind: "select",
             value: providerId,
             options: [
               ...(providerId === ""
-                ? [{ value: "", label: t("next.vpn.chooseProvider") }]
+                ? [{ value: "" as const, label: t("next.vpn.chooseProvider") }]
                 : []),
               ...providers.map((entry) => ({
                 value: entry.id,
@@ -515,12 +519,12 @@ export function LinkAccountDialog({
               })),
             ],
             onChange: (next) => {
-              setProviderId(next as VpnProvider["id"]);
+              setProviderId(next);
               setTotpAsked(false);
               setVerification(null);
               setError(null);
             },
-          },
+          }),
         }
       : {
           id: "vpnAccount",

@@ -272,7 +272,7 @@ async function runNetworkingAction(
  * while the tab is shown: a hidden tab follows nothing, and the stream's first
  * frame on return is the flow as it stands.
  */
-export function useNetworkingWorkspace(page: string) {
+export function useNetworkingWorkspace(page: NetworkingPage | null) {
   const t = useTranslate();
   const client = useClient();
   // The DNS page reads its own lists and profiles, and draws no flow.

@@ -42,6 +42,10 @@ export type JobOutcome = "COMPLETE" | "PARTIAL" | "FAILED";
 /** Which part of its delivery a finished job is in. */
 export type DeliveryStage = "MOVING" | "SENDING";
 
+/** The levels a job can be queued at. */
+export const JOB_PRIORITIES = ["LOW", "NORMAL", "HIGH"] as const;
+export type JobPriority = (typeof JOB_PRIORITIES)[number];
+
 /** How a job's content is fetched. */
 export type JobProtocol = "NZB" | "TORRENT";
 

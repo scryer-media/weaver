@@ -75,6 +75,7 @@ import { SecretTextInput } from "../../../features/secrets/SecretInserts";
 import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
 import { aroundSlot, countLabel, knownLabel } from "../../../i18n/labels";
 import {
+  choiceControl,
   PanelControls,
   SettingsBlocks,
   usePanelStatus,
@@ -1122,7 +1123,7 @@ export function RssPanel() {
     {
       id: "action",
       label: t("next.rss.action"),
-      control: {
+      control: choiceControl({
         kind: "segmented",
         value: ruleForm.action,
         // Match makes cross-seeds of torrents alone; a rule that has it keeps it.
@@ -1132,8 +1133,8 @@ export function RssPanel() {
             (torrents && crossSeeds) ||
             ruleForm.action === "MATCH",
         ).map((action) => ({ value: action, label: t(ACTION_LABELS[action]) })),
-        onChange: (next) => patchRule({ action: next as RuleAction }),
-      },
+        onChange: (next) => patchRule({ action: next }),
+      }),
     },
     {
       id: "enabled",

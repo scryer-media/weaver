@@ -806,7 +806,7 @@ export function SpeedPage({
   const endpoint: FlowEndpoint = measuring
     ? {
         ...runEndpoint(t, measuring, providers),
-        ...(measuring.phase?.trim().toLowerCase() === "measuring"
+        ...(measuring.phase === "MEASURING"
           ? {
               state: "ACTIVE",
               label: `${stateLabel(t, "ACTIVE")} · ${rateLabel(lastSecond(measuring).total)}`,

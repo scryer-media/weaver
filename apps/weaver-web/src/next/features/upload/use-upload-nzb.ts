@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobPriority } from "@/lib/job-types";
 import {
   useCallback,
   useEffect,
@@ -293,7 +294,7 @@ async function submitStagedNzbs(
     password: string;
     category: string;
     tags: string[];
-    priority: string;
+    priority: JobPriority;
     paused: boolean;
     existingDir: string;
     duplicate: ReturnType<typeof duplicateSubmissionInput>;
@@ -538,7 +539,7 @@ export function useUploadNzb(options: {
   const [crossSeedMatch, setCrossSeedMatch] = useState<CrossSeedMatch | null>(
     null,
   );
-  const [priority, setPriority] = useState("NORMAL");
+  const [priority, setPriority] = useState<JobPriority>("NORMAL");
   const [paused, setPaused] = useState(false);
   const [unpack, setUnpack] = useState<boolean | null>(null);
   const [existingDir, setExistingDir] = useState("");

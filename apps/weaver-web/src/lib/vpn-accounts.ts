@@ -224,7 +224,7 @@ export const EMPTY_PICKER_FILTER: VpnPickerFilter = {
   flags: [],
 };
 
-const FLAG_FIELDS: Record<VpnFlagFilter, string> = {
+const FLAG_FIELDS = {
   PORT_FORWARD: "portForward",
   FREE: "free",
   SECURE_CORE: "secureCore",
@@ -232,7 +232,7 @@ const FLAG_FIELDS: Record<VpnFlagFilter, string> = {
   STREAM: "stream",
   OWNED: "owned",
   DEDICATED: "dedicated",
-};
+} as const satisfies Record<VpnFlagFilter, keyof VpnServer>;
 
 /**
  * The filter the daemon is sent: only the kinds the provider supports, and
@@ -281,9 +281,7 @@ export function toggleServer(
 
 /** The flags a server has, in the picker's order. */
 export function serverFlags(server: VpnServer): VpnFlagFilter[] {
-  return FLAG_FILTERS.filter(
-    (flag) => server[FLAG_FIELDS[flag] as keyof VpnServer] === true,
-  );
+  return FLAG_FILTERS.filter((flag) => server[FLAG_FIELDS[flag]] === true);
 }
 
 /** Where a proxy came from: its account's name and its server's, or that the server is gone. */

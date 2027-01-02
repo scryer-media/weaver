@@ -5,13 +5,14 @@ import { useState, type ReactNode } from "react";
 import { CREATE_POOL, DELETE_POOL, UPDATE_POOL } from "@/graphql/networking";
 import { useTranslate } from "@/lib/context/translate-context";
 import type { ProxyPool } from "@/lib/networking";
-import { proxyLabels, type ProxyKind } from "@/lib/proxies";
+import { PROXY_KINDS, proxyLabels } from "@/lib/proxies";
 import { ConfirmDialog } from "../../components/ConfirmDialog";
 import { RecordEditor } from "../../components/RecordEditor";
 import { SecondaryButton } from "../../components/controls";
 import { Cell } from "../../components/rows";
 import { countLabel } from "../../i18n/labels";
 import {
+  choiceControl,
   SettingsBlocks,
   type SettingsBlock,
 } from "../../pages/settings/framework";
@@ -286,15 +287,15 @@ export function PoolEditor({
                 id: "kind",
                 label: t("next.networking.pools.type"),
                 warning: t("next.networking.pools.typeWarning"),
-                control: {
+                control: choiceControl({
                   kind: "select",
                   value: editing.kind,
-                  options: Object.entries(proxyLabels).map(
-                    ([value, label]) => ({ value, label }),
-                  ),
-                  onChange: (kind) =>
-                    patch({ kind: kind as ProxyKind, memberIds: [] }),
-                },
+                  options: PROXY_KINDS.map((value) => ({
+                    value,
+                    label: proxyLabels[value],
+                  })),
+                  onChange: (kind) => patch({ kind, memberIds: [] }),
+                }),
               },
               {
                 id: "members",

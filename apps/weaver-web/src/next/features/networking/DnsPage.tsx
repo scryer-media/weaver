@@ -46,8 +46,6 @@ import {
   type DnsServerList,
   type DnsServerRow,
   type DnsTestRun,
-  type DnsTransit,
-  type DnsWho,
 } from "@/lib/dns";
 import { routeInput, type NetworkRoute } from "@/lib/networking";
 import type { FailedRequest } from "@/lib/refusal";
@@ -69,6 +67,7 @@ import {
   type RefusedServer,
 } from "../../pages/settings/dns-fields";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelStatus,
   useSearchReport,
@@ -912,7 +911,7 @@ function DnsProfileEditor({
               {
                 id: "dnsWho",
                 label: t("next.dns.who"),
-                control: {
+                control: choiceControl({
                   kind: "segmented",
                   value: form.who,
                   options: whoChoices(form.kind).map((who) => ({
@@ -920,8 +919,8 @@ function DnsProfileEditor({
                     label: t(dnsWhoKey(who, form.kind)),
                   })),
                   onChange: (who) =>
-                    setForm((current) => withWho(current, who as DnsWho)),
-                },
+                    setForm((current) => withWho(current, who)),
+                }),
               },
               ...(form.who === "WEAVER"
                 ? [
@@ -967,16 +966,16 @@ function DnsProfileEditor({
                           {
                             id: "dnsTransit",
                             label: t("next.dns.transit"),
-                            control: {
-                              kind: "segmented" as const,
+                            control: choiceControl({
+                              kind: "segmented",
                               value: form.transit,
                               options: DNS_TRANSITS.map((transit) => ({
                                 value: transit,
                                 label: t(dnsTransitKey(transit)),
                               })),
-                              onChange: (transit: string) =>
-                                patch({ transit: transit as DnsTransit }),
-                            },
+                              onChange: (transit) =>
+                                patch({ transit: transit }),
+                            }),
                           },
                         ]),
                   ]

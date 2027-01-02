@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobProtocol } from "@/lib/job-types";
 import {
   createContext,
   useCallback,
@@ -153,10 +154,10 @@ interface LiveMetricsSnapshot {
   metrics: { currentDownloadSpeed: number };
   globalState: {
     isPaused: boolean;
-    pausedClasses?: string[];
+    pausedClasses?: JobProtocol[];
     speedLimitBytesPerSec: number | null;
     resumeAtEpochMs?: number | null;
-    classResumes?: { class: string; resumeAtEpochMs: number }[];
+    classResumes?: { class: JobProtocol; resumeAtEpochMs: number }[];
     downloadBlock: DownloadBlockState & { diskVolumes?: DiskVolume[] };
   };
   providerHoldoffs?: ProviderHoldoff[];
@@ -189,7 +190,7 @@ export interface NextData {
   torrentUpSpeed: number;
   isPaused: boolean;
   /** The classes of job held paused as a whole, as `TORRENT`. */
-  pausedClasses: readonly string[];
+  pausedClasses: readonly JobProtocol[];
   /**
    * Whether torrent things show. Read through `useTorrentsShown` or
    * `TorrentsOnly`, never here, so every screen hides the same things the
@@ -316,7 +317,7 @@ const DEFAULT_DOWNLOAD_BLOCK: DownloadBlockState = {
 
 const EMPTY_CATEGORIES: ConfiguredCategory[] = [];
 const NO_DISK_VOLUMES: readonly DiskVolume[] = [];
-const NO_CLASSES: readonly string[] = [];
+const NO_CLASSES: readonly JobProtocol[] = [];
 const sameClasses = (left: readonly string[], right: readonly string[]) =>
   left.length === right.length &&
   left.every((held, index) => held === right[index]);

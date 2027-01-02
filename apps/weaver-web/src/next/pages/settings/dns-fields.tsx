@@ -7,6 +7,7 @@ import {
   DNS_WIRES,
   MAX_DNS_SERVERS,
   blankServer,
+  dnsProbeKey,
   dnsWireKey,
   type DnsCapabilityCell,
   type DnsProbeKind,
@@ -43,9 +44,7 @@ function moved(
 const millis = (value: number) => `${Math.round(value)} ms`;
 
 const columnLabel = (t: Translate, probe: DnsProbeKind) =>
-  probe === "dnssec"
-    ? t("next.dns.test.dnssec")
-    : t(dnsWireKey(probe.toUpperCase() as DnsWire));
+  t(dnsProbeKey(probe));
 
 const CAPABILITY_COLUMNS = "minmax(112px,1fr) repeat(4, minmax(72px,84px))";
 

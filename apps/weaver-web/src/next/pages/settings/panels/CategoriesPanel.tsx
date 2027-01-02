@@ -46,6 +46,7 @@ import { useNextData } from "../../../data/next-data";
 import { useTorrentsShown } from "../../../data/use-torrents-shown";
 import { categoryColor } from "../../../data/palette";
 import {
+  choiceControl,
   SettingsBlocks,
   type FieldSpec,
   type SettingsBlock,
@@ -444,7 +445,7 @@ export function CategoriesPanel() {
               id: "unpack",
               label: t("next.torrents.unpack"),
               keywords: "unpack extract archive",
-              control: {
+              control: choiceControl({
                 kind: "segmented",
                 value: unpackChoice(form.unpack),
                 options: UNPACK_CHOICES.map((option) => ({
@@ -456,7 +457,7 @@ export function CategoriesPanel() {
                     ...current,
                     unpack: unpackOf(choice),
                   })),
-              },
+              }),
             },
             {
               id: "contentLayout",
@@ -477,7 +478,7 @@ export function CategoriesPanel() {
               id: "incompleteChoice",
               label: t("next.torrents.incompleteDir"),
               keywords: "incomplete temp download path folder",
-              control: {
+              control: choiceControl({
                 kind: "select",
                 value: form.incompleteChoice,
                 options: [
@@ -491,9 +492,9 @@ export function CategoriesPanel() {
                 onChange: (choice) =>
                   setForm((current) => ({
                     ...current,
-                    incompleteChoice: choice as IncompleteChoice,
+                    incompleteChoice: choice,
                   })),
-              },
+              }),
             },
             ...(form.incompleteChoice === "folder"
               ? [

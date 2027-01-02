@@ -30,6 +30,7 @@ import {
   type HardwareProfileSettings,
 } from "../../../data/hardware-profiles";
 import {
+  choiceControl,
   SettingsBlocks,
   usePanelStatus,
   type SettingsBlock,
@@ -457,7 +458,7 @@ export function SchedulesPanel() {
               {
                 id: "actionType",
                 label: t("next.schedules.action"),
-                control: {
+                control: choiceControl({
                   kind: "select",
                   value: form.actionType,
                   // Torrent-only actions are offered while torrents are on, and
@@ -474,9 +475,9 @@ export function SchedulesPanel() {
                   onChange: (next) =>
                     setForm((current) => ({
                       ...current,
-                      actionType: next as ScheduleActionKey,
+                      actionType: next,
                     })),
-                },
+                }),
               },
               ...scheduleActionFields({ ...optionFields, targets }),
               ...(form.actionType === "HARDWARE_PROFILE"
@@ -484,19 +485,19 @@ export function SchedulesPanel() {
                     {
                       id: "hardwareProfile",
                       label: t("next.schedules.profile"),
-                      control: {
-                        kind: "select" as const,
+                      control: choiceControl({
+                        kind: "select",
                         value: formProfile ?? "",
                         options: offeredProfiles.map((profile) => ({
                           value: profile,
                           label: profileName(t, profile),
                         })),
-                        onChange: (next: string) =>
+                        onChange: (next) =>
                           setForm((current) => ({
                             ...current,
-                            hardwareProfile: next as HardwareProfileName,
+                            hardwareProfile: next,
                           })),
-                      },
+                      }),
                     },
                   ]
                 : []),

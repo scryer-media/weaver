@@ -71,7 +71,7 @@ export interface DownloadSummaryData {
 /** The three places a password can come from, as the page names them. */
 export type PasswordOriginGroup = "nzb" | "api" | "list";
 
-const ORIGIN_GROUP: Record<string, PasswordOriginGroup | undefined> = {
+const ORIGIN_GROUP: Record<ArchivePasswordOrigin, PasswordOriginGroup> = {
   NZB_META: "nzb",
   FILENAME_CONVENTION: "nzb",
   DNZB_HEADER: "nzb",
@@ -81,10 +81,16 @@ const ORIGIN_GROUP: Record<string, PasswordOriginGroup | undefined> = {
   PASSWORD_FILE: "list",
 };
 
+function isPasswordOrigin(
+  origin: string | null | undefined,
+): origin is ArchivePasswordOrigin {
+  return typeof origin === "string" && Object.hasOwn(ORIGIN_GROUP, origin);
+}
+
 export function passwordOriginGroup(
   origin: string | null | undefined,
 ): PasswordOriginGroup | null {
-  return origin ? (ORIGIN_GROUP[origin] ?? null) : null;
+  return isPasswordOrigin(origin) ? ORIGIN_GROUP[origin] : null;
 }
 
 /**

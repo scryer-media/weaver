@@ -20,10 +20,12 @@ export const UNPACK_CHOICES = [
   { value: "off", label: "next.common.off" },
 ] as const;
 
-export const unpackChoice = (unpack: boolean | null): string =>
+export type UnpackChoice = (typeof UNPACK_CHOICES)[number]["value"];
+
+export const unpackChoice = (unpack: boolean | null): UnpackChoice =>
   unpack === null ? "inherit" : unpack ? "on" : "off";
 
-export const unpackOf = (choice: string): boolean | null =>
+export const unpackOf = (choice: UnpackChoice): boolean | null =>
   choice === "on" ? true : choice === "off" ? false : null;
 
 /** How a torrent's files are laid out in the folder they go to. */

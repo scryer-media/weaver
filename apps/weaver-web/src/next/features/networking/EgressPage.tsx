@@ -22,6 +22,7 @@ import { Combobox } from "../../components/Combobox";
 import { SecondaryButton } from "../../components/controls";
 import { Cell } from "../../components/rows";
 import {
+  choiceControl,
   SettingsBlocks,
   useDraft,
   usePanelState,
@@ -549,15 +550,14 @@ export function EgressEditor({
       label: t("next.networking.egress.binding"),
       control: system
         ? { kind: "static", value: bindingLabel(t, "SYSTEM") }
-        : {
+        : choiceControl({
             kind: "select",
             value: editing.bindingKind,
             options: kinds
               .filter((kind) => kind !== "SYSTEM")
               .map((kind) => ({ value: kind, label: bindingLabel(t, kind) })),
-            onChange: (kind) =>
-              patch({ bindingKind: kind as Egress["bindingKind"] }),
-          },
+            onChange: (kind) => patch({ bindingKind: kind }),
+          }),
     },
     ...(editing.bindingKind === "INTERFACE"
       ? [

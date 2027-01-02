@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
+import type { JobPriority } from "@/lib/job-types";
+import { picked } from "../../data/named.ts";
 import type { ContextMenuEntry } from "@/next/components/ContextMenu";
 
 /** The values a priority or category entry offers. */
-type Options = readonly { value: string; label: string }[];
+type Options<T extends string = string> = readonly {
+  value: T;
+  label: string;
+}[];
 
 /** What both menus need: the entries they share, by name and by action. */
 interface SharedLabels {
@@ -19,7 +24,7 @@ interface SharedLabels {
 interface SharedHandlers {
   onPause: () => void;
   onResume: () => void;
-  onPriority: (value: string) => void;
+  onPriority: (value: JobPriority) => void;
   onCategory: (value: string) => void;
   onCopyMagnet: () => void;
   /** Ask to cancel; the page confirms first. */
@@ -27,7 +32,7 @@ interface SharedHandlers {
 }
 
 export interface QueueMenuOptions {
-  priorities: Options;
+  priorities: Options<JobPriority>;
   categories: Options;
 }
 
@@ -104,7 +109,7 @@ export function queueRowMenu(
       label: labels.priority,
       icon: "priority",
       options: options.priorities,
-      onSelect: handlers.onPriority,
+      onSelect: picked(options.priorities, handlers.onPriority),
     },
     {
       kind: "choice",
@@ -204,7 +209,7 @@ export function queueSelectionMenu(
       icon: "priority",
       disabled,
       options: options.priorities,
-      onSelect: handlers.onPriority,
+      onSelect: picked(options.priorities, handlers.onPriority),
     },
     {
       kind: "choice",

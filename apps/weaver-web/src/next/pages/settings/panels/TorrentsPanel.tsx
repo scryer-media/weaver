@@ -82,6 +82,7 @@ import { SecretTextInput } from "../../../features/secrets/SecretInserts";
 import { useSecretChoices } from "../../../features/secrets/useSecretChoices";
 import { WV } from "../../../data/palette";
 import {
+  choiceControl,
   SettingsBlocks,
   useDraft,
   usePanelStatus,
@@ -1294,7 +1295,7 @@ function useTrackerRules(
                     id: "unpack",
                     label: t("next.torrents.unpack"),
                     keywords: "unpack extract archive",
-                    control: {
+                    control: choiceControl({
                       kind: "segmented",
                       value: unpackChoice(form.unpack),
                       options: UNPACK_CHOICES.map((option) => ({
@@ -1306,25 +1307,22 @@ function useTrackerRules(
                           ...current,
                           unpack: unpackOf(choice),
                         })),
-                    },
+                    }),
                   },
                   {
                     id: "client",
                     label: t("next.torrents.trackerRuleClient"),
                     keywords: "client peer id user agent",
-                    control: {
+                    control: choiceControl({
                       kind: "select",
                       value: form.client ?? "WEAVER",
                       options: TORRENT_CLIENTS,
                       onChange: (client) =>
                         setForm((current) => ({
                           ...current,
-                          client:
-                            client === "WEAVER"
-                              ? null
-                              : (client as TorrentClient),
+                          client: client === "WEAVER" ? null : client,
                         })),
-                    },
+                    }),
                   },
                   {
                     id: "torrentRoute",
@@ -1399,21 +1397,26 @@ function useTrackerRules(
                         id: key,
                         label: t(label),
                         keywords,
-                        control: {
-                          kind: "segmented" as const,
+                        control: choiceControl({
+                          kind: "segmented",
                           value: unpackChoice(form[key]),
                           options,
-                          onChange: (choice: string) =>
+                          onChange: (choice) =>
                             setForm((current) => ({
                               ...current,
                               [key]: unpackOf(choice),
                             })),
-                        },
+                        }),
                       }),
                       collapsed,
                     };
                   }),
-                  ((options) =>
+                  ((
+                    options: {
+                      value: TorrentEncryption | "inherit";
+                      label: string;
+                    }[],
+                  ) =>
                     lockable(
                       "encryption",
                       form.encryption ?? "inherit",
@@ -1422,7 +1425,7 @@ function useTrackerRules(
                         id: "encryption",
                         label: t("next.torrents.encryption"),
                         keywords: "encryption mse pe",
-                        control: {
+                        control: choiceControl({
                           kind: "segmented",
                           value: form.encryption ?? "inherit",
                           options,
@@ -1430,11 +1433,9 @@ function useTrackerRules(
                             setForm((current) => ({
                               ...current,
                               encryption:
-                                encryption === "inherit"
-                                  ? null
-                                  : (encryption as TorrentEncryption),
+                                encryption === "inherit" ? null : encryption,
                             })),
-                        },
+                        }),
                       },
                     ))([
                     {
@@ -1520,16 +1521,16 @@ function useTrackerRules(
                               id: key,
                               label: t(label),
                               keywords,
-                              control: {
-                                kind: "segmented" as const,
+                              control: choiceControl({
+                                kind: "segmented",
                                 value: unpackChoice(form[key]),
                                 options,
-                                onChange: (choice: string) =>
+                                onChange: (choice) =>
                                   setForm((current) => ({
                                     ...current,
                                     [key]: unpackOf(choice),
                                   })),
-                              },
+                              }),
                             },
                           );
                         },
@@ -1555,19 +1556,16 @@ function useTrackerRules(
                             id: key,
                             label: t(label),
                             keywords,
-                            control: {
-                              kind: "segmented" as const,
+                            control: choiceControl({
+                              kind: "segmented",
                               value,
                               options,
-                              onChange: (prefer: string) =>
+                              onChange: (prefer) =>
                                 setForm((current) => ({
                                   ...current,
-                                  [key]:
-                                    prefer === "inherit"
-                                      ? null
-                                      : (prefer as PeerTransport),
+                                  [key]: prefer === "inherit" ? null : prefer,
                                 })),
-                            },
+                            }),
                           });
                         },
                       ),
@@ -2289,16 +2287,15 @@ export function TorrentsPanel() {
                     id: key,
                     label: t(label),
                     keywords,
-                    control: {
-                      kind: "segmented" as const,
+                    control: choiceControl({
+                      kind: "segmented",
                       value: only ?? values.torrent[key],
                       options: PEER_TRANSPORTS.map((option) => ({
                         ...option,
                         disabled: only !== null,
                       })),
-                      onChange: (prefer: string) =>
-                        patchTorrent({ [key]: prefer as PeerTransport }),
-                    },
+                      onChange: (prefer) => patchTorrent({ [key]: prefer }),
+                    }),
                   };
                 }),
                 {
@@ -2529,7 +2526,7 @@ export function TorrentsPanel() {
                 {
                   id: "encryption",
                   label: t("next.torrents.encryption"),
-                  control: {
+                  control: choiceControl({
                     kind: "segmented",
                     value: values.torrent.encryption,
                     options: ENCRYPTIONS.map((option) => ({
@@ -2538,9 +2535,9 @@ export function TorrentsPanel() {
                     })),
                     onChange: (encryption) =>
                       patchTorrent({
-                        encryption: encryption as TorrentEncryption,
+                        encryption: encryption,
                       }),
-                  },
+                  }),
                 },
                 ...PEER_SOURCE_SWITCHES.map(({ key, label, keywords }) => ({
                   id: `torrent-${key}`,
