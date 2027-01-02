@@ -24,8 +24,8 @@ use par2_rs::packet::{
 use par2_rs::{FileId, Packet, RecoverySetId, SliceChecksum};
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Coverage, Durable, Facts, Give, Kind, MemberId, Object, ObjectId, PartsFault,
-    RestoreError, Sealed, Take, VolumeIndex,
+    ByteRange, Coverage, Durable, Facts, Give, Impossible, Kind, MemberId, Object, ObjectId,
+    PartsFault, RestoreError, Sealed, Take, VolumeIndex,
 };
 
 use super::Par2;
@@ -266,13 +266,13 @@ impl Durable for Par2Facts {
         self.grid.restore_parts(give)
     }
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         let keys: BTreeSet<_> = self.sets.iter().map(|set| set.key).collect();
         if keys.len() != self.sets.len() {
-            return Some("a recovery set recorded twice");
+            return Some(Impossible::SetTwice);
         }
         if self.refused && !self.sets.is_empty() {
-            return Some("a refused object that kept its sets");
+            return Some(Impossible::RefusedWithSets);
         }
         let count = self.volumes.len() as u32;
         let placed = self.sets.iter().all(|set| {
@@ -282,7 +282,7 @@ impl Durable for Par2Facts {
                     .values()
                     .all(|at| at.volume.0 < count && !at.range.is_empty())
         });
-        (!placed).then_some("a packet in no volume")
+        (!placed).then_some(Impossible::PacketOutside)
     }
 }
 
@@ -302,7 +302,7 @@ impl Durable for Five {
         self.0.restore_parts(give)
     }
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         self.0.impossible()
     }
 }

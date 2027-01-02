@@ -20,9 +20,9 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use weaver_graph::recovery::{MemberAccess, RepairOutcome};
 use weaver_graph::{
-    ByteRange, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located, MemberId, Namespace,
-    Object, ObjectId, PartsFault, Placement, Pull, Recovery, Seek, Segment, SliceVerdict, Take,
-    VolumeIndex,
+    ByteRange, Delivery, Durable, Emit, Extent, Facts, Give, Impossible, Kind, Located, MemberId,
+    Namespace, Object, ObjectId, PartsFault, Placement, Pull, Recovery, Seek, Segment,
+    SliceVerdict, Take, VolumeIndex,
 };
 
 use crate::grid::{crc32, crc32_combine};
@@ -91,8 +91,8 @@ impl Durable for Sfv {
         Ok(())
     }
 
-    fn impossible(&self) -> Option<&'static str> {
-        (self.text.len() > TEXT_CAP).then_some("an overlong text")
+    fn impossible(&self) -> Option<Impossible> {
+        (self.text.len() > TEXT_CAP).then_some(Impossible::LongText)
     }
 }
 

@@ -26,7 +26,9 @@ use par2_rs::{
     execute_column_repair, execute_repair_with_options, plan_column_repair,
     plan_repair_with_memory_limit, verify_selected_file_ids_with_options,
 };
-use weaver_graph::recovery::{MemberAccess, RepairOutcome, SharedRead};
+use weaver_graph::recovery::{
+    MemberAccess, RepairOperation, RepairOutcome, RepairStep, SharedRead,
+};
 use weaver_graph::{ByteRange, MemberId, SliceVerdict, Storage};
 
 use super::evidence::Evidence;
@@ -34,6 +36,32 @@ use super::hashing::{Hashers, Ruled};
 use super::sets::{Length, Location, SetState};
 use crate::elimination::by_elimination;
 use crate::grid::Grid;
+
+// Why the files handed to par2-rs refused it. It takes an `io::Error`, which
+// carries this as its cause.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum RepairIo {
+    #[error("a file not checked here")]
+    Unchecked,
+    #[error("a check writes nothing")]
+    CheckWrites,
+    #[error("a check reads no recovery block, not {exponent}")]
+    CheckReadsRecovery { exponent: u32 },
+    #[error("a check reads members one slice at a time")]
+    CheckReadsMany,
+    #[error("no member is this file")]
+    NoMember,
+    #[error("the namespace could not read the member")]
+    MemberUnread,
+    #[error("a repair reads members one slice at a time")]
+    RepairReadsMany,
+    #[error("no such recovery block")]
+    NoRecovery,
+    #[error("the read reaches past the recovery payload")]
+    PastRecovery,
+    #[error("the namespace could not read the volume")]
+    VolumeUnread,
+}
 
 // The piece a sweep reads at a time when it holds nothing whole, the least
 // a copy reads at a time, and the most a recovery read asks of a volume.
@@ -323,7 +351,7 @@ pub(super) fn repair_set(
             }
             Err(error) => {
                 access.repair_error(
-                    "plan column repair",
+                    RepairOperation::PlanColumns,
                     &format!("{:02x?}", set.recovery_set_id),
                     &error,
                 );
@@ -340,11 +368,11 @@ pub(super) fn repair_set(
         if !told {
             told = true;
             access.planned(&[
-                ("bind", bound),
-                ("verify", verified),
-                ("copy", copying),
-                ("spend", spending),
-                ("plan", planning),
+                (RepairStep::Bind, bound),
+                (RepairStep::Verify, verified),
+                (RepairStep::Copy, copying),
+                (RepairStep::Spend, spending),
+                (RepairStep::Plan, planning),
             ]);
         }
         let mut files = Files {
@@ -378,7 +406,7 @@ pub(super) fn repair_set(
         };
         let unread = files.unread.take();
         access.repair_error(
-            "execute column repair",
+            RepairOperation::ExecuteColumns,
             &format!("{:02x?}", set.recovery_set_id),
             &error,
         );
@@ -455,7 +483,7 @@ pub(super) fn repair_set(
                 }
                 Err(error) => {
                     access.repair_error(
-                        "plan repair",
+                        RepairOperation::Plan,
                         &format!("{:02x?}", set.recovery_set_id),
                         &error,
                     );
@@ -466,11 +494,11 @@ pub(super) fn repair_set(
         if !told {
             told = true;
             access.planned(&[
-                ("bind", bound),
-                ("verify", verified),
-                ("copy", copying),
-                ("spend", spending),
-                ("plan", planning),
+                (RepairStep::Bind, bound),
+                (RepairStep::Verify, verified),
+                (RepairStep::Copy, copying),
+                (RepairStep::Spend, spending),
+                (RepairStep::Plan, planning),
             ]);
         }
         let mut files = Files {
@@ -488,7 +516,7 @@ pub(super) fn repair_set(
         };
         let unread = files.unread.take();
         access.repair_error(
-            "execute repair",
+            RepairOperation::Execute,
             &format!("{:02x?}", set.recovery_set_id),
             &error,
         );
@@ -1433,7 +1461,7 @@ impl Several<'_> {
     fn of(&self, file: &FileId) -> io::Result<&Checking<'_, Box<dyn SharedRead>>> {
         self.0
             .get(file)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "a file not checked here"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, RepairIo::Unchecked))
     }
 }
 
@@ -1482,7 +1510,7 @@ impl FileAccess for Several<'_> {
     }
 
     fn write_file_range(&mut self, _file: &FileId, _offset: u64, _data: &[u8]) -> io::Result<()> {
-        Err(io::Error::other("a check writes nothing"))
+        Err(io::Error::other(RepairIo::CheckWrites))
     }
 
     fn read_recovery_range_into(
@@ -1493,7 +1521,7 @@ impl FileAccess for Several<'_> {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("a check reads no recovery block, not {exponent}"),
+            RepairIo::CheckReadsRecovery { exponent },
         ))
     }
 }
@@ -1711,13 +1739,11 @@ impl<R: ReadAt> FileAccess for Checking<'_, R> {
     }
 
     fn read_file(&self, _file: &FileId) -> io::Result<Vec<u8>> {
-        Err(io::Error::other(
-            "a check reads members one slice at a time",
-        ))
+        Err(io::Error::other(RepairIo::CheckReadsMany))
     }
 
     fn write_file_range(&mut self, _file: &FileId, _offset: u64, _data: &[u8]) -> io::Result<()> {
-        Err(io::Error::other("a check writes nothing"))
+        Err(io::Error::other(RepairIo::CheckWrites))
     }
 
     fn read_recovery_range_into(
@@ -1728,7 +1754,7 @@ impl<R: ReadAt> FileAccess for Checking<'_, R> {
     ) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::NotFound,
-            format!("a check reads no recovery block, not {exponent}"),
+            RepairIo::CheckReadsRecovery { exponent },
         ))
     }
 }
@@ -1981,7 +2007,7 @@ impl Files<'_> {
         self.members
             .get(file)
             .copied()
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no member is this file"))
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, RepairIo::NoMember))
     }
 
     fn length(&self, file: &FileId) -> Option<u64> {
@@ -2045,7 +2071,7 @@ impl FileAccess for Files<'_> {
         let mut append = |bytes: &mut Vec<u8>, source, range: ByteRange, length| {
             let before = bytes.len();
             if !range.is_empty() && !read_arrived(&mut **access, source, range, bytes) {
-                return Err(io::Error::other("the namespace could not read the member"));
+                return Err(io::Error::other(RepairIo::MemberUnread));
             }
             bytes.resize(before + length as usize, 0);
             Ok(())
@@ -2119,9 +2145,7 @@ impl FileAccess for Files<'_> {
 
     // A repair reads slices, never a whole member.
     fn read_file(&self, _file: &FileId) -> io::Result<Vec<u8>> {
-        Err(io::Error::other(
-            "a repair reads members one slice at a time",
-        ))
+        Err(io::Error::other(RepairIo::RepairReadsMany))
     }
 
     fn write_file_range(&mut self, file: &FileId, offset: u64, data: &[u8]) -> io::Result<()> {
@@ -2151,12 +2175,12 @@ impl FileAccess for Files<'_> {
         let location = self
             .recovery
             .get(&exponent)
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "no such recovery block"))?;
+            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, RepairIo::NoRecovery))?;
         let start = location.range.start + PAYLOAD as u64 + offset;
         if start + dst.len() as u64 > location.range.end {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "the read reaches past the recovery payload",
+                RepairIo::PastRecovery,
             ));
         }
         let mut access = self.access.borrow_mut();
@@ -2171,7 +2195,7 @@ impl FileAccess for Files<'_> {
             ) || piece.len() != dst.len()
             {
                 self.unread.set(Some(exponent));
-                return Err(io::Error::other("the namespace could not read the volume"));
+                return Err(io::Error::other(RepairIo::VolumeUnread));
             }
             dst.copy_from_slice(&piece);
         }
@@ -3359,7 +3383,7 @@ mod tests {
         members: Vec<ByteRange>,
         volumes: Vec<(VolumeIndex, ByteRange)>,
         refused: Vec<(VolumeIndex, ByteRange)>,
-        errors: Vec<String>,
+        errors: Vec<RepairOperation>,
     }
 
     impl Watched {
@@ -3398,8 +3422,8 @@ mod tests {
     }
 
     impl MemberAccess for Watched {
-        fn repair_error(&mut self, operation: &str, _: &str, _: &dyn std::error::Error) {
-            self.errors.push(operation.to_string());
+        fn repair_error(&mut self, operation: RepairOperation, _: &str, _: &dyn std::error::Error) {
+            self.errors.push(operation);
         }
         fn read(&mut self, member: MemberId, range: ByteRange, into: &mut Vec<u8>) -> bool {
             self.members.push(range);
@@ -3485,7 +3509,7 @@ mod tests {
                     std::cmp::Ordering::Greater => assert_eq!(reads, 0, "block {block}"),
                 }
             }
-            assert_eq!(access.errors, vec!["execute repair"; lost as usize]);
+            assert_eq!(access.errors, vec![RepairOperation::Execute; lost as usize]);
         }
     }
 
@@ -3520,7 +3544,7 @@ mod tests {
             assert_eq!(result.outcome, expected);
             assert_eq!(result.damaged, 1);
             assert!(state.recovery.is_empty());
-            assert_eq!(access.errors, ["execute repair"]);
+            assert_eq!(access.errors, [RepairOperation::Execute]);
         }
     }
 

@@ -1897,8 +1897,17 @@ impl Recovery for Par2 {
                 .or(state.last.map(|last| last.outcome));
             match outcome {
                 Some(RepairOutcome::Clean | RepairOutcome::Repaired { .. }) => return outcome,
-                Some(_) if ruled.is_none() => ruled = outcome,
-                _ => {}
+                Some(
+                    RepairOutcome::Impossible { .. }
+                    | RepairOutcome::Waiting
+                    | RepairOutcome::Unread,
+                ) if ruled.is_none() => ruled = outcome,
+                Some(
+                    RepairOutcome::Impossible { .. }
+                    | RepairOutcome::Waiting
+                    | RepairOutcome::Unread,
+                )
+                | None => {}
             }
         }
         ruled
@@ -1967,7 +1976,13 @@ impl Recovery for Par2 {
                 {
                     short.vouched = true;
                 }
-                _ => {}
+                Some(
+                    RepairOutcome::Clean
+                    | RepairOutcome::Repaired { .. }
+                    | RepairOutcome::Waiting
+                    | RepairOutcome::Unread,
+                )
+                | None => {}
             }
         }
         Some(short)
@@ -2092,7 +2107,13 @@ impl Par2 {
             let short = self.refused_short(&key);
             let damaged = match short {
                 Some(RepairOutcome::Impossible { damaged, .. }) => damaged,
-                _ => last.map_or(0, |last| last.damaged),
+                Some(
+                    RepairOutcome::Clean
+                    | RepairOutcome::Repaired { .. }
+                    | RepairOutcome::Waiting
+                    | RepairOutcome::Unread,
+                )
+                | None => last.map_or(0, |last| last.damaged),
             };
             out.push(SetRuling {
                 id: par2_rs::RecoverySetId::from_bytes(key).to_string(),

@@ -26,8 +26,8 @@ use bytes::Bytes;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Claim, Delivery, Durable, Emit, Engine, Extent, Extraction, Facts, Kind, Located,
-    MemberId, Object, Placement, Pull, Seek, Standing, VolumeIndex, Weight, Why,
+    ByteRange, Claim, Delivery, Durable, Emit, Engine, Extent, Extraction, Facts, Impossible, Kind,
+    Located, MemberId, Object, Placement, Pull, Seek, Standing, VolumeIndex, Weight, Why,
 };
 
 use crate::beside::Beside;
@@ -324,7 +324,7 @@ impl<F: Format> Durable for EngineObject<F> {
     // numbered pieces is the split store's.
     const VERSION: u16 = 4;
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         let known = self
             .names
             .keys()
@@ -335,7 +335,7 @@ impl<F: Format> Durable for EngineObject<F> {
             .chain(self.tails.iter())
             .chain(self.ended.iter());
         let named = known.into_iter().all(|volume| self.bound.contains(volume));
-        (!named).then_some("a volume named that is not bound")
+        (!named).then_some(Impossible::UnboundVolume)
     }
 }
 

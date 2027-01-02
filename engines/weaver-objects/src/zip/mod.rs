@@ -171,9 +171,9 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Kind, Located,
-    MemberId, Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take, VolumeIndex,
-    Weight, Why,
+    Budget, ByteRange, Claim, Delivery, Durable, Emit, Extent, Facts, Give, Impossible, Kind,
+    Located, MemberId, Object, PartsFault, Placement, Posting, Pull, Seek, Standing, Take,
+    VolumeIndex, Weight, Why,
 };
 use zeroize::Zeroizing;
 
@@ -282,7 +282,7 @@ impl Durable for Zip {
 
     // A member said is an entry of the map, and every entry's member is one,
     // as is every member something is held for.
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         let sound = |map: &Map| {
             map.members.iter().all(|entry| *entry < map.entries.len())
                 && map
@@ -307,7 +307,7 @@ impl Durable for Zip {
             .as_ref()
             .is_none_or(|next| self.map.is_some() && sound(next));
         (!mapped || !next || !self.kept.sound() || !self.held_sound())
-            .then_some("members no map gives")
+            .then_some(Impossible::ZipMembers)
     }
 }
 

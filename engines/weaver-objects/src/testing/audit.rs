@@ -10,7 +10,9 @@
 
 use std::cell::Cell;
 
-use weaver_graph::recovery::{Aside, MemberAccess, RepairOutcome, SharedRead};
+use weaver_graph::recovery::{
+    Aside, MemberAccess, RepairOperation, RepairOutcome, RepairStep, SharedRead,
+};
 use weaver_graph::{Budget, ByteRange, MemberId, Object, ObjectId, Recovery, Storage, VolumeIndex};
 
 use super::{Job, Store, par2_set, par3_set, payload};
@@ -36,7 +38,12 @@ struct Counting<'a> {
 }
 
 impl MemberAccess for Counting<'_> {
-    fn repair_error(&mut self, operation: &str, context: &str, error: &dyn std::error::Error) {
+    fn repair_error(
+        &mut self,
+        operation: RepairOperation,
+        context: &str,
+        error: &dyn std::error::Error,
+    ) {
         self.store.repair_error(operation, context, error);
     }
 
@@ -99,7 +106,7 @@ impl MemberAccess for Counting<'_> {
         self.store.read_volume(volume, range, into)
     }
 
-    fn planned(&mut self, steps: &[(&'static str, std::time::Duration)]) {
+    fn planned(&mut self, steps: &[(RepairStep, std::time::Duration)]) {
         self.store.planned(steps);
     }
 

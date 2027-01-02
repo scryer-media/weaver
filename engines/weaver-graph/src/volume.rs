@@ -104,12 +104,17 @@ impl ByteRange {
     }
 }
 
+// Two bounds the wrong way round.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("inverted byte range")]
+pub struct Inverted;
+
 impl TryFrom<[u64; 2]> for ByteRange {
-    type Error = &'static str;
+    type Error = Inverted;
 
     fn try_from([start, end]: [u64; 2]) -> Result<Self, Self::Error> {
         if start > end {
-            return Err("inverted byte range");
+            return Err(Inverted);
         }
         Ok(Self { start, end })
     }

@@ -87,6 +87,13 @@ impl Read for SparseImage {
     }
 }
 
+// Why an image refuses a seek.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum ImageFault {
+    #[error("a sparse volume image has no end to seek from")]
+    Endless,
+}
+
 impl Seek for SparseImage {
     fn seek(&mut self, from: SeekFrom) -> std::io::Result<u64> {
         self.position = match from {
@@ -100,7 +107,7 @@ impl Seek for SparseImage {
                 None => {
                     return Err(std::io::Error::new(
                         std::io::ErrorKind::Unsupported,
-                        "a sparse volume image has no end to seek from",
+                        ImageFault::Endless,
                     ));
                 }
             },
