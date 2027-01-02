@@ -360,7 +360,34 @@ pub enum ScriptEventLabel {
     Rule,
 }
 
+// What a label of a queue event starts with.
+const QUEUE_KIND: &str = "queue";
+
 impl ScriptEventLabel {
+    // The label a stored or sent text names, as [`fmt::Display`] writes it.
+    pub fn parse(label: &str) -> Option<Self> {
+        match label {
+            "post_processing" => Some(Self::PostProcessing),
+            "scan" => Some(Self::Scan),
+            "rule" => Some(Self::Rule),
+            _ => label.split_once(':').and_then(|(kind, value)| match kind {
+                QUEUE_KIND => QueueEvent::from_name(value).map(Self::Queue),
+                "scheduler" => value.parse().ok().map(Self::Scheduler),
+                "feed" => value.parse().ok().map(Self::Feed),
+                _ => None,
+            }),
+        }
+    }
+
+    pub const fn queue_event(&self) -> Option<QueueEvent> {
+        match self {
+            Self::Queue(event) => Some(*event),
+            Self::PostProcessing | Self::Scan | Self::Scheduler(_) | Self::Feed(_) | Self::Rule => {
+                None
+            }
+        }
+    }
+
     pub fn kind(&self) -> ScriptKind {
         match self {
             Self::PostProcessing => ScriptKind::PostProcessing,
@@ -388,7 +415,7 @@ impl fmt::Display for ScriptEventLabel {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::PostProcessing => f.write_str("post_processing"),
-            Self::Queue(event) => write!(f, "queue:{}", event.as_str()),
+            Self::Queue(event) => write!(f, "{QUEUE_KIND}:{}", event.as_str()),
             Self::Scan => f.write_str("scan"),
             Self::Scheduler(id) => write!(f, "scheduler:{id}"),
             Self::Feed(id) => write!(f, "feed:{id}"),
@@ -406,18 +433,7 @@ impl Serialize for ScriptEventLabel {
 impl<'de> Deserialize<'de> for ScriptEventLabel {
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
         let value = String::deserialize(deserializer)?;
-        let event = match value.as_str() {
-            "post_processing" => Some(Self::PostProcessing),
-            "scan" => Some(Self::Scan),
-            "rule" => Some(Self::Rule),
-            _ => value.split_once(':').and_then(|(kind, value)| match kind {
-                "queue" => QueueEvent::from_name(value).map(Self::Queue),
-                "scheduler" => value.parse().ok().map(Self::Scheduler),
-                "feed" => value.parse().ok().map(Self::Feed),
-                _ => None,
-            }),
-        };
-        event.ok_or_else(|| serde::de::Error::custom("invalid script event"))
+        Self::parse(&value).ok_or_else(|| serde::de::Error::custom("invalid script event"))
     }
 }
 

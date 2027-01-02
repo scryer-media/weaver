@@ -344,6 +344,37 @@ pub struct ScriptExecutionResult {
     pub confinement: Confinement,
 }
 
+// Where the exchange with the process that supervises a script broke off.
+#[derive(Debug, thiserror::Error)]
+pub enum SupervisorFault {
+    // The request did not write or read as JSON: what the JSON library said
+    // of it, with no secret of the run left in it.
+    #[error("{0}")]
+    Request(String),
+    #[error("supervisor request is too large")]
+    RequestTooLarge,
+    #[error("supervisor stdin was unavailable")]
+    NoStdin,
+    #[error("supervisor stdout was unavailable")]
+    NoStdout,
+    #[error("supervisor stderr was unavailable")]
+    NoStderr,
+    #[error("supervisor did not confirm script launch")]
+    Unconfirmed,
+    #[error("output collector remained shared")]
+    OutputShared,
+    #[error("output collector was poisoned")]
+    OutputPoisoned,
+    #[error("child stdout was unavailable")]
+    NoChildStdout,
+    #[error("child stderr was unavailable")]
+    NoChildStderr,
+    #[error("missing Go source")]
+    NoGoSource,
+    #[error("{0}")]
+    OutputTask(tokio::task::JoinError),
+}
+
 #[derive(Debug, thiserror::Error)]
 pub enum RunnerError {
     // The sandbox is required and could not be had, so nothing was started.
@@ -358,7 +389,7 @@ pub enum RunnerError {
     #[error("script timeout is too large for this platform")]
     InvalidTimeout,
     #[error("post-processing supervisor protocol failed: {0}")]
-    SupervisorProtocol(String),
+    SupervisorProtocol(SupervisorFault),
     #[error("post-processing process failed: {0}")]
     Io(#[from] io::Error),
 }
@@ -1749,13 +1780,20 @@ fn redact_runner_error(error: RunnerError, secrets: &[Vec<u8>]) -> RunnerError {
         return error;
     }
     match error {
-        RunnerError::SupervisorProtocol(message) => {
-            RunnerError::SupervisorProtocol(redact_string(&message, secrets))
+        RunnerError::SupervisorProtocol(SupervisorFault::Request(detail)) => {
+            RunnerError::SupervisorProtocol(SupervisorFault::Request(redact_string(
+                &detail, secrets,
+            )))
         }
         RunnerError::Io(_) => {
             RunnerError::Io(io::Error::other("post-processing I/O operation failed"))
         }
-        other => other,
+        other @ (RunnerError::SupervisorProtocol(_)
+        | RunnerError::ConfinementRequired(_)
+        | RunnerError::InvalidEntrypoint
+        | RunnerError::InvalidEnvironment
+        | RunnerError::InvalidBatchArgument
+        | RunnerError::InvalidTimeout) => other,
     }
 }
 
@@ -1826,18 +1864,20 @@ async fn supervise(
         "pp.runner.spawn_supervisor",
         spawn_started.elapsed(),
     );
-    let request_json = weaver_json::to_vec(&prepared.supervisor)
-        .map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))?;
+    let request_json = weaver_json::to_vec(&prepared.supervisor).map_err(|error| {
+        RunnerError::SupervisorProtocol(SupervisorFault::Request(error.to_string()))
+    })?;
     let request_length = u64::try_from(request_json.len())
-        .map_err(|_| RunnerError::SupervisorProtocol("supervisor request is too large".into()))?;
+        .map_err(|_| RunnerError::SupervisorProtocol(SupervisorFault::RequestTooLarge))?;
     if request_length > MAX_SUPERVISOR_REQUEST_BYTES {
         return Err(RunnerError::SupervisorProtocol(
-            "supervisor request is too large".into(),
+            SupervisorFault::RequestTooLarge,
         ));
     }
-    let mut stdin = child.stdin.take().ok_or_else(|| {
-        RunnerError::SupervisorProtocol("supervisor stdin was unavailable".into())
-    })?;
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| RunnerError::SupervisorProtocol(SupervisorFault::NoStdin))?;
     let output = Arc::new(Mutex::new(BoundedOutput::default()));
     // Bound before the script is launched, so that nothing it asks for can
     // arrive first, and let go of before the output is taken back below.
@@ -1845,12 +1885,14 @@ async fn supervise(
     stdin.write_all(&request_length.to_le_bytes()).await?;
     stdin.write_all(&request_json).await?;
 
-    let stdout = child.stdout.take().ok_or_else(|| {
-        RunnerError::SupervisorProtocol("supervisor stdout was unavailable".into())
-    })?;
-    let stderr = child.stderr.take().ok_or_else(|| {
-        RunnerError::SupervisorProtocol("supervisor stderr was unavailable".into())
-    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| RunnerError::SupervisorProtocol(SupervisorFault::NoStdout))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| RunnerError::SupervisorProtocol(SupervisorFault::NoStderr))?;
     let stdout_task = tokio::spawn(capture_supervised_stdout(
         stdout,
         output.clone(),
@@ -1915,9 +1957,10 @@ async fn supervise(
     };
     drop(stdin);
     let (stdout_result, stderr_result) = tokio::join!(stdout_task, stderr_task);
-    let preamble =
-        stdout_result.map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))??;
-    stderr_result.map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))??;
+    let preamble = stdout_result
+        .map_err(|error| RunnerError::SupervisorProtocol(SupervisorFault::OutputTask(error)))??;
+    stderr_result
+        .map_err(|error| RunnerError::SupervisorProtocol(SupervisorFault::OutputTask(error)))??;
     let confinement = match (preamble, forced) {
         (Some(Preamble::Launched(confinement)), _) => confinement,
         (Some(Preamble::Withheld(cause)), None) => {
@@ -1927,15 +1970,15 @@ async fn supervise(
         (None, Some(_)) => Confinement::NotRecorded,
         (None, None) => {
             return Err(RunnerError::SupervisorProtocol(
-                "supervisor did not confirm script launch".into(),
+                SupervisorFault::Unconfirmed,
             ));
         }
     };
     drop(injected);
     let captured = Arc::try_unwrap(output)
-        .map_err(|_| RunnerError::SupervisorProtocol("output collector remained shared".into()))?
+        .map_err(|_| RunnerError::SupervisorProtocol(SupervisorFault::OutputShared))?
         .into_inner()
-        .map_err(|_| RunnerError::SupervisorProtocol("output collector was poisoned".into()))?;
+        .map_err(|_| RunnerError::SupervisorProtocol(SupervisorFault::OutputPoisoned))?;
     let exit_code = status.as_ref().and_then(ExitStatus::code);
     let disposition = forced.unwrap_or_else(|| exit_disposition(exit_code));
     if exit_code == Some(92) {
@@ -1960,7 +2003,7 @@ async fn supervise(
                 Some(code) => format!("post-processing script exited with status {code}"),
                 None => "post-processing script terminated without an exit status".into(),
             }),
-            _ => None,
+            ExecutionDisposition::Succeeded | ExecutionDisposition::Skipped => None,
         },
         confinement,
     })
@@ -2413,12 +2456,14 @@ fn run_supervisor_stdio_inner() -> Result<i32, RunnerError> {
                 return Err(error.into());
             }
         };
-        let stdout = child.stdout.take().ok_or_else(|| {
-            RunnerError::SupervisorProtocol("child stdout was unavailable".into())
-        })?;
-        let stderr = child.stderr.take().ok_or_else(|| {
-            RunnerError::SupervisorProtocol("child stderr was unavailable".into())
-        })?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| RunnerError::SupervisorProtocol(SupervisorFault::NoChildStdout))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| RunnerError::SupervisorProtocol(SupervisorFault::NoChildStderr))?;
         let stdout_thread = relay_thread(stdout, io::stdout(), parent_pipe_lost.clone());
         let stderr_thread = relay_thread(stderr, io::stderr(), parent_pipe_lost.clone());
         let status = loop {
@@ -2504,7 +2549,7 @@ fn supervisor_commands(
     if let Some(build_dir) = build_dir {
         let source = args
             .get(1)
-            .ok_or_else(|| RunnerError::SupervisorProtocol("missing Go source".into()))?;
+            .ok_or_else(|| RunnerError::SupervisorProtocol(SupervisorFault::NoGoSource))?;
         let binary = build_dir.join(if cfg!(windows) {
             "script.exe"
         } else {
@@ -2552,15 +2597,16 @@ fn read_supervisor_request<R: Read>(reader: &mut R) -> Result<SupervisorRequest,
     let length = u64::from_le_bytes(length);
     if length > MAX_SUPERVISOR_REQUEST_BYTES {
         return Err(RunnerError::SupervisorProtocol(
-            "supervisor request is too large".into(),
+            SupervisorFault::RequestTooLarge,
         ));
     }
     let length = usize::try_from(length)
-        .map_err(|_| RunnerError::SupervisorProtocol("supervisor request is too large".into()))?;
+        .map_err(|_| RunnerError::SupervisorProtocol(SupervisorFault::RequestTooLarge))?;
     let mut bytes = vec![0_u8; length];
     reader.read_exact(&mut bytes)?;
-    weaver_json::from_slice(&bytes)
-        .map_err(|error| RunnerError::SupervisorProtocol(error.to_string()))
+    weaver_json::from_slice(&bytes).map_err(|error| {
+        RunnerError::SupervisorProtocol(SupervisorFault::Request(error.to_string()))
+    })
 }
 
 fn relay_thread<R, W>(

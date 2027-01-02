@@ -498,7 +498,9 @@ fn cause_of(row: &SqlRow) -> Result<Option<DeliveryCause>, StateError> {
 fn logged_from_row(row: &SqlRow) -> Result<LoggedDelivery, StateError> {
     let label = row.text("event")?;
     // A result names its event as a script's does.
-    let event = QueueEvent::from_name(label.strip_prefix("queue:").unwrap_or(&label))
+    let event = ScriptEventLabel::parse(&label)
+        .and_then(|label| label.queue_event())
+        .or_else(|| QueueEvent::from_name(&label))
         .ok_or(ScriptStoreFault::DeliveryEvent)?;
     let cause = cause_of(row)?;
     let state = match row.opt_text("outcome")? {
@@ -533,9 +535,8 @@ fn logged_from_row(row: &SqlRow) -> Result<LoggedDelivery, StateError> {
 
 fn delivery_from_row(row: &SqlRow, webhook: WebhookId) -> Result<RecordedDelivery, StateError> {
     let label = row.text("event")?;
-    let event = label
-        .strip_prefix("queue:")
-        .and_then(QueueEvent::from_name)
+    let event = ScriptEventLabel::parse(&label)
+        .and_then(|label| label.queue_event())
         .ok_or(ScriptStoreFault::DeliveryEvent)?;
     let outcome = DeliveryOutcome::from_persisted(&row.text("status")?)
         .ok_or(ScriptStoreFault::DeliveryOutcome)?;

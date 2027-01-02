@@ -906,7 +906,10 @@ mod code_tests {
                 ScriptTestError::Refused(ExecutionRefusal::NotOfferedOnPlatform),
                 "SCRIPTS_NOT_OFFERED",
             ),
-            (ScriptTestError::Unavailable("no shell".into()), "INTERNAL"),
+            (
+                ScriptTestError::Unavailable(ListingError::NotFound("no shell".into())),
+                "INTERNAL",
+            ),
             (ScriptTestError::Busy, "SCRIPT_TEST_BUSY"),
         ];
         for (error, code) in cases {

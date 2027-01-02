@@ -17,6 +17,7 @@ use crate::jobs::persistence::JobsPersistenceQueries;
 use crate::operations::recovery::credentials::StoredCredentialQueries;
 use crate::persistence::Database;
 use crate::persistence::sql_runtime::{SqlArg, SqlRuntime};
+use crate::post_processing::instances::InvalidInstance;
 use crate::post_processing::instances::PostProcessingInstancesInternalQueries;
 use crate::post_processing::instances::PostProcessingInstancesQueries;
 use crate::post_processing::output::PostProcessingOutputQueries;
@@ -57,7 +58,7 @@ fn stored_input(db: &Database, instance: &str, name: &str) -> Option<String> {
     .unwrap()
 }
 
-fn refused(db: &Database, draft: ScriptInstanceDraft) -> &'static str {
+fn refused(db: &Database, draft: ScriptInstanceDraft) -> InvalidInstance {
     match db.create_script_instance(draft) {
         Err(ScriptInstanceError::Invalid(reason)) => reason,
         other => panic!("expected the instance to be refused, got {other:?}"),
@@ -288,7 +289,7 @@ fn an_update_stores_the_links_it_is_sent() {
                 secret_id: Some(token.id.clone()),
                 sealed: false,
             },
-            "an input holds either a value or a secret",
+            InvalidInstance::ValueOrSecret,
         ),
         (
             InstanceInputDraft {
@@ -297,11 +298,11 @@ fn an_update_stores_the_links_it_is_sent() {
                 secret_id: None,
                 sealed: false,
             },
-            "an input holds either a value or a secret",
+            InvalidInstance::ValueOrSecret,
         ),
         (
             InstanceInputDraft::secret("Token", "missing"),
-            "a linked secret does not exist",
+            InvalidInstance::MissingSecret,
         ),
     ] {
         let mut edit = ScriptInstanceDraft::from_instance(&updated);
@@ -646,7 +647,7 @@ fn a_secret_of_the_instances_own_that_cannot_be_saved_as_asked_is_refused() {
         assert!(matches!(
             db.update_script_instance(&saved.id, edit),
             Err(ScriptInstanceError::Invalid(
-                "an input is a secret of its own or a link to a named secret, not both"
+                InvalidInstance::OwnAndLinkedSecret
             ))
         ));
     }
@@ -654,7 +655,7 @@ fn a_secret_of_the_instances_own_that_cannot_be_saved_as_asked_is_refused() {
     for value in ["nul\0byte".to_string(), "x".repeat(64 * 1024 + 1)] {
         assert_eq!(
             refused(&db, draft("a.sh", pp).sealed_input("Key", value)),
-            "input value is invalid"
+            InvalidInstance::InputValue
         );
     }
     db.create_script_instance(draft("a.sh", pp).sealed_input("Key", "x".repeat(64 * 1024)))
@@ -676,10 +677,10 @@ fn a_secret_of_the_instances_own_needs_an_encryption_key_as_a_named_secret_does(
         Err(SecretError::Invalid(reason)) => reason,
         other => panic!("expected the secret to be refused, got {other:?}"),
     };
-    assert_eq!(named, "an encryption key is required to store a secret");
+    assert_eq!(named, InvalidInstance::NoEncryptionKey.as_str());
     assert_eq!(
         refused(&db, draft("a.sh", pp).sealed_input("Token", "hunter2")),
-        named
+        InvalidInstance::NoEncryptionKey
     );
     assert!(db.script_instances().unwrap().is_empty());
 
@@ -800,7 +801,7 @@ fn linking_a_deleted_secrets_stale_id_is_refused_as_invalid() {
     assert!(
         matches!(
             error,
-            ScriptInstanceError::Invalid("a linked secret does not exist")
+            ScriptInstanceError::Invalid(InvalidInstance::MissingSecret)
         ),
         "{error:?}"
     );
@@ -821,7 +822,7 @@ fn linking_a_deleted_secrets_stale_id_is_refused_as_invalid() {
     assert!(
         matches!(
             error,
-            ScriptInstanceError::Invalid("a linked secret does not exist")
+            ScriptInstanceError::Invalid(InvalidInstance::MissingSecret)
         ),
         "{error:?}"
     );
@@ -843,21 +844,21 @@ fn an_instance_that_could_not_run_as_written_is_refused() {
 
     assert_eq!(
         refused(&db, draft("a.sh", pp).named("x".repeat(129))),
-        "instance name is too long or holds a control character"
+        InvalidInstance::Name
     );
     assert_eq!(
         refused(&db, draft("a.sh", pp).named("two\nlines")),
-        "instance name is too long or holds a control character"
+        InvalidInstance::Name
     );
     for seconds in [0, 7 * 24 * 60 * 60 + 1] {
         assert_eq!(
             refused(&db, draft("a.sh", pp).timeout(seconds)),
-            "timeout must be between one second and seven days"
+            InvalidInstance::Timeout
         );
     }
     assert_eq!(
         refused(&db, draft("a.sh", pp).category("  ")),
-        "category name is invalid"
+        InvalidInstance::CategoryName
     );
     // A category only means something where there is a download to have one.
     for trigger in [
@@ -868,27 +869,27 @@ fn an_instance_that_could_not_run_as_written_is_refused() {
     ] {
         assert_eq!(
             refused(&db, draft("a.sh", trigger).category("movies")),
-            "only post-processing and queue instances can be narrowed to categories"
+            InvalidInstance::NotCategoryScoped
         );
     }
     assert_eq!(
         refused(&db, draft("a.sh", pp).input("Host", "a").input("HOST", "b")),
-        "input names must be unique"
+        InvalidInstance::RepeatedInput
     );
     assert_eq!(
         refused(&db, draft("a.sh", pp).input("", "a")),
-        "input name is invalid"
+        InvalidInstance::InputName
     );
     assert_eq!(
         refused(&db, draft("a.sh", pp).input("Host", "nul\0byte")),
-        "input value is invalid"
+        InvalidInstance::InputValue
     );
     assert_eq!(
         refused(
             &db,
             draft("a.sh", pp).input("Host", "x".repeat(64 * 1024 + 1))
         ),
-        "input value is invalid"
+        InvalidInstance::InputValue
     );
     assert!(db.script_instances().unwrap().is_empty());
 
@@ -1021,15 +1022,11 @@ fn a_feed_runs_only_feed_instances_and_loses_one_that_stops_being_one() {
 
     assert!(matches!(
         db.set_feed_script_instances(7, std::slice::from_ref(&scan.id)),
-        Err(ScriptInstanceError::Invalid(
-            "only a feed script job can be attached to a feed"
-        ))
+        Err(ScriptInstanceError::Invalid(InvalidInstance::NotForFeeds))
     ));
     assert!(matches!(
         db.set_feed_script_instances(7, &[first.id.clone(), first.id.clone()]),
-        Err(ScriptInstanceError::Invalid(
-            "a script job can be attached to a feed once"
-        ))
+        Err(ScriptInstanceError::Invalid(InvalidInstance::AttachedTwice))
     ));
     assert!(matches!(
         db.set_feed_script_instances(7, &["missing".into()]),
