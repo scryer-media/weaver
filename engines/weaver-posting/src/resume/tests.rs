@@ -137,9 +137,7 @@ fn a_plan_and_a_checkpoint_each_decode_to_themselves() {
 // volume, or on any file of a job that makes no PAR2 set, it is refused.
 #[test]
 fn a_pin_on_a_file_other_than_the_par2_index_is_refused() {
-    let refused = Err(ResumeError::Value(
-        "a BLAKE3 index pin on a file other than the PAR2 index",
-    ));
+    let refused = Err(ResumeError::Value(ValueFault::PinOffIndex));
     let mut on_volume = checkpoint();
     on_volume.staging[1].par2_blake3_pin = Some([1; 32]);
     let bytes = on_volume.encode().unwrap();
@@ -214,11 +212,11 @@ fn a_plan_and_a_checkpoint_are_not_taken_for_each_other() {
     let checkpoint_bytes = checkpoint().encode().unwrap();
     assert_eq!(
         PostCheckpoint::decode(&plan_bytes, &plan),
-        Err(ResumeError::Magic("checkpoint"))
+        Err(ResumeError::Magic(SavedKind::Checkpoint))
     );
     assert_eq!(
         decode_plan(&checkpoint_bytes),
-        Err(ResumeError::Magic("plan"))
+        Err(ResumeError::Magic(SavedKind::Plan))
     );
 }
 
@@ -261,7 +259,7 @@ fn each_recovery_kind_decodes_to_itself() {
             wrong.settings.recovery = other;
             assert_eq!(
                 decode(&wrong),
-                Err(ResumeError::Value("a recovery shape the job does not make")),
+                Err(ResumeError::Value(ValueFault::RecoveryShape)),
                 "{recovery:?} as {other:?}"
             );
         }
@@ -274,18 +272,18 @@ fn each_recovery_kind_decodes_to_itself() {
 // count other than the curve's, in whole rows, is kept as planned.
 #[test]
 fn a_par3_shape_no_sizing_could_make_is_refused() {
-    type Change = (fn(&mut Par3Shape), &'static str);
+    type Change = (fn(&mut Par3Shape), ValueFault);
     let cases: [Change; 7] = [
-        (|s| s.block_bytes += 4, "a PAR3 block size"),
-        (|s| s.input_blocks += 1, "a PAR3 input block count"),
-        (|s| s.cohorts = 2, "a PAR3 recovery geometry"),
-        (|s| s.capacity_log2 += 1, "a PAR3 recovery geometry"),
-        (|s| s.capacity_log2 = 16, "a PAR3 recovery geometry"),
+        (|s| s.block_bytes += 4, ValueFault::Par3Block),
+        (|s| s.input_blocks += 1, ValueFault::Par3InputBlocks),
+        (|s| s.cohorts = 2, ValueFault::Par3Geometry),
+        (|s| s.capacity_log2 += 1, ValueFault::Par3Geometry),
+        (|s| s.capacity_log2 = 16, ValueFault::Par3Geometry),
         (
             |s| s.recovery_blocks = 70 * 32_768 + 1,
-            "a PAR3 recovery geometry",
+            ValueFault::Par3Geometry,
         ),
-        (|s| s.recovery_blocks = 0, "a PAR3 recovery geometry"),
+        (|s| s.recovery_blocks = 0, ValueFault::Par3Geometry),
     ];
     for (change, what) in cases {
         let mut plan = with_recovery(Recovery::Par3);
@@ -401,7 +399,7 @@ fn a_sevenz_plan_no_plan_could_make_is_refused() {
     count.archive.as_mut().unwrap().stored.push(true);
     assert_eq!(
         decode(&count),
-        Err(ResumeError::Value("an archive's member decisions"))
+        Err(ResumeError::Value(ValueFault::MemberDecisions))
     );
     let mut compressed = sevenz_plan(true);
     compressed.settings.packaging = Packaging::SevenZ(SevenZSettings {
@@ -410,21 +408,19 @@ fn a_sevenz_plan_no_plan_could_make_is_refused() {
     });
     assert_eq!(
         decode(&compressed),
-        Err(ResumeError::Value(
-            "a compressed member in a stored archive"
-        ))
+        Err(ResumeError::Value(ValueFault::CompressedInStored))
     );
     let mut placed = sevenz_plan(true);
     placed.archive.as_mut().unwrap().coded_at += 1;
     assert_eq!(
         decode(&placed),
-        Err(ResumeError::Value("where an archive's LZMA2 folders start"))
+        Err(ResumeError::Value(ValueFault::CodedStart))
     );
     let mut direct = sevenz_plan(false);
     direct.settings.packaging = Packaging::Direct;
     assert_eq!(
         decode(&direct),
-        Err(ResumeError::Value("an archive the packaging does not make"))
+        Err(ResumeError::Value(ValueFault::ArchiveShape))
     );
 }
 
@@ -481,9 +477,7 @@ fn an_archive_checkpoint_decodes_to_itself() {
     assert_eq!(PostCheckpoint::decode(&bytes, &plan).unwrap(), checkpoint);
     assert_eq!(
         PostCheckpoint::decode(&bytes, &super::tests::plan()),
-        Err(ResumeError::Value(
-            "an archive's progress for a job without one"
-        ))
+        Err(ResumeError::Value(ValueFault::ProgressWithoutArchive))
     );
     let mut tagged = checkpoint.clone();
     tagged.archive = None;
@@ -493,7 +487,7 @@ fn an_archive_checkpoint_decodes_to_itself() {
     other[at + 1] = 2;
     assert_eq!(
         PostCheckpoint::decode(&other, &plan),
-        Err(ResumeError::Value("an archive's progress format"))
+        Err(ResumeError::Value(ValueFault::ProgressFormat))
     );
     for len in 0..bytes.len() {
         assert!(
@@ -543,11 +537,14 @@ fn a_bad_value_is_refused_without_a_panic() {
     let plan = plan();
     let plan_bytes = encode_plan(&plan).unwrap();
     let checkpoint_bytes = checkpoint().encode().unwrap();
-    assert_eq!(decode_plan(b"nope"), Err(ResumeError::Magic("plan")));
+    assert_eq!(
+        decode_plan(b"nope"),
+        Err(ResumeError::Magic(SavedKind::Plan))
+    );
     assert_eq!(decode_plan(b"WP"), Err(ResumeError::Truncated));
     assert_eq!(
         PostCheckpoint::decode(b"nope", &plan),
-        Err(ResumeError::Magic("checkpoint"))
+        Err(ResumeError::Magic(SavedKind::Checkpoint))
     );
     // Every cut is refused.
     for len in 0..plan_bytes.len() {
@@ -604,7 +601,7 @@ fn a_staged_name_outside_staging_is_refused() {
     let bytes = checkpoint.encode().unwrap();
     assert_eq!(
         PostCheckpoint::decode(&bytes, &plan()),
-        Err(ResumeError::Value("a staged file is not a bare name"))
+        Err(ResumeError::Value(ValueFault::StagedName))
     );
 }
 
@@ -616,7 +613,7 @@ fn a_mark_past_its_files_parts_is_refused() {
     let bytes = checkpoint.encode().unwrap();
     assert_eq!(
         PostCheckpoint::decode(&bytes, &plan()),
-        Err(ResumeError::Value("a ship mark past its file's parts"))
+        Err(ResumeError::Value(ValueFault::MarkPastParts))
     );
 }
 
@@ -634,14 +631,14 @@ fn a_file_name_the_walk_could_not_make_is_refused() {
         for plan in [files, empty, dirs] {
             assert_eq!(
                 decode(&plan),
-                Err(ResumeError::Value("a file's name")),
+                Err(ResumeError::Value(ValueFault::FileName)),
                 "{bad:?}"
             );
         }
     }
     let mut plan = plan();
     plan.name = "../set".into();
-    assert_eq!(decode(&plan), Err(ResumeError::Value("a job's name")));
+    assert_eq!(decode(&plan), Err(ResumeError::Value(ValueFault::JobName)));
 }
 
 // Two files of one name, or a file and an empty file, are refused as the
@@ -657,60 +654,60 @@ fn a_name_listed_twice_is_refused() {
     for plan in [files, empty] {
         assert_eq!(
             decode(&plan),
-            Err(ResumeError::Value("a file's name, twice"))
+            Err(ResumeError::Value(ValueFault::FileNameTwice))
         );
     }
 }
 
 // Settings `plan_job` would refuse are refused on decode by the same check.
-type SettingsCase = (fn(&mut JobSettings), &'static str);
+type SettingsCase = (fn(&mut JobSettings), SettingPart);
 
 #[test]
 fn settings_a_plan_could_not_have_are_refused() {
     let cases: [SettingsCase; 7] = [
-        (|s| s.lane_count = 0, "a lane count"),
-        (|s| s.article_bytes = 0, "an article size"),
-        (|s| s.line_length = 0, "a line length"),
-        (|s| s.line_length = 10_000, "a line length"),
-        (|s| s.groups.clear(), "a newsgroup"),
-        (|s| s.groups = vec!["a,b".into()], "a newsgroup"),
-        (|s| s.identity.from.clear(), "a From value"),
+        (|s| s.lane_count = 0, SettingPart::Lanes),
+        (|s| s.article_bytes = 0, SettingPart::ArticleBytes),
+        (|s| s.line_length = 0, SettingPart::LineLength),
+        (|s| s.line_length = 10_000, SettingPart::LineLength),
+        (|s| s.groups.clear(), SettingPart::Newsgroup),
+        (|s| s.groups = vec!["a,b".into()], SettingPart::Newsgroup),
+        (|s| s.identity.from.clear(), SettingPart::From),
     ];
     for (change, what) in cases {
         let mut plan = plan();
         change(&mut plan.settings);
         assert_eq!(
-            crate::job::validate_settings(&plan.settings).map_err(|e| e.what()),
+            crate::job::validate_settings(&plan.settings).map_err(|e| e.part()),
             Err(what)
         );
-        assert_eq!(decode(&plan), Err(ResumeError::Value(what)));
+        assert_eq!(
+            decode(&plan),
+            Err(ResumeError::Value(ValueFault::Setting(what)))
+        );
     }
 }
 
 // A PAR2 shape the sizing could not have made is refused on decode.
-type ShapeCase = (fn(&mut Par2Shape), &'static str);
+type ShapeCase = (fn(&mut Par2Shape), ValueFault);
 
 #[test]
 fn a_par2_shape_no_sizing_could_make_is_refused() {
     let cases: [ShapeCase; 6] = [
-        (|s| s.slice_bytes = 0, "a PAR2 slice size"),
-        (|s| s.slice_bytes = 716_802, "a PAR2 slice size"),
+        (|s| s.slice_bytes = 0, ValueFault::Par2Slice),
+        (|s| s.slice_bytes = 716_802, ValueFault::Par2Slice),
         (
             |s| s.slice_bytes = u64::MAX - 3,
-            "a PAR2 slice size past the job's largest",
+            ValueFault::Par2SliceTooLarge,
         ),
-        (|s| s.input_blocks = 32_769, "a PAR2 block count"),
+        (|s| s.input_blocks = 32_769, ValueFault::Par2Blocks),
         (
             |s| {
                 s.recovery_blocks = 32_769;
                 s.volumes = vec![32_769];
             },
-            "a PAR2 block count",
+            ValueFault::Par2Blocks,
         ),
-        (
-            |s| s.volumes = vec![1, 2, 3],
-            "PAR2 volumes that do not hold the recovery blocks",
-        ),
+        (|s| s.volumes = vec![1, 2, 3], ValueFault::Par2Volumes),
     ];
     for (change, what) in cases {
         let mut plan = plan();
@@ -732,7 +729,7 @@ fn a_try_past_the_jobs_reposts_is_refused() {
     let bytes = checkpoint.encode().unwrap();
     assert_eq!(
         PostCheckpoint::decode(&bytes, &plan),
-        Err(ResumeError::Value("a try past the job's reposts"))
+        Err(ResumeError::Value(ValueFault::TryPastReposts))
     );
 }
 
@@ -743,7 +740,7 @@ fn a_wait_past_a_day_is_refused() {
     plan.settings.check_delay = Duration::from_secs(24 * 60 * 60 + 1);
     assert_eq!(
         decode(&plan),
-        Err(ResumeError::Value("a duration past a day"))
+        Err(ResumeError::Value(ValueFault::DurationPastDay))
     );
 }
 
@@ -888,7 +885,7 @@ fn a_format_7_plan_loads_with_the_fixed_cut() {
     bytes[at] = 2;
     assert_eq!(
         decode_plan(&bytes),
-        Err(ResumeError::Value("a PAR2 article cut"))
+        Err(ResumeError::Value(ValueFault::Par2Cut))
     );
 }
 
@@ -1082,7 +1079,7 @@ fn cleaned_names_keep_their_read_paths_and_renames() {
     listed_past[6..10].copy_from_slice(&0u32.to_le_bytes());
     assert_eq!(
         decode_plan(&listed_past),
-        Err(ResumeError::Value("the listed renames"))
+        Err(ResumeError::Value(ValueFault::RenameList))
     );
     let mut bad_reasons = bytes.clone();
     let at =
@@ -1091,7 +1088,7 @@ fn cleaned_names_keep_their_read_paths_and_renames() {
     bad_reasons[at] = 0;
     assert_eq!(
         decode_plan(&bad_reasons),
-        Err(ResumeError::Value("a rename's reasons"))
+        Err(ResumeError::Value(ValueFault::RenameReasons))
     );
     // Two files posted under one name, or a posted name with a folder, are
     // refused.
@@ -1099,13 +1096,13 @@ fn cleaned_names_keep_their_read_paths_and_renames() {
     twice.files[1].posted = "a_b.bin".into();
     assert_eq!(
         decode_plan(&encode_plan(&twice).unwrap()),
-        Err(ResumeError::Value("a file's posted name, twice"))
+        Err(ResumeError::Value(ValueFault::PostedNameTwice))
     );
     let mut folder = plan.clone();
     folder.files[1].posted = "set/u.bin".into();
     assert_eq!(
         decode_plan(&encode_plan(&folder).unwrap()),
-        Err(ResumeError::Value("a file's posted name"))
+        Err(ResumeError::Value(ValueFault::PostedName))
     );
 }
 
@@ -1171,7 +1168,7 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
             changed[at..at + bad.len()].copy_from_slice(bad);
             assert_eq!(
                 decode_plan(&changed),
-                Err(ResumeError::Value("a file's read path")),
+                Err(ResumeError::Value(ValueFault::ReadPath)),
                 "{}",
                 String::from_utf8_lossy(bad)
             );
@@ -1182,14 +1179,14 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
     let lone = lone_plan();
     assert_eq!(
         decode_plan(&lone_as_format_4(&lone, b"deep/er/other.bin")),
-        Err(ResumeError::Value("a file's read path"))
+        Err(ResumeError::Value(ValueFault::ReadPath))
     );
     let mut beside = lone_plan();
     beside.empty_dirs = vec!["nothing".into()];
     assert_eq!(decode(&beside).unwrap(), beside);
     assert_eq!(
         decode_plan(&lone_as_format_4(&beside, b"deep/er/a b.bin")),
-        Err(ResumeError::Value("a file's read path"))
+        Err(ResumeError::Value(ValueFault::ReadPath))
     );
 
     // A file outside the base is not saved at all.
@@ -1198,7 +1195,7 @@ fn a_read_path_the_walk_could_not_make_is_refused() {
         plan.files[1].path = PathBuf::from(outside);
         assert_eq!(
             encode_plan(&plan),
-            Err(ResumeError::Value("a file outside the job's folder")),
+            Err(ResumeError::Value(ValueFault::OutsideFolder)),
             "{outside}"
         );
     }

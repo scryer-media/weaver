@@ -15,7 +15,7 @@ use weaver_nntp::route_line::{RouteTurn, held_until_routed};
 use weaver_nntp::transfer::StableServerId;
 
 use crate::cancel::StopSignal;
-use crate::driver::PostStage;
+use crate::driver::{PostStage, TryFault};
 
 // Why no lane came.
 #[derive(Debug)]
@@ -54,7 +54,7 @@ pub enum NoLane {
     Stop {
         server: ServerId,
         disposition: PostDisposition,
-        message: String,
+        why: TryFault,
         reply: Option<StopReply>,
     },
     // `server` is out of the pool for now because it refused the pool's
@@ -250,7 +250,7 @@ impl PostingLanes for PoolLanes<'_> {
                     return Err(NoLane::Stop {
                         server: self.server,
                         disposition: PostDisposition::WaitForCredentials,
-                        message: error.to_string(),
+                        why: TryFault::Nntp(Arc::new(error)),
                         reply: refused.map(|refusal| StopReply::of(self.host(), refusal)),
                     });
                 }
@@ -258,7 +258,7 @@ impl PostingLanes for PoolLanes<'_> {
                     return Err(NoLane::Stop {
                         server: self.server,
                         disposition: PostDisposition::ServerRefusesPosting,
-                        message: NntpError::PostingNotPermitted.to_string(),
+                        why: TryFault::Nntp(Arc::new(NntpError::PostingNotPermitted)),
                         reply: None,
                     });
                 }
@@ -266,7 +266,7 @@ impl PostingLanes for PoolLanes<'_> {
                     return Err(NoLane::Stop {
                         server: self.server,
                         disposition: PostDisposition::ServerConfiguration,
-                        message: NntpError::TlsRequired.to_string(),
+                        why: TryFault::Nntp(Arc::new(NntpError::TlsRequired)),
                         reply: refused.map(|refusal| StopReply::of(self.host(), refusal)),
                     });
                 }

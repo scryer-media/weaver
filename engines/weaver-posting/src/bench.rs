@@ -8,8 +8,9 @@
 use std::fmt;
 use std::io::Read;
 use std::path::PathBuf;
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Instant, SystemTime, SystemTimeError, UNIX_EPOCH};
 
+use thiserror::Error;
 use weaver_nntp::NntpClient;
 use weaver_nntp::pool::ServerId;
 use weaver_nntp::pool_fixtures::pool_client_with_login;
@@ -18,7 +19,7 @@ use weaver_nntp::route_dialer::RouteDialer;
 use crate::buffer::PostingBuffer;
 use crate::cancel::PostCancel;
 use crate::clock::Clock;
-use crate::driver::{PostFile, PostInput, PostJob, PostProgress, post_files};
+use crate::driver::{PostFile, PostInput, PostJob, PostJobError, PostProgress, post_files};
 use crate::files::{Forward, StagingFiles};
 use crate::geometry::DEFAULT_ARTICLE_BYTES;
 use crate::identity::{IdentityPlan, JobSeed, Obfuscation};
@@ -41,6 +42,54 @@ pub struct BenchLogin {
     pub password_file: PathBuf,
 }
 
+// Why the arguments are not a run's.
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+pub enum ArgsFault {
+    #[error("{0} needs a value")]
+    NoValue(String),
+    #[error("unknown argument {0:?}")]
+    Unknown(String),
+    #[error("{flag} takes a number, not {value:?}")]
+    NotANumber { flag: &'static str, value: String },
+    #[error("--username and --password-file go together")]
+    HalfLogin,
+    #[error("--port is required")]
+    NoPort,
+    #[error("--port must not be 0")]
+    ZeroPort,
+    #[error("at least one --file is required")]
+    NoFile,
+    #[error("--lanes is required")]
+    NoLanes,
+    #[error("--lanes must be at least 1")]
+    ZeroLanes,
+    #[error("--group must not be empty")]
+    EmptyGroup,
+}
+
+// Why a run ended without a report.
+#[derive(Debug, Error)]
+pub enum BenchFault {
+    #[error("the password file {} could not be read: {kind}", file.display())]
+    PasswordUnread {
+        file: PathBuf,
+        kind: std::io::ErrorKind,
+    },
+    #[error("the password file {} is empty", .0.display())]
+    PasswordEmpty(PathBuf),
+    #[error("{}: {source}", path.display())]
+    File {
+        path: PathBuf,
+        source: std::io::Error,
+    },
+    #[error("{}: no file name", .0.display())]
+    NoFileName(PathBuf),
+    #[error("{0}")]
+    Clock(SystemTimeError),
+    #[error("{0}")]
+    Post(PostJobError),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct BenchArgs {
     // The server's port on 127.0.0.1.
@@ -57,7 +106,7 @@ pub struct BenchArgs {
 
 impl BenchArgs {
     // The arguments after the program's name.
-    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, String> {
+    pub fn parse(args: impl IntoIterator<Item = String>) -> Result<Self, ArgsFault> {
         let mut port = None;
         let mut files = Vec::new();
         let mut lanes = None;
@@ -69,7 +118,7 @@ impl BenchArgs {
         let mut password_file = None;
         let mut args = args.into_iter();
         while let Some(arg) = args.next() {
-            let mut value = || args.next().ok_or_else(|| format!("{arg} needs a value"));
+            let mut value = || args.next().ok_or_else(|| ArgsFault::NoValue(arg.clone()));
             match arg.as_str() {
                 "--port" => port = Some(number::<u16>("--port", &value()?)?),
                 "--file" => files.push(PathBuf::from(value()?)),
@@ -80,7 +129,7 @@ impl BenchArgs {
                 "--nzb" => nzb = Some(PathBuf::from(value()?)),
                 "--username" => username = Some(value()?),
                 "--password-file" => password_file = Some(PathBuf::from(value()?)),
-                other => return Err(format!("unknown argument {other:?}")),
+                other => return Err(ArgsFault::Unknown(other.to_owned())),
             }
         }
         let login = match (username, password_file) {
@@ -90,22 +139,22 @@ impl BenchArgs {
             }),
             (None, None) => None,
             _ => {
-                return Err("--username and --password-file go together".into());
+                return Err(ArgsFault::HalfLogin);
             }
         };
-        let port = port.ok_or("--port is required")?;
+        let port = port.ok_or(ArgsFault::NoPort)?;
         if port == 0 {
-            return Err("--port must not be 0".into());
+            return Err(ArgsFault::ZeroPort);
         }
         if files.is_empty() {
-            return Err("at least one --file is required".into());
+            return Err(ArgsFault::NoFile);
         }
-        let lanes = lanes.ok_or("--lanes is required")?;
+        let lanes = lanes.ok_or(ArgsFault::NoLanes)?;
         if lanes == 0 {
-            return Err("--lanes must be at least 1".into());
+            return Err(ArgsFault::ZeroLanes);
         }
         if group.is_empty() {
-            return Err("--group must not be empty".into());
+            return Err(ArgsFault::EmptyGroup);
         }
         Ok(Self {
             port,
@@ -120,10 +169,11 @@ impl BenchArgs {
     }
 }
 
-fn number<T: std::str::FromStr>(flag: &str, value: &str) -> Result<T, String> {
-    value
-        .parse()
-        .map_err(|_| format!("{flag} takes a number, not {value:?}"))
+fn number<T: std::str::FromStr>(flag: &'static str, value: &str) -> Result<T, ArgsFault> {
+    value.parse().map_err(|_| ArgsFault::NotANumber {
+        flag,
+        value: value.to_owned(),
+    })
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -170,26 +220,20 @@ impl fmt::Display for BenchReport {
 // on `port`, on the direct loopback route, logged in when a login is given.
 // The password is read from its file with its trailing newline trimmed, and
 // no error carries it.
-pub fn bench_client(args: &BenchArgs, files: &dyn StagingFiles) -> Result<NntpClient, String> {
+pub fn bench_client(args: &BenchArgs, files: &dyn StagingFiles) -> Result<NntpClient, BenchFault> {
     let login = match &args.login {
         Some(login) => {
             let mut password = String::new();
             let read = files
                 .open(&login.password_file)
                 .and_then(|file| Forward::from(&*file, 0).read_to_string(&mut password));
-            read.map_err(|error| {
-                format!(
-                    "the password file {} could not be read: {}",
-                    login.password_file.display(),
-                    error.kind()
-                )
+            read.map_err(|error| BenchFault::PasswordUnread {
+                file: login.password_file.clone(),
+                kind: error.kind(),
             })?;
             let password = password.trim_end_matches(['\r', '\n']).to_string();
             if password.is_empty() {
-                return Err(format!(
-                    "the password file {} is empty",
-                    login.password_file.display()
-                ));
+                return Err(BenchFault::PasswordEmpty(login.password_file.clone()));
             }
             Some((login.username.clone(), password))
         }
@@ -211,17 +255,20 @@ pub fn run_bench<C: Clock>(
     on_disk: &dyn StagingFiles,
     client: &NntpClient,
     clock: &C,
-) -> Result<BenchReport, String> {
+) -> Result<BenchReport, BenchFault> {
     let mut files = Vec::with_capacity(args.files.len());
     for path in &args.files {
         let size = on_disk
             .look(path)
-            .map_err(|error| format!("{}: {error}", path.display()))?
+            .map_err(|source| BenchFault::File {
+                path: path.clone(),
+                source,
+            })?
             .len;
         let name = path
             .file_name()
             .and_then(|name| name.to_str())
-            .ok_or_else(|| format!("{}: no file name", path.display()))?
+            .ok_or_else(|| BenchFault::NoFileName(path.clone()))?
             .to_string();
         files.push(PostFile {
             path: path.clone(),
@@ -231,7 +278,7 @@ pub fn run_bench<C: Clock>(
     }
     let since_epoch = SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map_err(|error| error.to_string())?;
+        .map_err(BenchFault::Clock)?;
     // A seed of its own per run, so a run's ids are new to the server.
     let seed = blake3::hash(&since_epoch.as_nanos().to_le_bytes());
     let identity = IdentityPlan {
@@ -266,7 +313,7 @@ pub fn run_bench<C: Clock>(
         &progress,
         &cancel,
     )
-    .map_err(|error| error.to_string())?;
+    .map_err(BenchFault::Post)?;
     let wall_seconds = started.elapsed().as_secs_f64();
 
     if let Some(path) = &args.nzb {
@@ -276,7 +323,10 @@ pub fn run_bench<C: Clock>(
                 file.set_len(0)?;
                 file.write_all_at(0, &posted.nzb)
             })
-            .map_err(|error| format!("{}: {error}", path.display()))?;
+            .map_err(|source| BenchFault::File {
+                path: path.clone(),
+                source,
+            })?;
     }
     Ok(BenchReport {
         files: job.files.len(),
@@ -298,7 +348,7 @@ pub fn run_bench<C: Clock>(
 mod tests {
     use super::*;
 
-    fn parse(args: &[&str]) -> Result<BenchArgs, String> {
+    fn parse(args: &[&str]) -> Result<BenchArgs, ArgsFault> {
         BenchArgs::parse(args.iter().map(|arg| arg.to_string()))
     }
 
