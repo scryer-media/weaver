@@ -76,11 +76,23 @@ struct SavedLists {
     categories: BTreeMap<String, Vec<SavedEntry>>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum SavedKind {
+    String,
+    Integer,
+    Number,
+    Boolean,
+    // A kind the earlier build never saved.
+    #[serde(other)]
+    Other,
+}
+
 // A saved option value: `{"type": "integer", "value": 3}`.
 #[derive(Debug, Deserialize)]
 struct SavedValue {
     #[serde(rename = "type")]
-    kind: String,
+    kind: SavedKind,
     #[serde(default)]
     value: Value,
 }
@@ -88,10 +100,12 @@ struct SavedValue {
 impl SavedValue {
     // The value as the script would have been handed it.
     fn text(&self) -> Option<String> {
-        match (self.kind.as_str(), &self.value) {
-            ("string", Value::String(text)) => Some(text.clone()),
-            ("integer" | "number", Value::Number(number)) => Some(number.to_string()),
-            ("boolean", Value::Bool(value)) => Some(yes_no(*value)),
+        match (self.kind, &self.value) {
+            (SavedKind::String, Value::String(text)) => Some(text.clone()),
+            (SavedKind::Integer | SavedKind::Number, Value::Number(number)) => {
+                Some(number.to_string())
+            }
+            (SavedKind::Boolean, Value::Bool(value)) => Some(yes_no(*value)),
             _ => None,
         }
     }
