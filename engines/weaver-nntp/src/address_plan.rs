@@ -483,9 +483,7 @@ impl AddressPlan {
                 }
             }
         }
-        Err(last_error.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::AddrNotAvailable, "no candidate address")
-        }))
+        Err(last_error.unwrap_or_else(|| RaceFault::NoCandidate.into()))
     }
 
     fn race<D: AddressDialer>(
@@ -586,9 +584,7 @@ impl AddressPlan {
             self.record_connect(addr, None);
         }
         dialer.forget();
-        let error = last_error.unwrap_or_else(|| {
-            io::Error::new(io::ErrorKind::AddrNotAvailable, "no address answered")
-        });
+        let error = last_error.unwrap_or_else(|| RaceFault::NoAddress.into());
         ticket.finish(Err(&error), None, resolved);
         Err(error)
     }
@@ -830,7 +826,7 @@ impl RaceTicket<'_> {
 impl Drop for RaceTicket<'_> {
     fn drop(&mut self) {
         if !self.done {
-            let error = io::Error::other("address race abandoned");
+            let error = io::Error::from(RaceFault::Abandoned);
             self.finish(Err(&error), None, Vec::new());
         }
     }

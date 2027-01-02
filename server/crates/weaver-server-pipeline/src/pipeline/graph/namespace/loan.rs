@@ -26,7 +26,9 @@ use weaver_server_disk::operations::disk::volume::LoopSite;
 
 use bytes::Bytes;
 use weaver_graph::holds::Location;
-use weaver_graph::recovery::{Aside, MemberAccess, RepairDiagnostic, RepairOutcome, SharedRead};
+use weaver_graph::recovery::{
+    Aside, MemberAccess, RepairDiagnostic, RepairOperation, RepairOutcome, RepairStep, SharedRead,
+};
 use weaver_graph::{
     ByteRange, Coverage, MemberId, NodeId, Object, Placement, Posting, Provenance, Tree,
     VolumeIndex,
@@ -492,7 +494,7 @@ pub struct Timing {
     settled: Duration,
     opened_at_begin: Duration,
     // The engine's steps to its plan, by name, as it told them.
-    steps: Vec<(&'static str, Duration)>,
+    steps: Vec<(RepairStep, Duration)>,
     // Each file the loan opened and read, in the order first opened, found
     // by the member it is; the one read last is at hand without a lookup.
     files: Vec<FileTiming>,
@@ -1362,7 +1364,7 @@ impl Lent {
 
     // The repair has its plan: the engine's steps to it, and where the
     // process stood then.
-    fn report_planned(&mut self, steps: &[(&'static str, Duration)]) {
+    fn report_planned(&mut self, steps: &[(RepairStep, Duration)]) {
         let timing = self.timing.get_mut();
         if !timing.on || timing.plan.is_some() {
             return;
@@ -1697,7 +1699,12 @@ impl SharedRead for SharedFile {
 }
 
 impl MemberAccess for Lent {
-    fn repair_error(&mut self, operation: &str, context: &str, error: &dyn std::error::Error) {
+    fn repair_error(
+        &mut self,
+        operation: RepairOperation,
+        context: &str,
+        error: &dyn std::error::Error,
+    ) {
         self.diagnostics
             .push(RepairDiagnostic::capture(operation, context, error));
     }
@@ -1775,7 +1782,7 @@ impl MemberAccess for Lent {
         }
     }
 
-    fn planned(&mut self, steps: &[(&'static str, Duration)]) {
+    fn planned(&mut self, steps: &[(RepairStep, Duration)]) {
         self.report_planned(steps);
     }
 

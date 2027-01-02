@@ -17,16 +17,26 @@ use std::sync::{Mutex, OnceLock};
 use tracing::info;
 
 // Validates a directive string and, if it parses, makes it the live filter.
-// Returns the parse error as text otherwise, leaving the live filter as it
-// was.
-pub type ApplyDirectives = Box<dyn Fn(&str) -> Result<(), String> + Send + Sync>;
+// Otherwise says why not, leaving the live filter as it was.
+pub type ApplyDirectives = Box<dyn Fn(&str) -> Result<(), ApplyFault> + Send + Sync>;
+
+// Why directives were not applied, with the filter library's own words.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ApplyFault {
+    // They do not parse.
+    #[error("{said}")]
+    Malformed { said: String },
+    // They parse, and the live filter could not be replaced.
+    #[error("{said}")]
+    NotReloaded { said: String },
+}
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum LogFilterError {
     #[error("the log filter cannot be changed in this process")]
     NotInstalled,
     #[error("invalid log filter directives: {0}")]
-    Invalid(String),
+    Invalid(ApplyFault),
 }
 
 // The directives in force and the ones the process started with.
@@ -120,7 +130,9 @@ mod tests {
             "info".to_string(),
             Box::new(move |directives| {
                 if directives.contains('!') {
-                    return Err(format!("cannot parse {directives}"));
+                    return Err(ApplyFault::Malformed {
+                        said: format!("cannot parse {directives}"),
+                    });
                 }
                 applied.lock().unwrap().push(directives.to_string());
                 Ok(())
@@ -151,7 +163,10 @@ mod tests {
 
         let error = control.set("debug!").unwrap_err();
 
-        assert!(matches!(error, LogFilterError::Invalid(_)));
+        assert!(matches!(
+            error,
+            LogFilterError::Invalid(ApplyFault::Malformed { .. })
+        ));
         assert_eq!(control.state().directives, "debug");
         assert_eq!(*applied.lock().unwrap(), vec!["debug".to_string()]);
     }

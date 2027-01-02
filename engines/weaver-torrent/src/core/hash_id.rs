@@ -26,7 +26,10 @@ impl<const N: usize> Id<N> {
     pub fn from_bytes(b: &[u8]) -> anyhow::Result<Self> {
         let mut v = [0u8; N];
         if b.len() != N {
-            anyhow::bail!("buffer length must be {}, but it's {}", N, b.len());
+            anyhow::bail!(IdFault::Length {
+                want: N,
+                got: b.len()
+            });
         }
         v.copy_from_slice(b);
         Ok(Id(v))
@@ -107,15 +110,17 @@ impl<const N: usize> FromStr for Id<N> {
                     Ok(Id(out))
                 }
                 Err(err) => {
-                    anyhow::bail!("fail to decode base32 string {}: {}", s, err)
+                    anyhow::bail!(IdFault::Base32 {
+                        text: s.to_owned(),
+                        cause: err
+                    })
                 }
             }
         } else {
-            anyhow::bail!(
-                "expected a hex string of length {} or {}",
-                N * 2,
-                base32_encoded_size
-            );
+            anyhow::bail!(IdFault::TextLength {
+                hex: N * 2,
+                base32: base32_encoded_size,
+            });
         }
     }
 }
@@ -279,6 +284,20 @@ impl InfoHashes {
         });
         v1 && self.v2.is_none_or(|v2| sha256() == v2)
     }
+}
+
+/// Why bytes or text are not an id of the length asked for.
+#[derive(Debug, thiserror::Error)]
+enum IdFault {
+    #[error("buffer length must be {want}, but it's {got}")]
+    Length { want: usize, got: usize },
+    #[error("fail to decode base32 string {text}: {cause}")]
+    Base32 {
+        text: String,
+        cause: data_encoding::DecodeError,
+    },
+    #[error("expected a hex string of length {hex} or {base32}")]
+    TextLength { hex: usize, base32: usize },
 }
 
 #[cfg(test)]

@@ -226,7 +226,22 @@ impl Kind {
             Kind::RarStore => Some(Kind::RarEngine),
             Kind::SevenZipStore => Some(Kind::SevenZipEngine),
             Kind::Zip => Some(Kind::ZipEngine),
-            _ => None,
+            Kind::Tar
+            | Kind::Xz
+            | Kind::Gzip
+            | Kind::Bzip2
+            | Kind::Zstd
+            | Kind::Brotli
+            | Kind::Deflate
+            | Kind::Split
+            | Kind::RarEngine
+            | Kind::SevenZipEngine
+            | Kind::ZipEngine
+            | Kind::Par2
+            | Kind::Par3
+            | Kind::Sfv
+            | Kind::RarRecovery
+            | Kind::RarRecord => None,
         }
     }
 }

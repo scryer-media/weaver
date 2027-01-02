@@ -49,7 +49,12 @@ impl ServerState {
                 reason: CooldownReason::Transport,
                 ..
             } => *until > now,
-            _ => false,
+            Self::CoolingDown {
+                reason: CooldownReason::Capacity,
+                ..
+            }
+            | Self::Healthy
+            | Self::Degraded { .. } => false,
         }
     }
 }
@@ -413,7 +418,7 @@ impl ServerHealth {
                     ServerState::CoolingDown {
                         resume_degraded, ..
                     } => resume_degraded,
-                    _ => None,
+                    ServerState::Healthy | ServerState::Disabled { .. } => None,
                 };
 
                 (self.config.capacity_cooldown, resume_degraded)

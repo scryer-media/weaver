@@ -28,8 +28,9 @@ use std::marker::PhantomData;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    Budget, ByteRange, Claim, Delivery, Durable, Emit, Engine, Extent, Extraction, Facts, Kind,
-    Located, MemberId, Object, Placement, Pull, RestoreError, Seek, Standing, VolumeIndex,
+    Budget, ByteRange, Claim, Delivery, Durable, Emit, Engine, Extent, Extraction, Facts,
+    Impossible, Kind, Located, MemberId, Object, Placement, Pull, RestoreError, Seek, Standing,
+    VolumeIndex,
 };
 
 pub use self::brotli::Brotli;
@@ -159,8 +160,8 @@ impl<D: Decoder> Stream<D> {
 impl<D: Decoder> Durable for Stream<D> {
     const VERSION: u16 = 5;
 
-    fn impossible(&self) -> Option<&'static str> {
-        (self.first.len() > FIRST).then_some("a front longer than a stream keeps")
+    fn impossible(&self) -> Option<Impossible> {
+        (self.first.len() > FIRST).then_some(Impossible::LongFront)
     }
 }
 
@@ -173,7 +174,7 @@ struct Four<D>(Stream<D>);
 impl<D: Decoder> Durable for Four<D> {
     const VERSION: u16 = 4;
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         self.0.impossible()
     }
 }

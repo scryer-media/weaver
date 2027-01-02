@@ -74,7 +74,6 @@ fn validate(exchange: &Exchange, replies: &BTreeMap<Query, Vec<u8>>) -> Verdict 
                 Some(bytes) => validation.supply(&query, bytes).unwrap(),
                 None => validation.supply_failure(&query).unwrap(),
             },
-            step => panic!("unexpected step {step:?}"),
         }
     }
 }
@@ -134,7 +133,6 @@ fn sweep(exchange: &Exchange) -> usize {
                     panic!("{}: {query:?} downgraded to {verdict:?}", exchange.label)
                 }
                 Verdict::Bogus { .. } | Verdict::Unanswered { .. } => {}
-                _ => panic!("{}: unexpected verdict {verdict:?}", exchange.label),
             }
         }
     }
@@ -342,7 +340,6 @@ fn splice_sweep(exchange: &Exchange, resolver: &FakeResolver) -> usize {
                         exchange.label
                     ),
                     Verdict::Bogus { .. } | Verdict::Unanswered { .. } => {}
-                    _ => panic!("{}: unexpected verdict {verdict:?}", exchange.label),
                 }
             }
         }

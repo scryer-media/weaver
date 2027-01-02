@@ -305,7 +305,7 @@ async fn on_home(
     // A uTP stream runs on its own thread.
     let ret = match crate::spawn_utils::on_home_thread(home.as_ref(), read).await {
         Ok(ret) => ret,
-        Err(e) => Err(anyhow::anyhow!("incoming metadata connection: {e}")),
+        Err(e) => Err(TaskEnded(e).into()),
     }
     .with_context(|| format!("error reading metainfo from incoming {addr}"));
     ret.map(|fetched| {
@@ -669,6 +669,11 @@ impl Unable for tokio::sync::watch::Sender<HashSet<SocketAddr>> {
         self.refused(addr)
     }
 }
+
+/// The task a metadata connection ran on panicked, or its runtime ended.
+#[derive(Debug, thiserror::Error)]
+#[error("incoming metadata connection: {0}")]
+struct TaskEnded(tokio::task::JoinError);
 
 #[cfg(test)]
 mod tests {

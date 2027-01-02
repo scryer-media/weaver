@@ -106,7 +106,6 @@ fn counted_address_validation(
                 .supply(&query, &resolver.answer(&query).unwrap())
                 .unwrap(),
             Step::Done { verdict, .. } => return (verdict, signature_checks(&validation)),
-            step => panic!("unexpected step {step:?}"),
         }
     }
 }
@@ -281,7 +280,6 @@ fn rsa_sha1_algorithms_five_and_seven_require_explicit_compatibility_policy() {
                         validation.supply(&query, &reply).unwrap();
                     }
                     Step::Done { verdict, .. } => break verdict,
-                    step => panic!("unexpected step {step:?}"),
                 }
             };
             if permitted {

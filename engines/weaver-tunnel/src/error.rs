@@ -8,6 +8,7 @@ pub use proxy_tunnels::{
 
 use crate::{
     pipe::DialError,
+    resolution::Replicate,
     transport::{Reply, Said},
 };
 
@@ -210,6 +211,106 @@ impl HopFault {
             TunnelError::Engine(EngineFault::Host(host))
             | TunnelError::Configuration(ConfigFault::Host(host)) => host.downcast_ref(),
             _ => None,
+        }
+    }
+}
+
+impl Replicate for HopFault {
+    fn replicate(&self) -> Self {
+        match self {
+            Self::Said(said) => Self::Said(*said),
+            Self::SocketSetup { source } => Self::SocketSetup {
+                source: source.replicate(),
+            },
+            Self::ProxyUnreachable {
+                protocol,
+                target,
+                reply,
+            } => Self::ProxyUnreachable {
+                protocol: *protocol,
+                target: target.clone(),
+                reply: *reply,
+            },
+            Self::HopBefore { target, reply } => Self::HopBefore {
+                target: target.clone(),
+                reply: *reply,
+            },
+            Self::Unanswered { target, proxy } => Self::Unanswered {
+                target: target.clone(),
+                proxy: *proxy,
+            },
+            Self::DestinationTimedOut(wait) => Self::DestinationTimedOut(*wait),
+            Self::MayNotBlock => Self::MayNotBlock,
+            Self::Rejected { target, status } => Self::Rejected {
+                target: target.clone(),
+                status: *status,
+            },
+            Self::DnsInvalid => Self::DnsInvalid,
+            Self::DnsUnresolved => Self::DnsUnresolved,
+            Self::DnsNotValidated => Self::DnsNotValidated,
+            Self::NoDnsServers => Self::NoDnsServers,
+            Self::CannotResolve(proxy) => Self::CannotResolve(*proxy),
+            Self::CannotAccept(proxy) => Self::CannotAccept(*proxy),
+            Self::CannotCarryDatagrams(proxy) => Self::CannotCarryDatagrams(*proxy),
+            Self::Revoked => Self::Revoked,
+            Self::TrustRejected => Self::TrustRejected,
+            Self::BridgeCredentials => Self::BridgeCredentials,
+            Self::BridgeBind => Self::BridgeBind,
+            Self::BridgeConfigure => Self::BridgeConfigure,
+            Self::BridgeAddress => Self::BridgeAddress,
+            Self::Dial(source) => Self::Dial(Box::new(source.replicate())),
+            Self::Io(source) => Self::Io(source.replicate()),
+            Self::StageSaid(source) => Self::StageSaid(Box::new(source.replicate())),
+            Self::EndpointHandedOn { host, hop } => Self::EndpointHandedOn {
+                host: host.clone(),
+                hop: hop.clone(),
+            },
+            Self::EndpointName { host, source } => Self::EndpointName {
+                host: host.clone(),
+                source: Box::new(source.replicate()),
+            },
+            Self::I2pBridgeUnreachable { leg, source } => Self::I2pBridgeUnreachable {
+                leg: leg.clone(),
+                source: source.clone(),
+            },
+            Self::I2pSessionCreating { leg } => Self::I2pSessionCreating { leg: leg.clone() },
+            Self::I2pSessionFailed { leg, fault } => Self::I2pSessionFailed {
+                leg: leg.clone(),
+                fault: *fault,
+            },
+            Self::I2pSessionNotUp { leg } => Self::I2pSessionNotUp { leg: leg.clone() },
+            Self::I2pSessionShutDown { leg } => Self::I2pSessionShutDown { leg: leg.clone() },
+            Self::I2pRetryLater { leg, last, seconds } => Self::I2pRetryLater {
+                leg: leg.clone(),
+                last: last.clone(),
+                seconds: *seconds,
+            },
+            Self::I2pNoDatagrams => Self::I2pNoDatagrams,
+            Self::I2pBuiltIn(fault) => Self::I2pBuiltIn(*fault),
+            Self::I2pOption {
+                name,
+                value,
+                min,
+                max,
+            } => Self::I2pOption {
+                name,
+                value: *value,
+                min: *min,
+                max: *max,
+            },
+            Self::Random => Self::Random,
+            Self::PoolBlocked => Self::PoolBlocked,
+            Self::TrustUnavailable => Self::TrustUnavailable,
+            Self::TrustNotPersisted => Self::TrustNotPersisted,
+            Self::StarterSourceUnavailable => Self::StarterSourceUnavailable,
+            Self::RouterListenerUnavailable => Self::RouterListenerUnavailable,
+            Self::DestinationNotAllowed { label } => Self::DestinationNotAllowed {
+                label: label.clone(),
+            },
+            Self::PortInUse(port) => Self::PortInUse(*port),
+            Self::DialShared(source) => Self::DialShared(source.clone()),
+            // The consumer's own type is known only to the consumer.
+            Self::Above(source) => Self::Above(source.to_string().into()),
         }
     }
 }

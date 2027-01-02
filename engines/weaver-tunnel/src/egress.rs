@@ -28,6 +28,37 @@ pub enum SocketEgress {
     SourceAddress(IpAddr),
 }
 
+// Why an egress gives no socket, where the system itself refused nothing.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum EgressFault {
+    #[error("interface name must be nonempty and contain no NUL")]
+    InterfaceName,
+    #[error("source and destination address families differ")]
+    FamiliesDiffer,
+    #[error("source address must be a unicast host address")]
+    SourceNotUnicast,
+    // The kernel keeps device binding for privileged processes.
+    #[cfg(target_os = "linux")]
+    #[error("interface binding needs Linux 5.7 or CAP_NET_RAW")]
+    BindDenied,
+    #[cfg(target_os = "android")]
+    #[error(
+        "interface binding needs a kernel that allows it without privilege; use a source address"
+    )]
+    BindDenied,
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_os = "macos")))]
+    #[error("interface binding is not supported on this platform; use a source address")]
+    Unsupported,
+    #[cfg(unix)]
+    #[error("invalid interface name")]
+    InvalidName,
+    #[cfg(unix)]
+    #[error("egress interface does not exist")]
+    NoInterface,
+    #[error("joined the multicast groups on no interface")]
+    NoMulticastInterface,
+}
+
 #[derive(Default)]
 struct InterfaceFamilies {
     at: Option<std::time::Instant>,
@@ -189,13 +220,13 @@ impl SocketEgress {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "interface name must be nonempty and contain no NUL",
+                EgressFault::InterfaceName,
             ));
         }
         if !self.supports_address(target.ip()) {
             return Err(io::Error::new(
                 io::ErrorKind::AddrNotAvailable,
-                "source and destination address families differ",
+                EgressFault::FamiliesDiffer,
             ));
         }
         let socket = Socket::new(Domain::for_address(target), kind, Some(protocol))?;
@@ -205,7 +236,7 @@ impl SocketEgress {
                 if source.is_unspecified() || source.is_multicast() {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidInput,
-                        "source address must be a unicast host address",
+                        EgressFault::SourceNotUnicast,
                     ));
                 }
                 socket.bind(&SocketAddr::new(*source, 0).into())?;
@@ -320,7 +351,7 @@ impl SocketEgress {
         {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
-                "interface name must be nonempty and contain no NUL",
+                EgressFault::InterfaceName,
             ));
         }
         let listed: Vec<Listed> = if_addrs::get_if_addrs()?
@@ -415,7 +446,7 @@ impl SocketEgress {
     ) -> io::Result<(Socket, SocketAddr, bool)> {
         let local = match self {
             Self::SourceAddress(source) => SocketAddr::new(*source, local.port()),
-            _ => local,
+            Self::System | Self::Interface(_) => local,
         };
         let socket = Socket::new(Domain::for_address(local), kind, Some(protocol))?;
         let mut dual_stack = false;
@@ -427,7 +458,7 @@ impl SocketEgress {
                 Self::Interface(_) => socket.set_only_v6(true)?,
                 // Elsewhere it takes IPv4 as well, whatever the host's
                 // default, unless the host keeps the socket to IPv6.
-                _ => match socket.set_only_v6(false) {
+                Self::System | Self::SourceAddress(_) => match socket.set_only_v6(false) {
                     Ok(()) => dual_stack = true,
                     Err(error) => {
                         tracing::debug!(%local, %error, "the host keeps the socket to IPv6 alone");
@@ -789,7 +820,7 @@ fn bind_interface(socket: &Socket, name: &str, ipv6: bool) -> io::Result<()> {
     if name.is_empty() || name.as_bytes().contains(&0) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
-            "interface name must be nonempty and contain no NUL",
+            EgressFault::InterfaceName,
         ));
     }
     #[cfg(any(target_os = "linux", target_os = "android"))]
@@ -797,7 +828,7 @@ fn bind_interface(socket: &Socket, name: &str, ipv6: bool) -> io::Result<()> {
         let _ = ipv6;
         socket.bind_device(Some(name.as_bytes())).map_err(|error| {
             if error.kind() == io::ErrorKind::PermissionDenied {
-                io::Error::new(error.kind(), BIND_DEVICE_DENIED)
+                io::Error::new(error.kind(), EgressFault::BindDenied)
             } else {
                 error
             }
@@ -817,34 +848,27 @@ fn bind_interface(socket: &Socket, name: &str, ipv6: bool) -> io::Result<()> {
         let _ = (socket, ipv6);
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "interface binding is not supported on this platform; use a source address",
+            EgressFault::Unsupported,
         ))
     }
 }
-
-// Why a refused device binding was refused.
-#[cfg(target_os = "linux")]
-const BIND_DEVICE_DENIED: &str = "interface binding needs Linux 5.7 or CAP_NET_RAW";
-#[cfg(target_os = "android")]
-const BIND_DEVICE_DENIED: &str =
-    "interface binding needs a kernel that allows it without privilege; use a source address";
 
 // The index of the interface called `name`.
 #[cfg(unix)]
 fn interface_index(name: &str) -> io::Result<std::num::NonZeroU32> {
     let name = std::ffi::CString::new(name)
-        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, "invalid interface name"))?;
+        .map_err(|_| io::Error::new(io::ErrorKind::InvalidInput, EgressFault::InvalidName))?;
     // SAFETY: CString supplies the NUL-terminated name required by libc.
     let index = unsafe { libc::if_nametoindex(name.as_ptr()) };
     std::num::NonZeroU32::new(index)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "egress interface does not exist"))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, EgressFault::NoInterface))
 }
 
 #[cfg(not(unix))]
 fn interface_index(_name: &str) -> io::Result<std::num::NonZeroU32> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "interface binding is not supported on this platform; use a source address",
+        EgressFault::Unsupported,
     ))
 }
 

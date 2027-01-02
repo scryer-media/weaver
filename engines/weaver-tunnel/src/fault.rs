@@ -5,15 +5,13 @@
 // The web words each code itself; `Display` is the English for logs and for
 // a web build that has no sentence for the code.
 //
-// The tunnel error type carries most of what went wrong as text: a stream
-// proxy's failures travel as engine text, and the SSH, WireGuard and HTTP/3
-// engines describe what failed in their own words. `classify` reads that
-// text back: Weaver's own wording through the code that writes it, the
-// engines' wording through the phrases below, and the operating system's
-// through the error number it appends.
-use std::{fmt, io, time::Duration};
+// `classify` reads the tunnel error type by variant, Weaver's own failures
+// through `HopFault` and the operating system's by error number and kind. A
+// fault with no sentence of its own carries its cause, typed, and the words
+// are made from it where the fault is shown.
+use std::{fmt, io, sync::Arc, time::Duration};
 
-use proxy_tunnels::SshKeyAlgorithm;
+use proxy_tunnels::{SshKeyAlgorithm, SshKeyFault};
 
 use crate::{
     HopFault, TunnelError,
@@ -21,7 +19,8 @@ use crate::{
         ChannelRefusal, ConfigFault, ConnectCause, DialCause, EngineFault, HostFault, Http3Cause,
         NameFault, SessionFault, WireGuardCause,
     },
-    pipe::{DialError, HostLookupFailed, NoRouteVia, ResolutionFailed, ResolveTimedOut},
+    pipe::{DialError, HostLookupFailed, NoRouteVia, ResolutionFailed, ResolveTimedOut, Skip},
+    resolution::Replicate,
     transport::{Reply, Said},
 };
 
@@ -225,7 +224,7 @@ pub enum ProxyFault {
     ConnectionClosed,
     TimedOut { seconds: u64 },
     UdpTimedOut { seconds: u64 },
-    EgressUnusable { detail: String },
+    EgressUnusable { cause: IoCause },
 
     // What a proxy answered.
     NotAProxy { protocol: ProxyProtocol },
@@ -236,7 +235,7 @@ pub enum ProxyFault {
     ClosedDuringSignIn,
     ConnectRefused { status: u16 },
     DestinationRefused { target: String },
-    DestinationUnreachable { target: String, reply: String },
+    DestinationUnreachable { target: String, reply: Unopened },
     DestinationTimedOut { target: String },
     DestinationForbidden { target: String },
 
@@ -246,10 +245,10 @@ pub enum ProxyFault {
     // Neither Ed25519 nor ssh-mldsa44-ed25519. The name predates ML-DSA and
     // stays, as its code is released.
     SshKeyNotEd25519 { algorithm: Option<SshKeyAlgorithm> },
-    SshKeyUnreadable { detail: String },
+    SshKeyUnreadable { cause: SshKeyFault },
     SshHostKeyChanged { expected: String, actual: String },
     SshKeyRejected { username: String },
-    SshHandshakeFailed { detail: String },
+    SshHandshakeFailed { cause: ConnectCause },
     SshForwardingRefused { target: String },
 
     // WireGuard.
@@ -260,12 +259,12 @@ pub enum ProxyFault {
     // A tunnel that was up, and whose peer answers no new handshake. Shown
     // as `WireGuardFailed` is.
     WireGuardPeerSilent { seconds: u64 },
-    WireGuardFailed { detail: String },
+    WireGuardFailed { cause: WireGuardCause },
 
     // HTTP/3.
     Http3Tls,
     Http3HandshakeFailed,
-    Http3Failed { detail: String },
+    Http3Failed { cause: Http3Cause },
 
     // I2P.
     I2pBridgeUnreachable,
@@ -283,8 +282,105 @@ pub enum ProxyFault {
     // carries. Shown as what it carries is. `beneath` builds it.
     Beneath(Box<ProxyFault>),
 
-    // Anything else, in the words it came in.
-    Other { detail: String },
+    // Anything else, in the type it came in.
+    Other { cause: Box<OtherCause> },
+}
+
+// An I/O failure a fault was made from. Two are equal when the system gave
+// both the same kind and number, and they say the same.
+#[derive(Clone, Debug)]
+pub struct IoCause(Arc<io::Error>);
+
+impl IoCause {
+    fn of(error: &io::Error) -> Self {
+        Self(Arc::new(error.replicate()))
+    }
+}
+
+impl From<io::Error> for IoCause {
+    fn from(error: io::Error) -> Self {
+        Self(Arc::new(error))
+    }
+}
+
+impl fmt::Display for IoCause {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl PartialEq for IoCause {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.kind() == other.0.kind()
+            && self.0.raw_os_error() == other.0.raw_os_error()
+            && same_words(&self.0, &other.0)
+    }
+}
+
+impl Eq for IoCause {}
+
+// Why a destination could not be reached through a proxy.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, thiserror::Error)]
+pub enum Unopened {
+    // What a stream proxy answered.
+    #[error("{0}")]
+    Proxy(Reply),
+    // What an engine's tunnel said.
+    #[error("{0}")]
+    Tunnel(DialCause),
+}
+
+// What a fault with no code of its own was.
+#[derive(Clone, Debug, thiserror::Error)]
+pub enum OtherCause {
+    #[error("{0}")]
+    Tunnel(TunnelError),
+    #[error("{0}")]
+    Engine(EngineFault),
+    #[error("{0}")]
+    Configuration(ConfigFault),
+    // A failure an embedding carried through the engine: Weaver's own, or a
+    // consumer's refusal.
+    #[error("{0}")]
+    Host(HostFault),
+    #[error("{}", .0.text())]
+    Said(Said),
+    #[error("{0}")]
+    Io(IoCause),
+    #[error("{0}")]
+    Skipped(Skip),
+    // A dial refused before anything was sent, or for want of room.
+    #[error("{0}")]
+    Dial(Arc<DialError>),
+}
+
+impl OtherCause {
+    // A consumer's own refusal, in its own type.
+    pub fn refused(refusal: impl std::error::Error + Send + Sync + 'static) -> Self {
+        Self::Host(HostFault::new(refusal))
+    }
+}
+
+// The errors carried have no equality of their own: two are equal when they
+// are of one kind and say the same.
+impl PartialEq for OtherCause {
+    fn eq(&self, other: &Self) -> bool {
+        std::mem::discriminant(self) == std::mem::discriminant(other) && same_words(self, other)
+    }
+}
+
+impl Eq for OtherCause {}
+
+fn same_words(ours: &impl fmt::Display, theirs: &impl fmt::Display) -> bool {
+    ours.to_string() == theirs.to_string()
+}
+
+impl From<OtherCause> for ProxyFault {
+    fn from(cause: OtherCause) -> Self {
+        Self::Other {
+            cause: Box::new(cause),
+        }
+    }
 }
 
 impl ProxyFault {
@@ -412,17 +508,18 @@ impl ProxyFault {
     // sentences use.
     pub fn params(&self) -> Vec<(&'static str, Param)> {
         let text = |value: &str| Param::Text(value.to_owned());
+        let words = |cause: &dyn fmt::Display| Param::Text(cause.to_string());
         match self {
             Self::NoRouteVia { via } => vec![("via", text(via))],
             Self::TimedOut { seconds } | Self::UdpTimedOut { seconds } => {
                 vec![("seconds", Param::Number(*seconds))]
             }
-            Self::EgressUnusable { detail }
-            | Self::SshKeyUnreadable { detail }
-            | Self::SshHandshakeFailed { detail }
-            | Self::WireGuardFailed { detail }
-            | Self::Http3Failed { detail }
-            | Self::Other { detail } => vec![("detail", text(detail))],
+            Self::EgressUnusable { cause } => vec![("detail", words(cause))],
+            Self::SshKeyUnreadable { cause } => vec![("detail", words(cause))],
+            Self::SshHandshakeFailed { cause } => vec![("detail", words(cause))],
+            Self::WireGuardFailed { cause } => vec![("detail", words(cause))],
+            Self::Http3Failed { cause } => vec![("detail", words(cause))],
+            Self::Other { cause } => vec![("detail", words(cause))],
             Self::WireGuardPeerSilent { seconds } => {
                 vec![("detail", Param::Text(peer_silent(*seconds)))]
             }
@@ -434,7 +531,7 @@ impl ProxyFault {
             | Self::DestinationForbidden { target }
             | Self::SshForwardingRefused { target } => vec![("target", text(target))],
             Self::DestinationUnreachable { target, reply } => {
-                vec![("target", text(target)), ("reply", text(reply))]
+                vec![("target", text(target)), ("reply", words(reply))]
             }
             // The name SSH gives the algorithm. One the key library knows
             // only by name has none to show.
@@ -562,7 +659,7 @@ impl fmt::Display for ProxyFault {
                 f,
                 "The server did not accept the private key for {username}. Check its authorized_keys."
             ),
-            Self::SshHandshakeFailed { detail } => write!(f, "The SSH handshake failed: {detail}"),
+            Self::SshHandshakeFailed { cause } => write!(f, "The SSH handshake failed: {cause}"),
             Self::SshForwardingRefused { target } => write!(
                 f,
                 "The SSH server refused to forward to {target}. Allow TCP forwarding for this user."
@@ -588,8 +685,8 @@ impl fmt::Display for ProxyFault {
                 "The WireGuard tunnel could not start: {}",
                 peer_silent(*seconds)
             ),
-            Self::WireGuardFailed { detail } => {
-                write!(f, "The WireGuard tunnel could not start: {detail}")
+            Self::WireGuardFailed { cause } => {
+                write!(f, "The WireGuard tunnel could not start: {cause}")
             }
             Self::Http3Tls => f.write_str(
                 "TLS with the proxy failed. Check the host name and the proxy's certificate.",
@@ -597,7 +694,7 @@ impl fmt::Display for ProxyFault {
             Self::Http3HandshakeFailed => f.write_str(
                 "The QUIC handshake failed. Check the port and that the proxy serves HTTP/3.",
             ),
-            Self::Http3Failed { detail } => write!(f, "HTTP/3 to the proxy failed: {detail}"),
+            Self::Http3Failed { cause } => write!(f, "HTTP/3 to the proxy failed: {cause}"),
             Self::I2pBridgeUnreachable => f.write_str(
                 "The I2P router's SAM bridge could not be reached. Check that the router is running and its SAM bridge listens on this port.",
             ),
@@ -618,7 +715,7 @@ impl fmt::Display for ProxyFault {
                 "Testing an HTTP/3 proxy needs a host and port, or DNS servers it resolves with.",
             ),
             Self::Beneath(carried) => carried.fmt(f),
-            Self::Other { detail } => f.write_str(detail),
+            Self::Other { cause } => cause.fmt(f),
         }
     }
 }
@@ -675,9 +772,7 @@ pub fn classify(error: &TunnelError, wait: Duration) -> ProxyFault {
         | TunnelError::ChannelClosed { .. }
         | TunnelError::ConnectionLost { .. }
         | TunnelError::RemoteExitStatus { .. }
-        | TunnelError::RemoteExitSignal { .. } => ProxyFault::Other {
-            detail: error.to_string(),
-        },
+        | TunnelError::RemoteExitSignal { .. } => OtherCause::Tunnel(error.clone()).into(),
         TunnelError::Engine(fault) => engine(fault, wait),
     }
 }
@@ -690,7 +785,7 @@ pub fn from_io(error: &io::Error, wait: Duration) -> ProxyFault {
             return classify(tunnel, wait);
         }
         if let Some(own) = inner.downcast_ref::<HopFault>() {
-            return hop(own, wait);
+            return hop(own, || HostFault::new(own.replicate()), wait);
         }
         if inner.is::<ResolutionFailed>()
             || inner.is::<ResolveTimedOut>()
@@ -706,26 +801,20 @@ pub fn from_io(error: &io::Error, wait: Duration) -> ProxyFault {
         .raw_os_error()
         .and_then(|code| from_os_error(code, wait))
         .or_else(|| from_kind(error.kind(), wait))
-        .unwrap_or_else(|| ProxyFault::Other {
-            detail: error.to_string(),
-        })
+        .unwrap_or_else(|| OtherCause::Io(IoCause::of(error)).into())
 }
 
 impl DialError {
     // What this failure came to, for a stage given `wait` to answer.
     pub fn fault(&self, wait: Duration) -> ProxyFault {
         match self {
-            Self::Skipped(reason) => ProxyFault::Other {
-                detail: reason.to_string(),
-            },
+            Self::Skipped(reason) => OtherCause::Skipped(reason.clone()).into(),
             Self::AtCapacity(_)
             | Self::SessionBudget
             | Self::I2pNameOffI2p { .. }
-            | Self::NotAnI2pName { .. } => ProxyFault::Other {
-                detail: self.to_string(),
-            },
+            | Self::NotAnI2pName { .. } => OtherCause::Dial(Arc::new(self.replicate())).into(),
             Self::Bind(error) => ProxyFault::EgressUnusable {
-                detail: error.to_string(),
+                cause: IoCause::of(error),
             },
             Self::Egress(error) | Self::Destination(error) | Self::Refused(error) => {
                 from_io(error, wait)
@@ -759,8 +848,9 @@ fn i2p_fault(fault: &weaver_i2p_proto::session::Fault) -> ProxyFault {
     }
 }
 
-// What one of Weaver's own failures came to.
-fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
+// What one of Weaver's own failures came to. `carried` is it as an error to
+// keep, for one with no code of its own.
+fn hop(fault: &HopFault, carried: impl FnOnce() -> HostFault, wait: Duration) -> ProxyFault {
     match fault {
         HopFault::Said(said) => match said {
             Said::SocksClosed | Said::SocksConnectClosed | Said::HttpConnectClosed => {
@@ -780,14 +870,10 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
                 ProxyFault::CredentialsRejected
             }
             Said::InvalidDestination | Said::InvalidConnectDestination | Said::SocketSetup => {
-                ProxyFault::Other {
-                    detail: said.text().into(),
-                }
+                OtherCause::Said(*said).into()
             }
         },
-        HopFault::SocketSetup { .. } => ProxyFault::Other {
-            detail: Said::SocketSetup.text().into(),
-        },
+        HopFault::SocketSetup { .. } => OtherCause::Said(Said::SocketSetup).into(),
         HopFault::ProxyUnreachable { target, reply, .. }
         | HopFault::HopBefore { target, reply } => reached(target.clone(), *reply),
         HopFault::Unanswered { .. } | HopFault::DestinationTimedOut(_) => ProxyFault::TimedOut {
@@ -841,9 +927,7 @@ fn hop(fault: &HopFault, wait: Duration) -> ProxyFault {
         | HopFault::RouterListenerUnavailable
         | HopFault::DestinationNotAllowed { .. }
         | HopFault::PortInUse(_)
-        | HopFault::Above(_) => ProxyFault::Other {
-            detail: fault.to_string(),
-        },
+        | HopFault::Above(_) => OtherCause::Host(carried()).into(),
     }
 }
 
@@ -860,10 +944,8 @@ fn dialled_beneath(error: &DialError, wait: Duration) -> ProxyFault {
 // own, read by variant, else its words.
 fn host(fault: &HostFault, wait: Duration) -> ProxyFault {
     match fault.downcast_ref::<HopFault>() {
-        Some(own) => hop(own, wait),
-        None => ProxyFault::Other {
-            detail: fault.to_string(),
-        },
+        Some(own) => hop(own, || fault.clone(), wait),
+        None => OtherCause::Host(fault.clone()).into(),
     }
 }
 
@@ -875,7 +957,7 @@ fn reached(target: String, reply: Reply) -> ProxyFault {
         Reply::Http(504) | Reply::Silent => ProxyFault::DestinationTimedOut { target },
         Reply::Socks(_) | Reply::Http(_) => ProxyFault::DestinationUnreachable {
             target,
-            reply: reply.to_string(),
+            reply: Unopened::Proxy(reply),
         },
     }
 }
@@ -887,9 +969,7 @@ fn timed_out(wait: Duration) -> ProxyFault {
 }
 
 fn engine(fault: &EngineFault, wait: Duration) -> ProxyFault {
-    let said = || ProxyFault::Other {
-        detail: fault.to_string(),
-    };
+    let said = || ProxyFault::from(OtherCause::Engine(fault.clone()));
     match fault {
         EngineFault::Host(own) => host(own, wait),
         EngineFault::Ssh(session) => session_fault(*session, wait).unwrap_or_else(said),
@@ -930,7 +1010,7 @@ fn session_fault(fault: SessionFault, wait: Duration) -> Option<ProxyFault> {
 
 fn connect(cause: &ConnectCause, wait: Duration) -> ProxyFault {
     let handshake = || ProxyFault::SshHandshakeFailed {
-        detail: cause.to_string(),
+        cause: cause.clone(),
     };
     match cause {
         ConnectCause::Io { kind, code } => code
@@ -955,9 +1035,7 @@ fn configuration(fault: &ConfigFault, wait: Duration) -> ProxyFault {
         ConfigFault::SshKeyUnsupported { algorithm } => ProxyFault::SshKeyNotEd25519 {
             algorithm: *algorithm,
         },
-        ConfigFault::SshKeyUnreadable { fault } => ProxyFault::SshKeyUnreadable {
-            detail: fault.to_string(),
-        },
+        ConfigFault::SshKeyUnreadable { fault } => ProxyFault::SshKeyUnreadable { cause: *fault },
         ConfigFault::Key { .. } => ProxyFault::WireGuardKeyInvalid,
         ConfigFault::PeerIsSelf => ProxyFault::WireGuardPeerIsSelf,
         ConfigFault::NoDns => ProxyFault::WireGuardNoDns,
@@ -985,9 +1063,7 @@ fn configuration(fault: &ConfigFault, wait: Duration) -> ProxyFault {
         | ConfigFault::Http3Credentials
         | ConfigFault::Http3Timeout
         | ConfigFault::Http3Endpoint
-        | ConfigFault::Http3Authority => ProxyFault::Other {
-            detail: fault.to_string(),
-        },
+        | ConfigFault::Http3Authority => OtherCause::Configuration(fault.clone()).into(),
     }
 }
 
@@ -1023,14 +1099,14 @@ fn dial(target: String, cause: DialCause) -> ProxyFault {
         | DialCause::NoSocket
         | DialCause::Name(NameFault::TooManyQueries) => ProxyFault::DestinationUnreachable {
             target,
-            reply: cause.to_string(),
+            reply: Unopened::Tunnel(cause),
         },
     }
 }
 
 fn wireguard(cause: &WireGuardCause, wait: Duration) -> ProxyFault {
     let failed = || ProxyFault::WireGuardFailed {
-        detail: cause.to_string(),
+        cause: cause.clone(),
     };
     match cause {
         WireGuardCause::NoHandshake {
@@ -1090,9 +1166,7 @@ fn http3(cause: Http3Cause, wait: Duration) -> ProxyFault {
         | Http3Cause::Endpoint
         | Http3Cause::EndpointConfiguration
         | Http3Cause::Stopped
-        | Http3Cause::NoStream => ProxyFault::Http3Failed {
-            detail: cause.to_string(),
-        },
+        | Http3Cause::NoStream => ProxyFault::Http3Failed { cause },
     }
 }
 

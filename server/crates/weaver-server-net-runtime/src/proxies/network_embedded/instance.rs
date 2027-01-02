@@ -74,7 +74,14 @@ impl Instance {
         let state = control.diagnostics().borrow().state;
         *self.state.lock().expect("router state") = match state {
             State::Blocked(_) | State::RouteDown => state,
-            _ => State::Degraded,
+            State::Off
+            | State::Idle
+            | State::Bootstrapping
+            | State::Connecting
+            | State::Building
+            | State::Ready
+            | State::Degraded
+            | State::Stopping => State::Degraded,
         };
         if let Some(run) = slot.take()
             && run.effective.router.relay.is_some()

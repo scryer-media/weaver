@@ -657,8 +657,14 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
         country: Option<&str>,
     ) -> Result<Vec<VpnCityOption>, StateError> {
         let mut args = vec![SqlArg::I64(i64::from(account_id))];
-        let sql = match attribute {
-            ServerAttribute::Category => {
+        let column = match attribute {
+            ServerAttribute::Category => None,
+            ServerAttribute::Region => Some("region"),
+            ServerAttribute::City => Some("city"),
+            ServerAttribute::Isp => Some("isp"),
+        };
+        let sql = match column {
+            None => {
                 let mut sql = String::from(
                     "SELECT c.category AS value, COUNT(*) AS servers FROM vpn_provider_server_categories c",
                 );
@@ -671,12 +677,7 @@ impl<D: NetDatabase> VpnProvidersPersistenceQueries for D {
                 ));
                 sql
             }
-            ServerAttribute::Region | ServerAttribute::City | ServerAttribute::Isp => {
-                let column = match attribute {
-                    ServerAttribute::Region => "region",
-                    ServerAttribute::City => "city",
-                    _ => "isp",
-                };
+            Some(column) => {
                 let mut sql = format!(
                     "SELECT {column} AS value, COUNT(*) AS servers FROM vpn_provider_servers WHERE account_id = {{}} AND {column} <> ''"
                 );

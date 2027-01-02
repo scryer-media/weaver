@@ -1650,7 +1650,7 @@ fn a_part_refused_with_437_fails_with_the_servers_line() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(text, "437 article rejected");
+            assert_eq!(text.to_string(), "437 article rejected");
             assert_eq!(at.reply, Some((437, "article rejected".to_string())));
         }
         other => panic!("the part fails on its refusals: {other:?}"),
@@ -2333,7 +2333,10 @@ fn bench_login_args(files: &Files, password_in_file: &str) -> (Server, crate::be
 fn bench_with_login(
     files: &Files,
     password_in_file: &str,
-) -> (Server, Result<crate::bench::BenchReport, String>) {
+) -> (
+    Server,
+    Result<crate::bench::BenchReport, crate::bench::BenchFault>,
+) {
     use crate::bench::{bench_client, run_bench};
 
     let (server, args) = bench_login_args(files, password_in_file);
@@ -2374,7 +2377,7 @@ fn the_bench_with_a_wrong_password_stops_for_credentials_without_showing_it() {
         clock.advance_to(quiet);
         running.join().unwrap()
     });
-    let error = result.expect_err("the login is refused");
+    let error = result.expect_err("the login is refused").to_string();
     assert!(
         error.contains(&ServerRefusal::Account.to_string()),
         "{error}"
@@ -2856,7 +2859,7 @@ fn an_article_refused_while_it_is_sent_fails_with_the_servers_words() {
             at: Some(at),
             ..
         }) => {
-            assert_eq!(error, "400 service going down");
+            assert_eq!(error.to_string(), "400 service going down");
             assert_eq!(at.reply, Some((400, "service going down".to_string())));
             let ids = LOST_SEND_REPOSTS + 1;
             assert_eq!(

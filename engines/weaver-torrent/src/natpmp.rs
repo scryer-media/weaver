@@ -988,12 +988,7 @@ fn host_gateways() -> io::Result<std::sync::Arc<[HostGateways]>> {
         .read()
         .unwrap_or_else(std::sync::PoisonError::into_inner)
         .clone()
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::NotFound,
-                "the host has not reported its gateways",
-            )
-        })
+        .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, RouteTableFault::NotReported))
 }
 
 /// A default route for each IPv4 gateway the host reports.
@@ -1329,7 +1324,7 @@ fn routes() -> io::Result<Vec<Route>> {
 fn routes() -> io::Result<Vec<Route>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "no routing table reader on this platform",
+        RouteTableFault::NoReader,
     ))
 }
 
@@ -1337,8 +1332,26 @@ fn routes() -> io::Result<Vec<Route>> {
 fn routes_v6() -> io::Result<Vec<Route6>> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
-        "no IPv6 routing table reader on this platform",
+        RouteTableFault::NoIpv6Reader,
     ))
+}
+
+/// Why the host's routes were not read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum RouteTableFault {
+    #[error("the host has not reported its gateways")]
+    NotReported,
+    #[cfg(not(any(
+        target_os = "linux",
+        target_os = "android",
+        target_vendor = "apple",
+        windows
+    )))]
+    #[error("no routing table reader on this platform")]
+    NoReader,
+    #[cfg(not(any(target_os = "linux", target_os = "android", target_vendor = "apple")))]
+    #[error("no IPv6 routing table reader on this platform")]
+    NoIpv6Reader,
 }
 
 #[cfg(test)]

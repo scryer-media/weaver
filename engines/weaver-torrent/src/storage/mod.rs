@@ -219,7 +219,7 @@ impl ReadTurns {
         if let Some(stop) = &self.stop {
             return stop
                 .turn_unless(&self.turns)
-                .ok_or_else(|| anyhow::anyhow!("stopped while waiting to read"));
+                .ok_or_else(|| anyhow::anyhow!(StoppedWaiting));
         }
         crate::spawn_utils::no_block_on_utp_thread();
         Ok(match self.turns.try_acquire() {
@@ -795,6 +795,11 @@ impl<U: TorrentStorage + ?Sized> TorrentStorage for Box<U> {
         (**self).room_for(bytes, room)
     }
 }
+
+/// A wait to read was ended by its stop.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("stopped while waiting to read")]
+struct StoppedWaiting;
 
 #[cfg(test)]
 mod tests {

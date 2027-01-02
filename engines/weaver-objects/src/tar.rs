@@ -24,8 +24,8 @@ mod tests;
 use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    Budget, ByteRange, Coverage, Delivery, Durable, Emit, Evidenced, Extent, Facts, Kind, Located,
-    MemberId, Object, Placement, Provenance, Pull, Seek, Standing, VolumeIndex, Why,
+    Budget, ByteRange, Coverage, Delivery, Durable, Emit, Evidenced, Extent, Facts, Impossible,
+    Kind, Located, MemberId, Object, Placement, Provenance, Pull, Seek, Standing, VolumeIndex, Why,
 };
 
 use crate::grid::crc32;
@@ -138,7 +138,7 @@ impl Durable for Tar {
 
     // Entries follow one another from the front, each inside its own span,
     // up to the cursor, and name only members said.
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         let mut at = 0;
         let walked = self.records.iter().all(|record| {
             let fits = record.start == at
@@ -150,7 +150,7 @@ impl Durable for Tar {
             at = record.end;
             fits
         });
-        (!walked || at > self.cursor || !self.kept.sound()).then_some("a walk no tar gives")
+        (!walked || at > self.cursor || !self.kept.sound()).then_some(Impossible::TarWalk)
     }
 }
 

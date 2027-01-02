@@ -30,6 +30,12 @@ pub const DEFAULT_MAX_CONCURRENT_NZBS: std::num::NonZeroU32 =
 // Shared config handle for runtime reads and writes.
 pub type SharedConfig = Arc<RwLock<Config>>;
 
+// The config was not read from a file, so there is none to save it to. Held
+// by the `io::Error` of a save.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("no config path set")]
+pub struct NoConfigPath;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Config {
     pub data_dir: String,
@@ -240,7 +246,7 @@ impl Config {
         let path = self
             .config_path
             .as_ref()
-            .ok_or_else(|| std::io::Error::other("no config path set"))?;
+            .ok_or_else(|| std::io::Error::other(NoConfigPath))?;
         let toml_str = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         Ok(Disk::local().write_blocking(&Location::local(path.as_path()), toml_str.as_bytes())?)
     }

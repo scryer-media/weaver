@@ -35,7 +35,7 @@ pub(super) unsafe extern "C" fn idle_recv(
 
 fn result(operation: impl FnOnce() -> io::Result<usize>) -> libc::c_int {
     let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(operation))
-        .unwrap_or_else(|_| Err(io::Error::other("tunnel I/O panicked")));
+        .unwrap_or_else(|_| Err(crate::response_fault::StreamFault::TunnelPanicked.into_io()));
     match result {
         Ok(length) => length as libc::c_int,
         Err(error) => {

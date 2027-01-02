@@ -130,7 +130,7 @@ pub enum NetworkRefusal {
     BuiltInRouterUnconfirmed,
     // What the tunnel engine found wrong with a profile, in its own words:
     // an unusable key, tunnel address, or HTTP/3 authority.
-    ProxyTunnel(String),
+    ProxyTunnel(super::leg_down::Held<weaver_tunnel::TunnelError>),
     ProxyKindImmutable,
     ProxyKindLockedByPool,
     ProxyLimitReached,
@@ -539,7 +539,104 @@ impl NetworkRefusal {
                 "proxies": proxies,
                 "routes": keys(routes),
             }),
-            _ => return weaver_json::Map::new(),
+            Self::EgressNameLength
+            | Self::EgressSystemImmutable
+            | Self::EgressSystemBindingReserved
+            | Self::EgressInterfaceNameInvalid
+            | Self::EgressInterfaceNameRequired
+            | Self::EgressInterfaceBindingUnsupported
+            | Self::EgressSourceAddressRequired
+            | Self::EgressSourceAddressInvalid
+            | Self::EgressSourceAddressNotUnicast
+            | Self::EgressSpeedLimitTooLarge
+            | Self::EgressQuota(_)
+            | Self::BandwidthLimitTooLarge
+            | Self::BandwidthSplitRange
+            | Self::EgressGone
+            | Self::EgressNotFound
+            | Self::EgressSystemUndeletable
+            | Self::PoolNameLength
+            | Self::PoolMemberCount
+            | Self::PoolProxyRepeated
+            | Self::PoolProxyMissing
+            | Self::PoolMemberKindMismatch
+            | Self::PoolGone
+            | Self::PoolEditRepeatsProxy
+            | Self::RouteLegCount
+            | Self::RouteLegWeightRange
+            | Self::RouteLegWeightSum
+            | Self::RouteLadderRungCount
+            | Self::RouteChainLength
+            | Self::RouteDirectPathFalse
+            | Self::RouteAndRoutingBoth
+            | Self::RouteEgressMissing
+            | Self::RouteEgressDisabled
+            | Self::RoutePoolMissing
+            | Self::RoutePoolEmpty
+            | Self::RouteProxyMissing
+            | Self::RoutingProxyMissing
+            | Self::RouteProxyRepeated
+            | Self::RoutingProxyRepeated
+            | Self::RoutingProxyCount
+            | Self::RouteChainTransport
+            | Self::RouteI2pLastHop
+            | Self::RouteI2pNotMixed
+            | Self::RouteHasAdvancedLegs
+            | Self::RouteConsumerGone
+            | Self::TorrentRouteExit(_)
+            | Self::ProxyNameLength
+            | Self::ProxyEndpointInvalid
+            | Self::ProxyTimeoutRange
+            | Self::ProxyDnsServerInvalid
+            | Self::ProxyDnsServersRequired
+            | Self::ProxyDnsTlsNameInvalid
+            | Self::ProxyDnsUrlInvalid
+            | Self::ProxyDnsUrlHostname
+            | Self::ProxyDnsUrlSecretMisplaced
+            | Self::ProxyDnsPlainAfterEncrypted
+            | Self::ProxyDnsServerDuplicate
+            | Self::ProxyCredentialTooLarge
+            | Self::ProxySshUsernameRequired
+            | Self::ProxySshKeyRequired
+            | Self::ProxySshPasswordUnsupported
+            | Self::ProxySocks5PasswordNeedsUsername
+            | Self::ProxySocks5CredentialLength
+            | Self::ProxyHttpUsernameColon
+            | Self::ProxyHttp3PasswordNeedsUsername
+            | Self::ProxyI2pCredentialUnsupported
+            | Self::ProxyI2pBuiltinUnavailable
+            | Self::BuiltInRouterPathConflict
+            | Self::BuiltInRouterUnconfirmed
+            | Self::ProxyTunnel(_)
+            | Self::ProxyKindImmutable
+            | Self::ProxyKindLockedByPool
+            | Self::ProxyLimitReached
+            | Self::ProxyRevisionChanged
+            | Self::ProxyGone
+            | Self::ProxyNotFound
+            | Self::ProxyHostKeyNotSsh
+            | Self::DnsListNameLength
+            | Self::DnsListNotFound
+            | Self::DnsListLimitReached
+            | Self::DnsProfileNameLength
+            | Self::DnsProfileNotFound
+            | Self::DnsProfileLimitReached
+            | Self::DnsProfileBuiltIn
+            | Self::DnsProfileProxyNameInvalid
+            | Self::DnsProfileKindImmutable
+            | Self::DnsProfileKindRequired
+            | Self::DnsProfileListRequired
+            | Self::DnsProfileTrustInvalid
+            | Self::SpeedTestQueueBusy
+            | Self::SpeedTestUsenetNeedsServer
+            | Self::SpeedTestTorrentNeedsTorrentRoute
+            | Self::SpeedTestTorrentsOff
+            | Self::SpeedTestOverI2p
+            | Self::SpeedTestLegDownAll
+            | Self::TestNeedsRoute
+            | Self::TestTargetRequired
+            | Self::TestSubjectInRoute
+            | Self::ProxyDnsUrlSecretUnknown { name: None } => return weaver_json::Map::new(),
         };
         match value {
             weaver_json::Value::Object(params) => params,
@@ -723,7 +820,7 @@ impl std::fmt::Display for NetworkRefusal {
             Self::BuiltInRouterUnconfirmed => {
                 "choose a route and a DNS profile to enable the built-in I2P router for the first time"
             }
-            Self::ProxyTunnel(detail) => detail,
+            Self::ProxyTunnel(detail) => return detail.fmt(f),
             Self::ProxyKindImmutable => "create a new profile to change proxy type",
             Self::ProxyKindLockedByPool => {
                 "proxy kind cannot change while the proxy belongs to a pool"
@@ -1007,7 +1104,7 @@ impl From<NetworkRefusal> for weaver_server_db::persistence::StateError {
 // A profile the tunnel engine cannot use is refused in the engine's words.
 impl From<weaver_tunnel::TunnelError> for NetworkRefusal {
     fn from(error: weaver_tunnel::TunnelError) -> Self {
-        Self::ProxyTunnel(error.to_string())
+        Self::ProxyTunnel(super::leg_down::Held::new(error))
     }
 }
 

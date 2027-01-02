@@ -26,8 +26,8 @@ use unrar_rs::{
     MemberKeying, RarVolumeFacts, RarVolumeHeaderEncryption, RarVolumeMemberEncryptionFacts,
 };
 use weaver_graph::{
-    ByteRange, Coverage, Durable, Facts, Give, Kind, Object, PartsFault, RestoreError, Sealed,
-    Take, VolumeIndex,
+    ByteRange, Coverage, Durable, Facts, Give, Impossible, Kind, Object, PartsFault, RestoreError,
+    Sealed, Take, VolumeIndex,
 };
 
 use super::walk::Block;
@@ -218,7 +218,7 @@ impl Durable for StoreFacts {
             .try_for_each(|volume| give.sealed(volume))
     }
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         impossible(self.volumes.iter().map(Sealed::get), &self.entries)
     }
 }
@@ -240,7 +240,7 @@ impl Durable for Four {
         self.0.restore_parts(give)
     }
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         self.0.impossible()
     }
 }
@@ -250,7 +250,7 @@ impl Durable for Four {
 impl Durable for StoreFacts<VolumeFacts> {
     const VERSION: u16 = 3;
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         impossible(self.volumes.iter(), &self.entries)
     }
 }
@@ -273,13 +273,13 @@ impl<V> StoreFacts<V> {
 fn impossible<'a>(
     volumes: impl Iterator<Item = &'a VolumeFacts> + Clone,
     entries: &[EntryFacts],
-) -> Option<&'static str> {
+) -> Option<Impossible> {
     let indices: BTreeSet<_> = volumes.clone().map(|volume| volume.index).collect();
     if indices.len() != volumes.clone().count() {
-        return Some("a volume recorded twice");
+        return Some(Impossible::VolumeTwice);
     }
     if !volumes.clone().all(|volume| volume.kept.sound()) {
-        return Some("kept header bytes that overlap");
+        return Some(Impossible::KeptOverlap);
     }
     let placed = entries.iter().all(|entry| {
         entry
@@ -291,7 +291,7 @@ fn impossible<'a>(
                 .iter()
                 .all(|piece| indices.contains(&piece.volume))
     });
-    (!placed).then_some("a member piece out of order or in no volume")
+    (!placed).then_some(Impossible::PieceMisplaced)
 }
 
 pub(super) fn of(store: &RarStore) -> Facts {
@@ -401,7 +401,7 @@ pub(super) fn restored(facts: &Facts) -> Result<RarStore, RestoreError> {
             .collect::<Option<_>>()
             .ok_or(RestoreError::Impossible {
                 kind: Kind::RarStore,
-                reason: "a member whose data ends past any position",
+                reason: Impossible::DataPastEnd,
             })?;
         volume.walk.restore(found.headers);
         volume.walk.ended = found.ended;
@@ -447,7 +447,7 @@ pub(super) fn restored(facts: &Facts) -> Result<RarStore, RestoreError> {
     if !agrees && !store.gone {
         return Err(RestoreError::Impossible {
             kind: Kind::RarStore,
-            reason: "kept headers that no longer read as recorded",
+            reason: Impossible::HeadersDiffer,
         });
     }
     Ok(store)

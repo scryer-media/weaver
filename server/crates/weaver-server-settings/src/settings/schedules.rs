@@ -225,7 +225,22 @@ impl Holders {
                 }
                 .into()
             }),
-            _ => Ok(()),
+            ScheduleAction::BandwidthSplit { usenet_pct: None }
+            | ScheduleAction::Pause
+            | ScheduleAction::Resume
+            | ScheduleAction::PauseAll
+            | ScheduleAction::PauseClass { .. }
+            | ScheduleAction::ResumeClass { .. }
+            | ScheduleAction::PausePostProcessing
+            | ScheduleAction::ResumePostProcessing
+            | ScheduleAction::PauseWatchFolderScanning
+            | ScheduleAction::ResumeWatchFolderScanning
+            | ScheduleAction::PauseRss
+            | ScheduleAction::ResumeRss
+            | ScheduleAction::HardwareProfile { .. }
+            | ScheduleAction::PruneHistory { .. }
+            | ScheduleAction::SetServerActive { .. }
+            | ScheduleAction::SetQuotaMetering { .. } => Ok(()),
         }
     }
 
@@ -242,7 +257,7 @@ impl Holders {
                 ScheduleAction::SetServerActive { server_id, .. } => {
                     (!self.servers.contains(&server_id)).then_some(("server", server_id))
                 }
-                _ => None,
+                ScheduleAction::SetQuotaMetering { target: QuotaTarget::AllEgresses, .. } | ScheduleAction::Pause | ScheduleAction::Resume | ScheduleAction::PauseAll | ScheduleAction::PauseClass { .. } | ScheduleAction::ResumeClass { .. } | ScheduleAction::PausePostProcessing | ScheduleAction::ResumePostProcessing | ScheduleAction::PauseWatchFolderScanning | ScheduleAction::ResumeWatchFolderScanning | ScheduleAction::PauseRss | ScheduleAction::ResumeRss | ScheduleAction::SpeedLimit { .. } | ScheduleAction::HardwareProfile { .. } | ScheduleAction::BandwidthSplit { .. } | ScheduleAction::PruneHistory { .. } => None,
             };
             if let Some((what, id)) = gone {
                 tracing::warn!(rule = %rule_name(entry), "{what} {id} is gone, so its schedule rule was removed");

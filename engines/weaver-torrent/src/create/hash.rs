@@ -810,7 +810,7 @@ impl<'a> SourceFiles<'a> {
             .paths
             .get(file_id)
             .and_then(Option::as_ref)
-            .ok_or_else(|| anyhow::anyhow!("no file {file_id}"))?;
+            .ok_or_else(|| anyhow::anyhow!(SourceFault::NoFile { file_id }))?;
         let file = Arc::new(self.hints.open(path)?);
         *open = Some((file_id, file.clone()));
         Ok(file)
@@ -827,28 +827,39 @@ impl TorrentStorage for SourceFiles<'_> {
     }
 
     fn pwrite_all(&self, _: usize, _: u64, _: &[u8]) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn remove_file(&self, _: usize, _: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn remove_directory_if_empty(&self, _: &Path) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn ensure_file_length(&self, _: usize, _: u64) -> anyhow::Result<()> {
-        anyhow::bail!("the source of a new torrent is not written")
+        anyhow::bail!(SourceFault::NotWritten)
     }
 
     fn take(&self) -> anyhow::Result<Box<dyn TorrentStorage>> {
-        anyhow::bail!("the source of a new torrent is not handed on")
+        anyhow::bail!(SourceFault::NotHandedOn)
     }
 
     fn read_turns(&self) -> ReadTurns {
         self.turns.clone()
     }
+}
+
+/// What the files a new torrent is made from do not do.
+#[derive(Debug, thiserror::Error)]
+enum SourceFault {
+    #[error("the source of a new torrent is not written")]
+    NotWritten,
+    #[error("the source of a new torrent is not handed on")]
+    NotHandedOn,
+    #[error("no file {file_id}")]
+    NoFile { file_id: usize },
 }
 
 #[cfg(test)]

@@ -267,7 +267,21 @@ impl CloseReason {
             | Error::HashMessageFromV1Peer
             | Error::ProtoSerialize(_) => Self::Protocol,
             Error::ReadChunk(_) => Self::Disk,
-            _ => Self::Other,
+            Error::ConnectDisabled
+            | Error::UtpDisabled
+            | Error::TcpDisabled
+            | Error::Anyhow(_)
+            | Error::BugReadBufMakeContiguous { .. }
+            | Error::BugNoMetadata
+            | Error::ChunkTrackerEmpty
+            | Error::RateLimitInsufficientCapacity(_)
+            | Error::SemaphoreAcquireError(_)
+            | Error::BugPeerNotFound
+            | Error::BugInvalidPeerState
+            | Error::FsFileIsNone
+            | Error::Core(_) => Self::Other,
+            #[cfg(test)]
+            Error::TestDisconnect => Self::Other,
         }
     }
 }
@@ -438,7 +452,15 @@ impl Ender {
         match reason {
             CloseReason::Closed | CloseReason::NotAllowed => Self::Us,
             CloseReason::PeerClosed => Self::Peer,
-            _ => Self::Fault,
+            CloseReason::Timeout
+            | CloseReason::ConnectFailed
+            | CloseReason::Io
+            | CloseReason::Encryption
+            | CloseReason::WrongInfoHash
+            | CloseReason::Ourselves
+            | CloseReason::Protocol
+            | CloseReason::Disk
+            | CloseReason::Other => Self::Fault,
         }
     }
 }

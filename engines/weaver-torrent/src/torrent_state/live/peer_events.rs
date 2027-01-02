@@ -9,6 +9,7 @@ use super::peers;
 use std::{
     net::SocketAddr,
     sync::{Arc, atomic::Ordering},
+    time::Duration,
 };
 
 use crate::buffers::ByteBuf;
@@ -268,7 +269,10 @@ impl PeerHandler {
         self.swarm().closed(
             match prev {
                 PeerState::Live(_) => swarm::ClosePhase::Live,
-                _ => swarm::ClosePhase::Connecting,
+                PeerState::Queued
+                | PeerState::Connecting(_)
+                | PeerState::Dead
+                | PeerState::NotNeeded => swarm::ClosePhase::Connecting,
             },
             swarm::CloseReason::of(error.as_ref()),
         );
@@ -388,7 +392,7 @@ impl PeerHandler {
 
     pub(super) fn on_download_request(&self, request: Request) -> anyhow::Result<()> {
         if self.state.torrent().options.disable_upload() {
-            anyhow::bail!("upload disabled, but peer requested a piece")
+            anyhow::bail!(PeerFault::UploadOff)
         }
 
         // A request for a block that is not one, or of a piece we do not
@@ -436,15 +440,15 @@ impl PeerHandler {
             Err(Refused::Choked(choked_at)) => {
                 let since = tokio::time::Instant::now().saturating_duration_since(choked_at);
                 if since > CHOKED_REQUEST_GRACE {
-                    anyhow::bail!("received {request:?} {since:?} after we choked the peer");
+                    anyhow::bail!(PeerFault::AskedWhileChoked { request, since });
                 }
                 self.swarm().request_event(swarm::RequestEvent::WhileChoked);
                 trace!(?request, "ignoring a request from a peer we choke");
                 Ok(())
             }
-            Err(Refused::AllowedFastSpent) => anyhow::bail!(
-                "received {request:?} while choked, past three times the blocks of the piece"
-            ),
+            Err(Refused::AllowedFastSpent) => {
+                anyhow::bail!(PeerFault::AllowedFastSpent { request })
+            }
             Err(Refused::QueueFull) => {
                 self.swarm().request_event(swarm::RequestEvent::QueueFull);
                 trace!(?request, "ignoring a request past the peer's request queue");
@@ -466,7 +470,7 @@ impl PeerHandler {
             })
         });
         if keep == Some(false) {
-            anyhow::bail!("too many invalid requests while choked, the last {request:?}");
+            anyhow::bail!(PeerFault::TooManyInvalid { request });
         }
         trace!(?request, "refusing a request we cannot serve");
         Ok(())
@@ -580,10 +584,10 @@ impl PeerHandler {
     /// ends the connection.
     pub(super) fn on_have(&self, have: u32) -> anyhow::Result<()> {
         let Some(piece) = self.state.lengths.validate_piece_index(have) else {
-            anyhow::bail!(
-                "have {have} is past the last of {} pieces",
-                self.state.lengths.total_pieces()
-            );
+            anyhow::bail!(PeerFault::HavePastEnd {
+                have,
+                total: self.state.lengths.total_pieces(),
+            });
         };
         trace!(have, "peer has piece");
         let have = self.state.peers.peer_has(self.addr, piece);
@@ -663,7 +667,7 @@ impl PeerHandler {
         let data = UtMetadataData::piece_of(info, piece_id)?;
         anyhow::ensure!(
             self.tx.answer(Answer::metadata(data)),
-            "error sending UtMetadata: channel closed"
+            PeerFault::WriterGone
         );
         Ok(())
     }
@@ -678,13 +682,13 @@ impl PeerHandler {
     pub(super) fn on_pex_message(&self, msg: UtPex<ByteBuf<'_>>) -> anyhow::Result<()> {
         let len = msg.lists_len();
         if len > MAX_PEX_MESSAGE_LEN {
-            anyhow::bail!("PEX message of {len} bytes, past {MAX_PEX_MESSAGE_LEN}");
+            anyhow::bail!(PeerFault::PexTooLong { len });
         }
         let from_local = self.addr.ip().is_some_and(is_local);
         let news = self
             .live_mut("pex_named", |live| {
                 if !live.pex_arrived(tokio::time::Instant::now()) {
-                    anyhow::bail!("PEX messages too frequent");
+                    anyhow::bail!(PeerFault::PexTooFrequent);
                 }
                 Ok(live.pex_named(
                     msg.added_peers()
@@ -699,4 +703,25 @@ impl PeerHandler {
         }
         Ok(())
     }
+}
+
+/// What a peer did that ends its connection.
+#[derive(Debug, thiserror::Error)]
+enum PeerFault {
+    #[error("upload disabled, but peer requested a piece")]
+    UploadOff,
+    #[error("error sending UtMetadata: channel closed")]
+    WriterGone,
+    #[error("PEX messages too frequent")]
+    PexTooFrequent,
+    #[error("received {request:?} {since:?} after we choked the peer")]
+    AskedWhileChoked { request: Request, since: Duration },
+    #[error("received {request:?} while choked, past three times the blocks of the piece")]
+    AllowedFastSpent { request: Request },
+    #[error("too many invalid requests while choked, the last {request:?}")]
+    TooManyInvalid { request: Request },
+    #[error("have {have} is past the last of {total} pieces")]
+    HavePastEnd { have: u32, total: u32 },
+    #[error("PEX message of {len} bytes, past {MAX_PEX_MESSAGE_LEN}")]
+    PexTooLong { len: usize },
 }

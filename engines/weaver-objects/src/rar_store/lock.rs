@@ -24,7 +24,7 @@ use super::{Candidate, Condemned, Lock, RarStore};
 use crate::crypt::{Cbc, Padding};
 use crate::grid::crc32;
 use crate::kept::Kept;
-use crate::keys::{self, Keys, Tuple};
+use crate::keys::{self, KeyFormat, Keys, Tuple};
 
 // A file's key, IV and hash key.
 pub(super) struct FileKey {
@@ -43,8 +43,10 @@ pub(super) enum Derived {
 // The cache's tuple for a candidate's key to a file.
 fn with_tuple<R>(password: &str, keying: &MemberKeying, then: impl FnOnce(&Tuple<'_>) -> R) -> R {
     let (format, salt, count): (_, &[u8], _) = match keying {
-        MemberKeying::Rar5(facts) => ("rar5", &facts.salt, [facts.kdf_count_lg2]),
-        MemberKeying::Rar4 { salt } => ("rar4", salt.as_ref().map_or(&[], |salt| salt), [0]),
+        MemberKeying::Rar5(facts) => (KeyFormat::Rar5, &facts.salt, [facts.kdf_count_lg2]),
+        MemberKeying::Rar4 { salt } => {
+            (KeyFormat::Rar4, salt.as_ref().map_or(&[], |salt| salt), [0])
+        }
     };
     then(&Tuple {
         format,
@@ -248,7 +250,7 @@ impl RarStore {
         facts: &unrar_rs::RarVolumeHeaderEncryptionFacts,
     ) -> bool {
         let tuple = Tuple {
-            format: "rar5",
+            format: KeyFormat::Rar5,
             password: &self.candidates[index].secret,
             salt: &facts.salt,
             params: &[facts.kdf_count_lg2],
@@ -297,7 +299,7 @@ impl RarStore {
         let Some(check) = facts.psw_check.as_ref() else {
             return self.give_up(Emit::NeedsEngine(Why::EncryptedHeader), out);
         };
-        let (format, salt, count) = ("rar5", &facts.salt[..], [facts.kdf_count_lg2]);
+        let (format, salt, count) = (KeyFormat::Rar5, &facts.salt[..], [facts.kdf_count_lg2]);
         for index in 0..self.candidates.len() {
             let secret = self.candidates[index].secret.clone();
             let tuple = Tuple {

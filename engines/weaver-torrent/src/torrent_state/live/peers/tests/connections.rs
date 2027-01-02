@@ -1667,7 +1667,7 @@ async fn over_a_plain_first_link_a_failed_plain_handshake_is_followed_at_once_by
 // Peers that tie on all that, all named by a tracker, go by BEP 40 rank.
 #[tokio::test(start_paused = true)]
 async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_candidates() {
-    use crate::mse::MseError;
+    use crate::mse::{MseError, MseStage};
     let peers = make_peer_states();
     let t0 = Instant::now() + Duration::from_secs(3600);
     let fresh: Vec<_> = (10..13).map(peer_addr).collect();
@@ -1694,7 +1694,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
     ended(
         closed.into(),
         MseError::Closed {
-            stage: "reading the peer's public key",
+            stage: MseStage::ReadKey,
             source: None,
         }
         .into(),
@@ -1702,7 +1702,7 @@ async fn an_encrypted_handshake_the_peer_closed_is_retried_plain_before_failed_c
     ended(
         unsynced.into(),
         MseError::NotSynchronised {
-            stage: "looking for the peer's verification constant",
+            stage: MseStage::FindConstant,
         }
         .into(),
     );

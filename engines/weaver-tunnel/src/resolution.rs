@@ -20,9 +20,11 @@ use std::{
 use tokio::{sync::watch, time::Instant};
 
 use crate::{
-    TunnelError,
+    HopFault, TunnelError,
+    egress::EgressFault,
+    error::NotHandedOut,
     metrics::{self, CacheOutcome, Resolver},
-    pipe::{HostLookupFailed, ResolutionFailed, ResolveTimedOut},
+    pipe::{HostLookupFailed, NoRouteVia, ResolutionFailed, ResolveTimedOut},
 };
 
 #[cfg(test)]
@@ -92,8 +94,9 @@ impl Policy {
 }
 
 // A lookup's failure goes to every caller that waited on it, and failures
-// are not `Clone`, so each waiter gets a replica of the same kind and
-// message.
+// are not `Clone`, so each waiter gets a replica of the same kind, message
+// and typed cause. Only a cause in a type this crate does not know is carried
+// by its words.
 pub trait Replicate {
     fn replicate(&self) -> Self;
 }
@@ -112,6 +115,21 @@ impl Replicate for io::Error {
         }
         if let Some(source) = source.and_then(|source| source.downcast_ref::<HostLookupFailed>()) {
             return io::Error::new(self.kind(), source.clone());
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<NoRouteVia>()) {
+            return io::Error::new(self.kind(), source.clone());
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<NotHandedOut>()) {
+            return io::Error::new(self.kind(), *source);
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<EgressFault>()) {
+            return io::Error::new(self.kind(), *source);
+        }
+        if let Some(source) = source.and_then(|source| source.downcast_ref::<HopFault>()) {
+            return io::Error::new(self.kind(), source.replicate());
+        }
+        if let Some(code) = self.raw_os_error() {
+            return io::Error::from_raw_os_error(code);
         }
         io::Error::new(self.kind(), self.to_string())
     }

@@ -145,7 +145,28 @@ impl VpnProviderRefusal {
             | Self::ConnectionRefused { host }
             | Self::ConnectionFailed { host }
             | Self::Redirected { host } => weaver_json::json!({ "host": host }),
-            _ => return weaver_json::Map::new(),
+            Self::AccountNotFound
+            | Self::AccountNeedsSignIn
+            | Self::CredentialsMissing
+            | Self::ConfigurationMissing
+            | Self::ConfigurationNotTaken
+            | Self::ProviderUnknown
+            | Self::SignInNotSupported
+            | Self::FilterUnsupported
+            | Self::SignInRefused
+            | Self::TotpRefused
+            | Self::TotpCodeInvalid
+            | Self::Fido2Unsupported
+            | Self::VpnScopeMissing
+            | Self::ServerProofMismatch
+            | Self::PasswordVersionUnsupported
+            | Self::ClientOutdated
+            | Self::SessionRejected
+            | Self::BadResponse
+            | Self::VerificationInvalid
+            | Self::ServerNotFound
+            | Self::RandomUnavailable
+            | Self::ServerListUnverified => return weaver_json::Map::new(),
         };
         match value {
             weaver_json::Value::Object(map) => map,

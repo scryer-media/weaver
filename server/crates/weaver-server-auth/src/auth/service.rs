@@ -33,7 +33,7 @@ pub enum JwtError {
     #[error("token expired")]
     Expired,
     #[error("invalid claims: {0}")]
-    InvalidClaims(String),
+    InvalidClaims(weaver_json::JsonError),
 }
 
 // Every slot for password work is taken.
@@ -269,8 +269,7 @@ fn verified_claims<T: serde::de::DeserializeOwned>(
     }
 
     let payload_bytes = base64url_decode(parts[1]).map_err(|_| JwtError::Malformed)?;
-    weaver_json::from_slice(&payload_bytes)
-        .map_err(|error| JwtError::InvalidClaims(error.to_string()))
+    weaver_json::from_slice(&payload_bytes).map_err(JwtError::InvalidClaims)
 }
 
 fn unexpired(exp: u64) -> Result<(), JwtError> {

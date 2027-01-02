@@ -7,7 +7,7 @@ use std::io::{BufRead, BufReader, Cursor, Read};
 use quick_xml::events::Event;
 use quick_xml::{Reader, XmlVersion};
 
-use crate::error::NzbError;
+use crate::error::{LimitFault, LimitSetting, NzbError, XmlFault};
 use crate::types::{Nzb, NzbFile, NzbMeta, NzbSegment};
 
 pub const MAX_NZB_XML_BYTES: usize = 128 * 1024 * 1024;
@@ -41,25 +41,25 @@ const DEFAULT_LIMITS: ParserLimits = ParserLimits {
 impl ParserLimits {
     // Read once per submission, before any job or network work is created.
     fn from_env() -> Result<Self, NzbError> {
-        fn limit<T: std::str::FromStr>(name: &str, default: T) -> Result<T, NzbError> {
-            match std::env::var(name) {
+        fn limit<T: std::str::FromStr>(setting: LimitSetting, default: T) -> Result<T, NzbError> {
+            match std::env::var(setting.variable()) {
                 Ok(value) => value
                     .parse()
-                    .map_err(|_| NzbError::ResourceLimit(format!("invalid {name} limit"))),
+                    .map_err(|_| NzbError::ResourceLimit(LimitFault::Setting(setting))),
                 Err(std::env::VarError::NotPresent) => Ok(default),
-                Err(_) => Err(NzbError::ResourceLimit(format!("invalid {name} limit"))),
+                Err(_) => Err(NzbError::ResourceLimit(LimitFault::Setting(setting))),
             }
         }
         Ok(Self {
-            max_xml_bytes: limit("WEAVER_NZB_MAX_XML_BYTES", DEFAULT_LIMITS.max_xml_bytes)?,
-            max_files: limit("WEAVER_NZB_MAX_FILES", DEFAULT_LIMITS.max_files)?,
-            max_segments: limit("WEAVER_NZB_MAX_SEGMENTS", DEFAULT_LIMITS.max_segments)?,
+            max_xml_bytes: limit(LimitSetting::XmlBytes, DEFAULT_LIMITS.max_xml_bytes)?,
+            max_files: limit(LimitSetting::Files, DEFAULT_LIMITS.max_files)?,
+            max_segments: limit(LimitSetting::Segments, DEFAULT_LIMITS.max_segments)?,
             max_declared_bytes: limit(
-                "WEAVER_NZB_MAX_DECLARED_BYTES",
+                LimitSetting::DeclaredBytes,
                 DEFAULT_LIMITS.max_declared_bytes,
             )?,
             max_message_id_uses: limit(
-                "WEAVER_NZB_MAX_MESSAGE_ID_USES",
+                LimitSetting::MessageIdUses,
                 DEFAULT_LIMITS.max_message_id_uses,
             )?,
         })
@@ -138,16 +138,16 @@ fn parse_nzb_reader_limited<R: BufRead>(
     limits: ParserLimits,
     diagnostics: &mut ParseDiagnostics,
 ) -> Result<Nzb, NzbError> {
-    let read_limit = limits.max_xml_bytes.checked_add(1).ok_or_else(|| {
-        NzbError::ResourceLimit("XML byte cap is too large to enforce".to_string())
-    })?;
+    let read_limit = limits
+        .max_xml_bytes
+        .checked_add(1)
+        .ok_or(NzbError::ResourceLimit(LimitFault::XmlCapUnenforceable))?;
     let mut reader = reader.take(u64::try_from(read_limit).unwrap_or(u64::MAX));
     let result = parse_nzb_reader_with_limits(&mut reader, limits, diagnostics);
     if reader.limit() == 0 {
-        return Err(NzbError::ResourceLimit(format!(
-            "XML document exceeds {} bytes",
-            limits.max_xml_bytes
-        )));
+        return Err(NzbError::ResourceLimit(LimitFault::XmlBytes {
+            max: limits.max_xml_bytes,
+        }));
     }
     result
 }
@@ -174,10 +174,9 @@ fn parse_nzb_reader_with_limits<R: BufRead>(
         for id in ids {
             let count = uses.entry(id).or_default();
             if *count >= limits.max_message_id_uses {
-                return Err(NzbError::ResourceLimit(format!(
-                    "message-ID fan-out exceeds {} placements",
-                    limits.max_message_id_uses
-                )));
+                return Err(NzbError::ResourceLimit(LimitFault::MessageIdUses {
+                    max: limits.max_message_id_uses,
+                }));
             }
             *count += 1;
         }
@@ -198,9 +197,10 @@ pub fn parse_nzb_reader_files<R: BufRead>(
     mut on_file: impl FnMut(NzbFile) -> Result<(), NzbError>,
 ) -> Result<NzbMeta, NzbError> {
     let limits = ParserLimits::from_env()?;
-    let read_limit = limits.max_xml_bytes.checked_add(1).ok_or_else(|| {
-        NzbError::ResourceLimit("XML byte cap is too large to enforce".to_string())
-    })?;
+    let read_limit = limits
+        .max_xml_bytes
+        .checked_add(1)
+        .ok_or(NzbError::ResourceLimit(LimitFault::XmlCapUnenforceable))?;
     let mut reader = reader.take(u64::try_from(read_limit).unwrap_or(u64::MAX));
     // Fan-out is counted only under a cap lowered below the segment cap, as
     // the whole-document parse counts it, here as each file is handed over.
@@ -219,10 +219,9 @@ pub fn parse_nzb_reader_files<R: BufRead>(
                 {
                     let count = uses.entry(id.clone()).or_default();
                     if *count >= limits.max_message_id_uses {
-                        return Err(NzbError::ResourceLimit(format!(
-                            "message-ID fan-out exceeds {} placements",
-                            limits.max_message_id_uses
-                        )));
+                        return Err(NzbError::ResourceLimit(LimitFault::MessageIdUses {
+                            max: limits.max_message_id_uses,
+                        }));
                     }
                     *count += 1;
                 }
@@ -231,10 +230,9 @@ pub fn parse_nzb_reader_files<R: BufRead>(
         },
     );
     if reader.limit() == 0 {
-        return Err(NzbError::ResourceLimit(format!(
-            "XML document exceeds {} bytes",
-            limits.max_xml_bytes
-        )));
+        return Err(NzbError::ResourceLimit(LimitFault::XmlBytes {
+            max: limits.max_xml_bytes,
+        }));
     }
     result
 }
@@ -287,15 +285,14 @@ fn visit_nzb_files<R: BufRead>(
                     "meta" if in_head => {
                         current_meta_type = None;
                         for attr in e.attributes() {
-                            let attr = attr.map_err(|e| NzbError::Xml(e.to_string()))?;
+                            let attr = attr?;
                             if attr.key.as_ref() == "type" {
                                 current_meta_type = Some(
                                     attr.normalized_value_with(
                                         XmlVersion::Implicit1_0,
                                         1,
                                         resolve_entity,
-                                    )
-                                    .map_err(|e| NzbError::Xml(e.to_string()))?
+                                    )?
                                     .into_owned(),
                                 );
                             }
@@ -307,7 +304,7 @@ fn visit_nzb_files<R: BufRead>(
                         let mut date = None;
                         let mut subject = None;
                         for attr in e.attributes() {
-                            let attr = attr.map_err(|e| NzbError::Xml(e.to_string()))?;
+                            let attr = attr?;
                             match attr.key.as_ref() {
                                 "poster" => {
                                     poster = Some(
@@ -315,8 +312,7 @@ fn visit_nzb_files<R: BufRead>(
                                             XmlVersion::Implicit1_0,
                                             1,
                                             resolve_entity,
-                                        )
-                                        .map_err(|e| NzbError::Xml(e.to_string()))?
+                                        )?
                                         .into_owned(),
                                     );
                                 }
@@ -341,8 +337,7 @@ fn visit_nzb_files<R: BufRead>(
                                             XmlVersion::Implicit1_0,
                                             1,
                                             resolve_entity,
-                                        )
-                                        .map_err(|e| NzbError::Xml(e.to_string()))?
+                                        )?
                                         .into_owned(),
                                     );
                                 }
@@ -389,7 +384,7 @@ fn visit_nzb_files<R: BufRead>(
                         let mut number = None;
                         let mut invalid_reason = None;
                         for attr in e.attributes() {
-                            let attr = attr.map_err(|e| NzbError::Xml(e.to_string()))?;
+                            let attr = attr?;
                             match attr.key.as_ref() {
                                 "bytes" => {
                                     let val = attr.value.into_owned();
@@ -397,7 +392,7 @@ fn visit_nzb_files<R: BufRead>(
                                         Ok(parsed) => bytes = Some(parsed),
                                         Err(_) => {
                                             invalid_reason.get_or_insert_with(|| {
-                                                format!("invalid bytes attribute: {val}")
+                                                SkipReason::InvalidBytes(val)
                                             });
                                         }
                                     }
@@ -408,7 +403,7 @@ fn visit_nzb_files<R: BufRead>(
                                         Ok(parsed) => number = Some(parsed),
                                         Err(_) => {
                                             invalid_reason.get_or_insert_with(|| {
-                                                format!("invalid number attribute: {val}")
+                                                SkipReason::InvalidNumber(val)
                                             });
                                         }
                                     }
@@ -470,7 +465,7 @@ fn visit_nzb_files<R: BufRead>(
                         }
                     }
                     "segment" if current_file.is_some() => {
-                        if let Some(seg) = current_segment.take()
+                        if let Some(mut seg) = current_segment.take()
                             && let Some(ref mut f) = current_file
                         {
                             // Strip angle brackets from message-ID if present
@@ -502,10 +497,9 @@ fn visit_nzb_files<R: BufRead>(
                                         f.notes.duplicate_message_ids.saturating_add(1);
                                 } else if total_segments >= limits.max_segments {
                                     // Every ID held counts, a part's later ones too.
-                                    return Err(NzbError::ResourceLimit(format!(
-                                        "NZB has more than {} segments",
-                                        limits.max_segments
-                                    )));
+                                    return Err(NzbError::ResourceLimit(LimitFault::Segments {
+                                        max: limits.max_segments,
+                                    }));
                                 } else if let Some(slot) = slot {
                                     // The part was posted again: its segment keeps
                                     // this ID behind the ones before it.
@@ -517,18 +511,16 @@ fn visit_nzb_files<R: BufRead>(
                                 } else {
                                     f.segment_numbers.insert(number, f.segments.len());
                                     f.message_ids.insert(message_id.clone());
-                                    total_declared_bytes = total_declared_bytes
-                                        .checked_add(bytes as u64)
-                                        .ok_or_else(|| {
-                                            NzbError::ResourceLimit(
-                                                "declared segment bytes overflow u64".to_string(),
-                                            )
-                                        })?;
+                                    total_declared_bytes =
+                                        total_declared_bytes.checked_add(bytes as u64).ok_or(
+                                            NzbError::ResourceLimit(LimitFault::DeclaredOverflow),
+                                        )?;
                                     if total_declared_bytes > limits.max_declared_bytes {
-                                        return Err(NzbError::ResourceLimit(format!(
-                                            "declared segment bytes exceed cap {}",
-                                            limits.max_declared_bytes
-                                        )));
+                                        return Err(NzbError::ResourceLimit(
+                                            LimitFault::DeclaredBytes {
+                                                max: limits.max_declared_bytes,
+                                            },
+                                        ));
                                     }
                                     total_segments += 1;
                                     f.segments.push(NzbSegment {
@@ -555,10 +547,9 @@ fn visit_nzb_files<R: BufRead>(
                                 );
                             } else {
                                 if file_count >= limits.max_files {
-                                    return Err(NzbError::ResourceLimit(format!(
-                                        "NZB has more than {} files",
-                                        limits.max_files
-                                    )));
+                                    return Err(NzbError::ResourceLimit(LimitFault::Files {
+                                        max: limits.max_files,
+                                    }));
                                 }
                                 let mut segments = f.segments;
                                 segments.sort_by_key(|s| s.number);
@@ -585,7 +576,7 @@ fn visit_nzb_files<R: BufRead>(
             Ok(Event::GeneralRef(e)) => {
                 if let Some(value) = e
                     .resolve_char_ref()
-                    .map_err(|_| NzbError::Xml("invalid character reference".into()))?
+                    .map_err(|_| NzbError::Xml(XmlFault::CharacterReference))?
                 {
                     text_buf.push(value);
                 } else if let Some(value) = resolve_entity(e.as_ref()) {
@@ -598,7 +589,7 @@ fn visit_nzb_files<R: BufRead>(
                 text_buf.push_str(&e.xml_content(XmlVersion::Implicit1_0));
             }
 
-            Err(e) => return Err(NzbError::Xml(e.to_string())),
+            Err(e) => return Err(e.into()),
 
             _ => {}
         }
@@ -649,7 +640,7 @@ pub fn parse_nzb_names_reader<R: BufRead>(reader: R) -> Result<NzbNames, NzbErro
                     "meta" if in_head => {
                         in_title = false;
                         for attr in e.attributes() {
-                            let attr = attr.map_err(|e| NzbError::Xml(e.to_string()))?;
+                            let attr = attr?;
                             if attr.key.as_ref() == "type"
                                 && attr.value.eq_ignore_ascii_case("title")
                             {
@@ -660,15 +651,14 @@ pub fn parse_nzb_names_reader<R: BufRead>(reader: R) -> Result<NzbNames, NzbErro
                     }
                     "file" => {
                         for attr in e.attributes() {
-                            let attr = attr.map_err(|e| NzbError::Xml(e.to_string()))?;
+                            let attr = attr?;
                             if attr.key.as_ref() == "subject" {
                                 let subject = attr
                                     .normalized_value_with(
                                         XmlVersion::Implicit1_0,
                                         1,
                                         resolve_entity,
-                                    )
-                                    .map_err(|e| NzbError::Xml(e.to_string()))?
+                                    )?
                                     .into_owned();
                                 let file = NzbFile {
                                     poster: String::new(),
@@ -685,9 +675,7 @@ pub fn parse_nzb_names_reader<R: BufRead>(reader: R) -> Result<NzbNames, NzbErro
                     }
                     "segments" => {
                         let end = e.to_end().into_owned();
-                        reader
-                            .read_to_end_into(end.name(), &mut skipped)
-                            .map_err(|e| NzbError::Xml(e.to_string()))?;
+                        reader.read_to_end_into(end.name(), &mut skipped)?;
                         skipped.clear();
                     }
                     _ => {}
@@ -710,14 +698,14 @@ pub fn parse_nzb_names_reader<R: BufRead>(reader: R) -> Result<NzbNames, NzbErro
             Ok(Event::GeneralRef(e)) if in_title => {
                 if let Some(value) = e
                     .resolve_char_ref()
-                    .map_err(|_| NzbError::Xml("invalid character reference".into()))?
+                    .map_err(|_| NzbError::Xml(XmlFault::CharacterReference))?
                 {
                     title.push(value);
                 } else if let Some(value) = resolve_entity(e.as_ref()) {
                     title.push_str(value);
                 }
             }
-            Err(e) => return Err(NzbError::Xml(e.to_string())),
+            Err(e) => return Err(e.into()),
             _ => {}
         }
         buf.clear();
@@ -904,20 +892,41 @@ impl DuplicateSegmentTally {
     }
 }
 
+// Why a segment of the document is skipped.
+#[derive(Debug, PartialEq, Eq, thiserror::Error)]
+enum SkipReason {
+    #[error("invalid bytes attribute: {0}")]
+    InvalidBytes(String),
+    #[error("invalid number attribute: {0}")]
+    InvalidNumber(String),
+    #[error("missing number attribute")]
+    NoNumber,
+    #[error("nonpositive bytes attribute")]
+    ZeroBytes,
+    #[error("bytes attribute exceeds cap")]
+    BytesPastCap,
+    #[error("missing bytes attribute")]
+    NoBytes,
+    #[error("missing message id")]
+    NoMessageId,
+    #[error("control character in message id")]
+    ControlInMessageId,
+}
+
 // The malformed segments skipped while one document was read, reported once
 // when it ends. A post whose segments all carry `bytes="0"` would otherwise
 // write a line per segment, and bury everything else the log had to say.
 #[derive(Debug, Default)]
 struct MalformedSegmentTally {
     count: u64,
-    first: Option<(String, String, String)>,
+    first: Option<(String, String, SkipReason)>,
 }
 
 impl MalformedSegmentTally {
-    fn note(&mut self, subject: &str, message_id: &str, reason: &str) {
+    fn note(&mut self, subject: &str, message_id: &str, reason: SkipReason) {
         self.count = self.count.saturating_add(1);
         if self.first.is_none() {
-            self.first = Some((subject.to_owned(), message_id.to_owned(), reason.to_owned()));
+            self.first = Some((subject.to_owned(), message_id.to_owned(), reason));
         }
     }
 
@@ -940,36 +949,36 @@ impl MalformedSegmentTally {
 struct SegmentBuilder {
     bytes: Option<u32>,
     number: Option<u32>,
-    invalid_reason: Option<String>,
+    invalid_reason: Option<SkipReason>,
 }
 
 impl SegmentBuilder {
-    fn skip_reason(&self, message_id: &str) -> Option<&str> {
-        if let Some(reason) = self.invalid_reason.as_deref() {
+    fn skip_reason(&mut self, message_id: &str) -> Option<SkipReason> {
+        if let Some(reason) = self.invalid_reason.take() {
             return Some(reason);
         }
 
         // Part numbers are labels the parts are ordered by. A post numbered
         // from 0 keeps its first part.
         if self.number.is_none() {
-            return Some("missing number attribute");
+            return Some(SkipReason::NoNumber);
         }
 
         match self.bytes {
-            Some(0) => return Some("nonpositive bytes attribute"),
-            Some(bytes) if bytes > MAX_SEGMENT_BYTES => return Some("bytes attribute exceeds cap"),
+            Some(0) => return Some(SkipReason::ZeroBytes),
+            Some(bytes) if bytes > MAX_SEGMENT_BYTES => return Some(SkipReason::BytesPastCap),
             Some(_) => {}
-            None => return Some("missing bytes attribute"),
+            None => return Some(SkipReason::NoBytes),
         }
 
         if message_id.is_empty() {
-            return Some("missing message id");
+            return Some(SkipReason::NoMessageId);
         }
 
         // A message-ID is written into a command line, so a line break or any
         // other control character inside one makes it no message-ID.
         if message_id.bytes().any(|byte| byte.is_ascii_control()) {
-            return Some("control character in message id");
+            return Some(SkipReason::ControlInMessageId);
         }
 
         None

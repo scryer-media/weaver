@@ -2966,7 +2966,7 @@ fn a_restore_that_says_its_posted_bytes_again_keeps_the_par2_ruling_it_applied()
 
 #[test]
 fn execution_error_reports_its_operation_and_original_cause() {
-    use weaver_graph::recovery::{MemberAccess, RepairDiagnostic};
+    use weaver_graph::recovery::{MemberAccess, RepairDiagnostic, RepairOperation};
     struct Unreadable {
         store: crate::testing::Store,
         diagnostics: Vec<RepairDiagnostic>,
@@ -2997,7 +2997,12 @@ fn execution_error_reports_its_operation_and_original_cause() {
             self.fail_reads = true;
             read
         }
-        fn repair_error(&mut self, operation: &str, context: &str, error: &dyn std::error::Error) {
+        fn repair_error(
+            &mut self,
+            operation: RepairOperation,
+            context: &str,
+            error: &dyn std::error::Error,
+        ) {
             self.diagnostics
                 .push(RepairDiagnostic::capture(operation, context, error));
         }
@@ -3026,7 +3031,7 @@ fn execution_error_reports_its_operation_and_original_cause() {
     let [diagnostic] = access.diagnostics.as_slice() else {
         panic!("one execution diagnostic");
     };
-    assert_eq!(diagnostic.operation, "execute repair");
+    assert_eq!(diagnostic.operation, RepairOperation::Execute);
     assert!(!diagnostic.context.is_empty());
     assert!(
         std::iter::once(&diagnostic.error)

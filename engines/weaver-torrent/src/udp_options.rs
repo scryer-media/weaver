@@ -464,8 +464,15 @@ mod sys {
     pub(super) fn set(_: &impl super::AsSocket, family: Family) -> io::Result<()> {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            format!("this host has no option to forbid fragmenting {family:?} datagrams"),
+            NoOption { family },
         ))
+    }
+
+    /// The host has no option to forbid fragmenting a family's datagrams.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+    #[error("this host has no option to forbid fragmenting {family:?} datagrams")]
+    struct NoOption {
+        family: Family,
     }
 
     pub(super) fn clear(socket: &impl super::AsSocket, family: Family) -> io::Result<()> {

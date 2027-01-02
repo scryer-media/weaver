@@ -219,6 +219,13 @@ impl Walk<'_, '_> {
     }
 }
 
+// Why the output takes no more bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum OutFault {
+    #[error("the owner stopped the run")]
+    Stopped,
+}
+
 // The decoder's output, handed to the sink as it is written.
 struct Out<'s, 'a> {
     sink: &'s mut Sink<'a>,
@@ -240,7 +247,7 @@ impl Write for Out<'_, '_> {
         });
         if !heard {
             self.stopped = true;
-            return Err(io::Error::other("the owner stopped the run"));
+            return Err(io::Error::other(OutFault::Stopped));
         }
         self.offset += bytes.len() as u64;
         Ok(bytes.len())

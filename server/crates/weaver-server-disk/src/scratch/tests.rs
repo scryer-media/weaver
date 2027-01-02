@@ -321,9 +321,8 @@ fn a_window_over_the_ceiling_is_refused() {
     ));
     let error = windows.allocate(1, MIB as usize + 1).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::InvalidInput, "{error}");
-    assert_eq!(
-        Refused::of(&error).unwrap().why,
-        Why::OverCeiling(MIB),
+    assert!(
+        matches!(Refused::of(&error).unwrap().why, Why::OverCeiling(MIB)),
         "{error}"
     );
     assert!(windows.allocate(1, 0).is_err());

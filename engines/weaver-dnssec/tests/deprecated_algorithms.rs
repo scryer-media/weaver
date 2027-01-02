@@ -48,7 +48,6 @@ fn counted(
             Step::Done { verdict, .. } => {
                 return (verdict, queries, signature_checks(&validation));
             }
-            step => panic!("unexpected step {step:?}"),
         }
     }
 }

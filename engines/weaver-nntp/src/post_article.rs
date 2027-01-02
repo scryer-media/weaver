@@ -98,7 +98,7 @@ pub enum PostArticleError {
     #[error("file CRC32 {given:08x} of a one-part file is not its part CRC32 {pcrc32:08x}")]
     FileCrcMismatch { given: u32, pcrc32: u32 },
     #[error("yEnc encoder refused the part: {0}")]
-    Encode(String),
+    Encode(EncodeError),
 }
 
 // Build one article into `out`, which is cleared first.
@@ -183,7 +183,7 @@ fn build_with(
     let pcrc32 = crc.finalize();
     if let Err(error) = encode(raw, out) {
         out.clear();
-        return Err(PostArticleError::Encode(error.to_string()));
+        return Err(PostArticleError::Encode(error));
     }
     if let Err(error) = write_tail(part, pcrc32, len, part.file_crc32, out) {
         out.clear();

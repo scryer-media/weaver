@@ -12,7 +12,11 @@ use super::*;
 pub use weaver_tunnel::resolution::record::{
     HostResolution, LookupError, LookupFailure, ResolvedBy, TrustOutcome,
 };
-use weaver_tunnel::{fault, pipe::Purpose, resolution::record::Recording};
+use weaver_tunnel::{
+    fault::{self, OtherCause},
+    pipe::Purpose,
+    resolution::record::Recording,
+};
 
 use crate::speed_test::P2pReport;
 use crate::torrents::sessions::{leg_kind, leg_unavailable};
@@ -228,7 +232,9 @@ fn carried(kind: ProxyKind, beneath: Option<ProxyKind>) -> bool {
         (_, None) => true,
         (ProxyKind::WireGuard, Some(ProxyKind::WireGuard)) => true,
         (ProxyKind::WireGuard | ProxyKind::Http3Connect, Some(_)) => false,
-        _ => true,
+        (ProxyKind::HttpConnect | ProxyKind::Socks5 | ProxyKind::Ssh | ProxyKind::I2p, Some(_)) => {
+            true
+        }
     }
 }
 
@@ -589,9 +595,7 @@ fn hop_fault(error: RouteError) -> ProxyFault {
         RouteError::Refused(NetworkRefusal::ProxyI2pBuiltinUnavailable) => {
             ProxyFault::I2pBuiltinUnavailable
         }
-        error => ProxyFault::Other {
-            detail: error.to_string(),
-        },
+        error => OtherCause::refused(error).into(),
     }
 }
 
@@ -896,7 +900,14 @@ impl Probe {
         match self.subject.as_ref().map(|subject| subject.kind) {
             // QUIC rides UDP, which a network can drop without a word.
             Some(ProxyKind::Http3Connect) => ProxyFault::UdpTimedOut { seconds },
-            _ => ProxyFault::TimedOut { seconds },
+            Some(
+                ProxyKind::HttpConnect
+                | ProxyKind::Socks5
+                | ProxyKind::Ssh
+                | ProxyKind::WireGuard
+                | ProxyKind::I2p,
+            )
+            | None => ProxyFault::TimedOut { seconds },
         }
     }
 }
@@ -995,9 +1006,7 @@ fn last<'a>(
     };
     let (Some(top), Some(profile)) = (top, subject) else {
         let Some((host, port)) = target else {
-            return Err(ProxyFault::Other {
-                detail: NetworkRefusal::TestTargetRequired.to_string(),
-            });
+            return Err(OtherCause::refused(NetworkRefusal::TestTargetRequired).into());
         };
         return Ok(match top {
             Some(pool) => dial(pool, probe(host.clone(), *port), ProxyTestPass::Forwarded),

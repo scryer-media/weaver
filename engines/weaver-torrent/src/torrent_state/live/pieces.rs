@@ -299,7 +299,7 @@ impl TorrentStateLive {
     #[cfg(feature = "test-support")]
     pub fn stored_by_hand(&self, piece: u32) -> anyhow::Result<()> {
         let Some(id) = self.lengths.validate_piece_index(piece) else {
-            anyhow::bail!("the torrent has no piece {piece}");
+            anyhow::bail!(crate::torrent_state::AskFault::NoPiece { piece });
         };
         if self
             .lock_read("stored_by_hand")

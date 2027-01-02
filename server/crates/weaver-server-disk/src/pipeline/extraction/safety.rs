@@ -276,7 +276,12 @@ impl ExtractionFailure {
     pub fn job_failure_reason(&self) -> String {
         match self.reason {
             ExtractionRejectionReason::ContentPolicy => self.detail.clone(),
-            _ => self.to_string(),
+            ExtractionRejectionReason::MemberBytes
+            | ExtractionRejectionReason::JobBytes
+            | ExtractionRejectionReason::Ratio
+            | ExtractionRejectionReason::Entries
+            | ExtractionRejectionReason::Deadline
+            | ExtractionRejectionReason::Memory => self.to_string(),
         }
     }
 }

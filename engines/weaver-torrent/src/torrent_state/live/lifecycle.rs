@@ -446,7 +446,7 @@ impl TorrentStateLive {
             Ask::Unchecked => {}
         }
         let Some(_turn) = self.storage_turn() else {
-            anyhow::bail!("the run ended before the seed-mode check of piece {piece} began");
+            anyhow::bail!(RunEnd::EndedUnchecked { piece });
         };
         // Written over by another writer of its files, it is not served
         // until it passes, and one that fails is served once it is written
@@ -586,10 +586,7 @@ impl TorrentStateLive {
         // It should be impossible to make a fatal error after pausing.
         g.fatal_errors_tx.take();
 
-        let piece_tracker = g
-            .pieces
-            .take()
-            .context("bug: pausing already paused torrent")?;
+        let piece_tracker = g.pieces.take().context(RunEnd::AlreadyPaused)?;
         // into_chunks() will requeue any in-flight pieces, but none handed to
         // the storage: the result of its write still comes (`ended_run`).
         let chunk_tracker = piece_tracker.into_chunks();
@@ -624,18 +621,17 @@ impl TorrentStateLive {
 
     pub(super) fn on_fatal_error(&self, e: anyhow::Error) -> anyhow::Result<()> {
         let mut g = self.lock_write("fatal_error");
-        let tx = g
-            .fatal_errors_tx
-            .take()
-            .context("fatal_errors_tx already taken")?;
-        let res = anyhow::anyhow!("fatal error: {:?}", e);
+        let tx = g.fatal_errors_tx.take().context(RunEnd::FatalTaken)?;
+        let res = RunEnd::Fatal {
+            said: format!("{e:?}"),
+        };
         if tx.send(e).is_err() {
             warn!(
                 id = self.shared.id,
                 "there's nowhere to send fatal error, receiver is dead"
             );
         }
-        Err(res)
+        Err(res.into())
     }
 
     /// A write made at `epoch` failed. One that later writes will likely
@@ -738,4 +734,18 @@ impl TorrentStateLive {
         }
         Ok(())
     }
+}
+
+/// Why a run of the torrent did not go on.
+#[derive(Debug, thiserror::Error)]
+enum RunEnd {
+    #[error("bug: pausing already paused torrent")]
+    AlreadyPaused,
+    #[error("fatal_errors_tx already taken")]
+    FatalTaken,
+    #[error("the run ended before the seed-mode check of piece {piece} began")]
+    EndedUnchecked { piece: ValidPieceIndex },
+    #[error("fatal error: {said}")]
+    /// The words of the cause that stopped it, which is handed on itself.
+    Fatal { said: String },
 }

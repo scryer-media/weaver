@@ -1563,11 +1563,7 @@ impl Session {
         handle: &ManagedTorrentHandle,
         identity: Option<SslIdentity>,
     ) -> anyhow::Result<()> {
-        let ssl = handle
-            .shared()
-            .ssl
-            .as_ref()
-            .context("the torrent is not an SSL torrent")?;
+        let ssl = handle.shared().ssl.as_ref().context(NotSslTorrent)?;
         ssl.set_identity(identity)?;
         if !ssl.has_identity() {
             return Ok(handle.wait_for_certificate()?);
@@ -1667,3 +1663,8 @@ pub enum Ipv6RouteChange {
     /// kept.
     Stopped,
 }
+
+/// An identity was given to a torrent that has no certificate of its own.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[error("the torrent is not an SSL torrent")]
+struct NotSslTorrent;

@@ -35,6 +35,57 @@ enum WordCause {
     Unknown,
 }
 
+// The class a history row kept for its clients. One it kept that is none of
+// these says no more than the words beside it do.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoredClass {
+    Repair,
+    Password,
+    DiskFull,
+    Duplicate,
+    Move,
+    Unpack,
+    Health,
+    Unknown,
+}
+
+impl StoredClass {
+    fn from_stored(word: &str) -> Self {
+        match word {
+            "repair" => Self::Repair,
+            "password" => Self::Password,
+            "disk_full" => Self::DiskFull,
+            "duplicate" => Self::Duplicate,
+            "move" => Self::Move,
+            "unpack" => Self::Unpack,
+            "health" => Self::Health,
+            _ => Self::Unknown,
+        }
+    }
+}
+
+// The step a job failed in, as the older versions stored it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum StoredStage {
+    Move,
+    Extract,
+    Verify,
+    Repair,
+    Unknown,
+}
+
+impl StoredStage {
+    fn from_stored(word: &str) -> Self {
+        match word {
+            "move" => Self::Move,
+            "extract" => Self::Extract,
+            "verify" => Self::Verify,
+            "repair" => Self::Repair,
+            _ => Self::Unknown,
+        }
+    }
+}
+
 fn mentions(said: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| said.contains(needle))
 }
@@ -112,7 +163,7 @@ fn word_cause(said: &str, health: i64, failed_bytes: i64) -> WordCause {
 }
 
 // The class a history row kept for its clients, or would have been given.
-fn word_class(stage: Option<&str>, said: &str, cause: WordCause) -> &'static str {
+fn word_class(stage: Option<StoredStage>, said: &str, cause: WordCause) -> StoredClass {
     if mentions(
         said,
         &[
@@ -124,38 +175,44 @@ fn word_class(stage: Option<&str>, said: &str, cause: WordCause) -> &'static str
             "out of disk",
         ],
     ) {
-        return "disk_full";
+        return StoredClass::DiskFull;
     }
     if cause == WordCause::Password
         || mentions(said, &["password", "passphrase", "encrypted archive"])
     {
-        return "password";
+        return StoredClass::Password;
     }
     match stage {
-        Some("move") => "move",
-        Some("extract") => "unpack",
-        Some("verify" | "repair") => "repair",
-        _ => match cause {
-            WordCause::Repair => "repair",
-            WordCause::Archive => "unpack",
+        Some(StoredStage::Move) => StoredClass::Move,
+        Some(StoredStage::Extract) => StoredClass::Unpack,
+        Some(StoredStage::Verify | StoredStage::Repair) => StoredClass::Repair,
+        Some(StoredStage::Unknown) | None => match cause {
+            WordCause::Repair => StoredClass::Repair,
+            WordCause::Archive => StoredClass::Unpack,
             WordCause::Disk
                 if mentions(
                     said,
                     &["move error", "rename error", "failed to move", "rename"],
                 ) =>
             {
-                "move"
+                StoredClass::Move
             }
-            WordCause::Disk if stage.is_none() => "unpack",
-            _ => "health",
+            WordCause::Disk if stage.is_none() => StoredClass::Unpack,
+            WordCause::Disk
+            | WordCause::Shutdown
+            | WordCause::Server
+            | WordCause::Password
+            | WordCause::Decode
+            | WordCause::Missing
+            | WordCause::Unknown => StoredClass::Health,
         },
     }
 }
 
 // The code of a failure of which `class`, `stage` and `said` are kept.
 fn failed_code(
-    class: Option<&str>,
-    stage: Option<&str>,
+    class: Option<StoredClass>,
+    stage: Option<StoredStage>,
     said: Option<&str>,
     health: i64,
     failed_bytes: i64,
@@ -164,14 +221,14 @@ fn failed_code(
     let cause = word_cause(&said, health, failed_bytes);
     let class = class.unwrap_or_else(|| word_class(stage, &said, cause));
     match class {
-        "repair" => "repair_failed",
-        "password" => "password_required",
-        "disk_full" => "disk_full",
-        "duplicate" => "removed_as_duplicate",
-        "move" => "move_failed",
-        "unpack" if cause == WordCause::Disk => "disk_error",
-        "unpack" => "archive_unreadable",
-        _ => match cause {
+        StoredClass::Repair => "repair_failed",
+        StoredClass::Password => "password_required",
+        StoredClass::DiskFull => "disk_full",
+        StoredClass::Duplicate => "removed_as_duplicate",
+        StoredClass::Move => "move_failed",
+        StoredClass::Unpack if cause == WordCause::Disk => "disk_error",
+        StoredClass::Unpack => "archive_unreadable",
+        StoredClass::Health | StoredClass::Unknown => match cause {
             WordCause::Shutdown => "shutdown",
             WordCause::Server => "servers_unavailable",
             WordCause::Decode => "corrupt_articles",
@@ -189,10 +246,10 @@ fn failed_code(
 // until then, in their order. A torrent whose words say none of these keeps
 // the code that names no cause, as one whose words say it was cancelled does:
 // it did not end as a cancelled job.
-fn torrent_code(class: Option<&str>, said: Option<&str>) -> &'static str {
+fn torrent_code(class: Option<StoredClass>, said: Option<&str>) -> &'static str {
     let said = said.unwrap_or_default().to_ascii_lowercase();
     let says = |needles: &[&str]| mentions(&said, needles);
-    if class == Some("disk_full") {
+    if class == Some(StoredClass::DiskFull) {
         return "disk_full";
     }
     if says(&["password"]) {
@@ -282,21 +339,24 @@ pub async fn code_history_page(
     let last = last.i64("job_id")?;
     let mut by_code = BTreeMap::<_, Vec<_>>::new();
     for row in &rows {
-        let class = row.opt_text("class")?;
+        let class = row
+            .opt_text("class")?
+            .as_deref()
+            .map(StoredClass::from_stored);
         let said = row.opt_text("error_message")?;
         let code = if row.text("status")? == "cancelled" {
-            match (class.as_deref(), said.as_deref()) {
-                (Some("duplicate"), _) => "removed_as_duplicate",
+            match (class, said.as_deref()) {
+                (Some(StoredClass::Duplicate), _) => "removed_as_duplicate",
                 (_, Some("cancelled by operator")) => "operator_cancelled",
                 _ => "cancelled",
             }
         } else if row.text("protocol")? == "torrent" {
-            torrent_code(class.as_deref(), said.as_deref())
+            torrent_code(class, said.as_deref())
         } else if row.opt_text("failure_code")?.is_some() {
             "share_send_failed"
         } else {
             failed_code(
-                class.as_deref(),
+                class,
                 None,
                 said.as_deref(),
                 row.i64("health")?,
@@ -361,7 +421,13 @@ fn coded_facts(stored: &str) -> Option<String> {
         && outcome.get("code").and_then(serde_json::Value::as_str) == Some("PIPELINE_FAILURE")
     {
         let text = |key: &str| outcome.get(key).and_then(serde_json::Value::as_str);
-        let code = failed_code(None, text("stage"), text("message"), 1_000, 0);
+        let code = failed_code(
+            None,
+            text("stage").map(StoredStage::from_stored),
+            text("message"),
+            1_000,
+            0,
+        );
         outcome.insert("code".to_string(), code.into());
         changed = true;
     }
@@ -372,7 +438,8 @@ fn coded_facts(stored: &str) -> Option<String> {
     {
         let stage = delivered
             .get("shortfallStage")
-            .and_then(serde_json::Value::as_str);
+            .and_then(serde_json::Value::as_str)
+            .map(StoredStage::from_stored);
         let shortfall = message.as_str().map_or(serde_json::Value::Null, |said| {
             serde_json::json!({
                 "code": failed_code(None, stage, Some(said), 1_000, 0),

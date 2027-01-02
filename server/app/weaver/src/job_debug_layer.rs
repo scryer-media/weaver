@@ -135,6 +135,8 @@ impl Visit for LineVisitor {
 
 #[cfg(test)]
 mod tests {
+    use weaver_server_core::runtime::job_debug_ring::StallReason;
+
     use super::*;
     use tracing_subscriber::layer::SubscriberExt;
 
@@ -196,8 +198,8 @@ mod tests {
         tracing::subscriber::with_default(subscriber, || {
             tracing::debug!(job_id = 91_002_u64, "before the stall");
             tracing::debug!(job_id = 91_002_u64, "just before the stall");
-            job_debug_ring::dump(91_002, 0, "test stall");
-            job_debug_ring::dump(91_002, 0, "test stall");
+            job_debug_ring::dump(91_002, 0, StallReason::NoServer);
+            job_debug_ring::dump(91_002, 0, StallReason::NoServer);
         });
 
         let records = records.0.lock().unwrap();
@@ -209,7 +211,10 @@ mod tests {
         let (message, fields) = &records[0];
         assert_eq!(message, "stall diagnostics: the job's recent debug lines");
         assert!(fields.starts_with(" job_id=91002 "), "{records:?}");
-        assert!(fields.contains("reason=test stall"), "{records:?}");
+        assert!(
+            fields.contains("reason=downloads waiting: no eligible news server"),
+            "{records:?}"
+        );
         assert!(fields.contains(" lines=2"), "{records:?}");
         assert!(fields.contains(" first_at="), "{records:?}");
         assert!(fields.contains(" last_at="), "{records:?}");

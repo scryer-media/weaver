@@ -746,7 +746,7 @@ impl PeerHandler {
                 self.state
                     .metadata
                     .add_layer_chunk(request, &hashes.hashes())
-                    .context("invalid hashes")?;
+                    .context(HashFault::Invalid)?;
                 fetch.landed(request);
                 self.state.new_pieces_notify.notify_waiters();
             }
@@ -754,7 +754,7 @@ impl PeerHandler {
                 let hashes = hashes.hashes();
                 let (leaves, uncles) = hashes
                     .split_at_checked(request.count as usize)
-                    .context("invalid hashes")?;
+                    .context(HashFault::Invalid)?;
                 let node = self
                     .state
                     .metadata
@@ -768,7 +768,7 @@ impl PeerHandler {
                         Id32::default(),
                         uncles
                     )) == node,
-                    "invalid hashes"
+                    HashFault::Invalid
                 );
                 let bad = fetch
                     .landed(request)
@@ -811,7 +811,7 @@ impl PeerHandler {
             .metadata
             .v2
             .as_ref()
-            .context("a hash request for a v1 torrent")?;
+            .context(HashFault::V1Torrent)?;
         let reply = match v2.answer(&request) {
             Some(hashes) => Answer::Hashes(Hashes::new(request, &hashes)),
             None => Answer::HashReject(request),
@@ -826,6 +826,15 @@ impl PeerHandler {
     pub(super) fn on_hash_reject(&self, request: HashRequest) {
         self.state.layer_fetch.rejected(self.addr, &request);
     }
+}
+
+/// Why a peer's hash message ends its connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum HashFault {
+    #[error("invalid hashes")]
+    Invalid,
+    #[error("a hash request for a v1 torrent")]
+    V1Torrent,
 }
 
 #[cfg(test)]

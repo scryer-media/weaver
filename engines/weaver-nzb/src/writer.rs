@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use crate::error::{NzbError, NzbWriteRefusal};
+use crate::error::{NzbError, NzbField, NzbWriteRefusal};
 use crate::parser::{MAX_DECLARED_BYTES, MAX_NZB_FILES, MAX_NZB_SEGMENTS, MAX_NZB_XML_BYTES};
 use crate::types::{Nzb, NzbFile, NzbSegment};
 
@@ -37,7 +37,7 @@ pub fn write_nzb(nzb: &Nzb) -> Result<Vec<u8>, NzbError> {
 
     if out.len() > MAX_NZB_XML_BYTES {
         return Err(NzbError::Unwritable {
-            field: "document",
+            field: NzbField::Document,
             file: None,
             refusal: NzbWriteRefusal::DocumentTooLarge {
                 bytes: out.len(),
@@ -50,7 +50,7 @@ pub fn write_nzb(nzb: &Nzb) -> Result<Vec<u8>, NzbError> {
 
 fn check_limits(nzb: &Nzb) -> Result<(), NzbError> {
     let document = |refusal| NzbError::Unwritable {
-        field: "document",
+        field: NzbField::Document,
         file: None,
         refusal,
     };
@@ -92,16 +92,16 @@ fn check_file(index: usize, file: &NzbFile) -> Result<(), NzbError> {
         refusal,
     };
     if file.poster.is_empty() {
-        return Err(refuse("poster", NzbWriteRefusal::Empty));
+        return Err(refuse(NzbField::Poster, NzbWriteRefusal::Empty));
     }
     if file.subject.is_empty() {
-        return Err(refuse("subject", NzbWriteRefusal::Empty));
+        return Err(refuse(NzbField::Subject, NzbWriteRefusal::Empty));
     }
     if file.groups.is_empty() {
-        return Err(refuse("groups", NzbWriteRefusal::Empty));
+        return Err(refuse(NzbField::Groups, NzbWriteRefusal::Empty));
     }
     if file.segments.is_empty() {
-        return Err(refuse("segments", NzbWriteRefusal::NoSegments));
+        return Err(refuse(NzbField::Segments, NzbWriteRefusal::NoSegments));
     }
     for segment in &file.segments {
         if segment.message_ids.is_empty()
@@ -111,7 +111,7 @@ fn check_file(index: usize, file: &NzbFile) -> Result<(), NzbError> {
                 .any(|id| unbracketed(id).is_empty())
         {
             return Err(refuse(
-                "message_id",
+                NzbField::MessageId,
                 NzbWriteRefusal::NoMessageId {
                     number: segment.number,
                 },
@@ -119,7 +119,7 @@ fn check_file(index: usize, file: &NzbFile) -> Result<(), NzbError> {
         }
         if segment.bytes == 0 || segment.bytes >= SEGMENT_BYTES_LIMIT {
             return Err(refuse(
-                "bytes",
+                NzbField::Bytes,
                 NzbWriteRefusal::SegmentBytes {
                     number: segment.number,
                     bytes: segment.bytes,
@@ -140,12 +140,12 @@ fn write_head(out: &mut String, nzb: &Nzb) -> Result<(), NzbError> {
     let mut entries = meta
         .title
         .iter()
-        .map(|title| ("title", "title", title.as_str()))
-        .chain(passwords.map(|password| ("password", "password", password.as_str())))
+        .map(|title| ("title", NzbField::Title, title.as_str()))
+        .chain(passwords.map(|password| ("password", NzbField::Password, password.as_str())))
         .chain(
             meta.tags
                 .iter()
-                .map(|(key, value)| (key.as_str(), "tag", value.as_str())),
+                .map(|(key, value)| (key.as_str(), NzbField::Tag, value.as_str())),
         )
         .peekable();
     if entries.peek().is_none() {
@@ -164,14 +164,14 @@ fn write_head(out: &mut String, nzb: &Nzb) -> Result<(), NzbError> {
     Ok(())
 }
 
-fn key_field(field: &'static str) -> &'static str {
+fn key_field(field: NzbField) -> NzbField {
     match field {
-        "tag" => "tag key",
+        NzbField::Tag => NzbField::TagKey,
         other => other,
     }
 }
 
-fn head_refusal(field: &'static str, refusal: NzbWriteRefusal) -> NzbError {
+fn head_refusal(field: NzbField, refusal: NzbWriteRefusal) -> NzbError {
     NzbError::Unwritable {
         field,
         file: None,
@@ -189,13 +189,13 @@ fn write_file(out: &mut String, index: usize, file: &NzbFile) -> Result<(), NzbE
     };
 
     out.push_str("\t<file poster=\"");
-    escape(out, &file.poster).map_err(refuse("poster"))?;
+    escape(out, &file.poster).map_err(refuse(NzbField::Poster))?;
     let _ = write!(out, "\" date=\"{}\" subject=\"", file.date);
-    escape(out, &file.subject).map_err(refuse("subject"))?;
+    escape(out, &file.subject).map_err(refuse(NzbField::Subject))?;
     out.push_str("\">\n\t\t<groups>\n");
     for group in &file.groups {
         out.push_str("\t\t\t<group>");
-        escape(out, group).map_err(refuse("group"))?;
+        escape(out, group).map_err(refuse(NzbField::Group))?;
         out.push_str("</group>\n");
     }
     out.push_str("\t\t</groups>\n\t\t<segments>\n");
@@ -209,7 +209,7 @@ fn write_file(out: &mut String, index: usize, file: &NzbFile) -> Result<(), NzbE
                 "\t\t\t<segment bytes=\"{}\" number=\"{}\">",
                 segment.bytes, segment.number
             );
-            escape(out, unbracketed(id)).map_err(refuse("message_id"))?;
+            escape(out, unbracketed(id)).map_err(refuse(NzbField::MessageId))?;
             out.push_str("</segment>\n");
         }
     }

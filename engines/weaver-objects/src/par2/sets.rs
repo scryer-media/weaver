@@ -1456,17 +1456,34 @@ fn names_of(index: Option<&Par2FileSet>) -> BTreeMap<Box<str>, Vec<(FileId, u64)
     names
 }
 
+// Declared PAR2 geometry past what this build admits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+enum GeometryFault {
+    #[error("zero slice size")]
+    ZeroSlice,
+    #[error("slice size exceeds the output budget")]
+    SliceOverBudget,
+    #[error("slice size exceeds the address space")]
+    SliceOverAddress,
+    #[error("described output exceeds the admitted job size")]
+    OutputOverJob,
+    #[error("verification bitmap exceeds the metadata budget")]
+    BitmapOverBudget,
+    #[error("input slice count exceeds the repair limit")]
+    InputOverLimit,
+}
+
 // Admit declared geometry before anything is built on it.
 fn validate_par2_geometry(set: &Par2FileSet, output_limit: u64) -> par2_rs::Result<()> {
     if set.slice_size == 0 {
-        return Err(par2_resource_error("zero slice size"));
+        return Err(GeometryFault::ZeroSlice.into());
     }
     if set.slice_size > output_limit {
-        return Err(par2_resource_error("slice size exceeds the output budget"));
+        return Err(GeometryFault::SliceOverBudget.into());
     }
     // A slice is held and handed to par2-rs as one buffer.
     if isize::try_from(set.slice_size).is_err() {
-        return Err(par2_resource_error("slice size exceeds the address space"));
+        return Err(GeometryFault::SliceOverAddress.into());
     }
     let mut described_bytes = 0u64;
     let mut tracked_slices = 0u64;
@@ -1474,15 +1491,13 @@ fn validate_par2_geometry(set: &Par2FileSet, output_limit: u64) -> par2_rs::Resu
         described_bytes = described_bytes
             .checked_add(description.length)
             .filter(|bytes| *bytes <= output_limit)
-            .ok_or_else(|| par2_resource_error("described output exceeds the admitted job size"))?;
+            .ok_or(GeometryFault::OutputOverJob)?;
         // Non-recovery descriptions also reach verification bitmaps. Bound
         // those allocations independently of PAR2's repair-input cap.
         tracked_slices = tracked_slices
             .checked_add(description.length.div_ceil(set.slice_size))
             .filter(|slices| *slices <= 1_048_576)
-            .ok_or_else(|| {
-                par2_resource_error("verification bitmap exceeds the metadata budget")
-            })?;
+            .ok_or(GeometryFault::BitmapOverBudget)?;
     }
     let mut input_slices = 0u64;
     for description in set
@@ -1493,14 +1508,17 @@ fn validate_par2_geometry(set: &Par2FileSet, output_limit: u64) -> par2_rs::Resu
         input_slices = input_slices
             .checked_add(description.length.div_ceil(set.slice_size))
             .filter(|slices| *slices <= MAX_PAR2_INPUT_SLICES)
-            .ok_or_else(|| par2_resource_error("input slice count exceeds the repair limit"))?;
+            .ok_or(GeometryFault::InputOverLimit)?;
     }
     Ok(())
 }
 
-fn par2_resource_error(reason: &str) -> par2_rs::Par2Error {
-    par2_rs::Par2Error::ResourceLimitExceeded {
-        reason: format!("WEAVER_RESOURCE_LIMIT[par2_metadata]: {reason}"),
+// par2-rs carries a limit's reason as text.
+impl From<GeometryFault> for par2_rs::Par2Error {
+    fn from(fault: GeometryFault) -> Self {
+        Self::ResourceLimitExceeded {
+            reason: format!("WEAVER_RESOURCE_LIMIT[par2_metadata]: {fault}"),
+        }
     }
 }
 

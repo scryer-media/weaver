@@ -284,7 +284,7 @@ impl Sockets {
                 .account(key, settings.router.socket_ceiling()),
             match underlay.kind {
                 Kind::Socks5(n) => n,
-                _ => 0,
+                Kind::Direct(_) | Kind::WireGuard { .. } | Kind::Tcp => 0,
             },
         );
         if matches!(underlay.kind, Kind::Direct(_)) {

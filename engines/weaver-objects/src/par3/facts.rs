@@ -20,7 +20,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 use weaver_graph::{
-    ByteRange, Coverage, Durable, Facts, Kind, MemberId, Object, ObjectId, RestoreError,
+    ByteRange, Coverage, Durable, Facts, Impossible, Kind, MemberId, Object, ObjectId, RestoreError,
 };
 
 use super::{Front, MAX_CARRIERS, Par3, Ruling, Settled, Unnamed, Volume};
@@ -59,21 +59,21 @@ impl Durable for Par3Facts {
     // 4: the name each volume was bound under.
     const VERSION: u16 = 4;
 
-    fn impossible(&self) -> Option<&'static str> {
+    fn impossible(&self) -> Option<Impossible> {
         if self.volumes.len() > MAX_CARRIERS {
-            return Some("more volumes than one job carries");
+            return Some(Impossible::TooManyVolumes);
         }
         if self
             .bound
             .keys()
             .any(|path| !self.described.contains_key(path))
         {
-            return Some("a member bound to a path no set describes");
+            return Some(Impossible::UndescribedPath);
         }
         let identified = self.identified.iter().all(|(member, path)| {
             self.unnamed.contains_key(member) && self.described.contains_key(path)
         });
-        (!identified).then_some("a member identified that could not be")
+        (!identified).then_some(Impossible::Identified)
     }
 }
 

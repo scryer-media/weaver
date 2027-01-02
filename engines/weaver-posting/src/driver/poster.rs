@@ -470,7 +470,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
             message_id,
             encoded_bytes,
             body_sent,
-            (&failure, verdict),
+            (failure, verdict),
             now,
         );
         state.worked(now);
@@ -599,7 +599,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                 Err(NoLane::Stop {
                     server,
                     disposition,
-                    message,
+                    why,
                     reply,
                 }) => {
                     let refusal = refusal_of(disposition).unwrap_or(ServerRefusal::NotPermitted);
@@ -618,7 +618,7 @@ impl<L: PostingLanes, C: Clock> Worker<'_, '_, '_, L, C> {
                             },
                         )
                     });
-                    state.refuse(server, refusal, message, at, now);
+                    state.refuse(server, refusal, why, at, now);
                     drop(state);
                     shared.woken.notify_all();
                     return Err(NoLaneNow::Again);

@@ -577,7 +577,18 @@ impl PipelineMetrics {
             PostState::Verifying => Some(&self.verify_active),
             PostState::Repairing => Some(&self.repair_active),
             PostState::Extracting => Some(&self.extract_active),
-            _ => None,
+            PostState::AwaitingQueueScripts
+            | PostState::Idle
+            | PostState::QueuedRepair
+            | PostState::QueuedExtract
+            | PostState::WaitingForVolumes
+            | PostState::AwaitingRepair
+            | PostState::Finalizing
+            | PostState::QueuedPostProcessing
+            | PostState::PostProcessing
+            | PostState::Sending
+            | PostState::Completed
+            | PostState::Failed => None,
         }
     }
 

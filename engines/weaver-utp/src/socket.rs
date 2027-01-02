@@ -1006,9 +1006,9 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
                     result => {
                         let error = match result {
                             Some(Err(error)) => error,
-                            _ => std::io::Error::new(
+                            Some(Ok(_)) | None => std::io::Error::new(
                                 std::io::ErrorKind::WriteZero,
-                                "the SYN datagram was not fully accepted",
+                                Error::SynCutShort,
                             ),
                         };
                         let _ = entry
@@ -1591,7 +1591,7 @@ impl<T: Transport, E: UtpEnvironment> Dispatcher<T, E> {
         }
         let error = match msg.header.get_type() {
             Type::Reset => Error::StResetReceived,
-            _ => Error::ConnectRefused,
+            Type::Data | Type::Fin | Type::State | Type::Syn => Error::ConnectRefused,
         };
         debug!(?addr, %error, "connect refused by the remote");
         let _ = conn.requester.tx.send(Err(error));

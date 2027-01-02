@@ -135,14 +135,14 @@ async fn a_socks_reply_names_what_became_of_the_destination() {
         answered(&socks(), &reply(4)).await,
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "SOCKS reply 4".into()
+            reply: Unopened::Proxy(Reply::Socks(4))
         }
     );
     assert_eq!(
         answered(&socks(), &reply(1)).await,
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "SOCKS reply 1".into()
+            reply: Unopened::Proxy(Reply::Socks(1))
         }
     );
 }
@@ -190,7 +190,7 @@ async fn an_http_status_names_what_the_proxy_did() {
         answered(&http(), b"HTTP/1.1 502 Bad Gateway\r\n\r\n").await,
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "HTTP 502".into()
+            reply: Unopened::Proxy(Reply::Http(502))
         }
     );
     assert_eq!(
@@ -230,7 +230,7 @@ fn the_hop_before_a_proxy_is_read_back() {
         classify(&error(Reply::Http(503)), WAIT),
         ProxyFault::DestinationUnreachable {
             target: target("192.0.2.2:8080"),
-            reply: "HTTP 503".into()
+            reply: Unopened::Proxy(Reply::Http(503))
         }
     );
 }
@@ -456,9 +456,7 @@ fn ssh_session_failures_are_named() {
     };
     assert_eq!(
         classify(&other, WAIT),
-        ProxyFault::SshHandshakeFailed {
-            detail: cause.to_string()
-        }
+        ProxyFault::SshHandshakeFailed { cause }
     );
 }
 
@@ -492,7 +490,7 @@ fn a_tunnel_that_cannot_reach_a_destination_says_why() {
         ),
         ProxyFault::DestinationUnreachable {
             target: target("news.example:563"),
-            reply: "the server could not connect to the destination".into()
+            reply: Unopened::Tunnel(DialCause::ChannelRefused(ChannelRefusal::ConnectFailed))
         }
     );
 }
@@ -551,7 +549,7 @@ fn wireguard_tunnel_failures_are_named() {
     assert_eq!(
         classify(&connect(WireGuardCause::StackStopped), WAIT),
         ProxyFault::WireGuardFailed {
-            detail: WireGuardCause::StackStopped.to_string()
+            cause: WireGuardCause::StackStopped
         }
     );
     let no_dns = TunnelError::Configuration(ConfigFault::NoDns);
@@ -671,7 +669,7 @@ fn http3_failures_are_named() {
     assert_eq!(
         classify(&connect(Http3Cause::NoStream), WAIT),
         ProxyFault::Http3Failed {
-            detail: Http3Cause::NoStream.to_string()
+            cause: Http3Cause::NoStream
         }
     );
     let tls = TunnelError::Http3Tls {
@@ -728,9 +726,9 @@ fn anything_else_keeps_its_own_words() {
     let error = crate::error::saying("tunnel provider stopped");
     assert_eq!(
         classify(&error, WAIT),
-        ProxyFault::Other {
-            detail: "tunnel provider stopped".into()
-        }
+        ProxyFault::from(OtherCause::refused(HopFault::Above(
+            "tunnel provider stopped".into()
+        )))
     );
     assert_eq!(
         classify(&error, WAIT).to_string(),
@@ -739,9 +737,7 @@ fn anything_else_keeps_its_own_words() {
     let error = io::Error::other("something new");
     assert_eq!(
         from_io(&error, WAIT),
-        ProxyFault::Other {
-            detail: "something new".into()
-        }
+        ProxyFault::from(OtherCause::Io(io::Error::other("something new").into()))
     );
 }
 

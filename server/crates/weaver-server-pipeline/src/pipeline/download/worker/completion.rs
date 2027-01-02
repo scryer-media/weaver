@@ -1244,7 +1244,7 @@ impl Pipeline {
                         error = %failure.fault,
                         "NNTP BODY fetch failed"
                     );
-                    self.dump_job_debug_ring(job_id, "NNTP BODY fetch failed");
+                    self.dump_job_debug_ring(job_id, StallReason::BodyFetchFailed);
                 }
                 if failure.kind == DownloadFailureKind::ServerQuota {
                     let mut retry_after = failure.retry_after;
@@ -1458,10 +1458,7 @@ impl Pipeline {
                                 error = %failure.fault,
                                 "downloads waiting: the news server's network route is full; the work retries as the route frees"
                             );
-                            self.dump_job_debug_ring(
-                                job_id,
-                                "downloads waiting: the news server's network route is full",
-                            );
+                            self.dump_job_debug_ring(job_id, StallReason::RouteFull);
                         }
                     } else if eligible {
                         if let Some(suppressed_since_last) = self
@@ -1479,10 +1476,7 @@ impl Pipeline {
                                 error = %failure.fault,
                                 "downloads waiting: local BODY lane capacity is saturated; a server is eligible and the work retries as lanes free"
                             );
-                            self.dump_job_debug_ring(
-                                job_id,
-                                "downloads waiting: local BODY lane capacity is saturated",
-                            );
+                            self.dump_job_debug_ring(job_id, StallReason::LanesSaturated);
                         }
                     } else if let Some(suppressed_since_last) = self
                         .no_eligible_server_warn_throttle
@@ -1499,10 +1493,7 @@ impl Pipeline {
                             error = %failure.fault,
                             "downloads waiting: no eligible news server (cooling down, disabled, or outside retention); check server health and credentials"
                         );
-                        self.dump_job_debug_ring(
-                            job_id,
-                            "downloads waiting: no eligible news server",
-                        );
+                        self.dump_job_debug_ring(job_id, StallReason::NoServer);
                     }
                     self.metrics
                         .download_failures_capacity_unavailable

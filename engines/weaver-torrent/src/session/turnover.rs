@@ -10,7 +10,6 @@ use std::{sync::Arc, time::Duration};
 use crate::torrent_state::TorrentStateLive;
 use crate::torrent_state::live::choker::{OPTIMISTIC_UNCHOKE_INTERVAL, UNCHOKE_INTERVAL};
 use crate::type_aliases::PeerHandle;
-use anyhow::Context;
 use tracing::debug_span;
 
 use super::Session;
@@ -49,7 +48,7 @@ impl Session {
                     tick.tick().await;
                     session
                         .upgrade()
-                        .context("session is dead")?
+                        .ok_or(crate::Error::SessionDestroyed)?
                         .turn_peers_over();
                 }
             },
@@ -87,7 +86,7 @@ impl Session {
                     };
                     let torrents = session
                         .upgrade()
-                        .context("session is dead")?
+                        .ok_or(crate::Error::SessionDestroyed)?
                         .live_torrents();
                     let now = tokio::time::Instant::now();
                     if rotate {

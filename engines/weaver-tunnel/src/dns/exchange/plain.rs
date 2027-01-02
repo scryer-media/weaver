@@ -2,7 +2,7 @@
 // Copyright (C) The Weaver authors. Part of Weaver: https://github.com/scryer-media/weaver
 
 // Plain DNS over TCP: a stream of its own for each query.
-use super::{Exchange, Link, NEXT_ID, Next, Queue, Reply, framed, io_reason, sent};
+use super::{Exchange, Link, NEXT_ID, Next, Queue, Reply, StreamFault, framed, sent};
 use crate::dns::Exchanged;
 use std::future::{Future, poll_fn};
 use std::pin::Pin;
@@ -92,5 +92,5 @@ impl<'a> Exchange<'a> for PlainTcp<'a> {
 }
 
 fn plain_failed(error: std::io::Error) -> Exchanged {
-    Exchanged::Io(io_reason(error.kind()))
+    Exchanged::Io(StreamFault::of(error.kind()))
 }

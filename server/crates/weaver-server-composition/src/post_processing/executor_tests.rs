@@ -674,7 +674,7 @@ fn a_secret_of_the_instances_own_needs_an_encryption_key_as_a_named_secret_does(
     let pp = InstanceTrigger::PostProcessing;
 
     let named = match db.create_secret("Shared", "hunter2") {
-        Err(SecretError::Invalid(reason)) => reason,
+        Err(SecretError::Invalid(reason)) => reason.to_string(),
         other => panic!("expected the secret to be refused, got {other:?}"),
     };
     assert_eq!(named, InvalidInstance::NoEncryptionKey.as_str());

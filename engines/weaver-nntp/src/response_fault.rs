@@ -167,6 +167,21 @@ pub enum StreamFault {
     // `blocked` is the library's own number for what it waits on.
     #[error("blocking s2n timed out during {step}: blocked={blocked}")]
     S2nTimedOut { step: S2nStep, blocked: i64 },
+    #[error("TLS read turn reached its limit without application plaintext")]
+    ReadTurnSpent,
+    #[error("manual TLS transport requires read_into_buf")]
+    ManualRead,
+    #[error("manual TLS transport requires NntpTransport::write_all")]
+    ManualWrite,
+    #[error("manual TLS transport requires NntpTransport::flush")]
+    ManualFlush,
+    #[error("manual TLS transport shutdown is handled by dropping the connection")]
+    ManualShutdown,
+    #[error("tunnel adapter requires blocking calls")]
+    TunnelBlocks,
+    #[cfg(not(rustls_tls))]
+    #[error("tunnel I/O panicked")]
+    TunnelPanicked,
 }
 
 impl StreamFault {
@@ -177,6 +192,13 @@ impl StreamFault {
             }
             Self::ClosedInHandshake => io::ErrorKind::UnexpectedEof,
             Self::RecordIncomplete | Self::S2nTimedOut { .. } => io::ErrorKind::TimedOut,
+            Self::ReadTurnSpent => io::ErrorKind::InvalidData,
+            Self::ManualRead | Self::ManualWrite | Self::ManualFlush | Self::ManualShutdown => {
+                io::ErrorKind::Unsupported
+            }
+            Self::TunnelBlocks => io::ErrorKind::Other,
+            #[cfg(not(rustls_tls))]
+            Self::TunnelPanicked => io::ErrorKind::Other,
         };
         io::Error::new(kind, self)
     }
