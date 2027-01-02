@@ -361,7 +361,7 @@ export function LinkAccountDialog({
   );
   const [label, setLabel] = useState("");
   const [config, setConfig] = useState("");
-  const [email, setEmail] = useState("");
+  const [username, setUsername] = useState("");
   const [password, setPassword] = useState("");
   const [totp, setTotp] = useState("");
   const [totpAsked, setTotpAsked] = useState(false);
@@ -443,7 +443,7 @@ export function LinkAccountDialog({
       setError(configProblems[0] ?? t("next.vpn.configRequired"));
       return;
     }
-    if (signsIn && (!email.trim() || !password)) {
+    if (signsIn && (!username.trim() || !password)) {
       setError(
         t(
           byUsername
@@ -455,7 +455,7 @@ export function LinkAccountDialog({
     }
     const signIn = signsIn
       ? {
-          email: email.trim(),
+          username: username.trim(),
           password,
           totp: totp.trim() || null,
           verificationToken: verification?.token || null,
@@ -610,8 +610,8 @@ export function LinkAccountDialog({
             kind: "text",
             mono: false,
             secret: true,
-            value: email,
-            onChange: setEmail,
+            value: username,
+            onChange: setUsername,
           },
         },
         {

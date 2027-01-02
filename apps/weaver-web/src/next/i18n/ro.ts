@@ -3927,6 +3927,8 @@ export const nextRo: LocaleDictionary = {
     "Contul trebuie mai întâi să se autentifice din nou.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Acest furnizor are nevoie de e-mailul și parola contului.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indică e-mailul sau numele de utilizator al contului, nu ambele.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Acest furnizor are nevoie de o configurație WireGuard din cont.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

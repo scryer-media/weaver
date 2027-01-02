@@ -3862,6 +3862,8 @@ export const nextNl: LocaleDictionary = {
     "Het account moet zich eerst opnieuw aanmelden.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Deze provider heeft het e-mailadres en wachtwoord van het account nodig.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Geef het e-mailadres of de gebruikersnaam van het account op, niet beide.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Deze provider heeft een WireGuard-configuratie van het account nodig.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

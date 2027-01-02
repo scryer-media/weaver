@@ -3834,6 +3834,8 @@ export const nextFi: LocaleDictionary = {
     "Tilin on ensin kirjauduttava uudelleen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin sähköpostiosoitteen ja salasanan.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Anna tilin sähköpostiosoite tai käyttäjänimi, ei molempia.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Tämä palveluntarjoaja tarvitsee tilin WireGuard-määrityksen.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

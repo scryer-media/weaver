@@ -3830,6 +3830,8 @@ export const nextHu: LocaleDictionary = {
     "Előbb újra be kell jelentkezni a fiókba.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ehhez a szolgáltatóhoz a fiók e-mail-címe és jelszava kell.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "A fiók e-mail-címét vagy felhasználónevét adja meg, ne mindkettőt.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Ennek a szolgáltatónak a fiókból származó WireGuard-konfigurációra van szüksége.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

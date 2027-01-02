@@ -3524,6 +3524,8 @@ export const nextZhHk: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "此帳戶須先重新登入。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "此供應商需要帳戶的電郵及密碼。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "請只填寫帳戶的電郵或用戶名稱其中一項。",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "此供應商需要帳戶中的 WireGuard 設定。",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

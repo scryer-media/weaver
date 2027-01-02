@@ -330,7 +330,7 @@ async fn a_pia_account_makes_proxies_and_renews_their_keys() {
     let link = |tunnel: &str| {
         format!(
             r#"mutation {{ linkVpnProviderAccount(input: {{
-                provider: PIA, {tunnel} signIn: {{ email: "p0000000", password: "typed" }}
+                provider: PIA, {tunnel} signIn: {{ username: "p0000000", password: "typed" }}
             }}) {{ status account {{ id label }} }} }}"#
         )
     };

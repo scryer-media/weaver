@@ -3509,6 +3509,7 @@ export const nextZh: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "该账户需要先重新登录。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "该服务商需要账户的邮箱和密码。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT": "请只填写账户的邮箱或用户名之一。",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "该服务商需要账户中的 WireGuard 配置。",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

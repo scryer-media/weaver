@@ -3775,6 +3775,8 @@ export const nextDa: LocaleDictionary = {
     "Kontoen skal først logge ind igen.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Denne udbyder kræver kontoens e-mail og adgangskode.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Angiv kontoens e-mail eller brugernavn, ikke begge.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Denne udbyder kræver en WireGuard-konfiguration fra kontoen.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

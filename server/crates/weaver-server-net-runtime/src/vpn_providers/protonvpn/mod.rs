@@ -413,16 +413,18 @@ impl VpnProvider for ProtonVpn {
         http: &dyn ProviderHttp,
         request: SignInRequest,
     ) -> Result<SignInOutcome, VpnProviderRefusal> {
-        if request.email.trim().is_empty() || request.password.is_empty() {
+        if request.username.trim().is_empty() || request.password.is_empty() {
             return Err(VpnProviderRefusal::CredentialsMissing);
         }
         let totp = request.totp.as_deref().map(normalized_totp).transpose()?;
         let answer = request.verification.as_ref();
         let version = self.client_version(http).await;
-        let email = request.email.trim().to_owned();
+        let username = request.username.trim().to_owned();
 
-        let body = weaver_json::to_vec(&AuthInfoRequest { username: &email })
-            .expect("a request serializes");
+        let body = weaver_json::to_vec(&AuthInfoRequest {
+            username: &username,
+        })
+        .expect("a request serializes");
         let response = http
             .send(self.request(
                 &version,
@@ -454,7 +456,7 @@ impl VpnProvider for ProtonVpn {
             client_ephemeral: &proofs.client_ephemeral,
             client_proof: &proofs.client_proof,
             srp_session: &info.srp_session,
-            username: &email,
+            username: &username,
         })
         .expect("a request serializes");
         let response = http

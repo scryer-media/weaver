@@ -17,6 +17,8 @@ pub enum VpnProviderRefusal {
     // The account's session was rejected earlier; it signs in again first.
     AccountNeedsSignIn,
     CredentialsMissing,
+    // The sign-in gives both an email and a username.
+    SignInNameConflict,
     // The provider's proxies take their key from a WireGuard configuration.
     ConfigurationMissing,
     // The provider's servers are given a key Weaver makes.
@@ -87,6 +89,7 @@ impl VpnProviderRefusal {
             Self::AccountLabelLength => VpnProviderRefusalCode::AccountLabelLength,
             Self::AccountNeedsSignIn => VpnProviderRefusalCode::AccountNeedsSignIn,
             Self::CredentialsMissing => VpnProviderRefusalCode::SignInCredentialsMissing,
+            Self::SignInNameConflict => VpnProviderRefusalCode::SignInNameConflict,
             Self::ConfigurationMissing => VpnProviderRefusalCode::ConfigurationMissing,
             Self::ConfigurationNotTaken => VpnProviderRefusalCode::ConfigurationNotTaken,
             Self::ProviderUnknown => VpnProviderRefusalCode::ProviderUnknown,
@@ -148,6 +151,7 @@ impl VpnProviderRefusal {
             Self::AccountNotFound
             | Self::AccountNeedsSignIn
             | Self::CredentialsMissing
+            | Self::SignInNameConflict
             | Self::ConfigurationMissing
             | Self::ConfigurationNotTaken
             | Self::ProviderUnknown
@@ -197,6 +201,7 @@ impl std::fmt::Display for VpnProviderRefusal {
             Self::CredentialsMissing => {
                 "the account's email or username, and password, are required"
             }
+            Self::SignInNameConflict => "give the account's email or its username, not both",
             Self::ConfigurationMissing => {
                 "this VPN provider needs a WireGuard configuration from the account"
             }

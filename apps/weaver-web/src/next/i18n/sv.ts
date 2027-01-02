@@ -3787,6 +3787,8 @@ export const nextSv: LocaleDictionary = {
   "next.refusal.VPN_ACCOUNT_NEEDS_SIGN_IN": "Kontot måste logga in igen först.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Den här leverantören behöver kontots e-postadress och lösenord.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Ange kontots e-postadress eller användarnamn, inte båda.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Den här leverantören behöver en WireGuard-konfiguration från kontot.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

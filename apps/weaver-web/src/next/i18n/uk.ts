@@ -3926,6 +3926,8 @@ export const nextUk: LocaleDictionary = {
     "Спершу потрібно знову ввійти в обліковий запис.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Цей постачальник потребує електронної пошти й пароля облікового запису.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Укажіть електронну пошту або ім'я користувача облікового запису, а не обидва.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Цьому постачальнику потрібна конфігурація WireGuard з облікового запису.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

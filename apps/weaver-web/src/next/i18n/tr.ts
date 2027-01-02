@@ -3774,6 +3774,8 @@ export const nextTr: LocaleDictionary = {
     "Önce hesabın yeniden oturum açması gerekir.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Bu sağlayıcı hesabın e-postasını ve parolasını gerektirir.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Hesabın e-postasını veya kullanıcı adını girin, ikisini birden değil.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Bu sağlayıcı, hesaptan bir WireGuard yapılandırması gerektirir.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

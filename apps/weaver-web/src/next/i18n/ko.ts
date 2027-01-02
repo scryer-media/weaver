@@ -3727,6 +3727,8 @@ export const nextKo: LocaleDictionary = {
     "이 계정은 먼저 다시 로그인해야 합니다.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "이 공급자는 계정의 이메일과 비밀번호가 필요합니다.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "계정의 이메일과 사용자 이름 중 하나만 입력하세요.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "이 공급자는 계정의 WireGuard 구성이 필요합니다.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

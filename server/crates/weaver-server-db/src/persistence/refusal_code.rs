@@ -402,6 +402,7 @@ codes! { VpnProviderRefusalCode:
     AccountLabelLength => "VPN_ACCOUNT_LABEL_LENGTH",
     AccountNeedsSignIn => "VPN_ACCOUNT_NEEDS_SIGN_IN",
     SignInCredentialsMissing => "VPN_SIGN_IN_CREDENTIALS_MISSING",
+    SignInNameConflict => "VPN_SIGN_IN_NAME_CONFLICT",
     ConfigurationMissing => "VPN_CONFIGURATION_MISSING",
     ConfigurationNotTaken => "VPN_CONFIGURATION_NOT_TAKEN",
     ProviderUnknown => "VPN_PROVIDER_UNKNOWN",

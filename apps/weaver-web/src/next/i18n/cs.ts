@@ -3816,6 +3816,8 @@ export const nextCs: LocaleDictionary = {
     "Účet se musí nejprve znovu přihlásit.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Tento poskytovatel potřebuje e-mail a heslo k účtu.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Zadejte e-mail účtu, nebo jeho uživatelské jméno, ne obojí.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Tento poskytovatel potřebuje konfiguraci WireGuard z účtu.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

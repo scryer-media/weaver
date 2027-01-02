@@ -3892,6 +3892,8 @@ export const nextFr: LocaleDictionary = {
     "Le compte doit d'abord se reconnecter.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ce fournisseur a besoin de l'e-mail et du mot de passe du compte.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indiquez l'e-mail ou le nom d'utilisateur du compte, pas les deux.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Ce fournisseur a besoin d'une configuration WireGuard du compte.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

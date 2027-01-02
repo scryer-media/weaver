@@ -3938,6 +3938,8 @@ export const nextEl: LocaleDictionary = {
     "Ο λογαριασμός πρέπει πρώτα να συνδεθεί ξανά.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Αυτός ο πάροχος χρειάζεται το email και τον κωδικό πρόσβασης του λογαριασμού.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Δώστε το email ή το όνομα χρήστη του λογαριασμού, όχι και τα δύο.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Αυτός ο πάροχος χρειάζεται μια διαμόρφωση WireGuard από τον λογαριασμό.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

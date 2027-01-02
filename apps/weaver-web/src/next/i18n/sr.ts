@@ -3823,6 +3823,8 @@ export const nextSr: LocaleDictionary = {
     "Прво се поново пријавите на налог.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Овом провајдеру су потребни е-пошта и лозинка налога.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Наведите е-пошту или корисничко име налога, не обоје.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Овом провајдеру је потребна WireGuard конфигурација са налога.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

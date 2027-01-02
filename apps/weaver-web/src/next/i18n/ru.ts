@@ -3886,6 +3886,8 @@ export const nextRu: LocaleDictionary = {
     "Сначала нужно снова войти в учётную запись.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Этому провайдеру нужны адрес эл. почты и пароль учётной записи.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Укажите адрес эл. почты или имя пользователя учётной записи, но не оба сразу.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Этому провайдеру нужна конфигурация WireGuard из учётной записи.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

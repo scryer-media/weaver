@@ -128,7 +128,7 @@ fn key_answer(address: &str) -> String {
 
 fn credentials(username: &str, password: &str) -> SignInRequest {
     SignInRequest {
-        email: username.into(),
+        username: username.into(),
         password: password.into(),
         ..SignInRequest::default()
     }

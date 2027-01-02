@@ -271,7 +271,7 @@ impl VpnProvider for Pia {
         http: &dyn ProviderHttp,
         request: SignInRequest,
     ) -> Result<SignInOutcome, VpnProviderRefusal> {
-        let username = request.email.trim();
+        let username = request.username.trim();
         if username.is_empty() || request.password.is_empty() {
             return Err(VpnProviderRefusal::CredentialsMissing);
         }

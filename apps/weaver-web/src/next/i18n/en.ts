@@ -3738,6 +3738,8 @@ export const nextEn: LocaleDictionary = {
     "The account has to sign in again first.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "This provider needs the account's email and password.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Give the account's email or its username, not both.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "This provider needs a WireGuard configuration from the account.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

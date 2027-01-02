@@ -3869,6 +3869,8 @@ export const nextIt: LocaleDictionary = {
     "L'account deve prima accedere di nuovo.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Questo provider richiede email e password dell'account.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Indica l'email o il nome utente dell'account, non entrambi.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Questo provider richiede una configurazione WireGuard dell'account.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

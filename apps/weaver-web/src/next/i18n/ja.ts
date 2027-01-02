@@ -3832,6 +3832,8 @@ export const nextJa: LocaleDictionary = {
     "このアカウントは先に再度サインインする必要があります。",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "このプロバイダーにはアカウントのメールアドレスとパスワードが必要です。",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "アカウントのメールアドレスかユーザー名のどちらか一方だけを指定してください。",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "このプロバイダーにはアカウントの WireGuard 設定が必要です。",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":

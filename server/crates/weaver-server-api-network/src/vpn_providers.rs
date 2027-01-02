@@ -450,7 +450,11 @@ impl VpnTunnelInput {
 #[derive(InputObject)]
 pub struct VpnSignInInput {
     /// The username, where the provider's sign-in is USERNAME_PASSWORD.
+    #[graphql(deprecation = "Use username.")]
     pub email: Option<String>,
+    /// The account's email or username at the provider, as its sign-in asks.
+    /// Given in place of `email`, never with it.
+    pub username: Option<String>,
     pub password: Option<String>,
     /// The six-digit two-factor code, when the provider asked for one.
     pub totp: Option<String>,
@@ -461,9 +465,19 @@ pub struct VpnSignInInput {
 }
 impl VpnSignInInput {
     fn request(self) -> Result<SignInRequest> {
-        let email = self.email.map(|e| e.trim().to_owned()).unwrap_or_default();
+        let given = |name: Option<String>| {
+            name.map(|name| name.trim().to_owned())
+                .filter(|name| !name.is_empty())
+        };
+        let username = match (given(self.username), given(self.email)) {
+            (Some(_), Some(_)) => {
+                return Err(refusal_error(VpnProviderRefusal::SignInNameConflict));
+            }
+            (Some(name), None) | (None, Some(name)) => name,
+            (None, None) => return Err(refusal_error(VpnProviderRefusal::CredentialsMissing)),
+        };
         let password = self.password.unwrap_or_default();
-        if email.is_empty() || password.is_empty() {
+        if password.is_empty() {
             return Err(refusal_error(VpnProviderRefusal::CredentialsMissing));
         }
         let verification = match (self.verification_token, self.verification_kind) {
@@ -477,7 +491,7 @@ impl VpnSignInInput {
             _ => return Err(refusal_error(VpnProviderRefusal::VerificationInvalid)),
         };
         Ok(SignInRequest {
-            email,
+            username,
             password,
             totp: self
                 .totp
@@ -867,7 +881,8 @@ mod tests {
         assert_eq!(option.method, "Palm Reading");
         assert_eq!(option.kind, VpnVerificationKind::Other);
         let request = VpnSignInInput {
-            email: Some("a@example.invalid".into()),
+            email: None,
+            username: Some("a@example.invalid".into()),
             password: Some("p".into()),
             totp: None,
             verification_token: Some("answer".into()),
@@ -878,5 +893,52 @@ mod tests {
         let answer = request.verification.expect("an answer");
         assert_eq!(answer.token, "answer");
         assert_eq!(answer.method.as_str(), "Palm Reading");
+    }
+
+    // Either name signs in, one at a time.
+    #[test]
+    fn a_sign_in_takes_an_email_or_a_username_and_not_both() {
+        let request = |email: Option<&str>, username: Option<&str>| {
+            VpnSignInInput {
+                email: email.map(Into::into),
+                username: username.map(Into::into),
+                password: Some("p".into()),
+                totp: None,
+                verification_token: None,
+                verification_kind: None,
+            }
+            .request()
+        };
+        for (email, username, name) in [
+            (Some("a@example.invalid"), None, "a@example.invalid"),
+            (Some(" p0000000 "), None, "p0000000"),
+            (None, Some("p0000000"), "p0000000"),
+            (None, Some("a@example.invalid"), "a@example.invalid"),
+            (Some(""), Some("p0000000"), "p0000000"),
+        ] {
+            let taken = request(email, username).unwrap_or_else(|_| panic!("{name} signs in"));
+            assert_eq!(taken.username, name);
+        }
+        for (email, username, code, message) in [
+            (
+                Some("a@example.invalid"),
+                Some("p0000000"),
+                "VPN_SIGN_IN_NAME_CONFLICT",
+                "give the account's email or its username, not both",
+            ),
+            (
+                None,
+                None,
+                "VPN_SIGN_IN_CREDENTIALS_MISSING",
+                "the account's email or username, and password, are required",
+            ),
+        ] {
+            let refused = request(email, username).err().expect("refused");
+            assert_eq!(refused.message, message);
+            assert_eq!(
+                refused.extensions().get("code"),
+                Some(&graphql_turbo::Value::from(code))
+            );
+        }
     }
 }

@@ -3956,6 +3956,8 @@ export const nextPl: LocaleDictionary = {
     "Najpierw trzeba ponownie zalogować się na konto.",
   "next.refusal.VPN_SIGN_IN_CREDENTIALS_MISSING":
     "Ten dostawca wymaga e-maila i hasła konta.",
+  "next.refusal.VPN_SIGN_IN_NAME_CONFLICT":
+    "Podaj e-mail albo nazwę użytkownika konta, nie oba naraz.",
   "next.refusal.VPN_CONFIGURATION_MISSING":
     "Ten dostawca wymaga konfiguracji WireGuard z konta.",
   "next.refusal.VPN_CONFIGURATION_NOT_TAKEN":
