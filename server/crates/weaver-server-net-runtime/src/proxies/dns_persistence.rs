@@ -117,7 +117,9 @@ impl Touched<'_> {
         match self {
             Self::All => true,
             Self::Proxies(ids) => ids.contains(&id),
-            _ => false,
+            Self::Route(_) | Self::Routes(_) | Self::Profile(_) | Self::List(_) | Self::Pool(_) => {
+                false
+            }
         }
     }
 

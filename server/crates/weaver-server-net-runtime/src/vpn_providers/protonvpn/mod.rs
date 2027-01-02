@@ -381,7 +381,9 @@ fn srp_proofs(
     )
     .map_err(|refusal| match refusal {
         srp::SrpRefusal::VersionUnsupported => VpnProviderRefusal::PasswordVersionUnsupported,
-        _ => VpnProviderRefusal::BadResponse,
+        srp::SrpRefusal::Modulus | srp::SrpRefusal::ServerEphemeral | srp::SrpRefusal::Random => {
+            VpnProviderRefusal::BadResponse
+        }
     })?;
     Ok(SrpAnswer {
         client_ephemeral: STANDARD.encode(proofs.client_ephemeral),

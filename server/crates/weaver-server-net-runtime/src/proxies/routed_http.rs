@@ -1003,7 +1003,17 @@ impl FetchFailure {
     fn of_lookup(error: &DialError) -> FetchFailureKind {
         match Self::of_dial(error) {
             kind @ (FetchFailureKind::I2pHostOffI2p | FetchFailureKind::OtherHostOnI2p) => kind,
-            _ => FetchFailureKind::Resolve,
+            FetchFailureKind::NoRoute
+            | FetchFailureKind::RoutesChanging
+            | FetchFailureKind::Resolve
+            | FetchFailureKind::AddressRefused
+            | FetchFailureKind::Tls
+            | FetchFailureKind::TimedOut
+            | FetchFailureKind::Refused
+            | FetchFailureKind::Connection
+            | FetchFailureKind::Url
+            | FetchFailureKind::Redirect
+            | FetchFailureKind::HttpsOnI2p => FetchFailureKind::Resolve,
         }
     }
 

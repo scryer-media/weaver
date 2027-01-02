@@ -232,7 +232,9 @@ fn carried(kind: ProxyKind, beneath: Option<ProxyKind>) -> bool {
         (_, None) => true,
         (ProxyKind::WireGuard, Some(ProxyKind::WireGuard)) => true,
         (ProxyKind::WireGuard | ProxyKind::Http3Connect, Some(_)) => false,
-        _ => true,
+        (ProxyKind::HttpConnect | ProxyKind::Socks5 | ProxyKind::Ssh | ProxyKind::I2p, Some(_)) => {
+            true
+        }
     }
 }
 
@@ -898,7 +900,14 @@ impl Probe {
         match self.subject.as_ref().map(|subject| subject.kind) {
             // QUIC rides UDP, which a network can drop without a word.
             Some(ProxyKind::Http3Connect) => ProxyFault::UdpTimedOut { seconds },
-            _ => ProxyFault::TimedOut { seconds },
+            Some(
+                ProxyKind::HttpConnect
+                | ProxyKind::Socks5
+                | ProxyKind::Ssh
+                | ProxyKind::WireGuard
+                | ProxyKind::I2p,
+            )
+            | None => ProxyFault::TimedOut { seconds },
         }
     }
 }

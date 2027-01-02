@@ -1539,7 +1539,7 @@ impl NetworkRuntime {
                 names.clone(),
                 failure(),
             )),
-            _ => {
+            ProxyKind::Ssh | ProxyKind::I2p | ProxyKind::WireGuard | ProxyKind::Http3Connect => {
                 let provider: Arc<dyn TunnelProvider> = match profile.kind {
                     ProxyKind::Ssh => {
                         let input = Arc::new(InnerTransport {
@@ -1668,7 +1668,7 @@ impl NetworkRuntime {
                             ))),
                         )
                     }
-                    _ => unreachable!(),
+                    ProxyKind::Socks5 | ProxyKind::HttpConnect => unreachable!(),
                 };
                 #[cfg(any(test, feature = "test-support"))]
                 let provider = self
