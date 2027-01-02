@@ -114,11 +114,15 @@ impl SpeedLimitChange {
     pub const fn fault(&self) -> Option<SpeedLimitFault> {
         match self.target {
             SpeedTarget::Global => None,
-            _ if self.upload_bytes_per_sec.is_some() => Some(SpeedLimitFault::UploadNotGlobal),
+            SpeedTarget::Egress(_) | SpeedTarget::Server(_)
+                if self.upload_bytes_per_sec.is_some() =>
+            {
+                Some(SpeedLimitFault::UploadNotGlobal)
+            }
             SpeedTarget::Server(_) if matches!(self.bytes_per_sec, Some(0)) => {
                 Some(SpeedLimitFault::ServerZero)
             }
-            _ => None,
+            SpeedTarget::Egress(_) | SpeedTarget::Server(_) => None,
         }
     }
 }

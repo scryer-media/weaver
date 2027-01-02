@@ -492,9 +492,12 @@ fn table() -> Vec<(R, &'static str, &'static str)> {
             "HTTP/3 proxy password requires a username",
         ),
         (
-            R::ProxyTunnel("the engine's own sentence".into()),
+            weaver_tunnel::TunnelError::Configuration(
+                weaver_tunnel::ConfigFault::SshKeyUnsupported { algorithm: None },
+            )
+            .into(),
             "PROXY_TUNNEL_CONFIGURATION",
-            "the engine's own sentence",
+            weaver_tunnel::ED25519_ONLY_PRIVATE_KEY_MESSAGE,
         ),
         (
             R::ProxyKindImmutable,
