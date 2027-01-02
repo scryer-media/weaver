@@ -35,6 +35,11 @@ pub fn set_directory_owner_only(path: &Path) -> io::Result<()> {
 }
 
 #[cfg(windows)]
+#[derive(Debug, thiserror::Error)]
+#[error("path contains an embedded NUL")]
+struct NulInPath;
+
+#[cfg(windows)]
 pub fn set_file_owner_only(path: &Path) -> io::Result<()> {
     set_windows_owner_only(path, false)
 }
@@ -60,10 +65,7 @@ fn set_windows_owner_only(path: &Path, directory: bool) -> io::Result<()> {
 
     let mut path_wide = path.as_os_str().encode_wide().collect::<Vec<_>>();
     if path_wide.contains(&0) {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "path contains an embedded NUL",
-        ));
+        return Err(io::Error::new(io::ErrorKind::InvalidInput, NulInPath));
     }
     path_wide.push(0);
 

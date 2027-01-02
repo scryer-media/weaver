@@ -413,10 +413,7 @@ fn bundle_write_entries(staging_root: &Path) -> Result<Vec<BundleWriteEntry>, st
     if actual_tables.len() != tables.len()
         || actual_tables != manifest.tables.keys().cloned().collect()
     {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "backup table files do not match the manifest",
-        ));
+        return Err(ArchiveFault::TablesDiffer.invalid());
     }
     entries.extend(tables.into_iter().map(|table| {
         (
@@ -497,10 +494,7 @@ pub(crate) fn write_bundle_archive_cancellable(
     let artifact_bytes = Disk::local().stat_blocking(&artifact)?.len;
     if artifact_bytes > upload_limit {
         let _ = Disk::local().remove_file_blocking(&artifact);
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("encrypted backup exceeds {upload_limit} bytes"),
-        ));
+        return Err(ArchiveFault::EncryptedTooLarge(upload_limit).invalid());
     }
     Ok(())
 }

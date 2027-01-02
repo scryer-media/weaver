@@ -433,6 +433,10 @@ pub(super) enum ArchiveFault {
     NotARegularFile(String),
     #[error("{0} exceeds 1 MiB")]
     HeaderTooLarge(String),
+    #[error("backup table files do not match the manifest")]
+    TablesDiffer,
+    #[error("encrypted backup exceeds {0} bytes")]
+    EncryptedTooLarge(u64),
     #[error("{0}")]
     KeyDerivation(argon2::Error),
 }

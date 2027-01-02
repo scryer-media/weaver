@@ -271,7 +271,9 @@ pub(super) async fn prepare_upgrade_backup_for_target(
             .ok_or(BackupServiceError::PasswordRequired)?,
     )
     .map_err(BackupServiceError::Seal)?;
-    let source_version = previous.map(String::as_str).unwrap_or("unknown");
+    let source_version = previous
+        .map(String::as_str)
+        .unwrap_or(super::stored::UNKNOWN_VERSION);
     let engine = if matches!(target, DatabaseTarget::PostgresUrl(_)) {
         SqlEngine::Postgres
     } else {

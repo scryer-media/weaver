@@ -10,9 +10,92 @@
 // maps onto them one-for-one and a host error that travels through an injected
 // seam comes back as the very same variant and message it left as.
 
+use std::path::PathBuf;
+
+use application_updater::installation::EligibilityReason;
 use weaver_server_base::closed_words::closed_words;
 
+use weaver_server_disk::store::DiskProbeError;
+
+use super::phase::ApplicationUpgradePhase;
 use crate::jobs::stored_word::ClosedWord;
+use crate::proxies::FetchFailure;
+
+// What of the request, the manifest or the installation was not acceptable.
+#[derive(Debug, thiserror::Error)]
+pub enum UpgradeRefusal {
+    #[error("expectedTag must not be empty")]
+    TagEmpty,
+    #[error("expectedVersion must not be empty")]
+    VersionEmpty,
+    #[error("no application update is available")]
+    NothingAvailable,
+    #[error("expectedVersion does not match the available release")]
+    VersionMismatch,
+    #[error("expectedTag does not match the available release")]
+    TagMismatch,
+    #[error("expectedVersion must be strictly newer than the running version")]
+    NotNewer,
+    #[error("application upgrade installation is not eligible")]
+    NotEligible,
+    #[error("an application upgrade is already running")]
+    AlreadyRunning,
+    #[error("upgrade manifest tag does not match expectedTag")]
+    ManifestTag,
+    #[error("upgrade manifest version does not match expectedVersion")]
+    ManifestVersion,
+    #[error("running executable has no parent directory")]
+    NoInstallFolder,
+    #[error("expectedVersion must be valid semver: {0}")]
+    VersionNotSemver(semver::Error),
+    #[error("this installation does not upgrade itself: {}", .0.as_str())]
+    NotSelfUpgrading(EligibilityReason),
+    // A phase this build does not know is told as just that.
+    #[error(
+        "an application upgrade is already running (run {run_id}, phase {})",
+        .phase.map_or("unknown", |phase| phase.as_str())
+    )]
+    RunCarriedOver {
+        run_id: String,
+        phase: Option<ApplicationUpgradePhase>,
+    },
+    #[error("refusing to overwrite existing application backup '{}'", .0.display())]
+    BackupExists(PathBuf),
+    #[error("unsupported application upgrade journal schema '{0}'")]
+    JournalSchema(String),
+    #[error("unsupported application upgrade journal phase '{0}'")]
+    JournalPhase(String),
+    #[error(
+        "insufficient free space for application upgrade: need {needed} bytes, have {available} bytes"
+    )]
+    NoSpace { needed: u64, available: u64 },
+    // What the shared upgrade core refused, which it words alone.
+    #[error("{0}")]
+    Updater(String),
+}
+
+// What of the machine, the network or the filesystem let an upgrade down.
+#[derive(Debug, thiserror::Error)]
+pub enum UpgradeFault {
+    #[error("failed to resolve the running executable path")]
+    NoExecutablePath,
+    #[error("application upgrade restart controller is not configured")]
+    NoRestartController,
+    #[error("running application version is invalid: {0}")]
+    RunningVersion(semver::Error),
+    #[error("{0}")]
+    Fetch(FetchFailure),
+    #[error("failed to resolve running executable: {0}")]
+    Executable(std::io::Error),
+    #[error("failed to inspect upgrade filesystem space: {0}")]
+    Space(DiskProbeError),
+    // What failed the shared upgrade core, which it words alone.
+    #[error("{0}")]
+    Updater(String),
+    // What failed a seam handed to the core.
+    #[error("{0}")]
+    Host(Box<dyn std::error::Error + Send + Sync>),
+}
 
 // Why an in-application upgrade could not proceed.
 #[derive(Debug, thiserror::Error)]
@@ -20,10 +103,10 @@ pub enum ApplicationUpgradeError {
     // The request, the manifest or the installation is not acceptable. Maps to
     // a client error on the API surface.
     #[error("{0}")]
-    Validation(String),
+    Validation(UpgradeRefusal),
     // The machine, the network or the filesystem let us down.
     #[error("{0}")]
-    Repository(String),
+    Repository(UpgradeFault),
     // The host the releases are on answered with a server error.
     #[error("{0}")]
     ReleaseHostUnavailable(String),
@@ -54,16 +137,16 @@ pub fn to_updater_error(error: ApplicationUpgradeError) -> application_updater::
 pub fn map_updater_error(error: application_updater::Error) -> ApplicationUpgradeError {
     match error {
         application_updater::Error::Validation(message) => {
-            ApplicationUpgradeError::Validation(message)
+            ApplicationUpgradeError::Validation(UpgradeRefusal::Updater(message))
         }
         application_updater::Error::Repository(message) => {
-            ApplicationUpgradeError::Repository(message)
+            ApplicationUpgradeError::Repository(UpgradeFault::Updater(message))
         }
         application_updater::Error::NotFound(message) => ApplicationUpgradeError::NotFound(message),
         application_updater::Error::Host(host) => {
             match host.downcast::<ApplicationUpgradeError>() {
                 Ok(error) => *error,
-                Err(error) => ApplicationUpgradeError::Repository(error.to_string()),
+                Err(error) => ApplicationUpgradeError::Repository(UpgradeFault::Host(error)),
             }
         }
     }
@@ -82,7 +165,9 @@ const RELEASE_HOSTS: [&str; 4] = [
 // once: a 5xx answer of a release host is that host being down.
 pub(super) fn map_fetch_error(error: application_updater::Error) -> ApplicationUpgradeError {
     match map_updater_error(error) {
-        ApplicationUpgradeError::Repository(message) if names_a_release_host_outage(&message) => {
+        ApplicationUpgradeError::Repository(UpgradeFault::Updater(message))
+            if names_a_release_host_outage(&message) =>
+        {
             ApplicationUpgradeError::ReleaseHostUnavailable(message)
         }
         error => error,
@@ -149,8 +234,8 @@ mod tests {
     #[test]
     fn host_errors_round_trip_through_the_shared_core_unchanged() {
         for error in [
-            ApplicationUpgradeError::Validation("nope".to_string()),
-            ApplicationUpgradeError::Repository("disk".to_string()),
+            ApplicationUpgradeError::Validation(UpgradeRefusal::NothingAvailable),
+            ApplicationUpgradeError::Repository(UpgradeFault::NoRestartController),
             ApplicationUpgradeError::NotFound("gone".to_string()),
         ] {
             let expected = error.to_string();
@@ -201,11 +286,11 @@ mod tests {
     fn core_errors_map_onto_the_same_upgrade_variants() {
         assert!(matches!(
             map_updater_error(application_updater::Error::Validation("v".to_string())),
-            ApplicationUpgradeError::Validation(message) if message == "v"
+            ApplicationUpgradeError::Validation(UpgradeRefusal::Updater(message)) if message == "v"
         ));
         assert!(matches!(
             map_updater_error(application_updater::Error::Repository("r".to_string())),
-            ApplicationUpgradeError::Repository(message) if message == "r"
+            ApplicationUpgradeError::Repository(UpgradeFault::Updater(message)) if message == "r"
         ));
         assert!(matches!(
             map_updater_error(application_updater::Error::NotFound("n".to_string())),
