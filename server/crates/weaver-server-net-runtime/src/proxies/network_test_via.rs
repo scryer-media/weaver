@@ -12,7 +12,11 @@ use super::*;
 pub use weaver_tunnel::resolution::record::{
     HostResolution, LookupError, LookupFailure, ResolvedBy, TrustOutcome,
 };
-use weaver_tunnel::{fault, pipe::Purpose, resolution::record::Recording};
+use weaver_tunnel::{
+    fault::{self, OtherCause},
+    pipe::Purpose,
+    resolution::record::Recording,
+};
 
 use crate::speed_test::P2pReport;
 use crate::torrents::sessions::{leg_kind, leg_unavailable};
@@ -589,9 +593,7 @@ fn hop_fault(error: RouteError) -> ProxyFault {
         RouteError::Refused(NetworkRefusal::ProxyI2pBuiltinUnavailable) => {
             ProxyFault::I2pBuiltinUnavailable
         }
-        error => ProxyFault::Other {
-            detail: error.to_string(),
-        },
+        error => OtherCause::refused(error).into(),
     }
 }
 
@@ -995,9 +997,7 @@ fn last<'a>(
     };
     let (Some(top), Some(profile)) = (top, subject) else {
         let Some((host, port)) = target else {
-            return Err(ProxyFault::Other {
-                detail: NetworkRefusal::TestTargetRequired.to_string(),
-            });
+            return Err(OtherCause::refused(NetworkRefusal::TestTargetRequired).into());
         };
         return Ok(match top {
             Some(pool) => dial(pool, probe(host.clone(), *port), ProxyTestPass::Forwarded),

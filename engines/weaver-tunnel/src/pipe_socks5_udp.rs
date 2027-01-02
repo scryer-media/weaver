@@ -24,7 +24,7 @@ use std::{
 use tokio::{io::AsyncReadExt, sync::watch};
 
 use super::{
-    Dialed, Dialer, Egress, Purpose, Resolution, SocketClass, Target, TransportHop,
+    DialError, Dialed, Dialer, Egress, Purpose, Resolution, SocketClass, Target, TransportHop,
     datagram::tunnel_error,
 };
 use crate::{
@@ -143,9 +143,27 @@ pub(super) struct Relayed {
 
 enum Failure {
     // Asked again after a pause.
-    Failed(String),
+    Failed(Unassociated),
     // Not asked again.
-    Refused(String),
+    Refused(Unassociated),
+}
+
+// Why there is no association.
+#[derive(Debug, thiserror::Error)]
+enum Unassociated {
+    #[error("{0}")]
+    Dial(DialError),
+    #[error("the proxy did not answer in time")]
+    Silent,
+    // The greeting, or the relay's socket, failed.
+    #[error("{0}")]
+    Tunnel(TunnelError),
+    #[error("{}", .0.text())]
+    Said(Said),
+    #[error("the proxy refused UDP ASSOCIATE with SOCKS reply {0}")]
+    Rejected(u8),
+    #[error("the proxy named its own address as the relay, which is not known here")]
+    RelayUnknown,
 }
 
 struct Association {
@@ -180,7 +198,7 @@ impl Association {
                 Err(Failure::Refused(reason)) => {
                     tracing::debug!(
                         proxy = self.hop.id,
-                        reason,
+                        reason = reason.to_string(),
                         "SOCKS5 UDP association refused"
                     );
                     states.send_replace(State::Refused);
@@ -189,7 +207,11 @@ impl Association {
                 }
                 Err(Failure::Failed(reason)) => {
                     failures = failures.saturating_add(1);
-                    tracing::debug!(proxy = self.hop.id, reason, "SOCKS5 UDP association failed");
+                    tracing::debug!(
+                        proxy = self.hop.id,
+                        reason = reason.to_string(),
+                        "SOCKS5 UDP association failed"
+                    );
                 }
             }
             states.send_replace(State::Down);
@@ -212,7 +234,7 @@ impl Association {
         let names = crate::endpoint_names::of_endpoint(&hop.endpoint_names);
         let mut dialed = super::Names::scope(Some(names), hop.inner.dial(&endpoint))
             .await
-            .map_err(|error| Failure::Failed(error.to_string()))?;
+            .map_err(|error| Failure::Failed(Unassociated::Dial(error)))?;
         let named = tokio::time::timeout(hop.timeout, async {
             hop.spec
                 .greet(&mut dialed.stream)
@@ -221,7 +243,7 @@ impl Association {
             ask(&mut dialed.stream).await
         })
         .await
-        .map_err(|_| Failure::Failed("the proxy did not answer in time".into()))??;
+        .map_err(|_| Failure::Failed(Unassociated::Silent))??;
         watch_control(&dialed.stream);
         let relay = match named {
             Named::Address(relay) if !relay.ip().is_unspecified() => relay,
@@ -233,7 +255,7 @@ impl Association {
             .relay
             .bind(relay)
             .await
-            .map_err(|error| Failure::Failed(error.to_string()))?;
+            .map_err(|error| Failure::Failed(Unassociated::Tunnel(error)))?;
         Ok((dialed, Relayed { socket, relay }))
     }
 
@@ -245,9 +267,7 @@ impl Association {
         }
         match dialed.peer {
             Some(peer) if dialed.path.proxies.is_empty() => Ok(peer.ip()),
-            _ => Err(Failure::Refused(
-                "the proxy named its own address as the relay, which is not known here".into(),
-            )),
+            _ => Err(Failure::Refused(Unassociated::RelayUnknown)),
         }
     }
 }
@@ -265,9 +285,9 @@ fn greet_failure(error: TunnelError) -> Failure {
         ))
     );
     if refused {
-        Failure::Refused(error.to_string())
+        Failure::Refused(Unassociated::Tunnel(error))
     } else {
-        Failure::Failed(error.to_string())
+        Failure::Failed(Unassociated::Tunnel(error))
     }
 }
 
@@ -282,8 +302,8 @@ enum Named {
 // address, so the proxy takes datagrams from wherever the relay socket sends.
 async fn ask(stream: &mut super::DialedStream) -> Result<Named, Failure> {
     use tokio::io::AsyncWriteExt;
-    let closed = |_| Failure::Failed(Said::SocksConnectClosed.text().into());
-    let invalid = || Failure::Refused(Said::SocksReplyInvalid.text().into());
+    let closed = |_| Failure::Failed(Unassociated::Said(Said::SocksConnectClosed));
+    let invalid = || Failure::Refused(Unassociated::Said(Said::SocksReplyInvalid));
     stream
         .write_all(&[5, CMD_UDP_ASSOCIATE, 0, ATYP_IPV4, 0, 0, 0, 0, 0, 0])
         .await
@@ -293,9 +313,7 @@ async fn ask(stream: &mut super::DialedStream) -> Result<Named, Failure> {
     match header {
         [5, 0, 0, _] => {}
         [5, code, ..] => {
-            return Err(Failure::Refused(format!(
-                "the proxy refused UDP ASSOCIATE with SOCKS reply {code}"
-            )));
+            return Err(Failure::Refused(Unassociated::Rejected(code)));
         }
         _ => return Err(invalid()),
     }
@@ -406,11 +424,12 @@ pub(super) fn unwrap(packet: &[u8]) -> Option<(usize, SocketAddr)> {
     ))
 }
 
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("the SOCKS5 proxy's UDP association is down")]
+struct AssociationDown;
+
 fn down() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::NetworkUnreachable,
-        "the SOCKS5 proxy's UDP association is down",
-    )
+    io::Error::new(io::ErrorKind::NetworkUnreachable, AssociationDown)
 }
 
 pub(super) struct Socks5Socket {

@@ -619,7 +619,7 @@ async fn a_chain_blames_the_hop_its_proxy_could_not_reach() {
             proxy: 8,
             fault: ProxyFault::DestinationUnreachable {
                 target: "192.0.2.2:8080".into(),
-                reply: "HTTP 502".into()
+                reply: crate::fault::Unopened::Proxy(Reply::Http(502))
             },
         })
     );
@@ -633,7 +633,7 @@ async fn a_chain_blames_the_hop_its_proxy_could_not_reach() {
             proxy: 7,
             fault: ProxyFault::DestinationUnreachable {
                 target: "192.0.2.9:119".into(),
-                reply: "HTTP 502".into()
+                reply: crate::fault::Unopened::Proxy(Reply::Http(502))
             },
         })
     );

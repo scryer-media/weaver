@@ -74,7 +74,22 @@ pub enum PortMapFault {
 
 impl PartialEq for PortMapFault {
     fn eq(&self, other: &Self) -> bool {
-        self.to_string() == other.to_string()
+        let same_io = |ours: &std::io::Error, theirs: &std::io::Error| {
+            ours.kind() == theirs.kind() && ours.raw_os_error() == theirs.raw_os_error()
+        };
+        match (self, other) {
+            (Self::Unasked(ours), Self::Unasked(theirs))
+            | (Self::Unheard(ours), Self::Unheard(theirs)) => same_io(ours, theirs),
+            (Self::Refused(ours), Self::Refused(theirs)) => ours == theirs,
+            (
+                Self::PortsDiffer { tcp, udp },
+                Self::PortsDiffer {
+                    tcp: their_tcp,
+                    udp: their_udp,
+                },
+            ) => (tcp, udp) == (their_tcp, their_udp),
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
     }
 }
 

@@ -316,9 +316,14 @@ impl LocalUdp {
 }
 
 // What a revoked leg's handles and sockets answer.
+#[derive(Clone, Copy, Debug, thiserror::Error)]
+#[error("the leg was revoked")]
+pub struct LegRevoked;
+
 fn revoked_socket() -> std::io::Error {
-    std::io::Error::new(std::io::ErrorKind::BrokenPipe, "the leg was revoked")
+    std::io::Error::new(std::io::ErrorKind::BrokenPipe, LegRevoked)
 }
+
 // A leg's I2P leg: what it opens and accepts is the leg's, and ends when
 // the leg is revoked.
 struct RevocableI2p {

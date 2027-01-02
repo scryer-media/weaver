@@ -448,7 +448,7 @@ fn a_proxy_is_silent_while_its_egress_is_down() {
     hop.working();
     hop.failing(&ProxyFault::NoRouteVia { via: "eth3".into() });
     hop.failing(&ProxyFault::EgressUnusable {
-        detail: "no such device".into(),
+        cause: std::io::Error::other("no such device").into(),
     });
     assert_eq!(told(&mut events), vec![]);
 

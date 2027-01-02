@@ -307,7 +307,6 @@ pub type UnixSeconds = u64;
 
 /// The reason DNSSEC proof failed.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
-#[non_exhaustive]
 pub enum BogusReason {
     /// A reply could not be parsed as a DNS message for the query.
     #[error("a reply could not be read as a DNS message for its query")]
@@ -371,7 +370,6 @@ pub enum BogusReason {
 /// It implements [`std::error::Error`] for a caller that refuses insecure
 /// answers and reports why.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
-#[non_exhaustive]
 pub enum InsecureReason {
     /// No configured trust anchor covers the name.
     #[error("no configured trust anchor covers the name")]
@@ -390,10 +388,8 @@ pub enum InsecureReason {
 
 /// A completed DNSSEC assessment.
 ///
-/// Match it with `..` in each variant and a wildcard arm: later releases may
-/// add fields and variants. Treat an unknown variant as a failure.
+/// Match it with `..` in each variant: later releases may add fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Verdict {
     /// Every record and denial in the answer is authenticated.
     #[non_exhaustive]
@@ -435,10 +431,8 @@ impl Verdict {
 
 /// What the validation needs next, or its verdict.
 ///
-/// Match it with `..` in each variant and a wildcard arm: later releases may
-/// add fields and variants.
+/// Match it with `..` in each variant: later releases may add fields.
 #[derive(Clone, Debug, PartialEq, Eq)]
-#[non_exhaustive]
 pub enum Step {
     /// Send these queries and supply each reply, or call
     /// [`Validation::supply_failure`] for one that gets none.
@@ -736,7 +730,6 @@ fn write_extended_errors(f: &mut core::fmt::Formatter<'_>, codes: &[u16]) -> cor
 
 /// Why a query has no usable reply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, thiserror::Error)]
-#[non_exhaustive]
 pub enum UnansweredCause {
     /// The caller called [`Validation::supply_failure`] for the query.
     #[error("the query got no reply")]
