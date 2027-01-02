@@ -478,7 +478,7 @@ impl TorrentService {
         if let Some(reason) = store.side_reset() {
             tracing::warn!(
                 job_id = job_id.0,
-                reason,
+                %reason,
                 "a torrent's side store was not valid and was removed; its pieces are checked again"
             );
         }

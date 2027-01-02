@@ -28,8 +28,8 @@ use super::layout::PieceLayout;
 use super::neighbours::{Neighbours, Partner};
 use super::protected::Protected;
 use super::shared::{Doubt, Shared};
-use super::side::Side;
-use super::storage::Pieces;
+use super::side::{Side, SideReset};
+use super::storage::{Pieces, StorageFault};
 use super::tee::{ReadsBack, Tee};
 use super::writes::{Done, GivenUp, Names, Paid, Paying, Place, VolumeRoom, Writes};
 use tokio::sync::Notify;
@@ -846,10 +846,7 @@ impl TorrentStore {
             return self.files.read(file, offset, out);
         }
         let start = self.layout.torrent_offset(file, offset).ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidInput,
-                format!("no file {file} in the torrent"),
-            )
+            io::Error::new(io::ErrorKind::InvalidInput, StorageFault::NoFile { file })
         })?;
         let piece_length = self.layout.piece_length();
         let mut done = 0;
@@ -946,7 +943,7 @@ impl TorrentStore {
 
     // Why the side store found at open was not trusted and was removed,
     // when it was not.
-    pub(crate) fn side_reset(&self) -> Option<&'static str> {
+    pub(crate) fn side_reset(&self) -> Option<SideReset> {
         self.side().reset()
     }
 
@@ -1944,11 +1941,9 @@ impl Pieces for TorrentStore {
             block: None,
         };
         self.hand_over_here(parked);
-        stored.recv().unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "the writes of piece {piece} were given up before it was written"
-            ))
-        })
+        stored
+            .recv()
+            .unwrap_or_else(|_| Err(StorageFault::PieceGivenUp { piece }.into()))
     }
 
     // The same, the piece handed over without waiting: one that would
@@ -2009,11 +2004,9 @@ impl Pieces for TorrentStore {
             block: Some(BlockAt { file, offset, at }),
         };
         self.hand_over_here(parked);
-        written.recv().unwrap_or_else(|_| {
-            Err(anyhow::anyhow!(
-                "the writes of piece {piece} were given up before a block of it was written"
-            ))
-        })
+        written
+            .recv()
+            .unwrap_or_else(|_| Err(StorageFault::BlockGivenUp { piece }.into()))
     }
 
     // A piece written block by block verified, every block on disk: its

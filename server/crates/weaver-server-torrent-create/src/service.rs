@@ -1209,7 +1209,7 @@ fn seal_made(inner: &Inner, bytes: &[u8]) -> std::io::Result<Vec<u8>> {
     if sealed::kept_key(key).is_err() && !carries_urls() {
         return Ok(bytes.to_vec());
     }
-    sealed::seal_metainfo(key, bytes).map_err(|error| std::io::Error::other(error.to_string()))
+    sealed::seal_metainfo(key, bytes).map_err(std::io::Error::other)
 }
 
 // The .torrent `made` records, read, checked against its length and hash,
@@ -1683,10 +1683,11 @@ fn write_end(
         .ok_or(TorrentCreateError::JobNotFound(id))?;
     match live.reason() {
         StopReason::Shutdown => return Ok(None),
-        StopReason::Pause | StopReason::Off => {
-            let to = match live.reason() {
-                StopReason::Pause => UploadStatus::Paused,
-                _ => UploadStatus::Queued,
+        reason @ (StopReason::Pause | StopReason::Off) => {
+            let to = if reason == StopReason::Pause {
+                UploadStatus::Paused
+            } else {
+                UploadStatus::Queued
             };
             inner
                 .store

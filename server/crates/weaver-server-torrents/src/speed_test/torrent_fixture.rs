@@ -407,7 +407,7 @@ async fn trade_handshakes(
             addresses: vec![Ipv4Addr::LOCALHOST.into()],
         })
         .await
-        .map_err(|error| std::io::Error::other(error.to_string()))?
+        .map_err(|error| std::io::Error::other(error))?
         .stream;
     stream.write_all(&handshake(info_hash)).await?;
     let mut answer = [0u8; 68];

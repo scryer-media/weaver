@@ -1025,7 +1025,9 @@ impl ServiceInner {
         let life = cell.life.lock().expect("speed test run");
         let result = match life.status {
             SpeedTestStatus::Running => cell.result(&life),
-            _ => life.result.clone(),
+            SpeedTestStatus::Completed | SpeedTestStatus::Cancelled | SpeedTestStatus::Failed => {
+                life.result.clone()
+            }
         };
         let draining = (life.phase == Some(SpeedTestPhase::Draining)).then(|| {
             self.handle
