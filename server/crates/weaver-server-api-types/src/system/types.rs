@@ -1269,7 +1269,7 @@ impl From<weaver_server_core::application_upgrade::ApplicationUpgradeRun>
         Self {
             run_id: value.run_id,
             status: value.status.into(),
-            phase: value.phase.known().map(Into::into),
+            phase: value.phase.known().copied().map(Into::into),
             downloaded_bytes: value.downloaded_bytes,
             total_bytes: value.total_bytes,
             target_version: value.target_version,

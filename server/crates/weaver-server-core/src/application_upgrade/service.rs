@@ -22,11 +22,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use application_updater::fault::HelperFault;
 use application_updater::helper_plan::{RebootRequiredOutcome, reboot_required_outcome};
 use application_updater::installation::{
     EligibilityReason, InstallationAssessment, InstallationKind, ManagementOwner,
 };
 use application_updater::journal::ApplicationUpgradeJournal;
+use application_updater::manifest::Tolerant;
 use application_updater::pipeline::{
     DownloadProgress, FetchedUpgradeManifest, PortablePromotionFailure, PortableUpgradePaths,
     ProgressFuture, rename_path,
@@ -37,12 +39,12 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, OwnedMutexGuard, RwLock, watch};
 use tracing::{debug, warn};
 
+use super::ApplicationUpgradePhase;
 use super::error::{
     ApplicationUpgradeError, ApplicationUpgradeFailure, ApplicationUpgradeResult, UpgradeFault,
     UpgradeRefusal, map_fetch_error, map_updater_error, to_updater_error,
 };
 use super::manifest::{UpgradeArtifact, UpgradeManifest};
-use super::phase::ApplicationUpgradePhase;
 use super::product::{JOURNAL_SCHEMA, WEAVER_PRODUCT};
 use crate::jobs::stored_word::StoredWord;
 use crate::persistence::Database;
@@ -51,9 +53,6 @@ use crate::update_check::{UpdateCheckService, release_tag_for_version};
 use weaver_server_base::date_text;
 use weaver_server_base::runtime::restart::RestartController;
 use weaver_server_disk::store::{Disk, Location};
-
-// Stable progress phase names the upgrade UI reads.
-pub use application_updater::phases;
 
 // The running version, as the manifest's `version` field spells it.
 const WEAVER_VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -175,7 +174,8 @@ impl ApplicationUpgradeRunStatus {
 pub struct ApplicationUpgradeRun {
     pub run_id: String,
     pub status: ApplicationUpgradeRunStatus,
-    pub phase: StoredWord<ApplicationUpgradePhase>,
+    // A phase a later version wrote is kept as the word it is.
+    pub phase: Tolerant<ApplicationUpgradePhase>,
     pub downloaded_bytes: u64,
     pub total_bytes: u64,
     // The version this run installs.
@@ -201,7 +201,7 @@ impl ApplicationUpgradeRun {
         Self {
             run_id,
             status: ApplicationUpgradeRunStatus::Running,
-            phase: ApplicationUpgradePhase::Checking.into(),
+            phase: Tolerant::Known(ApplicationUpgradePhase::Checking),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: request.expected_version.clone(),
@@ -222,7 +222,7 @@ impl ApplicationUpgradeRun {
         Self {
             run_id: journal.run_id.clone(),
             status: ApplicationUpgradeRunStatus::Running,
-            phase: StoredWord::read(journal.phase.clone()),
+            phase: journal.phase.clone(),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: journal.expected_version.clone(),
@@ -479,7 +479,7 @@ impl ApplicationUpgradeService {
             return Err(ApplicationUpgradeError::Validation(
                 UpgradeRefusal::RunCarriedOver {
                     run_id,
-                    phase: phase.known(),
+                    phase: phase.known().copied(),
                 },
             ));
         }
@@ -660,7 +660,7 @@ impl ApplicationUpgradeService {
                 executable_path: paths.executable_path.clone(),
                 backup_path: paths.backup_path.clone(),
                 backup_paths: vec![paths.backup_path.clone()],
-                phase: phases::RESTARTING.to_string(),
+                phase: Tolerant::Known(ApplicationUpgradePhase::Restarting),
                 helper_error: None,
                 written_at: Some(Timestamp::now()),
                 macos_bundle_upgrade: false,
@@ -746,7 +746,7 @@ impl ApplicationUpgradeService {
             executable_path: paths.bundle_path.clone(),
             backup_path: paths.backup_path.clone(),
             backup_paths: vec![paths.backup_path.clone()],
-            phase: phases::RESTARTING.to_string(),
+            phase: Tolerant::Known(ApplicationUpgradePhase::Restarting),
             helper_error: None,
             written_at: Some(Timestamp::now()),
             macos_bundle_upgrade: true,
@@ -854,12 +854,7 @@ impl ApplicationUpgradeService {
             ));
         }
         write_journal(&handoff.plan.journal_path, &handoff.journal)?;
-        self.advance(
-            run,
-            StoredWord::read(handoff.progress_phase.to_string()),
-            artifact.size,
-            artifact.size,
-        );
+        self.advance(run, handoff.progress_phase, artifact.size, artifact.size);
         let helper_dir = self.helper_dir();
         let plan_path = helper_dir.join("plan.json");
         let helper_path = helper_dir.join(WEAVER_PRODUCT.windows_helper_executable);
@@ -882,12 +877,12 @@ impl ApplicationUpgradeService {
     fn advance(
         &self,
         run: &ApplicationUpgradeRun,
-        phase: impl Into<StoredWord<ApplicationUpgradePhase>>,
+        phase: ApplicationUpgradePhase,
         downloaded_bytes: u64,
         total_bytes: u64,
     ) {
         let mut next = run.clone();
-        next.phase = phase.into();
+        next.phase = Tolerant::Known(phase);
         next.downloaded_bytes = downloaded_bytes;
         next.total_bytes = total_bytes;
         self.publish(next);
@@ -904,7 +899,7 @@ impl ApplicationUpgradeService {
         total_bytes: u64,
     ) {
         let mut next = run.clone();
-        next.phase = ApplicationUpgradePhase::Downloading.into();
+        next.phase = Tolerant::Known(ApplicationUpgradePhase::Downloading);
         next.downloaded_bytes = downloaded_bytes;
         next.total_bytes = total_bytes;
         self.inner.state.send_replace(Some(next));
@@ -1076,7 +1071,7 @@ impl ApplicationUpgradeService {
             let still_waiting = service.inner.state.borrow().as_ref().is_some_and(|run| {
                 run.run_id == journal.run_id
                     && !run.status.is_terminal()
-                    && run.phase.known() == Some(ApplicationUpgradePhase::RebootRequired)
+                    && run.phase.known() == Some(&ApplicationUpgradePhase::RebootRequired)
             });
             if still_waiting {
                 service.fail_abandoned_reboot_wait(&journal, AbandonedReboot::WaitExpired);
@@ -1131,7 +1126,7 @@ impl ApplicationUpgradeService {
         let expected_executable_booted =
             canonical_path(&booted_path) == canonical_path(&journal.executable_path);
 
-        let phase = ApplicationUpgradePhase::parse(&journal.phase);
+        let phase = journal.phase.known().copied();
         if phase == Some(ApplicationUpgradePhase::RebootRequired) {
             let outcome = reboot_required_outcome(
                 journal.written_at,
@@ -1337,7 +1332,7 @@ impl ApplicationUpgradeService {
             return;
         }
         run.status = status;
-        run.phase = StoredWord::read(journal.phase.clone());
+        run.phase = journal.phase.clone();
         let (error, cause) = failure.map(|why| (why.message, why.cause)).unzip();
         run.error = error;
         run.failure = cause.map(StoredWord::from);
@@ -1676,8 +1671,8 @@ fn load_journal(path: &Path) -> ApplicationUpgradeResult<Option<ApplicationUpgra
 // Persist a terminal status observed by the temporary upgrade helper.
 pub fn application_upgrade_helper_update_journal(
     path: &Path,
-    phase: &str,
-    helper_error: Option<String>,
+    phase: ApplicationUpgradePhase,
+    helper_error: Option<&HelperFault>,
 ) -> ApplicationUpgradeResult<()> {
     application_updater::journal::application_upgrade_helper_update_journal(
         path,
@@ -2106,7 +2101,10 @@ mod tests {
             .expect("read journal")
             .expect("the promotion wrote a journal");
         assert_eq!(journal.schema, JOURNAL_SCHEMA);
-        assert_eq!(journal.phase, phases::RESTARTING);
+        assert_eq!(
+            journal.phase,
+            Tolerant::Known(ApplicationUpgradePhase::Restarting)
+        );
         assert_eq!(journal.expected_version, TEST_VERSION);
         assert_eq!(journal.executable_path, executable_path);
         assert_eq!(journal.backup_paths, vec![backup_path]);
@@ -2389,7 +2387,7 @@ mod tests {
         expected_version: &str,
         executable_path: PathBuf,
         backup_path: PathBuf,
-        phase: &str,
+        phase: ApplicationUpgradePhase,
     ) -> ApplicationUpgradeJournal {
         ApplicationUpgradeJournal {
             schema: JOURNAL_SCHEMA.to_string(),
@@ -2399,7 +2397,7 @@ mod tests {
             executable_path,
             backup_path: backup_path.clone(),
             backup_paths: vec![backup_path],
-            phase: phase.to_string(),
+            phase: Tolerant::Known(phase),
             helper_error: None,
             written_at: Some(Timestamp::now()),
             macos_bundle_upgrade: false,
@@ -2423,7 +2421,7 @@ mod tests {
             WEAVER_VERSION,
             executable,
             backup_path.clone(),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
@@ -2460,7 +2458,7 @@ mod tests {
             "99.99.99",
             temp.path().join("some-other-weaver"),
             backup_path.clone(),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
@@ -2489,7 +2487,7 @@ mod tests {
             "99.99.99",
             std::env::current_exe().expect("current executable"),
             backup_path.clone(),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         write_journal(&service.journal_path(), &wrong_boot).expect("write journal");
         assert!(service.finalize_journal().expect("finalize").is_empty());
@@ -2522,7 +2520,7 @@ mod tests {
         let failed = |target: &str, failure: ApplicationUpgradeFailure| ApplicationUpgradeRun {
             run_id: "journal-gone".to_string(),
             status: ApplicationUpgradeRunStatus::Failed,
-            phase: ApplicationUpgradePhase::Restarting.into(),
+            phase: Tolerant::Known(ApplicationUpgradePhase::Restarting),
             downloaded_bytes: 0,
             total_bytes: 0,
             target_version: target.to_string(),
@@ -2576,7 +2574,7 @@ mod tests {
             WEAVER_VERSION,
             std::env::current_exe().expect("current executable"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         let failed = ApplicationUpgradeJournal {
             helper_error: Some("the installer refused to run".to_string()),
@@ -2604,7 +2602,7 @@ mod tests {
             WEAVER_VERSION,
             std::env::current_exe().expect("current executable"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         journal.helper_error = Some("the installer refused to run".to_string());
         write_journal(&service.journal_path(), &journal).expect("write journal");
@@ -2628,7 +2626,7 @@ mod tests {
             "99.99.99",
             temp.path().join("some-other-weaver"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::REBOOT_REQUIRED,
+            ApplicationUpgradePhase::RebootRequired,
         );
         write_journal(&service.journal_path(), &journal).expect("write journal");
 
@@ -2658,7 +2656,7 @@ mod tests {
                 expected_version,
                 std::env::current_exe().expect("current executable"),
                 temp.join("weaver.pre-upgrade-old"),
-                phases::REBOOT_REQUIRED,
+                ApplicationUpgradePhase::RebootRequired,
             )
         }
     }
@@ -2999,7 +2997,7 @@ mod tests {
             WEAVER_VERSION,
             std::env::current_exe().expect("current executable"),
             temp.path().join("weaver.pre-upgrade-old"),
-            phases::RESTARTING,
+            ApplicationUpgradePhase::Restarting,
         );
         journal.schema = "someone.else.journal.v1".to_string();
         write_journal(&service.journal_path(), &journal).expect("write journal");
@@ -3011,6 +3009,52 @@ mod tests {
             error.to_string().contains("someone.else.journal.v1"),
             "{error} names the schema"
         );
+    }
+
+    // A journal this build cannot place a run by is refused by its phase and
+    // kept, whether the phase is one it knows or a later release's.
+    #[tokio::test]
+    async fn a_journal_of_an_unexpected_phase_is_refused_and_kept() {
+        for (phase, told) in [
+            (
+                Tolerant::Known(ApplicationUpgradePhase::Applying),
+                "unsupported application upgrade journal phase 'applying'",
+            ),
+            (
+                Tolerant::Unknown("sideways".to_string()),
+                "unsupported application upgrade journal phase 'sideways'",
+            ),
+        ] {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let service =
+                service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None)
+                    .await;
+            let journal = ApplicationUpgradeJournal {
+                phase: phase.clone(),
+                ..journal_for(
+                    "odd-run",
+                    WEAVER_VERSION,
+                    std::env::current_exe().expect("current executable"),
+                    temp.path().join("weaver.pre-upgrade-old"),
+                    ApplicationUpgradePhase::Restarting,
+                )
+            };
+            write_journal(&service.journal_path(), &journal).expect("write journal");
+
+            let error = service
+                .finalize_journal()
+                .expect_err("the phase is refused");
+            assert!(
+                matches!(
+                    &error,
+                    ApplicationUpgradeError::Validation(UpgradeRefusal::JournalPhase(found))
+                        if *found == phase
+                ),
+                "{error}"
+            );
+            assert_eq!(error.to_string(), told);
+            assert!(service.journal_path().exists());
+        }
     }
 
     // No journal is the ordinary case, and it must be silent.
@@ -3033,7 +3077,7 @@ mod tests {
             service_with_update(temp.path(), Some(TEST_VERSION), portable_assessment(), None).await;
         let request = test_request(temp.path().join("weaver"));
         let mut run = ApplicationUpgradeRun::checking("interrupted-run".to_string(), &request);
-        run.phase = ApplicationUpgradePhase::Downloading.into();
+        run.phase = Tolerant::Known(ApplicationUpgradePhase::Downloading);
         service.publish(run);
         let staging = service.staging_dir();
         fs::create_dir_all(&staging).expect("staging dir");
@@ -3067,10 +3111,10 @@ mod tests {
         let request = test_request(temp.path().join("weaver"));
         for (phase, told) in [
             (
-                ApplicationUpgradePhase::RebootRequired.into(),
+                Tolerant::Known(ApplicationUpgradePhase::RebootRequired),
                 "reboot_required",
             ),
-            (StoredWord::read("sideways".to_string()), "unknown"),
+            (Tolerant::Unknown("sideways".to_string()), "unknown"),
         ] {
             let mut run = ApplicationUpgradeRun::checking("carried-over".to_string(), &request);
             run.phase = phase;
@@ -3088,6 +3132,42 @@ mod tests {
                 format!(
                     "an application upgrade is already running (run carried-over, phase {told})"
                 )
+            );
+        }
+    }
+
+    // The persisted run holds a phase by its word, and one it does not know
+    // reads and writes back as it was.
+    #[test]
+    fn a_stored_run_keeps_the_word_of_its_phase() {
+        let request = test_request(PathBuf::from("weaver"));
+        for (phase, word) in [
+            (ApplicationUpgradePhase::Checking, "checking"),
+            (ApplicationUpgradePhase::Downloading, "downloading"),
+            (ApplicationUpgradePhase::Verifying, "verifying"),
+            (ApplicationUpgradePhase::Staging, "staging"),
+            (ApplicationUpgradePhase::Applying, "applying"),
+            (
+                ApplicationUpgradePhase::AwaitingElevation,
+                "awaiting_elevation",
+            ),
+            (ApplicationUpgradePhase::Restarting, "restarting"),
+            (ApplicationUpgradePhase::RebootRequired, "reboot_required"),
+        ]
+        .map(|(phase, word)| (Tolerant::Known(phase), word))
+        .into_iter()
+        .chain([(Tolerant::Unknown("sideways".to_string()), "sideways")])
+        {
+            let mut run = ApplicationUpgradeRun::checking("stored".to_string(), &request);
+            run.phase = phase;
+            let stored = weaver_json::to_string(&run).expect("write the run");
+            assert!(
+                stored.contains(&format!("\"phase\":\"{word}\"")),
+                "{stored}"
+            );
+            assert_eq!(
+                weaver_json::from_str::<ApplicationUpgradeRun>(&stored).expect("read the run"),
+                run
             );
         }
     }
@@ -3164,7 +3244,10 @@ mod tests {
 
         let failed = service.snapshot().latest_run.expect("the run is published");
         assert_eq!(failed.status, ApplicationUpgradeRunStatus::Failed);
-        assert_eq!(failed.phase, ApplicationUpgradePhase::Staging.into());
+        assert_eq!(
+            failed.phase,
+            Tolerant::Known(ApplicationUpgradePhase::Staging)
+        );
         assert_eq!(failed.downloaded_bytes, 4096);
         assert_eq!(failed.total_bytes, 8192);
         assert_eq!(failed.error.as_deref(), Some("staging failed"));

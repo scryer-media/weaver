@@ -12,12 +12,14 @@
 
 use std::path::PathBuf;
 
+use application_updater::fault::{NotFoundFault, RepositoryFault, ValidationFault};
 use application_updater::installation::EligibilityReason;
+use application_updater::manifest::Tolerant;
 use weaver_server_base::closed_words::closed_words;
 
 use weaver_server_disk::store::DiskProbeError;
 
-use super::phase::ApplicationUpgradePhase;
+use super::ApplicationUpgradePhase;
 use crate::jobs::stored_word::ClosedWord;
 use crate::proxies::FetchFailure;
 
@@ -63,15 +65,15 @@ pub enum UpgradeRefusal {
     BackupExists(PathBuf),
     #[error("unsupported application upgrade journal schema '{0}'")]
     JournalSchema(String),
-    #[error("unsupported application upgrade journal phase '{0}'")]
-    JournalPhase(String),
+    #[error("unsupported application upgrade journal phase '{}'", .0.as_str())]
+    JournalPhase(Tolerant<ApplicationUpgradePhase>),
     #[error(
         "insufficient free space for application upgrade: need {needed} bytes, have {available} bytes"
     )]
     NoSpace { needed: u64, available: u64 },
-    // What the shared upgrade core refused, which it words alone.
+    // What the shared upgrade core refused.
     #[error("{0}")]
-    Updater(String),
+    Updater(ValidationFault),
 }
 
 // What of the machine, the network or the filesystem let an upgrade down.
@@ -89,9 +91,9 @@ pub enum UpgradeFault {
     Executable(std::io::Error),
     #[error("failed to inspect upgrade filesystem space: {0}")]
     Space(DiskProbeError),
-    // What failed the shared upgrade core, which it words alone.
+    // What failed the shared upgrade core.
     #[error("{0}")]
-    Updater(String),
+    Updater(RepositoryFault),
     // What failed a seam handed to the core.
     #[error("{0}")]
     Host(Box<dyn std::error::Error + Send + Sync>),
@@ -109,10 +111,10 @@ pub enum ApplicationUpgradeError {
     Repository(UpgradeFault),
     // The host the releases are on answered with a server error.
     #[error("{0}")]
-    ReleaseHostUnavailable(String),
+    ReleaseHostUnavailable(RepositoryFault),
     // A release asset or a run that should exist does not.
     #[error("{0}")]
-    NotFound(String),
+    NotFound(NotFoundFault),
 }
 
 pub type ApplicationUpgradeResult<T> = Result<T, ApplicationUpgradeError>;
@@ -136,13 +138,13 @@ pub fn to_updater_error(error: ApplicationUpgradeError) -> application_updater::
 // Map a shared-core error onto the upgrade error it is reported as.
 pub fn map_updater_error(error: application_updater::Error) -> ApplicationUpgradeError {
     match error {
-        application_updater::Error::Validation(message) => {
-            ApplicationUpgradeError::Validation(UpgradeRefusal::Updater(message))
+        application_updater::Error::Validation(fault) => {
+            ApplicationUpgradeError::Validation(UpgradeRefusal::Updater(fault))
         }
-        application_updater::Error::Repository(message) => {
-            ApplicationUpgradeError::Repository(UpgradeFault::Updater(message))
+        application_updater::Error::Repository(fault) => {
+            ApplicationUpgradeError::Repository(UpgradeFault::Updater(fault))
         }
-        application_updater::Error::NotFound(message) => ApplicationUpgradeError::NotFound(message),
+        application_updater::Error::NotFound(fault) => ApplicationUpgradeError::NotFound(fault),
         application_updater::Error::Host(host) => {
             match host.downcast::<ApplicationUpgradeError>() {
                 Ok(error) => *error,
@@ -160,34 +162,84 @@ const RELEASE_HOSTS: [&str; 4] = [
     "github-releases.githubusercontent.com",
 ];
 
-// [`map_updater_error`] for a fetch from the release host. The shared core
-// hands on what a request failed of as text alone, so that text is read here,
-// once: a 5xx answer of a release host is that host being down.
+// [`map_updater_error`] for a fetch from the release host: a 5xx answer of a
+// release host is that host being down.
 pub(super) fn map_fetch_error(error: application_updater::Error) -> ApplicationUpgradeError {
     match map_updater_error(error) {
-        ApplicationUpgradeError::Repository(UpgradeFault::Updater(message))
-            if names_a_release_host_outage(&message) =>
+        ApplicationUpgradeError::Repository(UpgradeFault::Updater(fault))
+            if failed_request(&fault).is_some_and(is_a_release_host_outage) =>
         {
-            ApplicationUpgradeError::ReleaseHostUnavailable(message)
+            ApplicationUpgradeError::ReleaseHostUnavailable(fault)
         }
         error => error,
     }
 }
 
-fn names_a_release_host_outage(message: &str) -> bool {
-    let server_error = message
-        .split("HTTP status server error (")
-        .skip(1)
-        .any(|rest| {
-            let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
-            digits == 3 && rest.starts_with('5')
-        });
-    server_error
-        && message.split("https://").skip(1).any(|rest| {
-            RELEASE_HOSTS.iter().any(|host| {
-                rest.strip_prefix(host)
-                    .is_some_and(|rest| rest.starts_with(['/', ')']))
-            })
+// The request a fault is the failure of, where it is one's.
+fn failed_request(fault: &RepositoryFault) -> Option<&reqwest::Error> {
+    match fault {
+        RepositoryFault::BuildHttpClient(error)
+        | RepositoryFault::Fetch { error, .. }
+        | RepositoryFault::ReadFetched { error, .. }
+        | RepositoryFault::DownloadArtifact(error)
+        | RepositoryFault::ReadArtifactResponse(error) => Some(error),
+        RepositoryFault::InvalidReleaseUrlBase(_)
+        | RepositoryFault::ReleaseUrlBaseWithoutPath
+        | RepositoryFault::CreateStagingFile(_)
+        | RepositoryFault::WriteStagingFile(_)
+        | RepositoryFault::FlushStagingFile(_)
+        | RepositoryFault::OpenArtifact(_)
+        | RepositoryFault::ReadArtifact(_)
+        | RepositoryFault::OpenArchive(_)
+        | RepositoryFault::CreateExtractedDirectory(_)
+        | RepositoryFault::SetExtractedPermissions(_)
+        | RepositoryFault::CreateStagingDirectory(_)
+        | RepositoryFault::ProtectStagingDirectory(_)
+        | RepositoryFault::ResolveExecutable
+        | RepositoryFault::StatUpgradedExecutable(_)
+        | RepositoryFault::StageReplacement(_)
+        | RepositoryFault::RetainExecutable(_)
+        | RepositoryFault::ReplaceExecutable(_)
+        | RepositoryFault::ReplaceExecutableNotRestored { .. }
+        | RepositoryFault::RunCodesign(_)
+        | RepositoryFault::RetainBundle(_)
+        | RepositoryFault::ReplaceBundle(_)
+        | RepositoryFault::ReplaceBundleNotRestored { .. }
+        | RepositoryFault::FailedAfterPromotion { .. }
+        | RepositoryFault::InspectUpgradeDirectory { .. }
+        | RepositoryFault::RemoveUpgradeDirectory { .. }
+        | RepositoryFault::JournalHasNoParent
+        | RepositoryFault::CreateJournalDirectory(_)
+        | RepositoryFault::EncodeJournal(_)
+        | RepositoryFault::CreateJournal(_)
+        | RepositoryFault::WriteJournal(_)
+        | RepositoryFault::FlushJournal(_)
+        | RepositoryFault::ProtectJournal(_)
+        | RepositoryFault::ActivateJournal(_)
+        | RepositoryFault::ReadJournal(_)
+        | RepositoryFault::RemoveFile { .. }
+        | RepositoryFault::RemoveStagingDirectory { .. }
+        | RepositoryFault::HelperPlanHasNoParent
+        | RepositoryFault::CreateHelperDirectory(_)
+        | RepositoryFault::EncodeHelperPlan(_)
+        | RepositoryFault::WriteHelperPlan(_)
+        | RepositoryFault::ActivateHelperPlan(_)
+        | RepositoryFault::ResolveHelperSource(_)
+        | RepositoryFault::CopyHelper(_)
+        | RepositoryFault::SpawnHelper(_) => None,
+    }
+}
+
+fn is_a_release_host_outage(error: &reqwest::Error) -> bool {
+    error
+        .status()
+        .is_some_and(|status| status.is_server_error())
+        && error.url().is_some_and(|url| {
+            url.scheme() == "https"
+                && url.port().is_none()
+                && url
+                    .host_str()
+                    .is_some_and(|host| RELEASE_HOSTS.contains(&host))
         })
 }
 
@@ -229,72 +281,195 @@ impl From<&ApplicationUpgradeError> for ApplicationUpgradeFailure {
 
 #[cfg(test)]
 mod tests {
+    use application_updater::fault::UpgradeManifestFile;
+    use reqwest::ResponseBuilderExt;
+
     use super::*;
+
+    fn journal_not_found() -> NotFoundFault {
+        NotFoundFault::Journal {
+            path: PathBuf::from("journal.json"),
+        }
+    }
+
+    // What `reqwest` makes of an answer with `status` from `url`, without one
+    // being asked for.
+    fn answered(status: u16, url: &str) -> reqwest::Error {
+        let answer = http::Response::builder()
+            .status(status)
+            .url(url.parse().expect("an address"))
+            .body("")
+            .expect("an answer");
+        reqwest::Response::from(answer)
+            .error_for_status()
+            .expect_err("a refusal")
+    }
+
+    fn fetch_faults(status: u16, url: &str) -> [RepositoryFault; 2] {
+        [
+            RepositoryFault::Fetch {
+                file: UpgradeManifestFile::ManifestV2,
+                error: answered(status, url),
+            },
+            RepositoryFault::DownloadArtifact(answered(status, url)),
+        ]
+    }
 
     #[test]
     fn host_errors_round_trip_through_the_shared_core_unchanged() {
-        for error in [
-            ApplicationUpgradeError::Validation(UpgradeRefusal::NothingAvailable),
-            ApplicationUpgradeError::Repository(UpgradeFault::NoRestartController),
-            ApplicationUpgradeError::NotFound("gone".to_string()),
+        for (error, told, code) in [
+            (
+                ApplicationUpgradeError::Validation(UpgradeRefusal::NothingAvailable),
+                "no application update is available",
+                "validation",
+            ),
+            (
+                ApplicationUpgradeError::Repository(UpgradeFault::NoRestartController),
+                "application upgrade restart controller is not configured",
+                "repository",
+            ),
+            (
+                ApplicationUpgradeError::NotFound(journal_not_found()),
+                "application upgrade journal 'journal.json' was not found",
+                "not_found",
+            ),
         ] {
-            let expected = error.to_string();
-            let expected_code = error.code();
             let round_tripped = map_updater_error(to_updater_error(error));
-            assert_eq!(round_tripped.to_string(), expected);
-            assert_eq!(round_tripped.code(), expected_code);
+            assert_eq!(round_tripped.to_string(), told);
+            assert_eq!(round_tripped.code(), code);
         }
     }
 
     #[test]
     fn a_server_error_of_a_release_host_is_that_host_being_down() {
-        let of = |message: String| {
-            ApplicationUpgradeFailure::from(&map_fetch_error(
-                application_updater::Error::Repository(message),
-            ))
-        };
         for host in RELEASE_HOSTS {
-            for status in [
-                "500 Internal Server Error",
-                "502 Bad Gateway",
-                "504 Gateway Timeout",
-            ] {
+            for status in [500, 502, 504] {
+                let url = format!("https://{host}/releases/manifest.json");
+                for fault in fetch_faults(status, &url) {
+                    let error = map_fetch_error(application_updater::Error::Repository(fault));
+                    assert!(
+                        matches!(error, ApplicationUpgradeError::ReleaseHostUnavailable(_)),
+                        "{error}"
+                    );
+                    assert_eq!(
+                        ApplicationUpgradeFailure::from(&error),
+                        ApplicationUpgradeFailure::ReleaseHostUnavailable
+                    );
+                    assert_eq!(error.code(), "repository");
+                }
+            }
+        }
+        for (status, url) in [
+            (404, "https://github.com/releases/manifest.json"),
+            (429, "https://github.com/releases/manifest.json"),
+            (504, "https://example.invalid/manifest.json"),
+            (504, "https://github.com.example.invalid/manifest.json"),
+            (504, "https://github.com:8443/manifest.json"),
+            (504, "http://github.com/manifest.json"),
+        ] {
+            for fault in fetch_faults(status, url) {
+                let error = map_fetch_error(application_updater::Error::Repository(fault));
+                assert!(
+                    matches!(
+                        error,
+                        ApplicationUpgradeError::Repository(UpgradeFault::Updater(_))
+                    ),
+                    "{error}"
+                );
                 assert_eq!(
-                    of(format!(
-                        "failed to fetch v2 upgrade manifest: HTTP status server error ({status}) for url (https://{host}/releases/manifest.json)"
-                    )),
-                    ApplicationUpgradeFailure::ReleaseHostUnavailable
+                    ApplicationUpgradeFailure::from(&error),
+                    ApplicationUpgradeFailure::Other
                 );
             }
         }
-        for message in [
-            "not enough disk space",
-            "HTTP status client error (404 Not Found) (https://github.com/releases/manifest.json)",
-            "HTTP status client error (429 Too Many Requests) (https://github.com/releases/manifest.json)",
-            "HTTP status server error (504 Gateway Timeout) (https://example.invalid/manifest.json)",
-            "HTTP status server error (504 Gateway Timeout) (https://github.com.example.invalid/manifest.json)",
-        ] {
-            assert_eq!(
-                of(message.to_string()),
-                ApplicationUpgradeFailure::Other,
-                "{message}"
-            );
-        }
+        // No request was refused here.
+        let error = map_fetch_error(application_updater::Error::Repository(
+            RepositoryFault::WriteStagingFile(std::io::ErrorKind::StorageFull.into()),
+        ));
+        assert_eq!(
+            ApplicationUpgradeFailure::from(&error),
+            ApplicationUpgradeFailure::Other
+        );
+    }
+
+    #[test]
+    fn a_failed_fetch_is_told_with_its_answer_and_address() {
+        let url = "https://github.com/releases/manifest.json";
+        let told =
+            |fault| map_fetch_error(application_updater::Error::Repository(fault)).to_string();
+        let [manifest, artifact] = fetch_faults(504, url);
+        assert_eq!(
+            told(manifest),
+            "failed to fetch v2 upgrade manifest: HTTP status server error (504 Gateway Timeout) for url (https://github.com/releases/manifest.json)"
+        );
+        assert_eq!(
+            told(artifact),
+            "failed to download upgrade artifact: HTTP status server error (504 Gateway Timeout) for url (https://github.com/releases/manifest.json)"
+        );
+        let [manifest, _] = fetch_faults(404, url);
+        assert_eq!(
+            told(manifest),
+            "failed to fetch v2 upgrade manifest: HTTP status client error (404 Not Found) for url (https://github.com/releases/manifest.json)"
+        );
     }
 
     #[test]
     fn core_errors_map_onto_the_same_upgrade_variants() {
-        assert!(matches!(
-            map_updater_error(application_updater::Error::Validation("v".to_string())),
-            ApplicationUpgradeError::Validation(UpgradeRefusal::Updater(message)) if message == "v"
+        let refused = map_updater_error(application_updater::Error::Validation(
+            ValidationFault::ArtifactHashMismatch,
         ));
         assert!(matches!(
-            map_updater_error(application_updater::Error::Repository("r".to_string())),
-            ApplicationUpgradeError::Repository(UpgradeFault::Updater(message)) if message == "r"
+            refused,
+            ApplicationUpgradeError::Validation(UpgradeRefusal::Updater(
+                ValidationFault::ArtifactHashMismatch
+            ))
+        ));
+        assert_eq!(
+            refused.to_string(),
+            "upgrade artifact BLAKE3 hash does not match the manifest"
+        );
+        assert_eq!(refused.code(), "validation");
+
+        let failed = map_updater_error(application_updater::Error::Repository(
+            RepositoryFault::JournalHasNoParent,
         ));
         assert!(matches!(
-            map_updater_error(application_updater::Error::NotFound("n".to_string())),
-            ApplicationUpgradeError::NotFound(message) if message == "n"
+            failed,
+            ApplicationUpgradeError::Repository(UpgradeFault::Updater(
+                RepositoryFault::JournalHasNoParent
+            ))
         ));
+        assert_eq!(
+            failed.to_string(),
+            "application upgrade journal path has no parent directory"
+        );
+        assert_eq!(failed.code(), "repository");
+
+        let missing = map_updater_error(application_updater::Error::NotFound(journal_not_found()));
+        assert!(matches!(
+            &missing,
+            ApplicationUpgradeError::NotFound(fault) if *fault == journal_not_found()
+        ));
+        assert_eq!(
+            missing.to_string(),
+            "application upgrade journal 'journal.json' was not found"
+        );
+        assert_eq!(missing.code(), "not_found");
+    }
+
+    #[test]
+    fn a_journal_phase_is_refused_by_its_word() {
+        for (phase, told) in [
+            (
+                Tolerant::Known(ApplicationUpgradePhase::AwaitingElevation),
+                "unsupported application upgrade journal phase 'awaiting_elevation'",
+            ),
+            (
+                Tolerant::Unknown("sideways".to_string()),
+                "unsupported application upgrade journal phase 'sideways'",
+            ),
+        ] {
+            assert_eq!(UpgradeRefusal::JournalPhase(phase).to_string(), told);
+        }
     }
 }

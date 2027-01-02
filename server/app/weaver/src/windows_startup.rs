@@ -40,6 +40,8 @@ impl std::fmt::Display for StartupFault {
     }
 }
 
+impl std::error::Error for StartupFault {}
+
 // Point the per-user Run value at `executable`, launching it in login mode.
 pub(crate) fn register_startup(executable: &Path) -> Result<(), StartupFault> {
     let mut key: HKEY = ptr::null_mut();

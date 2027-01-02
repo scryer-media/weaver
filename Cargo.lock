@@ -193,8 +193,8 @@ dependencies = [
 
 [[package]]
 name = "application-updater"
-version = "0.1.7"
-source = "git+https://github.com/scryer-media/application-updater?tag=v0.1.7#4cbe92752cae82936f1755ec7b62afad239e6862"
+version = "0.2.0"
+source = "git+https://github.com/scryer-media/application-updater?tag=v0.2.0#ee665a1e1e862a240fddd3f6291a91f547bb4d99"
 dependencies = [
  "artifact-trust",
  "blake3",
@@ -242,8 +242,8 @@ checksum = "47a64a0fd06e123e9e3cf3ad01432af17dcab8185e8023edcf184fe696f9675d"
 
 [[package]]
 name = "artifact-trust"
-version = "0.1.5"
-source = "git+https://github.com/scryer-media/artifact-trust?tag=v0.1.5#edfba58753d2c4eadc23cf8d5850251e90fd44ca"
+version = "0.2.0"
+source = "git+https://github.com/scryer-media/artifact-trust?tag=v0.2.0#e6dd7bc252a8894876bb528b1e6031a1eb5b7ce4"
 dependencies = [
  "aws-lc-rs",
  "base64 0.23.1",
